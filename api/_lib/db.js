@@ -6374,7 +6374,7 @@ export async function getPoBoxDiffs(poId) {
     recByNumber.set(Number(b.box_number), cur.concat(b.items || []));
   }
 
-  return labels.map((l) => {
+  const out = labels.map((l) => {
     const exp = roll(expected.filter((e) => Number(e.po_box_id) === Number(l.id)), (e) => e.qty);
     const rec = roll(recByNumber.get(Number(l.box_number)) || [], (i) => i.qty);
     const diffs = [];
@@ -6384,6 +6384,7 @@ export async function getPoBoxDiffs(poId) {
       else if (got > e.qty) diffs.push({ kind: 'extra', sku: rec.get(k).sku, size: rec.get(k).size, name: rec.get(k).name || e.name, qty: got - e.qty });
     }
     for (const [k, r] of rec) if (!exp.has(k)) diffs.push({ kind: 'extra', sku: r.sku, size: r.size, name: r.name, qty: r.qty });
+    for (const d of diffs) d.key = key(d);
     return {
       box_number: l.box_number,
       kind: l.kind || 'original',
@@ -6397,6 +6398,80 @@ export async function getPoBoxDiffs(poId) {
       diffs,
     };
   });
+  return markMovedPairs(out);
+}
+
+// A pair the label declared in box 3 that came out of box 7 is not missing — it is in a
+// different box (T-1286: packing slips that are wrong box by box while the shipment's
+// totals are right). Left as it was, that one pair read as "−1" under box 3 AND "+1" under
+// box 7: two findings for nothing wrong, on every box of an order packed off a bad slip.
+//
+// So, per shoe+size across the boxes we OPENED: the part of the missing that an extra in
+// another box covers is `moved` (with `other_boxes` saying where), and only what is left
+// is a real difference. Allocated in box order, so the split is stable between reads. An
+// unreceived box takes no part — its pairs are still to come, not somewhere else.
+function markMovedPairs(boxes) {
+  const byKey = new Map();
+  for (const b of boxes) {
+    if (!b.received) continue;
+    for (const d of b.diffs) {
+      const g = byKey.get(d.key) || { missing: [], extra: [] };
+      g[d.kind].push({ d, box: b.box_number });
+      byKey.set(d.key, g);
+    }
+  }
+  for (const g of byKey.values()) {
+    const total = (list) => list.reduce((n, x) => n + x.d.qty, 0);
+    const cover = Math.min(total(g.missing), total(g.extra));
+    if (!cover) continue;
+    for (const [mine, theirs] of [[g.missing, g.extra], [g.extra, g.missing]]) {
+      let left = cover;
+      for (const x of mine) {
+        x.d.moved = Math.min(x.d.qty, left);
+        left -= x.d.moved;
+        if (x.d.moved) x.d.other_boxes = [...new Set(theirs.map((t) => t.box))];
+      }
+    }
+  }
+  for (const b of boxes) for (const d of b.diffs) { d.moved = d.moved || 0; d.resized = 0; }
+  // Then the SIZE (T-1286, owner 2026-11-29): the slip said size 9, the box held the same
+  // shoe in size 10. That is a wrong line on the manifest, not a missing pair plus an
+  // extra one. What is still unexplained after the box move above is paired off per SHOE,
+  // ignoring size — inside the same box first (the usual case), then across the boxes.
+  const pairSizes = (list) => {
+    const byShoe = new Map();
+    for (const d of list) {
+      if (d.qty - d.moved - d.resized <= 0) continue;
+      const shoe = d.key.split('|')[0];
+      const g = byShoe.get(shoe) || { missing: [], extra: [] };
+      g[d.kind].push(d);
+      byShoe.set(shoe, g);
+    }
+    for (const g of byShoe.values()) {
+      const open = (d) => d.qty - d.moved - d.resized;
+      const cover = Math.min(g.missing.reduce((n, d) => n + open(d), 0), g.extra.reduce((n, d) => n + open(d), 0));
+      if (!cover) continue;
+      for (const [mine, theirs] of [[g.missing, g.extra], [g.extra, g.missing]]) {
+        const sizes = [...new Set(theirs.map((t) => t.size))];
+        let left = cover;
+        for (const d of mine) {
+          const take = Math.min(open(d), left);
+          if (!take) continue;
+          d.resized += take; left -= take;
+          d.other_sizes = [...new Set([...(d.other_sizes || []), ...sizes])];
+        }
+      }
+    }
+  };
+  for (const b of boxes) if (b.received) pairSizes(b.diffs);
+  pairSizes(boxes.filter((b) => b.received).flatMap((b) => b.diffs));
+  for (const b of boxes) {
+    for (const d of b.diffs) delete d.key;
+    // What is left once the pairs that are merely in another box, or merely another size
+    // of the same shoe, are taken out.
+    b.real_diffs = b.diffs.filter((d) => d.qty > d.moved + d.resized).length;
+  }
+  return boxes;
 }
 
 export async function markPoReceiving(poId, batchId) {
@@ -6626,6 +6701,7 @@ export async function getPoReconciliation(poId) {
     const skuOurs = r && e && rcSku(r.sku) !== rcSku(e.sku) ? r.sku : null;
     const sizeOurs = r && e && rcSize(r.size) !== rcSize(e.size) ? r.size : null;
     rows.push({
+      shoe: k.split('|')[0],
       sku, size, name, expected: exp, received: rec, delta: rec - exp, flag,
       sku_ours: skuOurs, size_ours: sizeOurs,
       // Only meaningful on an 'order+box' order; zero everywhere else so no screen has
@@ -6640,6 +6716,56 @@ export async function getPoReconciliation(poId) {
   }
   rows.sort((a, b) => (a.sku || '').localeCompare(b.sku || '') || rcSize(a.size).localeCompare(rcSize(b.size)));
 
+  // ── T-1286 (owner, 2026-11-29): the right shoe in a different SIZE is not a discrepancy ──
+  // Suppliers get the size wrong on the manifest: it says 2 × size 9, the boxes hold
+  // 1 × size 9 and 1 × size 10 of the same shoe. Both pairs arrived. Read literally that
+  // is "short 1" AND "wrong size 1" — two findings, an order held open, a supplier chased
+  // for a pair that is on the shelf.
+  //
+  // So per SHOE, sizes aside: the pairs missing in one size that are covered by extra
+  // pairs in another are a SIZE DIFFERENCE (`size_swap` units, `swap_sizes` saying which).
+  // They stay on the row — expected and received are untouched, so the screen still shows
+  // what was declared and what came — but they are not short, not over, and do not hold
+  // the order open. Only what is left after pairing is a real shortage or a real extra:
+  // the same shoe arriving one pair light is still short by one.
+  //
+  // "Missing" here is `short` + `unpacked` — never `awaiting`: a pair on a box that has
+  // not shipped may yet arrive in the size that was listed.
+  const byShoe = new Map();
+  for (const r of rows) {
+    const g = byShoe.get(r.shoe) || { missing: [], extra: [] };
+    const miss = r.short + r.unpacked;
+    const extra = Math.max(0, r.received - r.expected);
+    if (miss > 0) g.missing.push({ r, n: miss });
+    else if (extra > 0 && (r.flag === 'overage' || r.flag === 'wrong_size')) g.extra.push({ r, n: extra });
+    byShoe.set(r.shoe, g);
+  }
+  for (const r of rows) { r.size_swap = 0; r.swap_sizes = []; }
+  for (const g of byShoe.values()) {
+    const cover = Math.min(g.missing.reduce((n, x) => n + x.n, 0), g.extra.reduce((n, x) => n + x.n, 0));
+    if (!cover) continue;
+    for (const side of [g.missing, g.extra]) {
+      let left = cover;
+      for (const x of side) { x.take = Math.min(x.n, left); left -= x.take; }
+    }
+    const sizesOf = (side) => side.filter((x) => x.take > 0).map((x) => x.r.size);
+    for (const x of g.missing) {
+      if (!x.take) continue;
+      const r = x.r;
+      r.size_swap = x.take; r.swap_sizes = sizesOf(g.extra);
+      const fromShort = Math.min(r.short, x.take);
+      r.short -= fromShort; r.unpacked -= x.take - fromShort;
+      if (r.short === 0 && r.unpacked === 0) r.flag = r.awaiting > 0 ? 'awaiting' : 'size_diff';
+      else r.flag = r.short > 0 ? 'shortage' : 'unpacked';
+    }
+    for (const x of g.extra) {
+      if (!x.take) continue;
+      x.r.size_swap = x.take; x.r.swap_sizes = sizesOf(g.missing);
+      if (x.take === x.n) x.r.flag = 'size_diff';
+    }
+  }
+  for (const r of rows) delete r.shoe;
+
   const summary = {
     expected_units: rows.reduce((n, x) => n + x.expected, 0),
     received_units: rows.reduce((n, x) => n + x.received, 0),
@@ -6648,6 +6774,10 @@ export async function getPoReconciliation(poId) {
     overage: rows.filter((x) => x.flag === 'overage').length,
     wrong_size: rows.filter((x) => x.flag === 'wrong_size').length,
     wrong_sku: rows.filter((x) => x.flag === 'wrong_sku').length,
+    // Lines that differ from the manifest ONLY in size, and the pairs involved (each
+    // pair counted once, on the side that was listed). Never part of `clean`.
+    size_diff: rows.filter((x) => x.flag === 'size_diff').length,
+    size_diff_units: rows.reduce((n, x) => n + (x.received < x.expected ? x.size_swap : 0), 0),
     awaiting: rows.filter((x) => x.flag === 'awaiting').length,
     unpacked: rows.filter((x) => x.flag === 'unpacked').length,
     awaiting_units: rows.reduce((n, x) => n + x.awaiting, 0),
@@ -6672,6 +6802,7 @@ export async function getPoReconciliation(poId) {
   // behalf. Every received unit then reads as wrong_sku; flag it so the report says
   // "received blind" instead of presenting a wall of overages as discrepancies.
   summary.no_manifest = summary.expected_units === 0 && summary.received_units > 0;
+
   return { po, rows, summary };
 }
 
@@ -6734,6 +6865,10 @@ export async function autoReconcileIfClean(poId) {
   if (!st.intakeDone || st.awaitingBoxes) return null;
   const s = st.summary;
   if (!s || !s.clean || s.no_manifest || s.expected_units === 0 || s.received_units !== s.expected_units) return null;
+  // T-1286 (owner, 2026-11-29): the count is exact but some pairs came in a different
+  // size than the manifest listed. That is PARTIALLY RECONCILED — nothing to chase, but a
+  // person still reviews the sizes and closes it. Never closed by the system.
+  if (s.size_diff_units > 0) return null;
   const snap = await snapshotReconciliation(poId);
   if (snap) {
     console.log(`[auto-reconcile] PO ${poId} closed clean — ${s.received_units}/${s.expected_units} units, ${s.match} lines matched.`);
@@ -16893,4 +17028,111 @@ export async function unlinkBuyLogPo(buyId, poId, actor) {
 export async function listBuyLogSuppliers() {
   return await db()`SELECT id, coalesce(nullif(name, ''), username) AS name FROM users
                      WHERE role = 'supplier' AND 'log_buys' = ANY(privileges) ORDER BY 2`;
+}
+
+/* ---- KicksCrew (docs/context/kickscrew.md) ------------------------------------ */
+
+// Save one COMPLETE read of our KicksCrew listings. ONE transaction under an advisory lock.
+//
+// Two facts decide whether a stored listing is live, and the answer is the same whatever
+// ORDER reads finish in:
+//   kc_listings.read_at  the start time of the latest read that SAW the listing
+//   kc_reads             the start time of every complete read that has been saved
+// A complete read that started after `read_at` and has been saved did NOT see the listing
+// (had it seen it, `read_at` would be at least that read's start). So
+//   missed = how many saved reads started after the listing was last seen (capped at 2)
+// and a listing is LIVE while missed < 2 (`listKcListings`).
+//
+// Why two misses: KicksCrew's list is paged with no snapshot. If a listing is created or
+// removed between two pages, one that was live the whole time can be skipped while the count
+// still adds up. One skip must not hide it.
+// Why this shape: reads overlap and finish out of order, and a listing can be seen for the
+// FIRST time by a slow read that lands after newer reads already missed it. Counting saved
+// reads against `read_at` covers every such order, including a row that did not exist yet.
+// A dead row stays as a tombstone until 14 days after it was last seen (so an older read
+// cannot bring it back), measured on the reads' own clock.
+// The lock + transaction mean no reader sees a half-applied read.
+//
+// `schema` (tests only): the same statements against `<schema>.kc_listings` / `.kc_reads`
+// by a transaction-local search_path of THAT SCHEMA ALONE — if it is missing the statements
+// fail; they can never fall through to the real tables.
+export async function replaceKcListings(rows, run, { schema = null, readAt = new Date().toISOString() } = {}) {
+  const sql = db();
+  if (schema != null && !/^[a-z_][a-z0-9_]*$/.test(schema)) throw new Error('replaceKcListings: bad schema name');
+  const out = await sql.transaction([
+    sql`SELECT set_config('search_path', ${schema || 'public'}, true)`,
+    sql`SELECT pg_advisory_xact_lock(hashtext('kc_listings_replace'))`,
+    sql`INSERT INTO kc_reads (read_at) VALUES (${readAt}::timestamptz) ON CONFLICT (read_at) DO NOTHING`,
+    // Seen: take this read's data only if it is newer than the read whose data the row holds.
+    sql`
+      INSERT INTO kc_listings (id, model_no, style_key, brand, size, size_system, us_size, qty, price, ext_ref, is_lowest, seen_run, read_at, missed, updated_at)
+      SELECT x.id, x.model_no, x.style_key, x.brand, x.size, x.size_system, x.us_size, x.qty, x.price, x.ext_ref, x.is_lowest, ${run}, ${readAt}::timestamptz, 0, now()
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+        AS x(id text, model_no text, style_key text, brand text, size text, size_system text, us_size text, qty int, price int, ext_ref text, is_lowest boolean)
+      ON CONFLICT (id) DO UPDATE SET
+        model_no = EXCLUDED.model_no, style_key = EXCLUDED.style_key, brand = EXCLUDED.brand, size = EXCLUDED.size,
+        size_system = EXCLUDED.size_system, us_size = EXCLUDED.us_size, qty = EXCLUDED.qty, price = EXCLUDED.price,
+        ext_ref = EXCLUDED.ext_ref, is_lowest = EXCLUDED.is_lowest, seen_run = EXCLUDED.seen_run, read_at = EXCLUDED.read_at,
+        updated_at = now()
+      WHERE kc_listings.read_at IS NULL OR kc_listings.read_at < EXCLUDED.read_at`,
+    // Recount every row against the saved reads. Only rows whose count changes are written,
+    // so a tombstone (already 2) is not rewritten on every read.
+    sql`
+      UPDATE kc_listings k SET missed = c.n, updated_at = now()
+      FROM (SELECT k2.id, LEAST(2, (SELECT count(*) FROM kc_reads r WHERE k2.read_at IS NULL OR r.read_at > k2.read_at))::int AS n FROM kc_listings k2) c
+      WHERE c.id = k.id AND k.missed IS DISTINCT FROM c.n
+      RETURNING k.id, k.missed`,
+    // Sweep, on the reads' own clock: tombstones 14 days after they were last seen, and reads
+    // older than any row could still need.
+    sql`DELETE FROM kc_listings WHERE missed >= 2 AND read_at < ${readAt}::timestamptz - interval '14 days'`,
+    sql`DELETE FROM kc_reads WHERE read_at < ${readAt}::timestamptz - interval '15 days'`,
+  ]);
+  return { saved: rows.length, removed: out[4].filter((r) => Number(r.missed) >= 2).length };
+}
+export async function listKcListings() {
+  return db()`SELECT id, model_no, style_key, brand, size, size_system, us_size, qty, price, ext_ref, is_lowest FROM kc_listings WHERE missed < 2`;
+}
+export async function listKcCatalog() {
+  return db()`SELECT style_key, model_no, found, title, gender, sizes, checked_at FROM kc_catalog`;
+}
+export async function saveKcCatalog(row) {
+  await db()`
+    INSERT INTO kc_catalog (style_key, model_no, found, title, gender, sizes, checked_at)
+    VALUES (${row.style_key}, ${row.model_no || null}, ${!!row.found}, ${row.title || null}, ${row.gender || null},
+            ${JSON.stringify(row.sizes || [])}::jsonb, now())
+    ON CONFLICT (style_key) DO UPDATE SET model_no = EXCLUDED.model_no, found = EXCLUDED.found, title = EXCLUDED.title,
+      gender = EXCLUDED.gender, sizes = EXCLUDED.sizes, checked_at = now()`;
+}
+// The Shopify side of the compare: the server's own copy of every Shopify variant.
+export async function listShopifyVariantsForKc() {
+  return db()`
+    SELECT variant_id, product_id, product_title, status, image, sku, size, price, qty, style
+    FROM shopify_listing_variants`;
+}
+// The audit trail of previews and sends. `by_id` is TEXT: the built-in admin accounts have
+// the ids 'admin' / 'superadmin', not numbers. A send writes its row BEFORE it calls
+// KicksCrew (state 'sending') and fills in the outcome after each chunk, so a crash or a
+// failed chunk still leaves a record of what was attempted and what was accepted.
+export async function startKcSubmission({ by, byId, dryRun, items, result }) {
+  const rows = await db()`
+    INSERT INTO kc_submissions (by_name, by_id, dry_run, items, result)
+    VALUES (${by || null}, ${byId == null ? null : String(byId)}, ${!!dryRun}, ${JSON.stringify(items || [])}::jsonb, ${JSON.stringify(result ?? null)}::jsonb)
+    RETURNING id`;
+  return rows[0].id;
+}
+export async function finishKcSubmission(id, result) {
+  await db()`UPDATE kc_submissions SET result = ${JSON.stringify(result ?? null)}::jsonb WHERE id = ${id}`;
+}
+// One send at a time, across processes: claim-then-act on app_settings. Returns true when
+// THIS call took the claim; a claim older than `staleSec` is treated as abandoned.
+export async function claimKcSend(token, staleSec = 180) {
+  const rows = await db()`
+    INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ('kc_send_claim', ${token}, 'system', now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = 'system', updated_at = now()
+      WHERE app_settings.value = '' OR app_settings.updated_at < now() - make_interval(secs => ${staleSec})
+    RETURNING value`;
+  return rows.length > 0;
+}
+export async function releaseKcSend(token) {
+  await db()`UPDATE app_settings SET value = '', updated_at = now() WHERE key = 'kc_send_claim' AND value = ${token}`;
 }

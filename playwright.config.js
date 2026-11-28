@@ -19,6 +19,13 @@ if (fs.existsSync(envPath)) {
     if (process.env[m[1]] === undefined) process.env[m[1]] = v;
   }
 }
+// KicksCrew: one live seller account. The blank key further down only reaches the server
+// Playwright STARTS; a spec that imports the client runs in THIS process, which has just
+// loaded .env. Blank it here too, so no code in the suite can sign a request.
+process.env.CREWSUPPLY_API_KEY = '';
+process.env.CREWSUPPLY_API_SECRET = '';
+process.env.KC_SEND = '';
+
 // The receipt-ingest key (docs/context/receipts.md): CI has no .env, so the suite brings
 // its own. Set here, in the runner's env, so the test server AND the specs read the same one.
 if (!process.env.RECEIPT_INGEST_KEY) process.env.RECEIPT_INGEST_KEY = 'e2e-receipt-ingest-key';
@@ -89,6 +96,8 @@ export default defineConfig({
       TRACKING_API_KEY: '', MAKE_WEBHOOK_URL: '', MAKE_RECEIPT_PARSER_URL: '', MAKE_ORDER_EMAILS_URL: '', E2E_NO_RATE_LIMIT: '1',
       // Dev and prod share ONE StockX account: the suite must never send a price change.
       STOCKX_REPRICE_WORKER: 'off',
+      // KicksCrew: one live seller account — the suite must never be able to create a listing.
+      CREWSUPPLY_API_KEY: '', KC_SYNC_WORKER: 'off', KC_SEND: '',
       // eBay Sync writes to the real eBay + Shopify when its switches are live.
       EBAY_SYNC_WORKER: 'off',
       // Nor may it ever write an order to the real Shopify store.

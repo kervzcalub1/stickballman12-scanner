@@ -216,6 +216,12 @@ import('./api/_lib/tracking-delay-worker.js')
   .then((m) => m.startTrackingDelayWorker())
   .catch((e) => console.error('[tracking-delay-worker] failed to start:', e.message));
 
+// Undelivered Tracking — the daily 00:00 EST re-check of stalled numbers with 17TRACK
+// (docs/context/undelivered.md). Production only by default: it sends delivery alerts.
+import('./api/_lib/tracking-recheck-worker.js')
+  .then((m) => m.startTrackingRecheckWorker())
+  .catch((e) => console.error('[tracking-recheck-worker] failed to start:', e.message));
+
 import('./api/_lib/inbound-issues-worker.js')
   .then((m) => m.startInboundIssuesWorker())
   .catch((e) => console.error('[inbound-issues-worker] failed to start:', e.message));
@@ -276,6 +282,12 @@ import('./api/_lib/lostpkg-worker.js')
 import('./api/_lib/ebay-orders-worker.js')
   .then((m) => m.startEbayOrdersWorker())
   .catch((e) => console.error('[ebay-orders-worker] failed to start:', e.message));
+
+// KicksCrew — our listings re-read every 30 min (docs/context/kickscrew.md). Read-only.
+// Production only by default; KC_SYNC_WORKER=on|off overrides.
+import('./api/_lib/kickscrew-worker.js')
+  .then((m) => m.startKcWorker())
+  .catch((e) => console.error('[kickscrew] worker failed to start:', e.message));
 
 // POIZON orders — read from Shopify (the orders made by the POIZON app) every 10 min, for the
 // POIZON page and its pick list (docs/context/poizon-orders.md). Read-only. Production only by

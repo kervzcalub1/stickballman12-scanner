@@ -32,14 +32,23 @@ const FLAG = {
   // Bought, never put in a box, and the shipment has gone. A discrepancy, but not the
   // carrier's: nothing was lost in transit, it never left the buyer.
   unpacked:   { label: 'Never sent', cls: 'bad' },
+  // The right shoe in a different size than the manifest listed, the shoe's count intact
+  // (T-1286). Shown, never a discrepancy: the order reconciles with these on it.
+  size_diff:  { label: 'Size differs', cls: 'size-diff' },
 };
+
+// "listed, came as 10" / "came instead of 9" — which half of a size difference a row is.
+const swapText = (r) => (r.received < r.expected
+  ? `${r.size_swap} came as size ${(r.swap_sizes || []).join(' / ')}`
+  : `${r.size_swap} came instead of size ${(r.swap_sizes || []).join(' / ')}`);
 
 function flagText(r) {
   // A shortage now means the pairs SHIPPED and didn't arrive — `r.short`, not the whole
   // gap. On an order that carries its own list the gap also contains pairs still sitting
   // in a box at the buyer's, and calling those short would be an accusation.
   if (r.flag === 'shortage') return `Short ${r.short || (r.expected - r.received)}`;
-  if (r.flag === 'overage') return `Over +${r.received - r.expected}`;
+  if (r.flag === 'overage') return `Over +${r.received - r.expected - (r.size_swap || 0)}`;
+  if (r.flag === 'size_diff') return swapText(r);
   if (r.flag === 'awaiting') return `${r.awaiting} to come`;
   if (r.flag === 'unpacked') return `${r.unpacked} never sent`;
   return FLAG[r.flag]?.label || r.flag;
@@ -51,13 +60,24 @@ const poChip = reconcileChipOf;
 
 // The PO tag is usually just the supplier's name again — printing both gives you
 // "Andrew · Andrew". Only show it when it actually says something new.
+// The badge for an order whose COUNT is exact but whose sizes differ from the manifest
+// (T-1286) — the same mark on the list card, the open order and its lines, so these are
+// easy to pick out. Only when nothing else is off: a short order is told apart by that.
+const sizeOnly = (rc) => !!rc && rc.clean && (rc.size_diff_units || 0) > 0
+  && rc.received_units === rc.expected_units;
+const SizeBadge = ({ rc }) => (sizeOnly(rc) ? (
+  <span className="po-chip size-diff" title="Every shoe arrived in the full count, but some pairs came in a different size than the manifest listed.">
+    ⇄ Size differs · {rc.size_diff_units}
+  </span>
+) : null);
+
 const tagOf = (po) => {
   const t = String(po?.tag_code || '').trim();
   return t && t.toLowerCase() !== String(po?.supplier_name || '').trim().toLowerCase() ? t : '';
 };
 
 // Worst-first, so a SKU group inherits the flag that most needs attention.
-const SEVERITY = ['shortage', 'unpacked', 'wrong_sku', 'overage', 'wrong_size', 'awaiting', 'match'];
+const SEVERITY = ['shortage', 'unpacked', 'wrong_sku', 'overage', 'wrong_size', 'awaiting', 'size_diff', 'match'];
 const worstFlag = (rows) => SEVERITY.find((f) => rows.some((r) => r.flag === f)) || 'match';
 
 // Collapse the per-size rows into one row per SKU: the product name is printed once
@@ -84,7 +104,12 @@ function buildReport(po, rows, summary, note) {
     if (n) lines.push('', `Note: ${n}`);
     return lines.join('\n');
   };
-  const bad = rows.filter((r) => r.flag !== 'match');
+  const bad = rows.filter((r) => r.flag !== 'match' && r.flag !== 'size_diff');
+  // Same shoe, different size than the manifest: reported, in its own block, as a fact
+  // about the manifest — never as a pair to chase.
+  const sized = rows.filter((r) => (r.size_swap || 0) > 0 && r.received < r.expected);
+  const sizeLines = sized.length ? ['', 'Size differs from your manifest (same shoe, all pairs received — not a discrepancy):',
+    ...sized.map((r) => `- ${r.sku}: ${r.size_swap} listed as size ${r.size}, came as size ${(r.swap_sizes || []).join(' / ')}`)] : [];
   // Received with no manifest: nothing was declared, so a per-line "not on PO" list is
   // noise — report the totals and that it was received blind instead.
   if (summary.no_manifest) {
@@ -94,15 +119,16 @@ function buildReport(po, rows, summary, note) {
   }
   const lines = [`${po.po_code} · ${po.supplier_name}`,
     `Received ${summary.received_units} of ${summary.expected_units} expected units.`];
-  if (bad.length === 0) { lines.push('All items matched — no discrepancies. ✅'); return tail(lines); }
+  if (bad.length === 0) { lines.push(sized.length ? 'Every shoe arrived in the full count — no discrepancies. ✅' : 'All items matched — no discrepancies. ✅', ...sizeLines); return tail(lines); }
   lines.push('', 'Discrepancies:');
   for (const r of bad) {
-    const label = r.flag === 'shortage' ? `short ${r.expected - r.received}`
-      : r.flag === 'overage' ? `over +${r.received - r.expected}`
+    const label = r.flag === 'shortage' ? `short ${r.short || (r.expected - r.received)}`
+      : r.flag === 'overage' ? `over +${r.received - r.expected - (r.size_swap || 0)}`
       : r.flag === 'wrong_size' ? 'wrong size — not on the PO'
       : 'not on the PO';
     lines.push(`- ${r.sku} size ${r.size}: ${label} (expected ${r.expected}, got ${r.received})`);
   }
+  lines.push(...sizeLines);
   if (summary.match) lines.push('', `Matched: ${summary.match} line${summary.match === 1 ? '' : 's'}.`);
   return tail(lines);
 }
@@ -366,6 +392,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
             <div className="po-card-top">
               <span className="po-code">{p.po_code}</span>
               <span className={`po-chip ${chip.cls}`}>{chip.label}</span>
+              <SizeBadge rc={p.rc} />
               <PoKindChip po={p} />
             </div>
             <div className="po-card-meta">
@@ -482,7 +509,9 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
   // in another lands in the problem section once (with every size chip) instead of
   // being torn in half across the two sections.
   const allRows = bySku ? groupBySku(detail?.rows || []) : (detail?.rows || []);
-  const problems = blind ? [] : allRows.filter((r) => r.flag !== 'match');
+  const problems = blind ? [] : allRows.filter((r) => r.flag !== 'match' && r.flag !== 'size_diff');
+  // Not a problem and not a plain match: the manifest named another size of the same shoe.
+  const sizeRows = blind ? [] : allRows.filter((r) => r.flag === 'size_diff');
   const matched = blind ? allRows : allRows.filter((r) => r.flag === 'match');
 
   // One line: flat (per size) or grouped (per SKU, sizes as chips).
@@ -498,14 +527,14 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
           <div className="rcn-chips">
             {r.sizes.map((z, i) => (
               <span className={`rcn-chip ${z.flag}`} key={i}>
-                {z.size}<i>{z.received}/{z.expected}</i>
+                {z.size}<i>{blind ? z.received : `${z.received}/${z.expected}`}</i>
               </span>
             ))}
           </div>
         )}
       </div>
       <div className="rcn-right">
-        <div className="rcn-qty"><b>{r.received}</b><span>/{r.expected}</span></div>
+        <div className="rcn-qty"><b>{r.received}</b>{!blind && <span>/{r.expected}</span>}</div>
         <div className="rcn-status">
           {blind ? <span className="po-flag">Received</span>
             : r.flag === 'match' ? <span className="rcn-tick" title="Match">✓</span>
@@ -529,6 +558,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               <div className="po-card-top">
                 <h3 className="rows-title">{po.po_code}{tagOf(po) ? ` · ${tagOf(po)}` : ''}</h3>
                 <span className={`po-chip ${headChip.cls}`}>{headChip.label}</span>
+                <SizeBadge rc={s} />
                 <PoKindChip po={po} />
               </div>
               <p className="muted sm">{po.supplier_name} · received <b>{s.received_units}</b> of <b>{s.expected_units}</b> expected {isBoxesOrder(po) ? 'boxes' : 'units'}</p>
@@ -550,7 +580,9 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                 </p>
               ) : (
                 <div className="rcn-summary">
-                  {s.clean ? <span className="po-flag ok">All {s.match} lines matched ✓</span> : null}
+                  {s.clean && !s.size_diff_units ? <span className="po-flag ok">All {s.match} lines matched ✓</span> : null}
+                  {s.clean && s.size_diff_units ? <span className="po-flag ok">Count matches ✓</span> : null}
+                  {s.size_diff_units ? <span className="po-flag size-diff" title="The right shoe in a different size than the manifest listed. Not a discrepancy.">{s.size_diff_units} in a different size</span> : null}
                   {!s.clean && s.match ? <span className="po-flag ok">{s.match} match</span> : null}
                   {s.shortage ? <span className="po-flag bad">{s.shortage} short</span> : null}
                   {s.overage ? <span className="po-flag warn">{s.overage} over</span> : null}
@@ -602,31 +634,80 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               const dirty = received.filter((b) => b.diffs.length);
               const clean = received.filter((b) => !b.diffs.length);
               if (!received.length) return null;
+              // Real differences first; a box whose every difference is a pair that sits
+              // in another box is folded away under one line.
+              const realBoxes = dirty.filter((b) => b.diffs.some((d) => d.qty > (d.moved || 0) + (d.resized || 0)));
+              const movedOnly = dirty.filter((b) => !b.diffs.some((d) => d.qty > (d.moved || 0) + (d.resized || 0)));
+              const resizedPairs = dirty.reduce((n, b) => n + b.diffs.reduce((a, d) => a + (d.kind === 'missing' ? (d.resized || 0) : 0), 0), 0);
+              const movedPairs = dirty.reduce((n, b) => n + b.diffs.reduce((a, d) => a + (d.kind === 'missing' ? (d.moved || 0) : 0), 0), 0);
+              const boxCard = (b) => (
+                <div className="rcn-bd-box" key={b.box_number}>
+                  <div className="rcn-bd-head">
+                    <b>Box {b.box_number}</b>
+                    <span className="muted sm">declared {b.expected_units} · counted {b.received_units}</span>
+                  </div>
+                  {b.diffs.flatMap((d, i) => {
+                    const moved = d.moved || 0; const resized = d.resized || 0; const real = d.qty - moved - resized;
+                    const where = (d.other_boxes || []).join(', ');
+                    const out = [];
+                    if (real > 0) out.push(
+                      <div className={`rcn-bd-line ${d.kind}`} key={`${d.sku}-${d.size}-${i}`}>
+                        <span className={`po-flag ${d.kind === 'missing' ? 'bad' : 'warn'}`}>{d.kind === 'missing' ? `−${real}` : `+${real}`}</span>
+                        <span className="rcn-bd-name">{d.name || d.sku}</span>
+                        <span className="muted xs">{d.sku} · size {d.size}</span>
+                      </div>);
+                    if (moved > 0) out.push(
+                      <div className="rcn-bd-line moved" key={`${d.sku}-${d.size}-${i}-m`}>
+                        <span className="po-flag">{moved}</span>
+                        <span className="rcn-bd-name">{d.name || d.sku}</span>
+                        <span className="muted xs">{d.sku} · size {d.size}</span>
+                        <span className="rcn-bd-where xs">{d.kind === 'missing'
+                          ? `listed here, came in box ${where}`
+                          : `came in this box, listed for box ${where}`}</span>
+                      </div>);
+                    if (resized > 0) out.push(
+                      <div className="rcn-bd-line moved" key={`${d.sku}-${d.size}-${i}-z`}>
+                        <span className="po-flag">{resized}</span>
+                        <span className="rcn-bd-name">{d.name || d.sku}</span>
+                        <span className="muted xs">{d.sku} · size {d.size}</span>
+                        <span className="rcn-bd-where xs">{d.kind === 'missing'
+                          ? `listed as size ${d.size}, came as size ${(d.other_sizes || []).join(' / ')}`
+                          : `came in this size, listed as size ${(d.other_sizes || []).join(' / ')}`}</span>
+                      </div>);
+                    return out;
+                  })}
+                </div>
+              );
               return (
                 <div className="card rcn-boxdiff">
                   <h3 className="rows-title">
                     By box{' '}
                     <span className="muted">({clean.length} of {received.length} match exactly)</span>
                   </h3>
+                  {/* T-1286 — a slip that is wrong box by box. A pair listed for box 3 that
+                      came out of box 7 is in a DIFFERENT BOX, not missing: it used to read as
+                      −1 under one box and +1 under another, two findings for nothing wrong.
+                      Those are said once, plainly, and kept apart from real differences. */}
+                  {movedPairs > 0 && (
+                    <p className={`rcn-bd-moved-note sm ${realBoxes.length ? '' : 'ok'}`}>
+                      <b>{movedPairs} pair{movedPairs === 1 ? '' : 's'} came in a different box than the supplier listed</b> — not missing, not extra.
+                      {realBoxes.length ? ' Only the boxes below have a real difference.' : ' Nothing is short or over once the boxes are added together.'}
+                    </p>
+                  )}
+                  {resizedPairs > 0 && (
+                    <p className={`rcn-bd-moved-note sm ${realBoxes.length ? '' : 'ok'}`}>
+                      <b>{resizedPairs} pair{resizedPairs === 1 ? '' : 's'} came in a different size than the supplier listed</b> — the same shoe, not missing, not extra.
+                    </p>
+                  )}
                   {!dirty.length ? (
                     <p className="muted sm">Every box we opened holds exactly what its label declared.</p>
-                  ) : dirty.map((b) => (
-                    <div className="rcn-bd-box" key={b.box_number}>
-                      <div className="rcn-bd-head">
-                        <b>Box {b.box_number}</b>
-                        <span className="muted sm">declared {b.expected_units} · counted {b.received_units}</span>
-                      </div>
-                      {b.diffs.map((d, i) => (
-                        <div className={`rcn-bd-line ${d.kind}`} key={`${d.sku}-${d.size}-${i}`}>
-                          <span className={`po-flag ${d.kind === 'missing' ? 'bad' : 'warn'}`}>
-                            {d.kind === 'missing' ? `−${d.qty}` : `+${d.qty}`}
-                          </span>
-                          <span className="rcn-bd-name">{d.name || d.sku}</span>
-                          <span className="muted xs">{d.sku} · size {d.size}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ))}
+                  ) : realBoxes.map((b) => boxCard(b))}
+                  {movedOnly.length > 0 && (
+                    <details className="rcn-bd-moved">
+                      <summary>Different box or size, nothing missing: box {movedOnly.map((b) => b.box_number).join(', ')}</summary>
+                      {movedOnly.map((b) => boxCard(b))}
+                    </details>
+                  )}
                   {clean.length > 0 && dirty.length > 0 && (
                     <p className="muted xs rcn-bd-clean">Matching exactly: box {clean.map((b) => b.box_number).join(', ')}.</p>
                   )}
@@ -720,11 +801,25 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                   <button className={bySku ? '' : 'on'} onClick={() => setBySku(false)}>By size</button>
                   <button className={bySku ? 'on' : ''} onClick={() => setBySku(true)}>By SKU</button>
                 </div>
-                <span className="rcn-head-qty">Got / exp</span>
+                <span className="rcn-head-qty">{blind ? 'Counted' : 'Got / exp'}</span>
               </div>
 
               <div className="rcn-table">
                 {problems.length > 0 && renderRows(problems)}
+
+                {/* T-1286: the supplier wrote the wrong size on the manifest. Same shoe, the
+                    count is whole — said plainly, between the problems and the matches. */}
+                {sizeRows.length > 0 && (
+                  <>
+                    <p className="rcn-size-note sm">
+                      <b>Size differs from the manifest — same shoe{problems.length ? '' : ', nothing missing'}.</b>{' '}
+                      {s.size_diff_units} pair{s.size_diff_units === 1 ? '' : 's'} came in a different size than the supplier listed. {problems.length ? 'These pairs are not counted as short or extra; only the lines above are.' : (po.status === 'receiving'
+                        ? 'The count is reconciled; the sizes are under review. Check them, then close the order.'
+                        : 'Not a discrepancy — the order was closed with these sizes on record.')}
+                    </p>
+                    {renderRows(sizeRows)}
+                  </>
+                )}
 
                 {/* Matched lines are the boring majority — folded away so the eye lands on
                     the discrepancies (or, on a clean PO, on nothing at all). A blind receipt
@@ -800,7 +895,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               <button className="btn ghost" onClick={copyReport}>{copied ? 'Copied ✓' : 'Copy report'}</button>
               {canReconcile && po.status === 'receiving' && (
                 <button className="btn primary" disabled={busy} onClick={doReconcile}>
-                  {busy ? 'Closing…' : s?.clean && !blind ? 'Confirm & close' : 'Reconcile & close'}
+                  {busy ? 'Closing…' : sizeOnly(s) ? 'Sizes reviewed · close' : s?.clean && !blind ? 'Confirm & close' : 'Reconcile & close'}
                 </button>
               )}
               {/* Closing mid-intake freezes a snapshot that's missing whatever hasn't

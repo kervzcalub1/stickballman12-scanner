@@ -124,7 +124,7 @@ test('the matching rule and the summary arithmetic (pure)', async () => {
   // not pairs-against-the-label: `received` caps an over-count at what was declared,
   // while somebody still had all five of these in their hands. None of these rows
   // carries a `scanned` count, so all five read as by hand.
-  expect(totals).toEqual({ expected: 4, received: 3, missing: 1, extra: 2, scanned: 0, byHand: 5, rows: 4, clean: false });
+  expect(totals).toEqual({ expected: 4, received: 3, missing: 1, extra: 2, sizeDiff: 0, scanned: 0, byHand: 5, rows: 4, clean: false });
 });
 
 test('the box is scanned in the order it comes out, and Review says what differs from the label', async ({ page }) => {

@@ -231,6 +231,9 @@ export const api = {
   undelivered: (days = '90') => get(`/api/undelivered?days=${encodeURIComponent(days)}`),
   markDelivered: (number, on, note) => post('/api/undelivered/mark', { number, on, note }),
   unmarkDelivered: (number) => post('/api/undelivered/mark', { number, undo: true }),
+  // Pull the latest from 17TRACK for every number with no movement for `stalledDays`.
+  recheckStalled: (stalledDays = 5) => post('/api/undelivered/recheck', { stalledDays }),
+  recheckLast: () => get('/api/undelivered/recheck'),
   // Lost Package Tracker Tool (docs/context/lost-packages.md).
   lostRuns: () => get('/api/lost-packages/runs'),
   lostCreateRun: (body) => post('/api/lost-packages/runs', body),
@@ -505,6 +508,9 @@ export const api = {
   sheinLive: () => get('/api/shein/live'),
   poizonOrders: (from, to) => get(`/api/poizon/orders?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
   poizonOrdersSync: () => post('/api/poizon/orders', {}),
+  kcListings: () => get('/api/kickscrew/listings'),
+  kcSync: () => post('/api/kickscrew/listings', {}),
+  kcSubmit: (keys, pct = 100, dryRun = true) => post('/api/kickscrew/submit', { keys, pct, dryRun }),
   sheinOrders: (from, to) => get(`/api/shein/orders?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
   sheinLiveAllItems: (runId) => get(`/api/shein/live?run=${encodeURIComponent(runId)}&all=1`),
   sheinLiveAction: (body) => post('/api/shein/live', body),
@@ -754,6 +760,7 @@ export const api = {
   // Editing an order after it exists: its own details, and its labels. Only what's
   // passed is written — see api/po/update.js.
   poUpdate: (poId, patch) => post('/api/po/update', { poId, ...patch }),
+  // T-1286: the supplier's total for the whole shipment ('' clears it).
   poLabelAdd: (poId, labels) => post('/api/po/label-add', { poId, labels }),
   // Manifest-first: the supplier declares BOXES (no tracking yet), asks for labels, and
   // PH assigns the courier's numbers onto those boxes afterwards.

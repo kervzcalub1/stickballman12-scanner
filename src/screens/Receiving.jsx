@@ -448,6 +448,22 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       .map((l) => String(l.sku || '').toUpperCase().replace(/[\s-]/g, '')),
   ), [receivingPo]);
   const orderSkusRef = useRef(orderManifestSkus); orderSkusRef.current = orderManifestSkus;
+  // T-1286 — a packing slip that is wrong box by box. A pair the supplier listed for box 3
+  // that comes out of box 7 is ON the order; chipping it "Overage · not on PO" is false,
+  // and on a shipment packed off a bad slip it is false for half of every box. So know
+  // which OTHER labels of this order list each SKU, and say that instead.
+  const skuBoxes = React.useMemo(() => {
+    const numOf = new Map((receivingPo?.boxes || []).map((b) => [Number(b.id), Number(b.box_number)]));
+    const m = new Map();
+    for (const l of receivingPo?.lines || []) {
+      if (l.po_box_id == null || !numOf.has(Number(l.po_box_id))) continue;
+      const k = String(l.sku || '').toUpperCase().replace(/[\s-]/g, '');
+      if (!k) continue;
+      if (!m.has(k)) m.set(k, new Set());
+      m.get(k).add(numOf.get(Number(l.po_box_id)));
+    }
+    return m;
+  }, [receivingPo]);
   function buildManifestItems(poBoxId) {
     const bySku = new Map();
     for (const l of manifestLinesFor(poBoxId)) {
@@ -2169,7 +2185,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // on step 1, so there is no courier, no label and no carrier claim to prove — nothing is asked.
   const handCarried = header.noTracking === true || (isBoxMode && batchContext?.no_tracking === true);
   const evidenceApplies = !noShipment && !handCarried;
-  const poCheck = isPoReceive && poBoxHasChecklist ? manifestSummary(items) : null;
+  const poCheck = isPoReceive && poBoxHasChecklist ? manifestSummary(items, { sizeBlind: !isBoxesPo }) : null;
   const poOff = poCheck && !poCheck.totals.clean ? poCheck.totals : null;
   const noManifest = evidenceApplies && !isBoxMode && header.manifestReceived === false;
   const evidenceWhy = evidenceApplies
@@ -2882,6 +2898,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   )}
                   <ManifestChecklist boxNumber={Number(activeBox?.boxNumber) || (isBoxMode ? null : activeSlot + 1)} tracking={activeBox?.tracking}
                     kind={activeBox?.kind} wholeOrder={isWholeOrderPo} orderSkus={orderManifestSkus}
+                    listedIn={(sku) => [...(skuBoxes.get(String(sku || '').toUpperCase().replace(/[\s-]/g, '')) || [])]
+                      .filter((n) => n !== Number(activeBox?.boxNumber)).sort((a, b) => a - b)}
                     items={items} totalItems={totalItems} expectedUnits={manifestExpected} onAddUnexpected={openAddItem}
                     onSetQty={setSizeQty} onAskClear={(it, sz, n) => setClearAsk({ item: it, size: sz, scanned: n })} onRemoveSize={removeSizeRow} onRemoveItem={removeItem} onSetField={setItemField} onSetSize={setSizeValue} onMergeSize={mergeSizeRow}
                     rawVins={rawVins && !isBoxesPo} awaiting={awaitingSticker} unresolved={isUnresolved}
@@ -3193,7 +3211,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   reconciliation works this out after the fact; the person closing the
                   box should see it while the box is still in front of them. */}
               {isPoReceive && poBoxHasChecklist && (
-                <ManifestSummary summary={manifestSummary(items)} boxesOrder={isBoxesPo}
+                <ManifestSummary summary={manifestSummary(items, { sizeBlind: !isBoxesPo })} boxesOrder={isBoxesPo}
                   boxNumber={Number(activeBox?.boxNumber) || (isBoxMode ? null : activeSlot + 1)} />
               )}
               {onlineCheck && (
@@ -3761,7 +3779,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
    list is the picking guide and whatever stays unticked is the shortage. Adjust the
    "got" count for a partial, add unexpected pairs (overage), then Review → per-shoe
    issues → submit the box. */
-function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, rawVins = false, awaiting = null, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
+function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, listedIn = null, rawVins = false, awaiting = null, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
   // Progress is AGAINST the label: an undeclared pair doesn't make a 3-of-4 box a
   // 4-of-4 one, and a third pair of a size that declared two counts as two.
   const onLabel = items.reduce((n, it) => (!it.expected || it.pending ? n : n + it.sizes.reduce((a, r) => {
@@ -3775,6 +3793,9 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
   // On a whole-order PO there is no per-label expectation to count against, so "0 of 0
   // checked" is noise; what matters is the running count of what came out of this box.
   const onOrder = (sku) => !!orderSkus?.has(String(sku || '').toUpperCase().replace(/[\s-]/g, ''));
+  // The other boxes of this order that list this shoe (T-1286) — empty for a shoe that
+  // is on this label, or on no label at all.
+  const elsewhere = (it) => (it.expected || it.pending || !listedIn ? [] : listedIn(it.sku));
   // A reship isn't one of the supplier's numbered boxes — every other screen calls it
   // the replacement shipment, and "Box 4" here would read as a fourth original label.
   const title = kind === 'replacement' ? 'Replacement shipment' : `Box ${boxNumber}`;
@@ -3812,7 +3833,7 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
       ) : (
         <div className="po-manifest-list">
           {items.map((it) => (
-            <div className={`po-manifest-item ${it.expected || (wholeOrder && onOrder(it.sku)) ? '' : 'overage'} ${unresolved?.(it) ? 'needs-fix' : ''}`} key={it.key}>
+            <div className={`po-manifest-item ${it.expected || (wholeOrder && onOrder(it.sku)) || elsewhere(it).length ? '' : 'overage'} ${unresolved?.(it) ? 'needs-fix' : ''}`} key={it.key}>
               <div className="po-manifest-head">
                 {/* A scan the catalogue is still resolving, or couldn't: the line stays,
                     typed in by hand, the same as the rapid-scan cart — a scan is never
@@ -3831,6 +3852,8 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                 {it.pending || it.expected ? null
                   : wholeOrder && onOrder(it.sku)
                     ? <span className="po-chip ok">On the order list</span>
+                  : elsewhere(it).length
+                    ? <span className="po-chip ok" title="The supplier listed this shoe for a different box of the same order — it is not an extra. Keep scanning; the order is checked on its totals.">On the order · listed for box {elsewhere(it).join(', ')}</span>
                     : <span className="po-chip receiving">Overage · not on PO</span>}
                 {!it.expected && <button type="button" className="btn icon ghost remove" title="Remove" onClick={() => onRemoveItem(it.key)}>×</button>}
               </div>
@@ -3915,7 +3938,9 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                     {pending && <span className="po-flag pending">to pull {exp}</span>}
                     {short && <span className="po-flag short">short {exp - got}</span>}
                     {over && <span className="po-flag over">+{got - exp}</span>}
-                    {exp == null && got > 0 && <span className="po-flag over">extra</span>}
+                    {exp == null && got > 0 && (it.expected && !boxesOrder
+                      ? <span className="po-flag" title="This shoe is on the label in another size. If the label’s count for the shoe is met, it is a size difference, not an extra.">size not on the label</span>
+                      : <span className="po-flag over">extra</span>)}
                     {!it.expected && <button type="button" className="btn icon ghost remove" title="Remove size" onClick={() => onRemoveSize(it.key, s.key)}>×</button>}
                   </div>
                 );
@@ -3944,13 +3969,23 @@ const SUMMARY_STATE = {
   over:       { label: 'Extra',      cls: 'over' },
   unexpected: { label: 'Not on PO',  cls: 'over' },
   ok:         { label: 'OK',         cls: 'ok' },
+  // The label's shoe in another size, count intact (T-1286) — recorded, not a problem.
+  size:       { label: 'Size differs', cls: '' },
 };
 // Also the box against an ONLINE order (`title`, `against`, `notOn` name it; `showHow`
 // off — a plain receive doesn't record scanned vs ticked per size).
 function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null, against = 'the label', notOn = 'Not on PO', notOnStat = 'not on PO', showHow = true }) {
   const { rows, totals } = summary;
   const unit = boxesOrder ? 'boxes' : 'pairs';
-  const off = rows.filter((r) => r.state !== 'ok');
+  const off = rows.filter((r) => r.state !== 'ok' && r.state !== 'size');
+  const sized = rows.filter((r) => r.sizeSwap > 0);
+  const sizeNote = totals.sizeDiff > 0 && (
+    <p className="po-summary-size sm">
+      <b>{totals.sizeDiff} pair{totals.sizeDiff === 1 ? '' : 's'} came in a different size than the label listed</b> — the same shoe, so not missing and not extra:
+      {' '}{sized.filter((r) => (r.expected || 0) > r.received).map((r) => `${r.sku || '?'} listed size ${r.size}, came as ${r.otherSizes.join(' / ')}`).join('; ')}.
+      {' '}Scan each pair in the size on its box.
+    </p>
+  );
   // Named even when the row itself is fine: "expected 3, received 3" with none of them
   // scanned is exactly the row worth a second look.
   const byHandRows = rows.filter((r) => r.byHand > 0);
@@ -3981,9 +4016,13 @@ function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null,
         </p>
       )}
       {totals.clean ? (
-        <p className="muted sm">Everything {against} declared came out of the box, and nothing else did.</p>
+        <>
+          <p className="muted sm">{totals.sizeDiff > 0 ? `Every pair ${against} declared came out of the box — some in a different size.` : `Everything ${against} declared came out of the box, and nothing else did.`}</p>
+          {sizeNote}
+        </>
       ) : (
         <>
+          {sizeNote}
           <p className="muted sm">{off.length} row{off.length === 1 ? '' : 's'} differ{off.length === 1 ? 's' : ''} from {against}. {against === 'the label'
             ? 'A missing pair is recorded as short; an undeclared one as an overage — the reconciliation carries both.'
             : 'It is recorded on the batch as an issue — check the box again, then count it in on Online Orders so a missing pair becomes a refund to chase.'}</p>

@@ -73,3 +73,50 @@ Spec: `e2e/undelivered-mark.spec.js`.
 - Online-order numbers aren't registered with 17TRACK (quota) — see online-orders.md.
 - No "marked as lost / claim filed" state; the export is the hand-off.
 - No bulk mark-delivered (one number at a time, on purpose: each is a courier-page check).
+
+## Re-check with 17TRACK — numbers with no movement (2026-11-28)
+A line under the filters: **No movement for [5] days or more → Re-check with 17TRACK**.
+`POST /api/undelivered/recheck { stalledDays, dryRun? }` (warehouse / ph_team / admin; 4 a minute).
+- **Stalled** (`isStalled`, `src/lib/undelivered.js`): the newest courier scan (`last_move_at`)
+  is older than N days — or there has never been one and the number was added that long ago.
+  Taken over **all time**, not the period the page shows; one entry per parcel; longest-quiet
+  first; 800 per run (`left` says how many remain).
+- **What it does:** `/gettrackinfo` (40 per call) and then exactly the webhook's writes —
+  `upsertShipmentTracking` + `setPoBoxTracking`, PO roll-forward, drop-off + delivery alerts,
+  `stoptrack` on what turned out delivered (never from a dev machine), the Sheet forward.
+  It repairs numbers where 17TRACK has the update and its push never reached us.
+- **What it does NOT do:** register, re-register or `/retrack`. Those can spend quota (one
+  per number) and a retrack is allowed once per number — off until measured on one number.
+  17TRACK has no "ask the courier now" call, so a parcel that is truly still comes back
+  unchanged (`still`).
+- **Quota: the pull is free.** Measured 2026-11-28: 41 numbers by script, then a 47-number
+  run through the endpoint — `quota_used` 5,415 before and after. Every run reads
+  `/getquota` before and after (`getTrackingQuota`) and prints "17TRACK quota used by this
+  run: N", so this stays proven rather than assumed.
+- Result line: checked / had news (delivered) / still no movement / not tracked by 17TRACK
+  (most online orders — no feed) / more to go.
+- **`dryRun: true`** pulls and counts but writes nothing and alerts nobody — the way to
+  measure from a dev machine, whose Telegram bot is the real one
+  (memory: dev + prod share one bot). The page's button always runs for real.
+- Test: `e2e/undelivered-recheck.spec.js` (the rule + who may run it; the pull is never
+  reachable from the suite).
+
+### Daily at 00:00 EST (2026-11-29)
+
+The same run happens by itself once per EST day, at the first 5-minute tick after 00:00 EST
+(`api/_lib/tracking-recheck-worker.js`, started from `server.mjs`). The run itself is
+`recheckStalledTracking` in `api/_lib/tracking-recheck.js` — one function for the button
+and the worker.
+
+- **Once a day, across restarts.** The day it last ran is stored in
+  `app_settings.tracking_recheck_last` (JSON: day, time, counts, quota spent), claimed
+  BEFORE the run. A deploy at 14:00 does not run it again; a server that was down at
+  midnight runs it when it comes back; a failed run is recorded and waits for the next day.
+- **Cap 4,000 numbers** (the button stays at 800). Cut-off 5 days, `TRACKING_RECHECK_DAYS` moves it.
+- **Production only** by default — it sends the usual delivery alerts, and dev and prod
+  share one bot. `TRACKING_RECHECK_WORKER=on|off` overrides.
+- **Quota is watched.** Each run stores `quotaSpent`; anything above 0 is logged as a
+  warning, and the page shows it: `GET /api/undelivered/recheck` → `{ last }` feeds the
+  "Last run …" line under the button.
+- Delivery alerts for parcels found delivered go out at about midnight EST.
+

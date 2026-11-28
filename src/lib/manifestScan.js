@@ -71,10 +71,18 @@ export function matchManifestRow(items, code) {
  *   short      expected N, received < N   (some did)
  *   over       expected N, received > N   (more of an expected size than declared)
  *   unexpected not on the manifest at all (a pair, or a size, the label never declared)
+ *   size       `sizeBlind` only (a PO box, T-1286): the label's shoe, in a different size
+ *              than it listed, with the shoe's count intact — not a discrepancy
+ *
+ * `sizeBlind`: suppliers get the SIZE wrong on the manifest while the shoe and the count
+ * are right. Per shoe, a pair missing in one size that is covered by an extra pair in
+ * another is a size difference (`sizeSwap` on both rows): it is not missing, not extra,
+ * and does not make the box unclean. Off for an online order, where the size bought is
+ * the size owed.
  * Sorted worst first — missing and unexpected are what someone has to act on.
  */
-const STATE_ORDER = ['missing', 'unexpected', 'short', 'over', 'ok'];
-export function manifestSummary(items) {
+const STATE_ORDER = ['missing', 'unexpected', 'short', 'over', 'size', 'ok'];
+export function manifestSummary(items, { sizeBlind = false } = {}) {
   const rows = [];
   for (const it of items || []) {
     if (!it || it.pending) continue;
@@ -91,7 +99,8 @@ export function manifestSummary(items) {
       rows.push({
         // A line the catalogue couldn't resolve has no SKU yet; the code that was
         // scanned is what somebody has to go and look at.
-        key: `${it.key}:${s.key}`, sku: it.sku || it.code || '', name: it.name || '', size: String(s.size || ''),
+        key: `${it.key}:${s.key}`, item: it.expected ? it.key : null, sizeSwap: 0, otherSizes: [],
+        sku: it.sku || it.code || '', name: it.name || '', size: String(s.size || ''),
         dimensions: s.dimensions || null,
         expected: e, received: g, delta: e == null ? g : g - e, state,
         // How the count was made. A scan is a pair that was in a hand; a tick claims a
@@ -103,18 +112,45 @@ export function manifestSummary(items) {
       });
     }
   }
+  if (sizeBlind) {
+    const byItem = new Map();
+    for (const r of rows) {
+      if (r.item == null || r.state === 'ok') continue;
+      const g = byItem.get(r.item) || { missing: [], extra: [] };
+      if (r.state === 'missing' || r.state === 'short') g.missing.push({ r, n: r.expected - r.received });
+      else g.extra.push({ r, n: r.state === 'over' ? r.delta : r.received });
+      byItem.set(r.item, g);
+    }
+    for (const g of byItem.values()) {
+      const cover = Math.min(g.missing.reduce((n, x) => n + x.n, 0), g.extra.reduce((n, x) => n + x.n, 0));
+      if (!cover) continue;
+      for (const [mine, theirs] of [[g.missing, g.extra], [g.extra, g.missing]]) {
+        let left = cover;
+        for (const x of mine) {
+          const take = Math.min(x.n, left); left -= take;
+          if (!take) continue;
+          x.r.sizeSwap = take; x.r.otherSizes = theirs.map((t) => t.r.size);
+          if (take === x.n) x.r.state = 'size';
+        }
+      }
+    }
+  }
+  for (const r of rows) delete r.item;
   rows.sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
     || a.sku.localeCompare(b.sku) || compareSizes(a.size, b.size));
   // `received` is what came in AGAINST the label — an undeclared pair is `extra`, not a
   // fourth of four. Over-counts on an expected row are likewise capped at the row.
-  const t = { expected: 0, received: 0, missing: 0, extra: 0, scanned: 0, byHand: 0, rows: rows.length, clean: true };
+  const t = { expected: 0, received: 0, missing: 0, extra: 0, sizeDiff: 0, scanned: 0, byHand: 0, rows: rows.length, clean: true };
   for (const r of rows) {
     t.expected += r.expected || 0;
-    if (r.state !== 'unexpected') t.received += Math.min(r.received, r.expected);
-    if (r.state === 'missing' || r.state === 'short') t.missing += (r.expected - r.received);
-    if (r.state === 'over') t.extra += r.delta;
-    if (r.state === 'unexpected') t.extra += r.received;
-    if (r.state !== 'ok') t.clean = false;
+    // A pair that came in another size of the same shoe DID come in against the label.
+    const listed = (r.expected || 0) > 0;
+    const lacking = listed && r.received < r.expected;
+    if (listed) t.received += Math.min(r.received, r.expected) + (lacking ? r.sizeSwap : 0);
+    if (lacking) { t.missing += (r.expected - r.received) - r.sizeSwap; t.sizeDiff += r.sizeSwap; }
+    else if (listed && r.received > r.expected) t.extra += r.delta - r.sizeSwap;
+    else if (!listed) t.extra += r.received - r.sizeSwap;
+    if (r.state !== 'ok' && r.state !== 'size') t.clean = false;
     t.scanned += r.scanned;
     t.byHand += r.byHand;
   }

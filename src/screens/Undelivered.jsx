@@ -21,10 +21,10 @@ import { TopBar, FormModal } from '../components/common.jsx';
 import { TrackingLink } from '../components/TrackingLink.jsx';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
-import { estDate, estTime, estToday } from '../lib/format.js';
+import { estDate, estTime, estToday, PH_DATETIME } from '../lib/format.js';
 import { orderCode } from '../lib/onlineOrders.js';
 import { courierBulkLinks } from '../lib/carriers.js';
-import { feedStatus, reportRows, rowKey, sortRows, undeliveredCsv, undeliveredPdf, ageDays, SOURCES, codeOf, courierOf } from '../lib/undelivered.js';
+import { feedStatus, reportRows, rowKey, sortRows, undeliveredCsv, undeliveredPdf, ageDays, SOURCES, codeOf, courierOf, isStalled } from '../lib/undelivered.js';
 
 const PERIODS = [['30', 'Last 30 days'], ['90', 'Last 90 days'], ['180', 'Last 180 days'], ['365', 'Last year'], ['all', 'All time']];
 const SKIP = [['0', 'Show everything'], ['3', 'Skip added in the last 3 days'], ['7', 'Skip added in the last 7 days'],
@@ -45,6 +45,11 @@ export function Undelivered({ onHome, onSignOut }) {
   const [error, setError] = useState('');
   const [unticked, setUnticked] = useState(() => new Set());
   const [busy, setBusy] = useState('');
+  // Re-check with 17TRACK: every number with no movement for N days (all time, not only
+  // the period shown). A pull of what 17TRACK already holds — it costs no quota, and the
+  // result says so with the account's own before/after count.
+  const [stallDays, setStallDays] = useState('5');
+  const [recheck, setRecheck] = useState(null);   // the last run's result
 
   async function load() {
     try {
@@ -53,6 +58,9 @@ export function Undelivered({ onHome, onSignOut }) {
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
   }
   useEffect(() => { load(); }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the daily 00:00 EST run last did — a line under the button, nothing more.
+  const [auto, setAuto] = useState(null);
+  useEffect(() => { api.recheckLast().then((r) => setAuto(r.last || null)).catch(() => {}); }, []);
   useLive(['po_boxes', 'online_orders', 'online_order_lines', 'shipment_tracking', 'batch_boxes'], load, { mount: false });
 
   const now = Date.now();
@@ -86,6 +94,20 @@ export function Undelivered({ onHome, onSignOut }) {
       await api.unmarkDelivered(m.tracking_number);
       setNote(`${m.tracking_number} is back on the list.`); load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+  }
+
+  const stallN = Number(stallDays);
+  const stallOk = Number.isInteger(stallN) && stallN >= 1 && stallN <= 365;
+  const stalledHere = stallOk ? new Set((rows || []).filter((r) => isStalled(r, stallN, now))
+    .map((r) => String(r.tracking_number || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))).size : 0;
+  async function runRecheck() {
+    if (!stallOk || busy) return;
+    setBusy('recheck'); setError(''); setRecheck(null);
+    try {
+      setRecheck(await api.recheckStalled(stallN));
+      load();
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    setBusy('');
   }
 
   async function download(fmt) {
@@ -141,6 +163,36 @@ export function Undelivered({ onHome, onSignOut }) {
           </div>
           <input className="input und-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tracking #, PO / order, supplier or store" aria-label="Search" />
         </div>
+        <div className="und-recheck">
+          <span>No movement for</span>
+          <input className="input und-recheck-days" type="number" min={1} max={365} step={1} inputMode="numeric"
+            value={stallDays} onChange={(e) => setStallDays(e.target.value)} aria-label="Days without movement" />
+          <span>days or more</span>
+          <button type="button" className="btn sm" disabled={!stallOk || busy === 'recheck'} onClick={runRecheck}>
+            {busy === 'recheck' ? 'Asking 17TRACK…' : `Re-check with 17TRACK${stalledHere ? ` (${stalledHere} here)` : ''}`}
+          </button>
+          <span className="muted xs">Pulls the latest for every stalled number, all time. Costs no 17TRACK quota.</span>
+        </div>
+        <div className="muted xs und-recheck-auto">
+          This also runs by itself every day at 00:00 EST (5 days or more).
+          {auto && !auto.running && !auto.error && <> Last run {PH_DATETIME.format(new Date(auto.at))} EST: {auto.checked} re-checked, {auto.moved} had news, {auto.delivered} delivered, quota used {auto.quotaSpent ?? '—'}.</>}
+          {auto?.running && <> Running now…</>}
+          {auto?.error && <> Last run {PH_DATETIME.format(new Date(auto.at))} EST failed: {auto.error}</>}
+        </div>
+        {recheck && (
+          <div className="ok mt und-recheck-result" role="status">
+            {recheck.stalled === 0 ? <>Nothing has gone {recheck.days ?? stallN} days without movement.</> : (
+              <>
+                <b>{recheck.checked}</b> of {recheck.stalled} stalled number{recheck.stalled === 1 ? '' : 's'} re-checked:
+                {' '}<b>{recheck.moved}</b> had news{recheck.delivered ? <> (<b>{recheck.delivered}</b> delivered — off the list)</> : null},
+                {' '}<b>{recheck.still}</b> still no movement.
+                {recheck.notTracked > 0 && <> {recheck.notTracked} are not tracked by 17TRACK (no courier feed) — open those on the courier’s site.</>}
+                {recheck.left > 0 && <> {recheck.left} more to go — run it again.</>}
+                {recheck.quota && <> 17TRACK quota used by this run: <b>{recheck.quota.spent}</b> ({recheck.quota.remain.toLocaleString('en-US')} left).</>}
+              </>
+            )}
+          </div>
+        )}
         {error && <div className="error mt">{error}</div>}
         {note && <div className="ok mt" role="status">{note}</div>}
       </div>

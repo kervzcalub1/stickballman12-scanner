@@ -4086,6 +4086,62 @@ await sql(`
     PRIMARY KEY (sku, size)
   )`);
 
+// ── KicksCrew (docs/context/kickscrew.md, 2026-11-29) ──
+// kc_listings: our live listings on KicksCrew, a copy the server re-reads from their Seller API
+// (POST /sapi/v2/stock/list). One row per listing = one style code + size. `seen_run` marks the
+// read that last saw the row, so a listing that is gone from KicksCrew is deleted at the end of
+// a COMPLETE read and never by a half-finished one.
+await sql(`
+  CREATE TABLE IF NOT EXISTS kc_listings (
+    id           TEXT PRIMARY KEY,
+    model_no     TEXT NOT NULL DEFAULT '',
+    style_key    TEXT NOT NULL DEFAULT '',     -- model_no, letters and digits only, upper case
+    brand        TEXT,
+    size         TEXT,                         -- as KicksCrew stores it, in size_system
+    size_system  TEXT,
+    us_size      TEXT,                         -- the US size, what Shopify is matched on
+    qty          INT NOT NULL DEFAULT 0,
+    price        INT,                          -- whole US dollars
+    ext_ref      TEXT,
+    is_lowest    BOOLEAN,
+    seen_run     TEXT,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+// read_at: start of the latest read that SAW the listing. kc_reads: the start time of every
+// complete read saved. missed: how many saved reads started after read_at (capped at 2) — the
+// listing is live while < 2 (api/_lib/db.js replaceKcListings; the answer does not depend on
+// the order reads finish in).
+await sql(`ALTER TABLE kc_listings ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE kc_listings ADD COLUMN IF NOT EXISTS missed INT NOT NULL DEFAULT 0`);
+await sql(`CREATE TABLE IF NOT EXISTS kc_reads (read_at TIMESTAMPTZ PRIMARY KEY)`);
+await sql(`CREATE INDEX IF NOT EXISTS kc_listings_style_idx ON kc_listings (style_key)`);
+// kc_catalog: is this style code in KicksCrew's catalogue, and in which sizes (GET /sapi/v2/product/…).
+// Only real answers are stored (found / 404); an error is asked again on the next read.
+await sql(`
+  CREATE TABLE IF NOT EXISTS kc_catalog (
+    style_key    TEXT PRIMARY KEY,
+    model_no     TEXT,
+    found        BOOLEAN NOT NULL,
+    title        TEXT,
+    gender       TEXT,
+    sizes        JSONB,                        -- [{us, uk, eu}]
+    checked_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+// kc_submissions: every preview and every send of new listings — who, what was sent, what came back.
+// A send's row is written BEFORE KicksCrew is called and updated after each chunk.
+await sql(`
+  CREATE TABLE IF NOT EXISTS kc_submissions (
+    id          BIGSERIAL PRIMARY KEY,
+    by_name     TEXT,
+    by_id       TEXT,              -- TEXT: the built-in admins' ids are 'admin' / 'superadmin'
+    dry_run     BOOLEAN NOT NULL,
+    items       JSONB NOT NULL,
+    result      JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+
+await sql(`ALTER TABLE kc_submissions ALTER COLUMN by_id TYPE TEXT USING by_id::text`);
+
 // Lost Package Tracker Tool (docs/context/lost-packages.md, 2026-11-14). One RUN per month's
 // "Make | Order Updates Sheet" workbook: Phase 1 is worked out in the browser and saved here
 // with every order it found; Phase 2 is a server job (api/_lib/lostpkg-worker.js) that asks
@@ -4318,7 +4374,7 @@ await sql(`
   )`);
 
 const LIVE_TABLES = [
-  'shopify_listing_variants', 'listing_market_prices',
+  'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
   'products', 'product_photos', 'locations', 'vin_stock', 'sales', 'suppliers', 'users',
   'shein_category_map', 'shein_brand_map',

@@ -174,6 +174,10 @@ export function reconcileChipOf(status, rc) {
   // Clean, but auto-reconcile held off because a label hasn't left the supplier yet —
   // more units are still due, so closing now would freeze an incomplete picture.
   if (rc.awaiting_boxes) return { cls: 'receiving', label: 'Boxes still out' };
+  // The count is exact, but pairs came in a different size than the manifest listed
+  // (T-1286). Not a discrepancy and not finished either: someone reviews the sizes.
+  if ((rc.size_diff_units || 0) > 0 && rc.received_units === rc.expected_units)
+    return { cls: 'size-diff', label: 'Partially reconciled · sizes to review' };
   return { cls: 'ok', label: 'Matched · ready to close' };
 }
 

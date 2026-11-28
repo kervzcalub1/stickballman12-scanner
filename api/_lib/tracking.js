@@ -65,7 +65,7 @@ async function call(path, body) {
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { '17token': process.env.TRACKING_API_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: body == null ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`17TRACK ${path} → HTTP ${res.status}`);
   return res.json();
@@ -126,6 +126,16 @@ export async function fetchTrackInfo(items) {
   const json = await call('/gettrackinfo', list);
   const accepted = json?.data?.accepted || [];
   return accepted.map(parseTrackEntry).filter(Boolean);
+}
+
+// The account's quota, as 17TRACK counts it: { total, used, remain, today }. Read before
+// and after a bulk job so "did that cost anything?" is a number on the screen rather
+// than a guess (measured 2026-11-28: /gettrackinfo on 41 registered numbers cost 0).
+export async function getTrackingQuota() {
+  if (!trackingConfigured()) return null;
+  const d = (await call('/getquota'))?.data;
+  if (!d || d.quota_used == null) return null;
+  return { total: Number(d.quota_total), used: Number(d.quota_used), remain: Number(d.quota_remain), today: Number(d.today_used) };
 }
 
 // Map a 17TRACK status string → our po_boxes.status

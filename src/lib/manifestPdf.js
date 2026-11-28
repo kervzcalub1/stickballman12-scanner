@@ -410,9 +410,13 @@ function drawCompareTable(doc, startY, rows, headerFn) {
     if (i % 2 === 1) { doc.setFillColor(...ZEBRA); doc.rect(MARGIN, y, PAGE_W - MARGIN * 2, rowH, 'F'); }
     const exp = Number(r.expected) || 0; const rec = Number(r.received) || 0;
     theirs += exp; ours += rec;
+    // Same shoe, another size than the manifest listed (T-1286): said as that, and only
+    // what is left over is short or extra.
+    const swap = Number(r.size_swap) || 0; const off = Math.abs(rec - exp) - swap;
     const verdict = exp === rec ? 'Match'
-      : rec < exp ? `Short ${exp - rec}`
-        : exp === 0 ? 'Not on their list' : `Extra ${rec - exp}`;
+      : swap > 0 && off <= 0 ? (rec < exp ? `Came as size ${(r.swap_sizes || []).join('/')}` : `Listed as size ${(r.swap_sizes || []).join('/')}`)
+      : rec < exp ? `Short ${off}`
+        : exp === 0 ? 'Not on their list' : `Extra ${off}`;
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...INK);
     doc.text(doc.splitTextToSize(String(r.name || r.sku || '-'), cols[0].w)[0] || '-', cols[0].x, y + 4.8);
     doc.setFont('courier', 'normal'); doc.setFontSize(8.5);
@@ -434,7 +438,7 @@ function drawCompareTable(doc, startY, rows, headerFn) {
   doc.text(String(theirs), cols[3].x, y, { align: 'right' });
   doc.text(String(ours), cols[4].x, y, { align: 'right' });
   const diff = ours - theirs;
-  doc.text(diff === 0 ? 'Match' : diff < 0 ? `Short ${-diff}` : `Extra ${diff}`, cols[5].x, y, { align: 'right' });
+  doc.text(diff === 0 ? (rows.some((r) => Number(r.size_swap) > 0 || Number(r.expected) !== Number(r.received)) ? 'Count matches' : 'Match') : diff < 0 ? `Short ${-diff}` : `Extra ${diff}`, cols[5].x, y, { align: 'right' });
   return y;
 }
 
@@ -464,15 +468,26 @@ function drawBoxDiffs(doc, startY, boxes, headerFn) {
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
     doc.text(`declared ${b.expected_units}  ·  counted ${b.received_units}`, left + 32, y + 4);
     y = drawTableHead(doc, y + 6.5, cols);
-    b.diffs.forEach((d, i) => {
+    // A pair that came in a different box than listed is not short or extra (T-1286):
+    // it prints grey, as "2 in box 7" / "2 for box 3", beside any real difference.
+    const printed = b.diffs.flatMap((d) => {
+      const moved = d.moved || 0; const where = (d.other_boxes || []).join(', ');
+      const resized = d.resized || 0; const sizes = (d.other_sizes || []).join(' / ');
+      return [
+        ...(d.qty - moved - resized > 0 ? [{ ...d, qty: d.qty - moved - resized, movedNote: '' }] : []),
+        ...(resized > 0 ? [{ ...d, qty: resized, movedNote: d.kind === 'missing' ? `came as size ${sizes}` : `listed as size ${sizes}` }] : []),
+        ...(moved > 0 ? [{ ...d, qty: moved, movedNote: d.kind === 'missing' ? `came in box ${where}` : `listed for box ${where}` }] : []),
+      ];
+    });
+    printed.forEach((d, i) => {
       if (y + rowH > PAGE_H - 20) { doc.addPage(); y = drawTableHead(doc, headerFn(), cols); }
       if (i % 2 === 1) { doc.setFillColor(...ZEBRA); doc.rect(MARGIN, y, PAGE_W - MARGIN * 2, rowH, 'F'); }
       const missing = d.kind === 'missing';
       doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
-      doc.setTextColor(...(missing ? SHORT_RED : EXTRA_AMBER));
-      doc.text(`${missing ? '-' : '+'}${d.qty}`, cols[0].x, y + 4.8);
-      doc.setFont('helvetica', 'normal'); doc.setTextColor(...INK);
-      doc.text(doc.splitTextToSize(String(d.name || d.sku || '-'), cols[1].w)[0] || '-', cols[1].x, y + 4.8);
+      doc.setTextColor(...(d.movedNote ? MUTED : missing ? SHORT_RED : EXTRA_AMBER));
+      doc.text(d.movedNote ? `${d.qty}` : `${missing ? '-' : '+'}${d.qty}`, cols[0].x, y + 4.8);
+      doc.setFont('helvetica', 'normal'); doc.setTextColor(...(d.movedNote ? MUTED : INK));
+      doc.text(doc.splitTextToSize(String(d.movedNote ? `${d.name || d.sku || '-'} (${d.movedNote})` : (d.name || d.sku || '-')), cols[1].w)[0] || '-', cols[1].x, y + 4.8);
       doc.setFont('courier', 'normal'); doc.setFontSize(8.5);
       doc.text(doc.splitTextToSize(String(d.sku || '-'), cols[2].w)[0] || '-', cols[2].x, y + 4.8);
       doc.setFont('helvetica', 'normal'); doc.setFontSize(9);

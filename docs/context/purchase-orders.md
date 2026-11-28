@@ -1181,6 +1181,56 @@ Tests: `e2e/po-wholeorder-1id.spec.js` — verified to fail without the fix.
   printed total; 17 labels filled with 1 skipped as already-declared, and a second
   import of the same file writing nothing.
 
+## Wrong size (or box) on the manifest — T-1286 (2026-11-29)
+
+**A manifest is still required.** What this changes is how a *wrong* one is read. Suppliers
+get the SIZE wrong on the manifest while the shoe and the count are right (owner,
+2026-11-29: "the only discrepancy is the size" → Alex wants the order reconciled). An
+earlier build of this task let a no-list order be measured by a typed total
+(`declared_pairs`); that was the wrong reading and was removed before it shipped.
+
+**The rule — per shoe, sizes aside.** In `getPoReconciliation`, after the normal per
+(shoe, size) rows are built: the pairs missing in one size (`short` + `unpacked`, never
+`awaiting`) that are covered by extra pairs of the SAME shoe in another size are a size
+difference.
+
+- Row: `size_swap` (pairs), `swap_sizes` (the other size/s). A row fully explained gets
+  `flag: 'size_diff'`. `expected` / `received` are untouched — the page still shows what
+  was declared and what came. `short` / `unpacked` are reduced to what is really missing.
+- Summary: `size_diff` (rows), `size_diff_units` (pairs). NOT part of `clean`: no
+  discrepancy alert, nothing to chase.
+- **Partially reconciled (owner, 2026-11-29).** Count exact + sizes differ is NOT closed
+  by the system (`autoReconcileIfClean` returns null): the order stays `receiving` with the
+  chip "Partially reconciled · sizes to review" (`reconcileChipOf`, class `size-diff`) and
+  a person closes it ("Sizes reviewed · close"). No new status value. Once closed it reads
+  Reconciled and keeps the purple **⇄ Size differs · N** badge (`SizeBadge` on the list
+  card and the open order), so these are easy to pick out.
+- **Never hides a missing pair:** 3 listed in size 9, one 9 and one 10 arrive → 1 size
+  difference AND short 1. A different SHOE in the right size is still `wrong_sku`.
+- Same shoe = the same code group the reconciliation already uses (`rcCodeGroups`), so dual
+  style codes and `7.5` vs `7.5W` behave as before.
+
+**By box** (`getPoBoxDiffs` → `markMovedPairs`): each diff carries `moved` + `other_boxes`
+(the pair is in a different box than listed) and `resized` + `other_sizes` (the same shoe
+in another size — paired inside the box first, then across boxes). `real_diffs` is what is
+left. The Reconciliation "By box" card shows only real differences and folds the rest
+under "Different box or size, nothing missing"; the CSV and PDF print them as their own
+grey rows.
+
+**At receiving** (`manifestSummary(items, { sizeBlind: true })`, PO shoe boxes only): a
+size not on the label for a shoe that IS on it reads "size not on the label", and a box
+whose only difference is size is `clean` — so no claim photos are demanded. Row state
+`size`, `totals.sizeDiff`. **Off for online orders** (the size bought is the size owed)
+and for empty-shoe-box orders. A shoe listed for a different box of the same order reads
+"On the order · listed for box N" instead of "Overage · not on PO".
+
+**Where it shows:** Reconciliation (chip "N in a different size", its own block between
+problems and matches, the copied report), the received-manifest PDF/CSV, the advisor's PO
+answer. No schema change. Spec: `e2e/po-size-diff.spec.js`.
+
+**Not covered:** a per-size cost on the PO line follows the size that was LISTED; a pair
+received in another size does not pick that line's cost up by size.
+
 ## Reconciliation list: one supplier's orders (2026-10-27)
 Asked by Kevin: on PO Reconciliation (`src/screens/Reconciliation.jsx`), a **Supplier**
 dropdown (every supplier on the active + archived lists; names compared trimmed and

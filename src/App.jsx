@@ -25,6 +25,7 @@ import { PHTeamApp, PHGrid } from './screens/PHTeam.jsx';
 import { EbayListings } from './screens/EbayListings.jsx';
 import { StockxListings } from './screens/StockxListings.jsx';
 import { PoizonOrders } from './screens/PoizonOrders.jsx';
+import { KicksCrew } from './screens/KicksCrew.jsx';
 import { Shein } from './screens/Shein.jsx';
 import { NoBoxHub } from './screens/NoBoxHub.jsx';
 import { ItemCosts } from './screens/ItemCosts.jsx';
@@ -262,6 +263,7 @@ export default function App() {
   if (view === 'shein' && sheinSectionsFor(user).length) return withAdvisor(<Shein user={user} base="/shein" onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'ebay' && (isPrivilegedRole(user.role) || hasPriv(user, 'connect_integrations'))) return withAdvisor(<EbayListings user={user} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'poizon' && isPrivilegedRole(user.role)) return withAdvisor(<PoizonOrders onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'kickscrew' && isPrivilegedRole(user.role)) return withAdvisor(<KicksCrew user={user} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'stockx-listings' && isPrivilegedRole(user.role)) return withAdvisor(<StockxListings onHome={() => go('home')} onSignOut={signOut} isAdmin />);
   if (view === 'alias-cross') return withAdvisor(<AliasCross onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'presell-listings') return withAdvisor(<PresellListings onHome={() => go('home')} onSignOut={signOut} />);

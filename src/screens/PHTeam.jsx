@@ -51,6 +51,7 @@ import { TemuReprice } from './TemuReprice.jsx';
 import { EbayListings } from './EbayListings.jsx';
 import { StockxListings } from './StockxListings.jsx';
 import { PoizonOrders } from './PoizonOrders.jsx';
+import { KicksCrew } from './KicksCrew.jsx';
 import { Shein } from './Shein.jsx';
 import { ShopifyListings } from './ShopifyListings.jsx';
 import { BuyCarts } from './BuyCarts.jsx';
@@ -118,6 +119,7 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     if (page === 'shein') return <Shein user={user} base="/ph/shein" onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'ebaylistings') return <EbayListings user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'poizon') return <PoizonOrders onHome={() => goPage(null)} onSignOut={onSignOut} />;
+    if (page === 'kickscrew') return <KicksCrew user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'stockxlistings') return <StockxListings onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'aliascross') return <AliasCross onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'presellListings') return <PresellListings onHome={() => goPage(null)} onSignOut={onSignOut} />;

@@ -106,10 +106,23 @@ function discrepancyRows({ boxDiffs }) {
       continue;
     }
     for (const d of b.diffs) {
-      out.push({
-        box: b.box_number, declared: b.expected_units, counted: b.received_units,
-        result: d.kind === 'missing' ? 'short' : 'extra', qty: d.qty,
-        name: d.name || '', sku: d.sku || '', size: d.size || '',
+      const base = { box: b.box_number, declared: b.expected_units, counted: b.received_units, name: d.name || '', sku: d.sku || '', size: d.size || '' };
+      // A pair that sits in another box is not short or extra (T-1286) — its own row,
+      // saying where, so a filter on "short" finds only what is really missing.
+      const moved = d.moved || 0; const resized = d.resized || 0;
+      if (d.qty - moved - resized > 0) out.push({ ...base, result: d.kind === 'missing' ? 'short' : 'extra', qty: d.qty - moved - resized });
+      // The same shoe in a different size than listed: not short, not extra either.
+      if (resized > 0) out.push({
+        ...base, qty: resized,
+        result: d.kind === 'missing'
+          ? `size differs (came as size ${(d.other_sizes || []).join(' / ')})`
+          : `size differs (listed as size ${(d.other_sizes || []).join(' / ')})`,
+      });
+      if (moved > 0) out.push({
+        ...base, qty: moved,
+        result: d.kind === 'missing'
+          ? `in another box (came in box ${(d.other_boxes || []).join(', ')})`
+          : `in another box (listed for box ${(d.other_boxes || []).join(', ')})`,
       });
     }
   }

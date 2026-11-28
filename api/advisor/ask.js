@@ -538,7 +538,10 @@ async function poStatus(found) {
     standing.push(`Already settled${po.reconciled_at ? ` on ${estDate(po.reconciled_at)}` : ''} — this was agreed with the supplier and is frozen.`);
   }
 
-  const disc = rows.filter((r) => r.flag !== 'match')
+  if (summary.size_diff_units) {
+    standing.push(`${summary.size_diff_units} pair(s) arrived in a DIFFERENT SIZE than the manifest listed — the same shoe, the shoe's count intact. That is a wrong size on the supplier's manifest, NOT a discrepancy: it is not short, not extra, and does not hold the order open.`);
+  }
+  const disc = rows.filter((r) => r.flag !== 'match' && r.flag !== 'size_diff')
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || String(a.sku).localeCompare(String(b.sku)));
 
   // Declared units per label, so a box can be read as "20 declared, 18 counted".

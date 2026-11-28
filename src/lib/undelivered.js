@@ -20,6 +20,17 @@ export const ageDays = (row, now) => {
   return Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 86400000)) : null;
 };
 
+// "No movement for N days": the courier's newest scan (else our last check) is older
+// than that — or there has never been one and the number was added that long ago.
+export const lastMoveMs = (row) => {
+  const t = new Date(row?.last_move_at || row?.added_at).getTime();
+  return Number.isFinite(t) ? t : null;
+};
+export const isStalled = (row, days, now) => {
+  const t = lastMoveMs(row);
+  return t != null && now - t > Math.max(1, Number(days) || 5) * 86400000;
+};
+
 const words = (s) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
 
 // What the courier feed last said, in words, plus a tone for the chip.

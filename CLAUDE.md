@@ -4,6 +4,11 @@
 touching** (under `docs/context/`). The chunks keep deep detail out of every
 session — don't read the whole codebase up front.
 
+**Shared rules for every coding agent are in `AGENTS.md`** (conventions, checks, security
+review, definition of done) — imported here so they are always loaded:
+
+@AGENTS.md
+
 ## What it is
 React (Vite) SPA + Express + PostgreSQL for a shoe-inventory team. Sign in
 (admin-approved accounts), scan a barcode (UPC) / enter a SKU / scan a VIN, then
@@ -159,3 +164,23 @@ Current work log / next steps: `june22-progress.md`. Full feature history:
 - Update the relevant `docs/context/*.md` when a feature's behavior changes, and
   add an `ADD COLUMN IF NOT EXISTS` to `scripts/db-setup.mjs` for new columns.
 - Commit/push only when asked.
+
+<!-- BEGIN CLAUDE_CODEX_TEAM_WORKFLOW -->
+## Claude Development Team and Codex QA Team
+
+For implementation and bug-fix requests, follow docs/ai-teams/README.md.
+Read docs/ai-teams/PROJECT_CONTEXT.md and the relevant source documents.
+The main Claude session coordinates team-dev-lead and team-developer.
+After implementation and local checks, automatically invoke both actual
+Codex QA roles through the installed plugin described in
+docs/ai-teams/INTEGRATION.md. Follow docs/ai-teams/QA_PROTOCOL.md.
+Automatically pass findings back to Claude, fix them, and obtain fresh
+Codex QA reviews until both roles approve the current implementation.
+Do not ask the user to relay findings or manually start each review.
+Do not label Claude's own review as Codex QA.
+After current-state Codex approval, give the human a brief summary and
+wait for explicit authorization before a GitHub push or deployment.
+For a genuine blocker, report it accurately and preserve resumable state.
+Information-only, planning-only, setup-only, and explicitly QA-only tasks
+do not authorize unsolicited application changes or releases.
+<!-- END CLAUDE_CODEX_TEAM_WORKFLOW -->

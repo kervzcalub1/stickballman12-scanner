@@ -22,7 +22,7 @@ then report. Don't hand steps back to the user that you can do yourself.
    stash, reset or check out over them. Never `git checkout -- .`, `git reset --hard`, `git clean`,
    `git stash` without naming exact paths. If you need a clean tree, use a worktree off origin/main.
 2. **Commit** (if uncommitted): `git status` first; stage the exact files of this change by path
-   (never `git add -A` in a tree with stray files). Markdown policy: root `.md` only CLAUDE.md/README.md;
+   (never `git add -A` in a tree with stray files). Markdown policy: root `.md` only CLAUDE.md/AGENTS.md/README.md;
    `docs/**` fine; never commit `.env`, `eod/`, `SESSION-REPORT.md`, real supplier data, or `.claude/settings.local.json`.
    Message style: `Area: what changed, in plain words` (see `git log --oneline`), ending with the
    attribution lines the main session gives you (Co-Authored-By / Claude-Session) if any.

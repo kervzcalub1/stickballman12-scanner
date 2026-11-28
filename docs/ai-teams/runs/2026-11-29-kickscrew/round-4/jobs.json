@@ -1,0 +1,7 @@
+{
+  "worktree": "/Users/kervz/sbm-t1286",
+  "started_at": "2026-11-28T20:40:42Z",
+  "reviewer": {"jobId": "task-mx0vkap3-5ox22e"},
+  "validator": {"jobId": "task-mx0vkawl-zs69b0"},
+  "cancelled_first_dispatch": ["task-mx0vjrbf-2b2yaq", "task-mx0vjriz-w0msrs"]
+}

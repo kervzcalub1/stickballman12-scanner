@@ -306,6 +306,21 @@ test('only the marked shoes are held, one can be freed on its own, and one can b
 
   // "Not pre-sell" — the fix for the reported batch, and the thing whole-batch release
   // could never do: free those three WITHOUT freeing the two that are really sold.
+  // Since 2026-12-01 a pre-sell pair comes in with NO 1ID (pre-sell.md "No 1ID on a
+  // pre-sell pair"), and a bare pair cannot be freed: PH would list a pair nobody can
+  // scan. So the first try is refused — nothing is freed — and each size gets its label
+  // printed and confirmed first.
+  const bare = await request.post('/api/presell/release', {
+    headers: wh(), data: { batchId: Number(b.id), sku: wrong, reason: 'not_presell' },
+  });
+  expect(bare.status()).toBe(409);
+  expect((await bare.json()).needSticker).toBe(3);
+  for (const size of ['9', '10', '11']) {
+    const row = { batchId: Number(b.id), sku: wrong, size };
+    const printed = (await (await request.post('/api/presell/sticker', { headers: wh(), data: { ...row, action: 'labels' } })).json()).items;
+    const on = await request.post('/api/presell/sticker', { headers: wh(), data: { ...row, action: 'labelled', vins: printed.map((i) => i.vin) } });
+    expect(on.ok(), await on.text()).toBeTruthy();
+  }
   const freed = await request.post('/api/presell/release', {
     headers: wh(), data: { batchId: Number(b.id), sku: wrong, reason: 'not_presell' },
   });
@@ -320,7 +335,10 @@ test('only the marked shoes are held, one can be freed on its own, and one can b
   const ev = await q(
     `SELECT e.details->>'text' AS text FROM item_events e JOIN items i ON i.id = e.item_id
       WHERE i.batch_id = $1 AND i.sku = $2 AND e.type = 'note'`, [b.id, wrong]);
-  expect(ev.every((r) => /Not pre-sell after all/.test(r.text))).toBe(true);
+  // Each pair carries two notes now: its label going on, then why it was freed.
+  const why = ev.filter((r) => !/label printed and put on/.test(r.text));
+  expect(why).toHaveLength(3);
+  expect(why.every((r) => /Not pre-sell after all/.test(r.text))).toBe(true);
 
   // The way back, which has to exist because a missed shoe is the expensive direction:
   // it reaches PH, gets listed, and can be sold to a second buyer.

@@ -792,6 +792,10 @@ export const api = {
   // The mirror: put a shoe BACK on hold, and the shipment's shoes to choose from.
   presellShoes: (batchId) => get(`/api/presell/hold?batchId=${batchId}`),
   presellHold: (batchId, sku) => post('/api/presell/hold', { batchId, sku }),
+  // Put a 1ID on a pre-sell pair received without one. 'scan' = a pre-printed sticker onto
+  // one pair; 'labels' = the row's bare pairs, to print (changes nothing); 'labelled' =
+  // "those labels are on the pairs" (clears the flag for the vins that were printed).
+  presellSticker: (batchId, sku, size, action, extra = {}) => post('/api/presell/sticker', { batchId, sku, size, action, ...extra }),
   poAssignLabels: (poId, assignments) => post('/api/po/assign-labels', { poId, assignments }),
   poLabelUpdate: (boxId, patch) => post('/api/po/label-update', { boxId, ...patch }),
   poLabelRemove: (boxId, confirm) => post('/api/po/label-remove', { boxId, confirm }),

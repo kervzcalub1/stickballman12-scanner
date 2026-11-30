@@ -817,7 +817,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                     <div><dt>VIN</dt><dd><CopyText text={it.vin} className="vin">{it.vin}</CopyText>
                       {/* A SBM-R-… number came off a pre-printed roll sticker, so the sticker
                           itself is answered here too: it's on this pair, i.e. used. */}
-                      {isRollVin(it.vin) ? <span className="sr-state used sm" title="Pre-printed 1ID sticker, in use on this pair">1ID · in use</span> : null}</dd></div>
+                      {isRollVin(it.vin) ? <span className="sr-state used sm" title="Pre-printed 1ID sticker, in use on this pair">1ID · in use</span> : null}
+                      {it.no_sticker ? <span className="sr-state sm" title="Received as pre-sell with no 1ID — nothing is stuck on this pair. It gets one on the Pre-sell page before it can be listed.">no 1ID on the pair · pre-sell</span> : null}</dd></div>
                     <div><dt>SKU</dt><dd><CopyText text={it.sku}>{it.sku || '—'}</CopyText>
                       {/* The code the catalogue chose off the box UPC is not always the
                           code on the box (a re-coded colourway keeps its barcode). */}

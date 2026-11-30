@@ -119,6 +119,9 @@ and `purchase-orders.md` → "Scan-first, any order".
    ticked **Pre-sell** toggle on every cart row (beside Box / No box and GOAT only) — the
    ones that weren't pre-sold are unticked — and a running count on Items and Review. The
    old "all of it / only some" question is gone. Full rules: `docs/context/pre-sell.md`.
+   **A pre-sell pair needs no 1ID / gets no label (2026-12-01)** — only the unticked ones
+   do; a 1ID scanned right after a shoe frees that one pair (`pre-sell.md` → "No 1ID on a
+   pre-sell pair").
    **A size declared wrong is corrected in place, not re-received** (2026-09-22): the ✎
    on each row of a box's contents (and beside **Size** on the item detail) changes the
    size on the pair, clears the UPC and re-prices it — and the same fix opens off a size

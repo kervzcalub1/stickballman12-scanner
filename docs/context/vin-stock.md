@@ -107,6 +107,11 @@ on the flow the stickers are most useful for (PO-100005). Now:
   (`lastHitRef`), and on a PO sheet a new unexpected line is aimed at the same way. A pair
   added on Review still short a sticker sends the person back to the Items step
   (`backToStickers`) — Review has no scan bar. `e2e/raw-vin.spec.js`.
+- **A pre-sell pair takes no sticker** (2026-12-01): on a pre-sell shipment a shoe still
+  ticked Pre-sell is skipped by `needsSticker` / `pickStickerSlot`, like a box-swap pair. A
+  1ID scanned straight after it moves that pair onto an unticked line (not pre-sold). On a
+  pre-sell shipment the sticker is bound at once and checked after. Full rules:
+  `pre-sell.md` → "No 1ID on a pre-sell pair".
 - **A pair with no sticker can't be committed.** `needsSticker` feeds the existing
   `isUnresolved` machinery, so it blocks Review and commit and focuses the row exactly
   like a missing size. Committing without one would write a system-minted VIN matching

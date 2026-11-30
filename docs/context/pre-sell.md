@@ -44,6 +44,124 @@ pre-sell"*) on Items and Review, and **every shoe unticked is refused** at Revie
 side is untouched: `'all'` is still honoured for batches received with it, and a NULL
 scope still means all (older batches). Tests: `e2e/presell-partial-wizard.spec.js`.
 
+## No 1ID on a pre-sell pair (2026-12-01, warehouse request)
+
+A shipment that is mostly pre-sold: those pairs are somebody's order and leave again, so
+the warehouse sticks nothing on them. **Only the pairs that were NOT pre-sold get a 1ID.**
+
+**At receiving** (`Receiving.jsx`; `preSellHeld` / `stickerFree`, beside the box-swap rule
+that already skipped the sticker):
+- A shoe still ticked **Pre-sell** never asks for a 1ID (raw mode) and gets **no printed
+  label** (print mode). Its row reads *no 1ID · pre-sell*.
+- **Unticked** → every pair of it needs a 1ID, exactly as before (`needsSticker`).
+- **One scan bar, both orders of work, no mode.** A scan is a 1ID or a shoe by its shape
+  (`isRollVin`):
+  - *A — all the shoes first:* scan the box, untick what wasn't pre-sold, scan the 1IDs;
+    they land on the unticked rows.
+  - *B — shoe, then its 1ID:* a 1ID scanned **straight after** a shoe says that pair was
+    NOT pre-sold. The pair is **moved, with its 1ID, onto an unticked line of the same shoe**
+    (`splitOut`: the one already there, or a new one beside it; a ticked line holding only
+    that pair is simply unticked in place). The flash says *"has a 1ID, so NOT pre-sell: the
+    PH team will list it"* and the tally (*N of M shoes marked pre-sell*) moves with it. One
+    shoe can so be part spoken for: its held pairs on the ticked line, the rest on the
+    unticked one.
+- **Held is a property of the LINE, never of one pair inside it.** Every line is all-held or
+  all-not, and its pairs are interchangeable — which is what counts, Undo, merges and the
+  commit rely on (`preSell: it.preSell`). An earlier version marked single pairs inside a
+  ticked line; three Codex QA rounds showed how many ways that could put a 1ID on the wrong
+  pair (a count stepped down, rows merged, Undo), so it was replaced by the move.
+- **A 1ID is never guessed onto a pre-sell pair.** The "pair just scanned" (`lastPairRef`) is
+  spent by one sticker, the next shoe, a tick/untick, a count stepped down, the size
+  picker, Undo and Review. With nothing waiting, a 1ID is refused ("nothing to go on").
+  Freeing a pair by accident is the expensive direction (see *Freeing and holding*). What
+  keeps that true under a fast gun:
+  - **The newest scan owns the next sticker** — `lastPairRef` is `{lineKey, pending}` from
+    the moment a shoe is scanned and only THAT scan's lookup may fill it in (`landed`), so
+    the catalogue answering out of order cannot move it. A 1ID arriving while its shoe is
+    still being looked up is refused ("Still looking that shoe up — scan it again"), never
+    put on another row.
+  - **On a pre-sell shipment the 1ID goes on at once and is checked after** (`bindSticker`).
+    Nothing waits on the network between the scan and the bind, so Undo sees scans in the
+    order they were made and Review counts the pair straight away. A sticker the server
+    then refuses (used / voided) is **taken back off out loud**: a moved pair goes back to
+    its ticked line (`splitBack` — held, the safe side), and the replacement is aimed at the
+    same pair only if nothing was done since (`actionSeqRef`). A commit waits for checks
+    still out (`pendingChecksRef`) and sends the person back to a row left without its 1ID.
+    An ordinary shipment keeps the old order (check, then bind) untouched.
+  - **Undo reverses one scan at a time**: a 1ID first (a moved pair goes back, held), then
+    the shoe. One scan is one pair: a row holding more is stepped back one, never dropped
+    whole; a row of the order's own sheet is never removed; a scan undone while its lookup
+    was out does not come back.
+  - **Only a pre-printed 1ID counts as a sticker in raw mode** (`stuck`): a dated number
+    left in the slot no longer passes for one. Both ways of switching raw mode on keep the
+    1IDs already scanned (`keepRoll`) and drop only the numbers reserved for printing.
+  - Refusals leave a `scan_failures` row (`presell_no_pair`, `presell_sticker_early`,
+    `void` / `assigned` for one taken back off; `presell_sticker_refused` on the Pre-sell page).
+- **"Nothing would be held" is checked three times** (`noHoldMsg`): going to Review, leaving
+  it, and at Finish — a shoe can be unticked ON Review. A purchase order with one label
+  counts as a one-box shipment.
+- **The shipment tick belongs to the batch once there is one**: shown, disabled, in box mode
+  and on a resumed order — and a fresh session resuming a PO takes the batch's answer over
+  **both ways** (`applyPo`: a tick left on does not hold an ordinary order's next box
+  either). If that read fails the order is unlinked with a message — never received on as
+  if it were fresh.
+- The phone camera reads a 1ID as a 1ID in raw mode (`mode="rescale"`; `product` strips it to
+  digits), and on a pre-sell shipment the same barcode fires again once it has been out of
+  view 1.5 s (`refireAfterGapMs`) — identical boxes follow each other with no sticker in
+  between. Other receives keep "one barcode fires once".
+- **Ticking Pre-sell by hand wins**: every pair on that line is held again (stickers already
+  on stay on). If no line of a one-box shipment is ticked, Review refuses — nothing would be
+  held.
+- On a **PO checklist** the row says *pre-sell · no 1ID*. A row of the order's own sheet is
+  **not split**: a 1ID scanned onto a ticked sheet row is refused with what to do (untick the
+  shoe on Review — the tick is only there on a sheet — then scan its 1IDs). A shoe that is
+  not on the sheet behaves like any cart line.
+- `ensureManifestVins` reserves no system number for a pre-sell shoe in raw mode — a number
+  in the slot would leave a 1ID scanned later nowhere to go.
+
+**What is saved.** Each pair is committed with its line's tick. A pair
+that stays pre-sell and wears no pre-printed 1ID is saved with **`items.no_sticker = true`**
+(`normalizeItems` → `insertItems`): its VIN is a system number that is on nothing — a held
+**box-swap** pair included (a sticker scanned at the swap clears it; the "print its VIN"
+way does not — the label is confirmed on the Pre-sell page). **The server derives the flag**
+(`normalizeItems`: a pair marked pre-sell on its own line, no roll VIN) — a caller that
+forgets to say "bare" cannot save a bare pair as stickered. Shipment-wide `'all'` holds
+(older batches) are untouched. No label is printed for any
+pre-sell pair, nor for a pair already wearing a pre-printed 1ID, and the saved window says
+how many went in bare.
+
+**Afterwards — a bare pair cannot be freed.** Freed means PH lists it, and a listed pair
+nobody can scan is a sale the warehouse cannot find. So:
+- `releasePreSell` returns `needSticker` (409, all or nothing) while any pair in scope is
+  `no_sticker` — both **Free the remaining** and **Not pre-sell**. The confirm dialog says
+  it before the call. **One statement**: the check and the write share a snapshot, and
+  `AND NOT no_sticker` on the write means a bare pair is never freed whatever races.
+- The Pre-sell page shows **no 1ID ×N** on the size row → *Put a 1ID on*
+  (`POST /api/presell/sticker { batchId, sku, size, action }`):
+  - `scan` + `vin` → `putPreSellSticker`: a **pre-printed** 1ID only (a dated label is the
+    print path), one pair per scan. One statement picks and locks the pair, claims the
+    sticker and writes the pair + its history line — or nothing: a pair marked sold a beat
+    earlier is skipped, a sticker voided/used a beat earlier claims nothing and the pair is
+    not written, and a number in the Deleted archive is spent.
+  - `labels` → the row's bare pairs for `LabelSheet`. **Changes nothing** — a cancelled
+    print dialog leaves them bare.
+  - `labelled` + `vins` → `confirmPreSellLabels`: *"Yes — the labels are on the pairs"*.
+    Only this clears the flag, for the numbers that were printed.
+  - The row is addressed exactly as stored — in `sticker`, `release` and `mark-sold` alike:
+    a NULL style code is a row (**"Not pre-sell" on a shoe with no code frees that shoe, not
+    the shipment** — `shoe` flag), an over-long one is refused, never cut short. Up to 2,000
+    labels per confirm; more is refused whole, and the dialog stays open while any pair of
+    the size is still bare. Known limit: two DIFFERENT shoes with no style code and the same
+    size share one row on this page (`listPreSellGroups` groups by code).
+- `setPreSellSold` takes the **bare pairs first** (`ORDER BY no_sticker DESC, id`), so what an
+  order covers is what has no sticker, and what is left to free is what has one.
+- A `pre_sold` pair may stay bare: it leaves on its order. Inventory's item detail shows
+  *no 1ID on the pair · pre-sell*.
+
+Not changed: batches received before this (and `'all'`-scope ones) — every pair has its
+sticker and `no_sticker` is false. Needs `db:setup` (`items.no_sticker`).
+Tests: `e2e/presell-no-1id.spec.js`.
+
 ## All of it, or only some (2026-09-23 — superseded the same day, see above)
 
 **What went wrong.** Nine boxes, fifteen SKUs, **one** of them actually sold before it
@@ -238,6 +356,7 @@ if it is later freed for real.
 | `POST /api/presell/release` | warehouse (admin auto) | `releasePreSell` — whole batch, or one `sku` (optionally one `size`) |
 | `GET /api/presell/hold?batchId=` | warehouse (admin auto) | `listBatchShoes` — the shipment's shoes, held/free |
 | `POST /api/presell/hold` | warehouse (admin auto) | `holdPreSell` — put a missed shoe back |
+| `POST /api/presell/sticker` | warehouse (admin auto) | `putPreSellSticker` — a 1ID (or a printed label) for a pair received with none |
 
 All of them use `requireRole`, which auto-allows admin. **PH gets 403 on every one** —
 guarded by `e2e/presell.spec.js`, because "PH can still see the rows" and "PH can

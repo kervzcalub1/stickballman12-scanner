@@ -1282,6 +1282,10 @@ await sql(`CREATE INDEX IF NOT EXISTS items_pre_sell_idx ON items (batch_id, sku
    work. Exactly the reading the Rescale tab already takes of its `rescaled` event.
    NULL for everything that was never held. */
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS presell_freed_at TIMESTAMPTZ`);
+/* A pre-sell pair received with NO 1ID on it (2026-12-01): somebody's order that leaves
+   again, so nothing is stuck on it and no label is printed. Its VIN is a system number
+   only. It must get a 1ID before it can be freed for listing (pre-sell.md). */
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS no_sticker BOOLEAN NOT NULL DEFAULT false`);
 
 /* ---- Waitlist (2026-10-09, docs/context/waitlist.md) ----
    A pair the market is under water on right now — one cheap ask dragged the price below

@@ -32,10 +32,16 @@ export default async function handler(req, res) {
       return send(res, 200, { ok: true, ...r });
     }
     const batchId = Number(body.batchId);
-    const sku = String(body.sku ?? '').trim();
-    const size = String(body.size ?? '').trim();
+    // The row as it is stored: a pair received with no style code has a NULL one and is a
+    // row too (it can be bare — no 1ID to scan — so the count is its only way to be marked).
+    if (!Object.prototype.hasOwnProperty.call(body, 'sku')) return send(res, 400, { ok: false, error: 'A shipment and SKU are required.' });
+    const rawSku = body.sku == null ? '' : String(body.sku);
+    const rawSize = body.size == null ? '' : String(body.size);
+    if (rawSku.length > 80 || rawSize.length > 24) return send(res, 400, { ok: false, error: 'That shoe or size is not one of this shipment’s.' });
+    const sku = rawSku || null;
+    const size = rawSize || null;
     const qty = Number(body.qty);
-    if (!Number.isInteger(batchId) || !sku) return send(res, 400, { ok: false, error: 'A shipment and SKU are required.' });
+    if (!Number.isInteger(batchId)) return send(res, 400, { ok: false, error: 'A shipment and SKU are required.' });
     if (!Number.isInteger(qty) || qty < 0) return send(res, 400, { ok: false, error: 'How many are sold?' });
     return send(res, 200, { ok: true, ...(await setPreSellSold({ batchId, sku, size, qty, createdBy })) });
   } catch (e) {

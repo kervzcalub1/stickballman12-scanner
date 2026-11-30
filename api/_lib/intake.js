@@ -3,7 +3,7 @@
 // item normalization, per-unit defect-issue parsing, and best-effort Alias
 // Global-Indicator price enrichment.
 import { cleanSku } from './util.js';
-import { VIN_RE } from './vins.js';
+import { VIN_RE, ROLL_VIN_RE } from './vins.js';
 import {
   getProductByUpc, getCatalogIdBySku, upsertProduct, setItemGlobalIndicators,
   refreshItemGi, getPriceMarkupMult,
@@ -53,6 +53,7 @@ export function normalizeItems(rawItems, { defaultCost = null, noBoxVins = new S
     // so the order can be checked, but no sticker goes on until the box is ready, and the
     // PH team never sees it. Only ever a no-box pair; never on a pair flagged with a box.
     const boxSwap = !withBox && it.boxSwap === true;
+    const preSell = preSellAll === true || it.preSell === true;
     return {
       name: cleanName(it.name) || 'Unknown',
       sku: normSku(it.sku),
@@ -74,7 +75,18 @@ export function normalizeItems(rawItems, { defaultCost = null, noBoxVins = new S
       // source of truth afterwards. It is also declared per SHOE now: a shipment where
       // one of fifteen SKUs is spoken for used to hold all fifteen, because the only
       // question anyone was asked was about the shipment (docs/context/pre-sell.md).
-      preSell: preSellAll === true || it.preSell === true,
+      preSell,
+      // A pre-sell pair received with NO 1ID on it (2026-12-01): it is somebody's order
+      // and leaves again, so the warehouse sticks nothing on it and prints no label. Its
+      // VIN is then a system number only. Never true for a pair that isn't pre-sell, nor
+      // for one wearing a pre-printed 1ID — and it has to get one before it can be freed
+      // for listing (pre-sell.md "No 1ID on a pre-sell pair").
+      //
+      // DERIVED here, not taken from the client: a pair marked pre-sell on its own line
+      // (the per-shoe way, scope 'some') that wears no pre-printed 1ID is bare — a caller
+      // that forgets to say so must not be able to save it as stickered and free it later.
+      // A shipment-wide 'all' hold (older batches; every pair got its label) is untouched.
+      noSticker: preSellAll !== true && it.preSell === true && !ROLL_VIN_RE.test(String(vin || '')),
       goatOnly: it.goatOnly === true, // list to Alias(GOAT)+II only; StockX/Shopify N/A
       // GS received as men's: `sku`/`size` are the men's; these keep what the box said.
       // Only stored when the pair really was converted (receiving.md).

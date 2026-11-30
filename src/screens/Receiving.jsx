@@ -380,6 +380,22 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       api.batchFull(data.po.received_batch_id).then((r) => {
         if (!r?.batch) return;
         setActiveBatch({ id: r.batch.id, batchCode: r.batch.batch_code });
+        // The shipment's pre-sell answer was given on its first box and belongs to the
+        // batch. A fresh session resuming the order must take it over — otherwise box 2
+        // of a pre-sell shipment defaults every shoe to ordinary stock.
+        // BOTH ways: a tick left on from before this order was picked must not hold an
+        // ordinary shipment's next box either. Shoes already on the sheet follow only when
+        // the answer actually changed — a late read must not undo ticks made by hand.
+        {
+          const on = r.batch.pre_sell === true;
+          const scope = on ? (r.batch.pre_sell_scope === 'some' ? 'some' : 'all') : null;
+          const some = scope === 'some';
+          setHeader((h) => {
+            const was = h.preSell === true && h.preSellScope === 'some';
+            if (was !== some) setItems((arr) => arr.map((it) => ({ ...it, preSell: some })));
+            return { ...h, preSell: on, preSellScope: scope };
+          });
+        }
         const byNum = new Map((r.boxes || []).map((b) => [Number(b.box_number), b]));
         setBoxSlots(boxes.map((b, i) => {
           const num = Number(b.box_number) || i + 1;
@@ -396,7 +412,18 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
             ...courierOf(b, bb),
           };
         }));
-      }).catch(() => { /* treat as a fresh receive */ });
+      }).catch((e) => {
+        if (e?.unauthorized) return onSignOut();
+        // NOT "treat as fresh": this order already has an open batch, and what was said
+        // about it on its first box (pre-sell or not, which boxes are done) could not be
+        // read. Receiving on would guess — and a pre-sell shipment guessed ordinary lists
+        // somebody's order. Unlink it and say so; picking the order again retries.
+        setReceivingPo(null); setBoxSlots([]); setActiveBatch(null);
+        // A box opened in the moment before this failed goes with it: its cart was built
+        // on an answer that could not be read, and must not be saved to some other batch.
+        setActiveSlot(null); setItems([]); resetScanState(); setStep(1);
+        setError(`Couldn’t load what has already been received on ${data.po.po_code || 'this order'} — check the connection and pick the order again.`);
+      });
     }
   }
   const clearPo = () => setReceivingPo(null); // unlink; keep whatever's typed
@@ -490,6 +517,18 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // sticker lands HERE, not on the first short row in display order: the person is
   // holding that sticker over that shoe, whichever order the box came out in.
   const lastHitRef = useRef(null);   // { itemKey, sizeKey }
+  // The pair JUST scanned or counted, alive only until the next action. On a pre-sell
+  // shipment a pre-sell pair needs no 1ID — but a 1ID scanned straight after the shoe
+  // says "this one was NOT pre-sold" and goes on exactly that pair (pre-sell.md).
+  // While a scan's lookup is still out it is `{ lineKey, pending: true }`: the newest
+  // scan owns the next sticker, whatever order the catalogue answers in.
+  const lastPairRef = useRef(null);  // { itemKey, sizeKey, lineKey? } | { lineKey, pending }
+  // Bumped by everything a person does to the cart (a scan, a tick, a count, Undo…). A
+  // 1ID the server refuses a moment later is only re-aimed at its pair if this has not
+  // moved — otherwise something was said since, and that stands.
+  const actionSeqRef = useRef(0);
+  const pendingChecksRef = useRef(new Set());   // sticker checks still out — awaited before a commit
+  const recentBindsRef = useRef([]);    // 1IDs put on a moment ago that the cart mirror may not show yet
   // `scanDelta` is how the row's SCANNED count moves: +1 when a scan lands on it, -1
   // when that scan is undone, 0 for the stepper / the number box / the tick.
   //
@@ -504,7 +543,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     sizes: it.sizes.map((s) => {
       if (s.key !== sizeKey) return s;
       const q = Math.max(0, parseInt(qty, 10) || 0);
-      if (q > (Number(s.qty) || 0)) lastHitRef.current = { itemKey, sizeKey };
+      if (q > (Number(s.qty) || 0)) { lastHitRef.current = { itemKey, sizeKey }; lastPairRef.current = { itemKey, sizeKey }; }
+      else if (q < (Number(s.qty) || 0)) lastPairRef.current = null;   // the pair just counted may be the one taken back
       // Clamped to the count: stepping a row down below what was scanned can only mean
       // those pairs went back in the box.
       const scanned = Math.max(0, Math.min(q, (Number(s.scanned) || 0) + scanDelta));
@@ -519,7 +559,11 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // scan flow). Reserves only the shortfall; trims extras when a count drops.
   async function ensureManifestVins() {
     let need = 0;
+    // Raw 1ID mode + a pre-sell shoe: its pairs take no sticker, and a system number
+    // minted into the slot would leave a 1ID scanned later nowhere to go.
+    const skip = (it) => rawVinsRef.current && preSellHeld(it);
     for (const it of items) for (const s of it.sizes) {
+      if (skip(it)) continue;
       need += Math.max(0, (Math.max(0, Number(s.qty) || 0)) - (s.vins?.length || 0));
     }
     let pool = [];
@@ -528,7 +572,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       catch (e) { if (e.unauthorized) { onSignOut(); return false; } /* else server assigns on commit */ }
     }
     let idx = 0;
-    setItems((arr) => arr.map((it) => ({
+    setItems((arr) => arr.map((it) => (skip(it) ? it : {
       ...it,
       sizes: it.sizes.map((s) => {
         const q = Math.max(0, Number(s.qty) || 0);
@@ -789,6 +833,25 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // so ticking them one by one was the long way round. Read through a ref by the scan
   // paths, which run outside render.
   const preSellDefaultRef = useRef(preSellSome); preSellDefaultRef.current = preSellSome;
+  // A PRE-SELL PAIR NEEDS NO 1ID (2026-12-01, warehouse request): it is already somebody's
+  // order and leaves again, so nothing is stuck on it and no label is printed for it.
+  // Only the pairs that were NOT pre-sold get one. `preSellHeld` = a shoe still ticked
+  // Pre-sell on a pre-sell shipment; `stickerFree` adds the box-swap pairs, which never
+  // took a sticker at intake either.
+  const preSellHeld = (it) => preSellDefaultRef.current && it.preSell === true && !it.boxSwap;
+  const stickerFree = (it) => it.boxSwap === true || preSellHeld(it);
+  // How many of a size's pairs really WEAR a 1ID. Only a pre-printed sticker counts: a
+  // dated number left in the slot (reserved before raw mode was switched on, or for a
+  // box-swap pair since changed to boxed) is on nothing, and must not pass for one.
+  const stuck = (s) => (s.vins || []).filter((v) => isRollVin(v)).length;
+  // HELD IS A PROPERTY OF THE LINE, never of one pair inside it. A pair of a ticked shoe
+  // that gets a 1ID (it wasn't pre-sold) is MOVED onto an unticked line of the same shoe
+  // (`splitOut`), so every line stays all-held or all-not and its pairs stay
+  // interchangeable — which is what counts, Undo, merges and the commit all rely on.
+  const preSellPairs = preSellSome ? items.reduce((n, it) => (it.preSell === true
+    ? n + it.sizes.reduce((a, z) => a + Math.max(0, Number(z.qty) || 0), 0) : n), 0) : 0;
+  // Keep only real stickers in a slot (drops the numbers that were reserved for printing).
+  const keepRoll = (vins) => (vins || []).filter((x) => isRollVin(x || ''));
   // Rescale only: EXISTING units re-scanned by VIN — each updates its own record
   // (no new VIN). { key, vin, name, sku, size, image, statusSel, custom }.
   const [rescanned, setRescanned] = useState([]);
@@ -828,8 +891,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Three answers now (no-box.md "Box swap", 2026-11-03): with a box · no box · BOX SWAP —
   // no box YET, set aside for one, so no sticker goes on today and the PH team never sees
   // it. A box-swap line is still a no-box line underneath (`withBox:false, boxSwap:true`).
-  const setItemBox = (itemKey, withBox, boxSwap = false) => setItems((arr) => arr.map((it) => (it.key === itemKey
-    ? { ...it, withBox, boxSwap: !withBox && boxSwap } : it)));
+  const setItemBox = (itemKey, withBox, boxSwap = false) => { lastPairRef.current = null; actionSeqRef.current += 1; setItems((arr) => arr.map((it) => (it.key === itemKey
+    ? { ...it, withBox, boxSwap: !withBox && boxSwap } : it))); };
   const setItemGoat = (itemKey, goatOnly) => setItems((arr) => arr.map((it) => (it.key === itemKey ? { ...it, goatOnly } : it)));
   // GS received as men's (receiving.md): `mens` = { sku, name, image, colorway, skip:[GS sizes
   // left as GS] } or null. The cart keeps the GS code — the PO manifest and an online order
@@ -840,7 +903,11 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // all fifteen, because the only question anyone was asked was about the shipment
   // (docs/context/pre-sell.md). Lives beside the box status and GOAT toggles because it
   // is the same kind of fact: something true of this shoe, not of the parcel.
-  const setItemPreSell = (itemKey, preSell) => setItems((arr) => arr.map((it) => (it.key === itemKey ? { ...it, preSell } : it)));
+  // Ticking by hand holds every pair on that line again (stickers already on stay on).
+  const setItemPreSell = (itemKey, preSell) => {
+    lastPairRef.current = null; actionSeqRef.current += 1;
+    setItems((arr) => arr.map((it) => (it.key === itemKey ? { ...it, preSell } : it)));
+  };
   // Cost per SHOE, typed on the card. Kept as the raw string so a half-typed "12."
   // survives a re-render; blank means "use the PO line / batch default", never $0.
   const setItemCost = (itemKey, cost) => setItems((arr) => arr.map((it) => (it.key === itemKey ? { ...it, cost } : it)));
@@ -849,10 +916,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const vins = await reserveMoreVins(1);
       // The next sticker goes on the pair just added, not the first short row on screen.
       lastHitRef.current = { itemKey, sizeKey };
+      lastPairRef.current = { itemKey, sizeKey }; actionSeqRef.current += 1;
       setItems((arr) => arr.map((it) => (it.key !== itemKey ? it : {
         ...it, sizes: it.sizes.map((s) => (s.key !== sizeKey ? s : { ...s, qty: s.qty + 1, vins: [...(s.vins || []), ...vins] })),
       })));
     } else {
+      lastPairRef.current = null; actionSeqRef.current += 1;
       setItems((arr) => arr.map((it) => (it.key !== itemKey ? it : {
         ...it,
         sizes: it.sizes.flatMap((s) => {
@@ -872,7 +941,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     sizes: it.sizes.map((s) => (s.expectedQty > 0 ? { ...s, qty: s.expectedQty } : s)),
   })));
 
-  const removeSizeRow = (itemKey, sizeKey) => setItems((arr) => arr.flatMap((it) => {
+  const removeSizeRow = (itemKey, sizeKey) => { lastPairRef.current = null; actionSeqRef.current += 1; return dropSizeRow(itemKey, sizeKey); };
+  const dropSizeRow = (itemKey, sizeKey) => setItems((arr) => arr.flatMap((it) => {
     if (it.key !== itemKey) return [it];
     const sizes = it.sizes.filter((s) => s.key !== sizeKey);
     return sizes.length ? [{ ...it, sizes }] : []; // drop the line if no sizes remain
@@ -985,8 +1055,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // field is `inputMode="none"` while scanning — that's what buys the exception.
   // Pairs — not lines — still short a sticker. On the PO manifest one line is four
   // sizes at four pairs each, so "1 line" would badly understate the work left.
-  const stickersShort = !rawVins ? 0 : items.reduce((n, it) => (it.pending || it.boxSwap ? n : n + it.sizes.reduce(
-    (a, s) => a + Math.max(0, (Number(s.qty) || 0) - (s.vins || []).length), 0)), 0);
+  const stickersShort = !rawVins ? 0 : items.reduce((n, it) => (it.pending || stickerFree(it) ? n : n + it.sizes.reduce(
+    (a, s) => a + Math.max(0, (Number(s.qty) || 0) - stuck(s)), 0)), 0);
   // The manifest bar is `inputMode="none"` whether or not stickers are in play, so
   // re-arming it after a tick is safe on a phone in both modes (see vin-stock.md).
   const armStickerBar = poBoxHasChecklist && !stickerTyping;
@@ -1130,13 +1200,15 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Clear the scan bar's per-cart state (cooldowns + the one-shot Undo) whenever
   // the cart it belongs to is swapped out — a different box, or a committed one.
   function resetScanState() {
-    scanRecentRef.current = {}; lastScanRef.current = null;
+    scanRecentRef.current = {}; lastScanRef.current = null; lastPairRef.current = null;
+    recentBindsRef.current = []; actionSeqRef.current += 1;
     setCanUndo(false); setScanInput(''); setScanCam(false); setFlash(null);
   }
 
   // `seed` (optional): `{ draft }` opens straight onto a shoe, `{ code }` looks one up.
   // Buttons call this bare, so an event arriving here carries neither and is ignored.
   function openAddItem(seed) {
+    lastPairRef.current = null;   // the picker adds pairs by the handful — none of them is "the pair just scanned"
     const draft0 = seed?.draft || null;
     draftRef.current = draft0;
     setDraft(draft0); setMInput(seed?.code || ''); setMError(''); setPendingSwitch(null); setMCam(false); recentRef.current = {}; setShowAdd(true);
@@ -1155,7 +1227,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         gender: item.gender || null, colorway: item.colorway || '', withBox: item.withBox !== false, goatOnly: !!item.goatOnly, rows: [],
       },
     } : { code });
-    setFlash({ type: 'added', text: `${item?.name || item?.sku || code} — tap each size you have, set how many, then Complete${rawVinsRef.current ? '. Their 1IDs go on next.' : ''}` });
+    setFlash({ type: 'added', text: `${item?.name || item?.sku || code} — tap each size you have, set how many, then Complete${rawVinsRef.current ? (preSellDefaultRef.current ? '. Pre-sell pairs need no 1ID.' : '. Their 1IDs go on next.') : ''}` });
   }
   function closeAddItem() { setShowAdd(false); setDraft(null); setPendingSwitch(null); setMError(''); setMCam(false); }
 
@@ -1172,8 +1244,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     setRawVins(true);
     setRawOffer(false);
     setMError('');   // the dialog's "turn on Raw first" line is answered now
-    setItems((arr) => arr.map((it) => ({ ...it, sizes: it.sizes.map((sz) => ({ ...sz, vins: [] })) })));
-    setFlash({ type: 'added', text: 'Raw 1ID stickers on — scan that sticker again. Every pair in the list now takes one.' });
+    // Only the numbers reserved for PRINTING are dropped. A 1ID already scanned onto a
+    // pair is physically on it and stays.
+    setItems((arr) => arr.map((it) => ({ ...it, sizes: it.sizes.map((sz) => ({ ...sz, vins: keepRoll(sz.vins) })) })));
+    setFlash({ type: 'added', text: preSellDefaultRef.current
+      ? 'Raw 1ID stickers on — scan that sticker again. Pre-sell pairs need none; every other pair takes one.'
+      : 'Raw 1ID stickers on — scan that sticker again. Every pair in the list now takes one.' });
     scanInputRef.current?.focus({ preventScroll: true });
   }
 
@@ -1198,7 +1274,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     // A 1ID sticker belongs on a pair that is already in the list — the picker has no
     // pair yet. Looked up as a SKU it would only come back "not found".
     if (rawVinsRef.current && isRollVin(c)) {
-      setMError(`${c.toUpperCase()} is a 1ID sticker — complete this shoe first, then scan its stickers on the list.`);
+      setMError(preSellDefaultRef.current
+        ? `${c.toUpperCase()} is a 1ID sticker — complete this shoe first. Pre-sell pairs need no 1ID; if these weren’t pre-sold, untick Pre-sell on the shoe and scan the 1IDs on the list.`
+        : `${c.toUpperCase()} is a 1ID sticker — complete this shoe first, then scan its stickers on the list.`);
       scanFeedback('dup');
       return;
     }
@@ -1358,10 +1436,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const item = await buildItemFromDraft(draftRef.current);
       if (!item) return;
       addOrMergeItem(item);
+      lastPairRef.current = null;
       closeAddItem();
       if (rawVinsRef.current) {
         const n = item.sizes.reduce((a, s) => a + (Number(s.qty) || 0), 0);
-        setFlash({ type: 'added', text: `✓ ${item.name || item.sku} · ${n} pair${n === 1 ? '' : 's'} — now scan a 1ID onto each; the bar names the size it goes on` });
+        setFlash({ type: 'added', text: preSellHeld(item)
+          ? `✓ ${item.name || item.sku} · ${n} pair${n === 1 ? '' : 's'} — pre-sell, no 1ID needed. Untick Pre-sell on it if ${n === 1 ? 'it wasn’t' : 'they weren’t'} pre-sold.`
+          : `✓ ${item.name || item.sku} · ${n} pair${n === 1 ? '' : 's'} — now scan a 1ID onto each; the bar names the size it goes on` });
       }
       // Back to the scan bar: the stickers (or the next shoe) come in there.
       if (poBoxHasChecklistRef.current) scanInputRef.current?.focus({ preventScroll: true });
@@ -1373,6 +1454,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const item = await buildItemFromDraft(draftRef.current);
       if (!item) return; // current invalid — keep editing it (prompt stays)
       addOrMergeItem(item);
+      lastPairRef.current = null;
       const next = pendingSwitch; setPendingSwitch(null);
       const rows = next.scannedSize ? [{ key: cartKey++, size: next.scannedSize, qty: 1, upc: next.scannedUpc }] : [];
       setDraft({ ...next, withBox: true, rows });
@@ -1400,9 +1482,111 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // one thing it must never do is stop intake. Nothing is lost by that: `items.vin` is
   // UNIQUE NOT NULL, so a sticker that's secretly already on another shoe is refused
   // at commit, naming itself, rather than being silently accepted.
+  // Briefly, a 1ID just put on may not be in the cart mirror yet — it still counts as used.
+  const inCart = (vin) => itemsRef.current.some((it) => it.sizes.some((sz) => (sz.vins || []).includes(vin)))
+    || recentBindsRef.current.some((r) => r.vin === vin && Date.now() - r.at < 1500);
+  const noteBind = (key, vin) => { recentBindsRef.current = [...recentBindsRef.current.filter((r) => Date.now() - r.at < 4000), { key, vin, at: Date.now() }]; };
+  // Put a 1ID on a pair of a row that NEEDS one (its pairs are interchangeable).
+  function putSticker({ itemKey, sizeKey, vin }) {
+    noteBind(`${itemKey}:${sizeKey}`, vin);
+    setItems((arr) => arr.map((it) => {
+      if (it.key !== itemKey || it.pending) return it;
+      const sz = it.sizes.find((z) => z.key === sizeKey);
+      if (!sz || (Number(sz.qty) || 0) <= stuck(sz)) return it;
+      // Only real stickers stay in the slot: a dated number left there is on nothing.
+      return { ...it, sizes: it.sizes.map((z) => (z.key === sizeKey ? { ...z, vins: [...keepRoll(z.vins), vin] } : z)) };
+    }));
+  }
+  // Take a 1ID back off — wherever it is now (the row it went on may have merged since).
+  function takeSticker(vin) {
+    recentBindsRef.current = recentBindsRef.current.filter((r) => r.vin !== vin);
+    setItems((arr) => arr.map((it) => (!it.sizes.some((z) => (z.vins || []).includes(vin)) ? it : {
+      ...it, sizes: it.sizes.map((z) => ((z.vins || []).includes(vin) ? { ...z, vins: z.vins.filter((v) => v !== vin) } : z)),
+    })));
+  }
+  const sameLineKeys = (x, y) => x.withBox === y.withBox && !!x.boxSwap === !!y.boxSwap && !!x.goatOnly === !!y.goatOnly && sameSku(x.sku, y.sku) && sameCheck(x, y);
+  // "THIS pair was not pre-sold" (a 1ID scanned straight after the shoe): the pair leaves
+  // its ticked line and goes, with its 1ID, onto an UNTICKED line of the same shoe — the
+  // one already there, or a new one. A ticked line holding just that one pair is simply
+  // unticked in place. `info` says where it came from, so Undo can put it back.
+  function splitOut(arr, from, vin, info) {
+    const line = arr.find((x) => x.key === from.itemKey);
+    const sz = line?.sizes.find((z) => z.key === from.sizeKey);
+    if (!line || line.pending || !sz || !preSellHeld(line) || line.expected || (Number(sz.qty) || 0) < 1) return arr;
+    const units = line.sizes.reduce((a, z) => a + Math.max(0, Number(z.qty) || 0), 0);
+    const sib = arr.find((x) => x.key !== line.key && !x.pending && !x.failed && !x.expected && x.preSell !== true && sameLineKeys(x, line));
+    if (units === 1 && !sib) {
+      info.inPlace = true;
+      return arr.map((x) => (x.key !== line.key ? x : { ...x, preSell: false, sizes: x.sizes.map((z) => (z.key === sz.key ? { ...z, vins: [...keepRoll(z.vins), vin] } : z)) }));
+    }
+    const q = (Number(sz.qty) || 1) - 1;
+    const rest = { ...line, sizes: line.sizes.flatMap((z) => (z.key !== sz.key ? [z] : q === 0 ? [] : [{ ...z, qty: q, scanned: Math.max(0, Math.min(q, (Number(z.scanned) || 0) - 1)), vins: (z.vins || []).slice(0, q) }])) };
+    const one = { key: info.sizeKey, size: sz.size, qty: 1, scanned: 1, needsSize: !!sz.needsSize, upc: sz.upc || '', vins: [vin] };
+    let out = arr.flatMap((x) => (x.key !== line.key ? [x] : rest.sizes.length ? [rest] : []));
+    if (sib) {
+      const j = String(sz.size || '').trim() ? sib.sizes.findIndex((z) => z.size === sz.size) : -1;
+      const sizes = j === -1 ? [...sib.sizes, one]
+        : sib.sizes.map((z, n) => (n !== j ? z : { ...z, qty: (Number(z.qty) || 0) + 1, scanned: (Number(z.scanned) || 0) + 1, upc: z.upc || one.upc, vins: [...(z.vins || []), vin] }));
+      return out.map((x) => (x.key === sib.key ? { ...x, sizes } : x));
+    }
+    const fresh = { ...line, key: info.itemKey, preSell: false, sizes: [one] };
+    // Beside the shoe it came from — the two halves of one shoe read as one.
+    const at = out.findIndex((x) => x.key === line.key);
+    return at === -1 ? [fresh, ...out] : [...out.slice(0, at), fresh, ...out.slice(at)];
+  }
+  // …and back again: the pair returns to a ticked line of that shoe, without the 1ID.
+  function splitBack(arr, vin, info) {
+    const holder = arr.find((x) => x.sizes.some((z) => (z.vins || []).includes(vin)));
+    if (!holder) return arr;
+    const hz = holder.sizes.find((z) => (z.vins || []).includes(vin));
+    if (info.inPlace && holder.sizes.reduce((a, z) => a + Math.max(0, Number(z.qty) || 0), 0) === 1) {
+      return arr.map((x) => (x.key !== holder.key ? x : { ...x, preSell: true, sizes: x.sizes.map((z) => ({ ...z, vins: (z.vins || []).filter((v) => v !== vin) })) }));
+    }
+    const q = (Number(hz.qty) || 1) - 1;
+    const left = { ...holder, sizes: holder.sizes.flatMap((z) => (z.key !== hz.key ? [z] : q === 0 ? [] : [{ ...z, qty: q, scanned: Math.max(0, Math.min(q, (Number(z.scanned) || 0) - 1)), vins: z.vins.filter((v) => v !== vin) }])) };
+    let out = arr.flatMap((x) => (x.key !== holder.key ? [x] : left.sizes.length ? [left] : []));
+    const home = out.find((x) => x.key !== holder.key && !x.pending && !x.failed && !x.expected && x.preSell === true && sameLineKeys(x, holder));
+    const one = { key: cartKey++, size: hz.size, qty: 1, scanned: 1, needsSize: !!hz.needsSize, upc: hz.upc || '', vins: [] };
+    if (home) {
+      const j = String(hz.size || '').trim() ? home.sizes.findIndex((z) => z.size === hz.size) : -1;
+      const sizes = j === -1 ? [...home.sizes, one] : home.sizes.map((z, n) => (n !== j ? z : { ...z, qty: (Number(z.qty) || 0) + 1, scanned: (Number(z.scanned) || 0) + 1 }));
+      info.back = { itemKey: home.key, sizeKey: j === -1 ? one.key : home.sizes[j].key };
+      return out.map((x) => (x.key === home.key ? { ...x, sizes } : x));
+    }
+    const fresh = { ...holder, key: cartKey++, preSell: true, sizes: [one] };
+    info.back = { itemKey: fresh.key, sizeKey: one.key };
+    return [fresh, ...out];
+  }
+
   async function bindSticker(code) {
     const vin = String(code).trim().toUpperCase();
+    const preShip = !!preSellDefaultRef.current;
     const slot = pickStickerSlot(itemsRef.current);
+    if (slot?.pending) {
+      // The shoe scanned a moment ago is still being looked up. Putting this 1ID on any
+      // OTHER pair would be a guess — and on a pre-sell shipment a wrong guess lists
+      // somebody's order. Nothing is bound; the same sticker is scanned again.
+      setFlash({ type: 'dup', text: `Still looking that shoe up — scan ${vin} again in a second.` });
+      scanFeedback('dup');
+      api.scanFailure({ code: vin, reason: 'presell_sticker_early', screen: 'receiving' });
+      return;
+    }
+    if (slot?.sheet) {
+      // A row of the order's own sheet can't be split — the sheet is what the count is
+      // read against. Its pairs get 1IDs once the SHOE is unticked.
+      setFlash({ type: 'dup', text: `${vin} was not put on — ${slot.item.name || slot.item.sku || 'that shoe'} is ticked Pre-sell, and pre-sell pairs need no 1ID. If its pairs were NOT pre-sold, untick Pre-sell on the shoe, then scan their 1IDs.` });
+      scanFeedback('dup');
+      api.scanFailure({ code: vin, reason: 'presell_no_pair', detail: 'ticked row on a PO sheet', screen: 'receiving' });
+      return;
+    }
+    if (!slot && preShip) {
+      // Pre-sell shipment, nothing waiting: a 1ID only ever goes on a pair that was NOT
+      // pre-sold, and it has to be said which — never guessed onto some pre-sell pair.
+      setFlash({ type: 'dup', text: `${vin} has nothing to go on — pre-sell pairs need no 1ID. For a pair that was NOT pre-sold: scan the shoe, then its 1ID (or untick Pre-sell on its card).` });
+      scanFeedback('dup');
+      api.scanFailure({ code: vin, reason: 'presell_no_pair', screen: 'receiving' });
+      return;
+    }
     if (!slot) {
       // Keyed on whether there IS a list, not on whether this is a PO: telling somebody
       // to tick a size off a checklist that doesn't exist is how they end up stuck.
@@ -1413,45 +1597,88 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       return;
     }
     const target = slot.item;
-    if (itemsRef.current.some((it) => it.sizes.some((sz) => (sz.vins || []).includes(vin)))) {
+    if (inCart(vin)) {
       setFlash({ type: 'dup', text: `1ID ${vin} is already on a pair in this batch` });
       scanFeedback('dup');
       return;
     }
+    const where = `${target.name || target.sku || 'pair'}${slot.size.size ? ` · size ${slot.size.size}` : ''}`;
 
-    let warn = '';
-    try {
-      const r = await api.checkVin(vin);
-      if (r.state === 'assigned') {
-        const on = r.item ? ` (on ${r.item.sku || r.item.name || r.item.vin})` : '';
-        setFlash({ type: 'dup', text: `1ID ${vin} is already used${on} — grab another sticker` });
-        scanFeedback('dup');
-        return;
+    if (!preShip) {
+      // An ORDINARY shipment: exactly as it always was — ask the server, then bind. The
+      // check is ADVISORY (flaky Wi-Fi is why this mode exists): unreachable → bind anyway.
+      let warn = '';
+      try {
+        const r = await api.checkVin(vin);
+        if (r.state === 'assigned') {
+          const on = r.item ? ` (on ${r.item.sku || r.item.name || r.item.vin})` : '';
+          setFlash({ type: 'dup', text: `1ID ${vin} is already used${on} — grab another sticker` });
+          scanFeedback('dup');
+          return;
+        }
+        if (r.state === 'void') {
+          setFlash({ type: 'dup', text: `1ID ${vin} was voided — grab another sticker` });
+          scanFeedback('dup');
+          return;
+        }
+        if (r.state === 'unknown') warn = ' · not in the printed stock';
+      } catch (err) {
+        if (err.unauthorized) return onSignOut();
+        warn = ' · couldn’t check it, saved anyway';
       }
-      if (r.state === 'void') {
-        setFlash({ type: 'dup', text: `1ID ${vin} was voided — grab another sticker` });
-        scanFeedback('dup');
-        return;
-      }
-      if (r.state === 'unknown') warn = ' · not in the printed stock';
-    } catch (err) {
-      if (err.unauthorized) return onSignOut();
-      warn = ' · couldn’t check it, saved anyway';
+      // The exact row pickStickerSlot named — the one the screen highlighted.
+      putSticker({ itemKey: target.key, sizeKey: slot.size.key, vin });
+      setFlash({ type: 'added', text: `✓ ${vin} → ${where}${warn}` });
+      scanFeedback('added');
+      return;
     }
 
-    // The exact row pickStickerSlot named — the one the screen highlighted. Binding
-    // "the first short row" again here could land it elsewhere if a count changed
-    // between the scan and the server check.
-    setItems((arr) => arr.map((it) => {
-      if (it.key !== target.key) return it;
-      return {
-        ...it,
-        sizes: it.sizes.map((sz) => (sz.key === slot.size.key
-          ? { ...sz, vins: [...(sz.vins || []), vin] } : sz)),
-      };
-    }));
-    setFlash({ type: 'added', text: `✓ ${vin} → ${target.name || target.sku || 'pair'}${slot.size.size ? ` · size ${slot.size.size}` : ''}${warn}` });
+    // A PRE-SELL shipment: the 1ID goes on NOW and is checked after. Nothing waits on the
+    // network, so nothing can change between the scan and the bind — the pair it lands on
+    // is the pair the bar named, Undo sees scans in the order they were made, and Review
+    // counts it straight away. A sticker the server then refuses is taken back off, out
+    // loud (and a pair it had moved off its pre-sell line goes back: held, the safe side).
+    const seq = (actionSeqRef.current += 1);
+    const from = { itemKey: target.key, sizeKey: slot.size.key };
+    const info = slot.optional ? { itemKey: cartKey++, sizeKey: cartKey++ } : null;
+    if (slot.optional) {
+      lastPairRef.current = null;            // one shoe scan buys ONE 1ID
+      noteBind(`${from.itemKey}:${from.sizeKey}`, vin);
+      setItems((arr) => splitOut(arr, from, vin, info));
+    } else putSticker({ ...from, vin });
+    // Undo takes the sticker back first, then (pressed again) the shoe it went on.
+    lastScanRef.current = { sticker: { vin, from, info }, prev: lastScanRef.current };
+    setCanUndo(true);
+    setFlash({ type: slot.optional ? 'warn' : 'added', text: `✓ ${vin} → ${where}${slot.optional ? ' — has a 1ID, so NOT pre-sell: the PH team will list it' : ''}` });
     scanFeedback('added');
+
+    let bad = '';
+    const check = api.checkVin(vin).then((r) => {
+      if (r.state === 'assigned') bad = `is already used${r.item ? ` (on ${r.item.sku || r.item.name || r.item.vin})` : ''}`;
+      else if (r.state === 'void') bad = 'was voided';
+    }, (err) => { if (err.unauthorized) onSignOut(); /* unreachable → it stays on; the commit refuses a used number by name */ });
+    pendingChecksRef.current.add(check);
+    await check;
+    pendingChecksRef.current.delete(check);
+    if (!bad) return;
+    // Refused. Only if it is still in the cart (Undo may have taken it back already).
+    const still = itemsRef.current.some((it) => it.sizes.some((z) => (z.vins || []).includes(vin))) || recentBindsRef.current.some((r) => r.vin === vin);
+    if (still) {
+      if (info) setItems((arr) => splitBack(arr, vin, info)); else takeSticker(vin);
+      recentBindsRef.current = recentBindsRef.current.filter((r) => r.vin !== vin);
+      // Out of the Undo history too — it is not on a pair any more.
+      const drop = (h) => (!h ? h : h.sticker?.vin === vin ? h.prev || null : { ...h, prev: drop(h.prev) });
+      lastScanRef.current = drop(lastScanRef.current);
+      if (!lastScanRef.current) setCanUndo(false);
+    }
+    // The replacement goes on the SAME pair only when nothing was done since the scan.
+    const rearm = still && !!info && info.inPlace && actionSeqRef.current === seq;
+    if (rearm) lastPairRef.current = { ...from };
+    setFlash({ type: 'dup', text: `1ID ${vin} ${bad} — taken back off ${where}. ${info
+      ? (rearm ? 'Grab another sticker and scan it now: it goes on the same pair.' : 'That pair is pre-sell again — untick Pre-sell on its shoe if it wasn’t pre-sold, then scan a fresh 1ID.')
+      : 'Grab another sticker and scan it onto that row.'}` });
+    scanFeedback('dup');
+    api.scanFailure({ code: vin, reason: bad === 'was voided' ? 'void' : 'assigned', detail: `taken back off ${where}`, screen: 'receiving' });
   }
 
   // The scan bar on the PO manifest: the shoe in hand, in whatever order the box comes
@@ -1495,7 +1722,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const over = exp != null && got + 1 > exp;
       setFlash(over
         ? { type: 'warn', text: `${hit.item.name || hit.item.sku} · size ${hit.size.size} — that's ${got + 1}, the label declared ${exp}. Recorded as an extra.` }
-        : { type: 'added', text: `✓ ${hit.item.name || hit.item.sku} · size ${hit.size.size} — ${got + 1} of ${exp ?? '?'}${rawVinsRef.current ? ' · now its 1ID' : ''}` });
+        : { type: 'added', text: `✓ ${hit.item.name || hit.item.sku} · size ${hit.size.size} — ${got + 1} of ${exp ?? '?'}${rawVinsRef.current ? (preSellHeld(hit.item) ? ' · pre-sell, no 1ID needed' : ' · now its 1ID') : ''}` });
       scanFeedback(over ? 'dup' : 'added');
       return;
     }
@@ -1551,6 +1778,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     if (isRollVin(c)) return rollStickerWhileOff(c);
     setRawOffer(false);   // a shoe scanned normally — the offer was about the last scan
 
+    lastPairRef.current = null;   // a new shoe — the last one is no longer "just scanned"
     const isUpc = isUpcCode(c);
     // Receiving against a PO with no per-label list (whole-order manifest, or a label
     // that declared nothing): a typed style code opens the size + quantity picker, the
@@ -1560,6 +1788,17 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     const boxSwap = !withBox && scanSwapRef.current;
     const lineKey = cartKey++;
     lastScanRef.current = { lineKey, vin: null }; setCanUndo(true);
+    // THIS scan owns the next sticker from now on — even while its lookup is still out,
+    // and even if an older scan's lookup answers after it.
+    lastPairRef.current = { lineKey, pending: true };
+    actionSeqRef.current += 1;
+    const landed = (itemKey, sizeKey) => {
+      if (lastPairRef.current?.lineKey === lineKey) lastPairRef.current = { itemKey, sizeKey, lineKey };
+      // Undo of a scan steps THAT row back one, wherever the scan ended up.
+      const own = (h) => (!h ? null : h.lineKey === lineKey ? h : own(h.prev));
+      const mine = own(lastScanRef.current);
+      if (mine) mine.pair = { itemKey, sizeKey };
+    };
     const placeholder = {
       key: lineKey, pending: true, code: c, name: '', sku: '', image: '', source: 'manual',
       upc: isUpc ? c : '', gender: null, colorway: '', withBox, boxSwap, goatOnly: false, preSell: preSellDefaultRef.current, sizes: [],
@@ -1593,12 +1832,16 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       if (known && known.item.withBox === withBox && !!known.item.boxSwap === boxSwap && !known.item.goatOnly
         && !!known.item.preSell === !!preSellDefaultRef.current) {
         const { item: kit, size: ksz } = known;
+        // Undone (or removed) while the lookup was out: the pair must not come back.
+        if (!itemsRef.current.some((x) => x.key === lineKey)) return;
         lastHitRef.current = { itemKey: kit.key, sizeKey: ksz.key };
+        landed(kit.key, ksz.key);
         // Undo steps that row back one, the way a manifest hit is undone — the line
         // this scan opened is gone, so undoing by lineKey would remove nothing.
-        lastScanRef.current = { manifest: { itemKey: kit.key, sizeKey: ksz.key } };
+        if (lastScanRef.current?.lineKey === lineKey) lastScanRef.current = { manifest: { itemKey: kit.key, sizeKey: ksz.key } };
         setItems((arr) => {
           const rest = arr.filter((x) => x.key !== lineKey);
+          if (rest.length === arr.length) return arr;
           const bumped = rest.map((it) => (it.key !== kit.key ? it : {
             ...it,
             sizes: it.sizes.map((s) => (s.key !== ksz.key ? s : {
@@ -1612,8 +1855,10 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         setFlash({ type: 'added', text: `✓ ${kit.name || kit.sku || c} · size ${ksz.size} — same code as the box you sized` });
         return;
       }
+      const failKey = cartKey++;
+      landed(lineKey, failKey);
       setItems((arr) => arr.map((it) => (it.key !== lineKey ? it : {
-        ...it, pending: false, failed: true, sizes: [{ key: cartKey++, size: '', qty: 1, needsSize: true, upc: isUpc ? c : '', vins: vin ? [vin] : [] }],
+        ...it, pending: false, failed: true, sizes: [{ key: failKey, size: '', qty: 1, needsSize: true, upc: isUpc ? c : '', vins: vin ? [vin] : [] }],
       })));
       setFlash({ type: 'dup', text: look.err?.timeout
         ? `Catalogue timed out · ${c} — scan it again, or fill it in below`
@@ -1627,6 +1872,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     const remembered = !p.scannedSize && known ? String(known.size.size).trim() : '';
     const size = p.scannedSize || remembered;
     setItems((arr) => {
+      // Undone (or removed) while the lookup was out: the pair must not come back by
+      // merging into the shoe already in the cart.
+      if (!arr.some((x) => x.key === lineKey)) return arr;
       // A re-released shoe comes back with several style codes and no way for the
       // server to know which is printed on THIS box. If the warehouse has already
       // picked one for this shoe earlier in the cart, apply it silently — the whole
@@ -1652,6 +1900,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         // On a PO sheet a new line sits BELOW the expected rows, so "first short row"
         // would hand its sticker to some other pair — aim it at this one.
         if (poBoxHasChecklistRef.current) lastHitRef.current = { itemKey: lineKey, sizeKey: resolved.sizes[0].key };
+        landed(lineKey, resolved.sizes[0].key);
         return arr.map((it) => (it.key === lineKey ? resolved : it));
       }
       const sizes = arr[i].sizes.map((s) => ({ ...s, vins: [...(s.vins || [])] }));
@@ -1667,6 +1916,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         if (isUpc && !sizes[j].upc) sizes[j].upc = c;
       }
       const merged = { ...arr[i], sizes, image: arr[i].image || resolved.image };
+      landed(arr[i].key, sizes[j === -1 ? sizes.length - 1 : j].key);
       // On a PO manifest the list is a fixed sheet read top to bottom, so the shoe
       // stays where it is and the next sticker is aimed by the hit, not by position.
       if (poBoxHasChecklistRef.current) {
@@ -1687,7 +1937,57 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   function undoLastScan() {
     const last = lastScanRef.current;
     if (!last) return;
-    lastScanRef.current = null; setCanUndo(false);
+    lastScanRef.current = null; setCanUndo(false); lastPairRef.current = null;
+    recentBindsRef.current = []; actionSeqRef.current += 1;
+    // The last scan was a 1ID (pre-sell shipments keep it in the history): take THAT
+    // sticker back off. If it had moved its pair off a pre-sell line, the pair goes back
+    // (held again). The shoe it went on is the next Undo.
+    if (last.sticker) {
+      const { vin, info } = last.sticker;
+      const prev = last.prev || null;
+      if (info) {
+        setItems((arr) => {
+          const next = splitBack(arr, vin, info);
+          // The shoe scan underneath now lives where the pair went back to.
+          if (info.back && prev?.pair) prev.pair = info.back;
+          return next;
+        });
+      } else takeSticker(vin);
+      if (prev) { lastScanRef.current = prev; setCanUndo(true); }
+      setFlash({ type: 'warn', text: `1ID ${vin} taken back off — it is free to use again${info ? '; that pair is pre-sell again' : ''}` });
+      return;
+    }
+    // ONE scan is ONE pair. When the scan's pair sits on a row holding more than that
+    // pair — it merged into a shoe already in the cart, or later scans merged into ITS
+    // line — step that row back one instead of dropping the line (which removed every
+    // pair on it) or, with no reserved number to find it by, removing nothing at all.
+    if (!last.manifest && last.pair) {
+      const line = itemsRef.current.find((x) => x.key === last.pair.itemKey);
+      const units = line ? line.sizes.reduce((a, z) => a + Math.max(0, Number(z.qty) || 0), 0) : 0;
+      const viaVin = last.vin && line?.sizes.some((z) => (z.vins || []).includes(last.vin));
+      if (line && (line.key !== last.lineKey || units > 1) && !viaVin) {
+        const { itemKey, sizeKey } = last.pair;
+        // A row of the order's own sheet is never removed — the warehouse still has to
+        // count against it. Step its count back the way a manifest hit is undone.
+        if (line.expected) {
+          const z = line.sizes.find((x) => x.key === sizeKey);
+          if (z) setSizeQty(itemKey, sizeKey, (Number(z.qty) || 1) - 1, { scanDelta: -1 });
+          setFlash({ type: 'warn', text: 'Last scan removed' });
+          return;
+        }
+        setItems((arr) => arr.flatMap((it) => {
+          if (it.key !== itemKey) return [it];
+          const sizes = it.sizes.flatMap((z) => {
+            if (z.key !== sizeKey) return [z];
+            const q = Math.max(0, (Number(z.qty) || 1) - 1);
+            return q === 0 ? [] : [{ ...z, qty: q, scanned: Math.max(0, Math.min(q, (Number(z.scanned) || 0) - 1)), vins: (z.vins || []).slice(0, q) }];
+          });
+          return sizes.length ? [{ ...it, sizes }] : [];
+        }));
+        setFlash({ type: 'warn', text: 'Last scan removed' });
+        return;
+      }
+    }
     // A scan that landed on a manifest row is undone by stepping that row back one —
     // the row itself stays, it was expected. setSizeQty trims the last sticker with it.
     if (last.manifest) {
@@ -1906,6 +2206,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     const it = itemsRef.current.find((x) => x.key === key);
     for (const s of it?.sizes || []) if (s.upc) codeDecisionsRef.current.delete(s.upc);
     for (const u of it?.codeCheckUpcs || []) codeDecisionsRef.current.delete(u);
+    lastPairRef.current = null;
     setItems((arr) => arr.filter((i) => i.key !== key));
   };
   // How many pairs of this size — on the Items step too, not just Review. A scan that
@@ -2004,8 +2305,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // mode exists to avoid. So it rides the same machinery: blocks Review, blocks commit,
   // and focusFirstUnresolved puts the cursor on it.
   // A BOX-SWAP pair gets its sticker later, at the swap (no-box.md) — never asked for here.
-  const needsSticker = (it) => rawVins && !it.pending && !it.boxSwap && it.sizes.some(
-    (sz) => (Number(sz.qty) || 0) > (sz.vins || []).length,
+  // A PRE-SELL pair gets none at all — it is already somebody's order (pre-sell.md).
+  const needsSticker = (it) => rawVins && !it.pending && !stickerFree(it) && it.sizes.some(
+    (sz) => (Number(sz.qty) || 0) > stuck(sz),
   );
   // A shoe sold under more than one style code can't commit until somebody says
   // which code is on the box. Filing it under the wrong one splits the SKU in the
@@ -2032,22 +2334,45 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   function pickStickerSlot(list) {
     // The pair just scanned or ticked, if it is still short a sticker — the manifest
     // is worked in the order the box comes out, not the order the list is printed.
+    // Pre-sell shipment: the pair JUST scanned, on a shoe still ticked Pre-sell. It needs
+    // no sticker — but a 1ID scanned right after it goes on it (and marks that one pair
+    // not pre-sold). Only ever that pair, and only until the next action: a pre-sell pair
+    // is never picked by position, or a stray sticker would quietly free somebody's order.
+    // Stickers put on a moment ago that this copy of the cart does not show yet still
+    // take their place, so two fired back to back cannot both count the same one.
+    const onTheWay = (it, size) => recentBindsRef.current.filter((r) => r.key === `${it.key}:${size.key}` && Date.now() - r.at < 4000 && !(size.vins || []).includes(r.vin)).length;
+    const free = (it, size) => (Number(size.qty) || 0) > stuck(size) + onTheWay(it, size);
+    const just = lastPairRef.current;
+    // Its lookup is still out: no pair can be named yet, and on a pre-sell shipment the
+    // sticker must not fall through to some other row meanwhile.
+    if (just?.pending && preSellDefaultRef.current) return { pending: true };
+    if (just && !just.pending) {
+      const it = list.find((x) => x.key === just.itemKey && !x.pending && preSellHeld(x));
+      const size = it?.sizes.find((z) => z.key === just.sizeKey);
+      // A row of the order's own sheet is not split — said out loud, never bound elsewhere.
+      if (size && (Number(size.qty) || 0) >= 1) return it.expected ? { item: it, size, sheet: true } : { item: it, size, optional: true };
+    }
     const hit = lastHitRef.current;
     if (hit) {
-      const it = list.find((x) => x.key === hit.itemKey && !x.pending && !x.boxSwap);
+      const it = list.find((x) => x.key === hit.itemKey && !x.pending && !stickerFree(x));
       const size = it?.sizes.find((z) => z.key === hit.sizeKey);
-      if (size && (Number(size.qty) || 0) > (size.vins || []).length) return { item: it, size };
+      if (size && free(it, size)) return { item: it, size };
     }
     for (const it of list) {
-      if (it.pending || it.boxSwap) continue;
+      if (it.pending || stickerFree(it)) continue;
       const sizes = isPoReceive ? [...it.sizes].sort(compareSizes) : it.sizes;
       for (const size of sizes) {
-        if ((Number(size.qty) || 0) > (size.vins || []).length) return { item: it, size };
+        if (free(it, size)) return { item: it, size };
       }
     }
     return null;
   }
-  const awaitingSticker = rawVins ? pickStickerSlot(items) : null;
+  const nextSticker = rawVins ? pickStickerSlot(items) : null;
+  // `awaitingSticker` = a pair that MUST get one. `optionalSticker` = the pre-sell pair
+  // just scanned, which takes one only if it wasn't pre-sold. Both come from the one
+  // pick, so the screen still never points at a different pair than the scan hits.
+  const awaitingSticker = nextSticker && !nextSticker.optional && !nextSticker.pending && !nextSticker.sheet ? nextSticker : null;
+  const optionalSticker = nextSticker?.optional ? nextSticker : null;
   const unresolvedMsg = missingStickers
     ? (poBoxHasChecklist
       ? `${stickersShort} ticked pair${stickersShort === 1 ? '' : 's'} still need${stickersShort === 1 ? 's' : ''} a 1ID sticker — scan one onto each highlighted row.`
@@ -2301,18 +2626,29 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     }
     setStep(2);
   }
+  // A pre-sell shipment on which NOTHING would be held is a half-finished answer, not a
+  // shipment with no pre-sell in it — committing it lists somebody else's pairs. Checked
+  // going to Review, leaving it, and at Finish (a shoe can be unticked ON Review). Only
+  // where this one commit is the whole shipment: a box of a real multi-box shipment may
+  // hold none. A purchase order with a single label IS one box.
+  const oneBoxShipment = !isBoxMode && (!isMultiBoxNew || boxSlots.length <= 1);
+  function noHoldMsg() {
+    if (!preSellSome || !oneBoxShipment || !items.length) return '';
+    if (preSellCount === 0 || preSellPairs === 0)
+      return 'Every shoe is unticked. Tick the pre-sold ones — or, if none of this shipment was pre-sold, untick “Pre-sell shipment” on Step 1.';
+    return '';
+  }
   async function goStep3() {
     setError('');
     if (!items.length) { setError('Add at least one item first.'); return; }
     if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; }
+    lastPairRef.current = null;
     // "Only some of it" and nothing marked is a half-finished answer, not a shipment
     // with no pre-sell in it — and committing it would list somebody else's pairs. Only
     // on the single-box path, where this one commit IS the whole shipment: a box of a
     // multi-box one may genuinely hold none (8 of the 9 boxes did, in the case that
     // prompted all this). The server refuses the same thing at the door.
-    if (preSellSome && !isBoxMode && !isMultiBoxNew && preSellCount === 0) {
-      setError('Every shoe is unticked. Tick the pre-sold ones — or, if none of this shipment was pre-sold, untick “Pre-sell shipment” on Step 1.'); return;
-    }
+    { const m = noHoldMsg(); if (m) { setError(m); return; } }
     // The PO checklist now starts fully unchecked, so "nothing ticked" is also what an
     // untouched screen looks like. Say so once before letting it through — an empty box
     // IS a legitimate outcome (the whole label came up short), just never a silent one.
@@ -2333,6 +2669,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     setError('');
     if (backToStickers()) return;
     if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; }
+    { const m = noHoldMsg(); if (m) { setError(m); return; } }
     setStep(4);
   }
 
@@ -2342,14 +2679,38 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     setCommitting(true);
     try {
       let batchRes = null;
+      // A sticker check still out is waited for first: one it refuses is taken back off,
+      // and a row left without its 1ID must send the person back to it — not be saved
+      // under a number that is on nothing, nor with a voided one.
+      if (pendingChecksRef.current.size) {
+        await Promise.allSettled([...pendingChecksRef.current]);
+        await new Promise((r) => setTimeout(r, 0));   // let the cart take the refusal in
+      }
+      {
+        const cur = itemsRef.current;
+        const bare = rawVinsRef.current && cur.some((it) => !it.pending && !stickerFree(it) && it.sizes.some((z) => (Number(z.qty) || 0) > stuck(z)));
+        if (bare) {
+          setShowConfirm(false); setStep(2);
+          setError('A 1ID was refused while this was being saved, so a pair is without one. Scan a fresh 1ID onto the highlighted row, then finish again. Nothing was saved.');
+          focusFirstUnresolved();
+          return;
+        }
+      }
+      // A pre-sell pair that wears no pre-printed 1ID is saved as `noSticker` — no label is
+      // printed for it, and it must get a 1ID before it can ever be freed for listing
+      // (pre-sell.md).
+      const preSellUnit = (it, vin) => {
+        const preSell = it.preSell === true;   // the line's own tick — nothing per pair
+        return { preSell, noSticker: preSell && !isRollVin(vin || '') };
+      };
       // Expand each shoe's size rows into individual physical items (qty N → N VINs).
       const out = [];
-      for (const it of items) {
+      for (const it of itemsRef.current) {
         for (const r of it.sizes) {
           // qty 0 → 0 units (a PO-manifest shortage / unchecked size). The scan
           // flow's steppers are always ≥1, so this is unchanged for normal intake.
           for (let n = 0; n < Math.max(0, Number(r.qty) || 0); n++) {
-            out.push({ name: it.name, sku: it.sku, size: r.size, dimensions: r.dimensions || null, upc: r.upc || null, image: it.image, source: it.source, gender: it.gender, colorway: it.colorway, cost: sizeCost(it, r), shelfPrice: poMoney(it, r)?.shelf ?? onlineLine(it, r)?.price ?? null, withBox: it.withBox, boxSwap: it.withBox === false && it.boxSwap === true, goatOnly: it.goatOnly, preSell: it.preSell === true, vin: r.vins?.[n] || null, ...asMens(it, r) });
+            out.push({ name: it.name, sku: it.sku, size: r.size, dimensions: r.dimensions || null, upc: r.upc || null, image: it.image, source: it.source, gender: it.gender, colorway: it.colorway, cost: sizeCost(it, r), shelfPrice: poMoney(it, r)?.shelf ?? onlineLine(it, r)?.price ?? null, withBox: it.withBox, boxSwap: it.withBox === false && it.boxSwap === true, goatOnly: it.goatOnly, ...preSellUnit(it, r.vins?.[n] || null), vin: r.vins?.[n] || null, ...asMens(it, r) });
           }
         }
       }
@@ -2407,17 +2768,18 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         const printItems = (rawVins || isBoxesPo) ? [] : (res.vins || []).map((vin, i) => ({
           vin, name: out[i]?.name, sku: out[i]?.sku, size: out[i]?.size,
           upc: out[i]?.upc, colorway: out[i]?.colorway, gender: out[i]?.gender, withBox: out[i]?.withBox,
-        })).filter((_, i) => !out[i]?.boxSwap);
+        })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || ''));
+        const noStickerCount = out.filter((o) => o.noSticker).length;
         setItems([]); setIssues([]); setKeyNotes(''); setRescanned([]); setUnitIssues({}); resetScanState(); setBoxIssue({ type: 'box_no_lid', note: '', photos: [] }); setClaimPhotos({}); setNoSlip(false);
         if (isMultiBoxNew) {
           // Mark the slot received and drop back to the box list (step 1) to do the next.
           setBoxSlots((slots) => slots.map((s, idx) => (idx === activeSlot
             ? { ...s, status: 'received', boxNumber: box.box_number, itemCount: res.count || 0 } : s)));
           setActiveSlot(null); setStep(1);
-          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, boxCommit: true, inBatchList: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
+          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, inBatchList: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
         } else {
           setStep(1);
-          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, boxCommit: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
+          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
         }
         return;
       }
@@ -2454,13 +2816,14 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const printItems = (rawVins || isBoxesPo) ? [] : (batchRes?.vins || []).map((vin, i) => ({
         vin, name: out[i]?.name, sku: out[i]?.sku, size: out[i]?.size,
         upc: out[i]?.upc, colorway: out[i]?.colorway, gender: out[i]?.gender, withBox: out[i]?.withBox,
-      })).filter((_, i) => !out[i]?.boxSwap);
+      })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || ''));
       setResult({
         batchCode: batchRes?.batchCode || null,
         newCount: batchRes?.count || 0,
         rescaledCount: rescaledDone,
         vins: batchRes?.vins || [],
         printItems,
+        noStickerCount: out.filter((o) => o.noSticker).length,
         reconcile: batchRes?.reconcile || null,
         online: onlineAtCommit,
         inboundIssues: batchRes?.inboundIssues || [],
@@ -2666,12 +3029,16 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       {/* Its own classes, not the no-tracking ones it looks like: those are
                           what e2e selects the no-tracking checkbox by. */}
                       <span className="presell-check">
-                        <input type="checkbox" checked={header.preSell === true}
+                        {/* Once the shipment has a batch the answer is the BATCH's — every
+                            later box obeys it — so it is shown, not asked again. */}
+                        <input type="checkbox" checked={isBoxMode ? batchContext?.pre_sell === true : header.preSell === true}
+                          disabled={isBoxMode || !!activeBatch}
                           onChange={(e) => {
                             const on = e.target.checked;
                             setHeader((h) => ({ ...h, preSell: on, preSellScope: on ? 'some' : null }));
                             // Shoes already in the cart follow the tick, so the tally never
                             // says 0 of 12 on a shipment somebody just declared pre-sell.
+                            lastPairRef.current = null; actionSeqRef.current += 1;
                             setItems((arr) => arr.map((it) => ({ ...it, preSell: on })));
                           }} />
                         <b>Pre-sell shipment</b>
@@ -2681,7 +3048,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                           Every shoe starts ticked Pre-sell on its card and the ones that
                           aren't are unticked there — the tally on Items and Review says how
                           many are held, which is what the question was protecting. */}
-                      {header.preSell && (
+                      {(isBoxMode ? preSellSome : header.preSell) && (
                         <span className="presell-note sm">
                           Every shoe you add starts marked <b>Pre-sell</b>. Untick the ones that weren’t sold
                           before they arrived — those go to the PH team to list.
@@ -2870,22 +3237,28 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                         <button type="button" className={`btn ${scanCam ? 'primary' : 'ghost'}`} onClick={() => setScanCam((v) => !v)} title="Scan with camera"><Icon name="camera" /></button>
                       </form>
                       <div className={`rawvin-beat ${awaitingSticker ? 'awaiting' : ''}`} role="status" aria-live="polite">
-                        {rawVins ? (awaitingSticker
-                          ? <><b>Scan a 1ID</b> onto <b>size {awaitingSticker.size.size}</b> of {awaitingSticker.item.name || awaitingSticker.item.sku || 'that pair'} — sticker {(awaitingSticker.size.vins || []).length + 1} of {Number(awaitingSticker.size.qty) || 0}{
+                        {rawVins ? (optionalSticker
+                          ? <><b>Next shoe</b> — or, if <b>size {optionalSticker.size.size}</b> of {optionalSticker.item.name || optionalSticker.item.sku || 'that pair'} was <b>not</b> pre-sold, scan a 1ID onto it</>
+                          : awaitingSticker
+                          ? <><b>Scan a 1ID</b> onto <b>size {awaitingSticker.size.size}</b> of {awaitingSticker.item.name || awaitingSticker.item.sku || 'that pair'} — sticker {stuck(awaitingSticker.size) + 1} of {Number(awaitingSticker.size.qty) || 0}{
                             // Only once the box holds more than this row's own pairs —
                             // otherwise it repeats the "of N" that's already been said.
-                            stickersShort > (Number(awaitingSticker.size.qty) || 0) - (awaitingSticker.size.vins || []).length
+                            stickersShort > (Number(awaitingSticker.size.qty) || 0) - stuck(awaitingSticker.size)
                               ? ` · ${stickersShort} left in this box` : ''}</>
                           : totalItems > 0
-                            ? <>Every pair has its 1ID ✓ — scan the next shoe, or Review when the box is empty</>
-                            : <><b>Scan each shoe</b> as you pull it from the box — any order — then scan its 1ID sticker onto it</>)
+                            ? (preSellSome
+                              ? <>Nothing waiting for a 1ID ✓ — pre-sell pairs need none. Scan the next shoe, or Review when the box is empty</>
+                              : <>Every pair has its 1ID ✓ — scan the next shoe, or Review when the box is empty</>)
+                            : preSellSome
+                              ? <><b>Scan each shoe</b> as you pull it from the box. Pre-sell pairs need no 1ID — a shoe that was <b>not</b> pre-sold is unticked on Review, then its pairs take one each</>
+                              : <><b>Scan each shoe</b> as you pull it from the box — any order — then scan its 1ID sticker onto it</>)
                           : <><b>Scan each shoe</b> as you pull it from the box, in any order — it goes up on its own row. Tick a row by hand if the barcode won't read.</>}
                       </div>
                       {scanCam && (
                         <Suspense fallback={<p className="muted">Loading camera…</p>}>
                           {/* 'rescale' is the one format set that reads a UPC AND a
                               Code128 sticker — both land on this bar. */}
-                          <CameraScanner continuous mode="rescale" onDetected={(code) => manifestScan(code, { fromCamera: true })} onClose={() => setScanCam(false)}
+                          <CameraScanner continuous mode="rescale" refireAfterGapMs={preSellSome ? 1500 : 0} onDetected={(code) => manifestScan(code, { fromCamera: true })} onClose={() => setScanCam(false)}
                             zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
                         </Suspense>
                       )}
@@ -2902,7 +3275,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       .filter((n) => n !== Number(activeBox?.boxNumber)).sort((a, b) => a - b)}
                     items={items} totalItems={totalItems} expectedUnits={manifestExpected} onAddUnexpected={openAddItem}
                     onSetQty={setSizeQty} onAskClear={(it, sz, n) => setClearAsk({ item: it, size: sz, scanned: n })} onRemoveSize={removeSizeRow} onRemoveItem={removeItem} onSetField={setItemField} onSetSize={setSizeValue} onMergeSize={mergeSizeRow}
-                    rawVins={rawVins && !isBoxesPo} awaiting={awaitingSticker} unresolved={isUnresolved}
+                    rawVins={rawVins && !isBoxesPo} awaiting={awaitingSticker || optionalSticker} preSellHeld={preSellHeld} unresolved={isUnresolved}
                     boxesOrder={isBoxesPo} onCountAsDeclared={countAsDeclared} lineChecks={(it) => <>{skuChoice(it)}{codeCheckUi(it)}</>}
                     onSetBox={setItemBox} />
                 </>
@@ -2940,7 +3313,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   <form className="searchrow" onSubmit={(e) => { e.preventDefault(); rapidScan(scanInput); }}>
                     <input ref={scanInputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
                       placeholder={isRescale ? 'Scan or type VIN / UPC / SKU'
-                        : rawVins ? (awaitingSticker ? 'Now scan the 1ID sticker' : 'Scan the shoe (UPC / SKU)')
+                        : rawVins ? (awaitingSticker ? 'Now scan the 1ID sticker' : preSellSome ? 'Scan a shoe (UPC / SKU) — or a 1ID' : 'Scan the shoe (UPC / SKU)')
                         : 'Scan or type UPC / SKU'}
                       value={scanInput} onChange={(e) => setScanInput(e.target.value)} />
                     <button className="btn primary" type="submit">Add</button>
@@ -2948,9 +3321,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   </form>
                   {rawVins && (
                     <div className={`rawvin-beat ${awaitingSticker ? 'awaiting' : ''}`} role="status" aria-live="polite">
-                      {awaitingSticker
+                      {optionalSticker
+                        ? <><b>Next shoe</b> — or, if {optionalSticker.item.name || optionalSticker.item.sku || 'that pair'}{optionalSticker.size.size ? ` size ${optionalSticker.size.size}` : ''} was <b>not</b> pre-sold, scan a 1ID onto it</>
+                        : awaitingSticker
                         ? <><b>2 · Scan the 1ID</b> sticker onto {awaitingSticker.item.name || awaitingSticker.item.sku || 'that pair'}, then stick it on</>
-                        : <><b>1 · Scan the shoe</b> — then scan its pre-printed 1ID sticker</>}
+                        : preSellSome
+                          ? <><b>Scan the shoe.</b> Pre-sell pairs need no 1ID. A pair that was <b>not</b> pre-sold gets one — scan it right after the shoe, or untick Pre-sell on its card and scan the 1IDs after</>
+                          : <><b>1 · Scan the shoe</b> — then scan its pre-printed 1ID sticker</>}
                     </div>
                   )}
                   {!isRescale && (
@@ -2965,7 +3342,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   )}
                   {scanCam && (
                     <Suspense fallback={<p className="muted">Loading camera…</p>}>
-                      <CameraScanner continuous mode={isRescale ? 'rescale' : 'product'} onDetected={(code) => rapidScan(code, { fromCamera: true })} onClose={() => setScanCam(false)}
+                      <CameraScanner continuous mode={isRescale || rawVins ? 'rescale' : 'product'} refireAfterGapMs={preSellSome ? 1500 : 0} onDetected={(code) => rapidScan(code, { fromCamera: true })} onClose={() => setScanCam(false)}
                         zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
                     </Suspense>
                   )}
@@ -3052,6 +3429,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   <div className={`presell-tally ${preSellCount ? 'on' : ''}`} role="status" aria-live="polite">
                     <b>{preSellCount}</b> of {items.length} shoe{items.length === 1 ? '' : 's'} marked <b>pre-sell</b>
                     {preSellCount === 0 ? ' — tick the spoken-for shoes on their cards.' : preSellCount === items.length ? ' — untick any shoe that wasn’t pre-sold.' : ' — the rest go to the PH team to list.'}
+                    <span className="presell-noid-note">
+                      {rawVins ? ' Pre-sell pairs need no 1ID; every other pair does.' : ' Pre-sell pairs get no label; every other pair does.'}
+                    </span>
                   </div>
                 )}
                 {!items.length ? <p className="muted">{isRescale ? 'No new stock — scan a UPC/SKU above for unlabeled stock, or scan VINs to rescan existing units.' : 'No items yet — scan a box above. Keep scanning; each one drops straight into this list.'}</p> : (
@@ -3144,9 +3524,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                         <span className="recv-unit-n">{i + 1}.</span>
                                         {s.vins?.[i]
                                           ? <span className="vin">{s.vins[i]}</span>
+                                          : preSellHeld(it)
+                                            ? <span className="vin pending">no 1ID · pre-sell</span>
                                           : rawVins
                                             ? <span className="vin need">1ID?</span>
                                             : <span className="vin pending">VIN on submit</span>}
+                                        {s.vins?.[i] && preSellHeld(it) && !rawVins && <span className="recv-unit-nobox">pre-sell — no label</span>}
                                         {!it.withBox && <span className="recv-unit-nobox">{it.boxSwap ? 'box swap — no sticker yet' : 'no box — sticker carefully'}</span>}
                                       </div>
                                     ))}
@@ -3228,6 +3611,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   <div className={`presell-tally ${preSellCount ? 'on' : ''}`} role="status" aria-live="polite">
                     <b>{preSellCount}</b> of {items.length} shoe{items.length === 1 ? '' : 's'} marked <b>pre-sell</b>
                     {preSellCount === 0 ? ' — tick the spoken-for shoes on their cards.' : preSellCount === items.length ? ' — untick any shoe that wasn’t pre-sold.' : ' — the rest go to the PH team to list.'}
+                    <span className="presell-noid-note">
+                      {rawVins ? ' Pre-sell pairs need no 1ID; every other pair does.' : ' Pre-sell pairs get no label; every other pair does.'}
+                    </span>
                   </div>
                 )}
                 {!items.length ? <p className="muted">Nothing to review — go back and add items.</p> : (
@@ -3295,7 +3681,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                       return (
                                         <div className="recv-unit" key={i}>
                                           <span className="recv-unit-n">{i + 1}.</span>
-                                          {vin ? <span className="vin">{vin}</span> : rawVins ? <span className="vin need">1ID?</span> : <span className="vin pending">VIN on submit</span>}
+                                          {vin ? <span className="vin">{vin}</span> : preSellHeld(it) ? <span className="vin pending">no 1ID · pre-sell</span> : rawVins ? <span className="vin need">1ID?</span> : <span className="vin pending">VIN on submit</span>}
+                                          {vin && preSellHeld(it) && !rawVins && <span className="recv-unit-nobox">pre-sell — no label</span>}
                                           {!it.withBox && <span className="recv-unit-nobox">{it.boxSwap ? 'box swap' : 'no box'}</span>}
                                           {vin && (
                                             <button type="button" className={`recv-unit-issue ${hasIssue(vin) ? 'flagged' : ''}`}
@@ -3424,7 +3811,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <div className="batch-bar">
                 <button className="btn ghost" onClick={() => setStep(3)}>← Back</button>
                 <div className="batch-totals"><b>{totalItems}</b> units · <b>${totalCost.toFixed(2)}</b></div>
-                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
+                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } { const m = noHoldMsg(); if (m) { setError(m); return; } } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
                   {isBoxMode || isMultiBoxNew ? 'Submit box' : isInstore ? 'Save trip' : 'Finish batch'}
                 </button>
               </div>
@@ -3630,6 +4017,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
           message={[
             result.rescaledCount ? `${result.rescaledCount} existing unit(s) rescanned & updated.` : '',
             result.newCount ? `${result.newCount} new item(s) recorded — VINs ${result.vins?.[0]}…${result.vins?.[result.vins.length - 1]}.` : '',
+            result.noStickerCount ? `${result.noStickerCount} pre-sell pair${result.noStickerCount === 1 ? '' : 's'} saved with no 1ID — nothing to stick or print for ${result.noStickerCount === 1 ? 'it' : 'them'}.` : '',
             result.boxCommit && !result.autoCompleted
               ? (result.inBatchList ? 'Back to the box list to scan the next box.' : 'Add the next box from the Batches page.') : '',
           ].filter(Boolean).join(' ')}
@@ -3769,7 +4157,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         </div>
       )}
 
-      {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onSoftKeypad={setSoftKeypad} onClose={() => setShowPrefs(false)} />}
+      {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={(on) => { setRawVins(on); if (on) setItems((arr) => arr.map((it) => ({ ...it, sizes: it.sizes.map((sz) => ({ ...sz, vins: keepRoll(sz.vins) })) }))); }} onSoftKeypad={setSoftKeypad} onClose={() => setShowPrefs(false)} />}
     </div>
   );
 }
@@ -3779,7 +4167,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
    list is the picking guide and whatever stays unticked is the shortage. Adjust the
    "got" count for a partial, add unexpected pairs (overage), then Review → per-shoe
    issues → submit the box. */
-function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, listedIn = null, rawVins = false, awaiting = null, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
+function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, listedIn = null, rawVins = false, awaiting = null, preSellHeld = () => false, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
   // Progress is AGAINST the label: an undeclared pair doesn't make a 3-of-4 box a
   // 4-of-4 one, and a third pair of a size that declared two counts as two.
   const onLabel = items.reduce((n, it) => (!it.expected || it.pending ? n : n + it.sizes.reduce((a, r) => {
@@ -3885,10 +4273,13 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                 // up says so itself — and the ONE row the next scan will land on is
                 // marked, because the person is holding that sticker over a shoe.
                 // A box-swap pair gets its sticker at the swap, not now.
-                const stickered = rawVins && !it.boxSwap;
-                const ids = stickered ? (s.vins || []).length : 0;
+                // A pre-sell pair takes none either — unless it wasn't pre-sold, and then
+                // the 1ID scanned right after it is what says so (pre-sell.md).
+                const held = rawVins && preSellHeld(it);
+                const stickered = rawVins && !it.boxSwap && !held;
+                const ids = rawVins && !it.boxSwap ? (s.vins || []).filter((v) => isRollVin(v)).length : 0;
                 const needsId = stickered && got > ids;
-                const isNext = stickered && awaiting?.size?.key === s.key;
+                const isNext = (stickered || held) && awaiting?.size?.key === s.key;
                 // The tick means THIS ROW IS DONE, not "something landed on it". It used
                 // to be `got > 0`, so scanning one of an expected two showed a ticked row
                 // that was still short — the row's own "short 1" flag contradicting its
@@ -3929,6 +4320,7 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                     {stickered && got > 0 && (
                       <span className={`po-flag id ${needsId ? 'need' : 'ok'}`}>1ID {ids}/{got}</span>
                     )}
+                    {held && got > 0 && <span className="po-flag swap" title="Pre-sell pairs need no 1ID. If this shoe was NOT pre-sold, untick Pre-sell on it and scan the 1IDs.">{ids > 0 ? `pre-sell · 1ID ${ids}/${got}` : 'pre-sell · no 1ID'}</span>}
                     {it.boxSwap && got > 0 && <span className="po-flag swap" title="Set aside for its box — the VIN sticker goes on at the box swap">box swap · sticker later</span>}
                     {/* A scan is a pair that was in a hand; a tick is a claim about all
                         of them at once. They wrote the same number and looked identical,
@@ -3955,7 +4347,9 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
       <p className="muted sm">{boxesOrder
         ? 'Check each row off as you count it out of the carton. Anything left unchecked is recorded as a shortage; use the stepper for a partial, and “Add unexpected” for boxes that aren’t on the PO.'
         : 'Scan each pair as you pull it from the box, in any order — its row counts up by itself. Anything still at 0 is recorded as a shortage; a pair that isn’t on the label is added as unexpected. Tick or step a row by hand if a barcode won’t read. Flag defects per shoe on the next screen.'}
-        {rawVins ? ' Every ticked pair also needs a 1ID sticker scanned onto it — that sticker is the pair’s number, so no label gets printed for it. A shoe marked Box swap gets its sticker later, at the box swap.' : ''}</p>
+        {rawVins ? (items.some((it) => preSellHeld(it))
+          ? ' Pre-sell pairs need no 1ID. A shoe that was NOT pre-sold: untick Pre-sell on it (on Review), then scan a 1ID onto each of its pairs. A shoe marked Box swap gets its sticker later, at the box swap.'
+          : ' Every ticked pair also needs a 1ID sticker scanned onto it — that sticker is the pair’s number, so no label gets printed for it. A shoe marked Box swap gets its sticker later, at the box swap.') : ''}</p>
     </div>
   );
 }

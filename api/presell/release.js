@@ -28,12 +28,21 @@ export default async function handler(req, res) {
   const body = await getJsonBody(req);
   const batchId = Number(body.batchId);
   if (!Number.isInteger(batchId)) return send(res, 400, { ok: false, error: 'A valid shipment is required.' });
-  const sku = String(body.sku ?? '').trim().slice(0, 60) || null;
-  const size = sku ? (String(body.size ?? '').trim().slice(0, 24) || null) : null;
+  // ONE shoe when the request names one — `sku` present, even as null: a pair received
+  // with no style code is a shoe too, and must not read as "the whole shipment". Named
+  // exactly as stored; never cut short (a truncated code could match another shoe).
+  const shoe = Object.prototype.hasOwnProperty.call(body, 'sku');
+  const rawSku = body.sku == null ? '' : String(body.sku);
+  const rawSize = body.size == null ? '' : String(body.size);
+  if (rawSku.length > 80 || rawSize.length > 24) return send(res, 400, { ok: false, error: 'That shoe or size is not one of this shipment’s.' });
+  const sku = rawSku || null;
+  const size = shoe ? (rawSize || null) : null;
   const reason = body.reason === 'not_presell' ? 'not_presell' : null;
   try {
-    const r = await releasePreSell({ batchId, sku, size, reason, createdBy: user.name || user.username || '' });
-    if (!r.released) return send(res, 409, { ok: false, error: sku
+    const r = await releasePreSell({ batchId, sku, size, reason, shoe, createdBy: user.name || user.username || '' });
+    if (r.needSticker) return send(res, 409, { ok: false, needSticker: r.needSticker,
+      error: `${r.needSticker} of those pairs ${r.needSticker === 1 ? 'has' : 'have'} no 1ID yet. A pair needs its 1ID before it can be listed — tap “no 1ID” beside the size and put one on, then free ${r.needSticker === 1 ? 'it' : 'them'}.` });
+    if (!r.released) return send(res, 409, { ok: false, error: shoe
       ? 'Nothing to free there — those pairs are already listed or spoken for.'
       : 'Nothing left to release — every unit on this shipment is already spoken for.' });
     return send(res, 200, { ok: true, ...r });

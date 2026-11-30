@@ -1054,7 +1054,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
   const sql = db();
   const queries = items.map((it) => sql`
     INSERT INTO items
-      (vin, batch_id, box_id, name, sku, size, dimensions, upc, image_url, cost, shelf_price, source, status, with_box, goat_only, pre_sell, gender, colorway, notes, created_by,
+      (vin, batch_id, box_id, name, sku, size, dimensions, upc, image_url, cost, shelf_price, source, status, with_box, goat_only, pre_sell, no_sticker, gender, colorway, notes, created_by,
        original_sku, original_size)
     VALUES
       (coalesce(${it.vin || null},
@@ -1064,7 +1064,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
        ${it.dimensions || null},
        ${it.upc || null}, ${it.image || null}, ${it.cost ?? null}, ${it.shelfPrice ?? null},
        ${it.source || 'manual'}, ${it.status || 'needs_shelf'}, ${it.withBox !== false}, ${it.goatOnly === true},
-       ${it.preSell === true},
+       ${it.preSell === true}, ${it.preSell === true && it.noSticker === true},
        ${it.gender || null}, ${it.colorway || null}, ${it.notes || null}, ${createdBy || null},
        ${it.originalSku || null}, ${it.originalSize || null})
     RETURNING id, vin
@@ -2309,7 +2309,13 @@ export async function swapBoxPair({ itemId = null, upc = null, sku = null, size 
   }
   // Compare-and-set on the status: two people swapping the same pair can't both win.
   const rows = await sql`
-    UPDATE items SET vin = ${next}, with_box = true, status = 'needs_shelf', updated_at = now()
+    UPDATE items SET vin = ${next}, with_box = true, status = 'needs_shelf',
+           -- A pre-sell pair received bare stops being bare only when a real sticker was
+           -- scanned onto it here. The "print its VIN" way proves nothing yet (the print
+           -- dialog can be cancelled): the flag stays, and the Pre-sell page asks for the
+           -- label to be confirmed before the pair can be freed for listing.
+           no_sticker = CASE WHEN ${next !== from} THEN false ELSE no_sticker END,
+           updated_at = now()
      WHERE id = ${target.id} AND status = 'box_swap'
     RETURNING *`;
   if (!rows[0]) return { error: 'Someone else just swapped that pair — scan the next one.', code: 409 };
@@ -4106,7 +4112,8 @@ export async function listPreSellGroups({ batchId = null } = {}) {
            i.sku, max(i.name) AS name, i.size,
            count(*)::int AS arrived,
            count(*) FILTER (WHERE i.status = 'pre_sold')::int AS sold,
-           count(*) FILTER (WHERE i.status <> 'pre_sold')::int AS remains
+           count(*) FILTER (WHERE i.status <> 'pre_sold')::int AS remains,
+           count(*) FILTER (WHERE i.no_sticker AND i.status <> 'pre_sold')::int AS no_sticker
     FROM items i
     JOIN batches b ON b.id = i.batch_id
     WHERE i.pre_sell
@@ -4131,9 +4138,9 @@ export async function setPreSellSold({ batchId, sku, size, qty, createdBy }) {
   const sql = db();
   const rows = await sql`
     SELECT id, status FROM items
-    WHERE batch_id = ${batchId} AND sku = ${sku} AND coalesce(size, '') = coalesce(${size}, '')
+    WHERE batch_id = ${batchId} AND sku IS NOT DISTINCT FROM ${sku}::text AND coalesce(size, '') = coalesce(${size}::text, '')
       AND pre_sell AND status NOT IN ('sold', 'shipped', 'missing', 'issue')
-    ORDER BY id
+    ORDER BY no_sticker DESC, id
   `;
   const want = Math.max(0, Math.min(rows.length, Number(qty) || 0));
   const marked = rows.filter((r) => r.status === 'pre_sold');
@@ -4196,27 +4203,43 @@ export async function markPreSoldByVin(vin, createdBy) {
 //
 // Units already marked pre_sold are LEFT ALONE whatever the scope: they are spoken for,
 // and listing one would offer somebody else's pair for sale.
-export async function releasePreSell({ batchId, sku = null, size = null, reason = null, createdBy }) {
+export async function releasePreSell({ batchId, sku = null, size = null, reason = null, createdBy, shoe = null }) {
   const sql = db();
-  // The shim can't nest fragments, so the scope is three separate statements rather
-  // than one built up from pieces.
-  const rows = sku && size
-    ? await sql`
-      UPDATE items SET pre_sell = false, presell_freed_at = now(), updated_at = now()
-       WHERE batch_id = ${batchId} AND pre_sell AND sku IS NOT DISTINCT FROM ${sku} AND size IS NOT DISTINCT FROM ${size}
-         AND status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue')
-       RETURNING id`
-    : sku
-      ? await sql`
-        UPDATE items SET pre_sell = false, presell_freed_at = now(), updated_at = now()
-         WHERE batch_id = ${batchId} AND pre_sell AND sku IS NOT DISTINCT FROM ${sku}
-           AND status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue')
-         RETURNING id`
-      : await sql`
-        UPDATE items SET pre_sell = false, presell_freed_at = now(), updated_at = now()
-         WHERE batch_id = ${batchId} AND pre_sell
-           AND status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue')
-         RETURNING id`;
+  // `shoe` = the release is for ONE shoe. A pair received with no style code has a NULL
+  // one, so "sku is null" cannot also mean "the whole shipment": that freed every other
+  // shoe of the shipment with it. Unset = the old reading (a code given narrows it).
+  const one = shoe === null ? sku != null : shoe === true;
+  // A pair received with no 1ID (no_sticker) cannot be freed as it is: freed means PH
+  // lists it, and a listed pair nobody can scan is a sale the warehouse cannot find or
+  // scan out. Put the 1IDs on first (putPreSellSticker), then free.
+  //
+  // ONE statement, so the check and the write read the same snapshot (two desks at once,
+  // a box committed in between):
+  //   - all or nothing: nothing in scope is freed while a bare pair is in scope;
+  //   - and, whatever races, a bare pair itself is never freed (NOT no_sticker).
+  // sku / size NULL = not narrowed (the whole shipment / every size of the shoe).
+  const rows = await sql`
+    UPDATE items SET pre_sell = false, presell_freed_at = now(), updated_at = now()
+     WHERE batch_id = ${batchId} AND pre_sell AND NOT no_sticker
+       AND (${one}::boolean IS NOT TRUE OR sku IS NOT DISTINCT FROM ${sku}::text)
+       AND (${size}::text IS NULL OR size IS NOT DISTINCT FROM ${size}::text)
+       AND status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue')
+       AND NOT EXISTS (
+         SELECT 1 FROM items x
+          WHERE x.batch_id = ${batchId} AND x.pre_sell AND x.no_sticker
+            AND (${one}::boolean IS NOT TRUE OR x.sku IS NOT DISTINCT FROM ${sku}::text)
+            AND (${size}::text IS NULL OR x.size IS NOT DISTINCT FROM ${size}::text)
+            AND x.status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue'))
+     RETURNING id`;
+  if (!rows.length) {
+    const bare = (await sql`
+      SELECT count(*)::int AS n FROM items
+       WHERE batch_id = ${batchId} AND pre_sell AND no_sticker
+         AND (${one}::boolean IS NOT TRUE OR sku IS NOT DISTINCT FROM ${sku}::text)
+         AND (${size}::text IS NULL OR size IS NOT DISTINCT FROM ${size}::text)
+         AND status NOT IN ('pre_sold', 'sold', 'shipped', 'missing', 'issue')`)[0];
+    if (bare && bare.n > 0) return { released: 0, needSticker: bare.n };
+  }
   const ids = rows.map((r) => r.id);
   if (ids.length) {
     // Why it was freed is worth keeping: "the order was fulfilled and this is the
@@ -4230,6 +4253,107 @@ export async function releasePreSell({ batchId, sku = null, size = null, reason 
                      ${JSON.stringify({ text: note })}::jsonb, ${createdBy || null}`;
   }
   return { released: ids.length };
+}
+
+// Put a 1ID on pre-sell pairs that were received without one — what has to happen
+// before they can be freed for listing. One (shipment, shoe, size) row at a time: its
+// pairs are interchangeable, so the oldest bare one that is NOT spoken for goes first.
+//
+// Two ways, because the warehouse works both (vin-stock.md):
+//   putPreSellSticker   — a pre-printed 1ID scanned onto ONE pair, which takes that number
+//                         (its system VIN was never printed anywhere).
+//   listBarePreSell +   — print labels of the system VINs, and ONLY when somebody says the
+//   confirmPreSellLabels  labels are on the pairs is the flag cleared. Opening the print
+//                         dialog proves nothing: cancelled, or a PDF that failed, would
+//                         otherwise leave bare pairs free to list.
+const BARE_OUT = ['pre_sold', 'sold', 'shipped', 'missing', 'issue'];
+export async function listBarePreSell({ batchId, sku = null, size = null }) {
+  return await db()`
+    SELECT id, vin, name, sku, size, upc, colorway, gender, with_box FROM items
+     WHERE batch_id = ${batchId} AND sku IS NOT DISTINCT FROM ${sku}::text AND coalesce(size, '') = coalesce(${size}::text, '')
+       AND pre_sell AND no_sticker AND status <> ALL(${BARE_OUT})
+     ORDER BY id`;
+}
+
+export async function confirmPreSellLabels({ batchId, sku = null, size = null, vins = [], by = null }) {
+  const list = [...new Set((vins || []).map((v) => String(v || '').trim().toUpperCase()).filter((v) => VIN_RE.test(v)))];
+  if (!list.length) return { items: [] };
+  // One statement: the flag and its history line land together or not at all. Only the
+  // pairs whose labels were printed, and only while each is still bare and still ours.
+  const rows = await db()`
+    WITH up AS (
+      UPDATE items SET no_sticker = false, updated_at = now()
+       WHERE batch_id = ${batchId} AND sku IS NOT DISTINCT FROM ${sku}::text AND coalesce(size, '') = coalesce(${size}::text, '')
+         AND upper(vin) = ANY(${list}) AND pre_sell AND no_sticker AND status <> ALL(${BARE_OUT})
+      RETURNING id, vin
+    ), ev AS (
+      INSERT INTO item_events (item_id, type, details, created_by)
+      SELECT id, 'note', ${JSON.stringify({ text: 'Pre-sell pair had no 1ID — label printed and put on' })}::jsonb, ${by || null} FROM up
+      RETURNING item_id
+    )
+    SELECT up.id, up.vin FROM up`;
+  return { items: rows };
+}
+
+export async function putPreSellSticker({ batchId, sku = null, size = null, vin, by = null }) {
+  const sql = db();
+  const next = String(vin || '').trim().toUpperCase();
+  // A pre-printed 1ID only. A dated label belongs to the print path; accepting one here
+  // would let the label of a pair long since removed be put on a second pair.
+  if (!ROLL_VIN_RE.test(next)) return { error: `${vin} isn’t a pre-printed 1ID — scan the SBM-R-… sticker you’re putting on the pair, or use Print labels.`, code: 400 };
+  // ONE statement. The pair is picked AND locked, the sticker is claimed, the pair takes
+  // the number and its history line is written together — or none of it happens:
+  //   - the pair must still be bare, held and not spoken for when it is written (FOR
+  //     UPDATE re-reads it after the lock; a mark-sold that got there first is skipped);
+  //   - the sticker must be free everywhere: on no pair, in no Deleted record, and — when
+  //     it is one we printed — still 'available' at the moment it is claimed. A sticker
+  //     voided or used a beat earlier claims nothing, and then the pair is not written.
+  const text = `1ID ${next} put on — received as pre-sell with no 1ID; system number was `;
+  const rows = await sql`
+    WITH target AS (
+      SELECT id, vin AS from_vin FROM items
+       WHERE batch_id = ${batchId} AND sku IS NOT DISTINCT FROM ${sku}::text AND coalesce(size, '') = coalesce(${size}::text, '')
+         AND pre_sell AND no_sticker AND status <> ALL(${BARE_OUT})
+         AND NOT EXISTS (SELECT 1 FROM items x WHERE upper(x.vin) = ${next})
+         AND NOT EXISTS (SELECT 1 FROM deleted_items d WHERE upper(d.vin) = ${next})
+       ORDER BY id LIMIT 1
+       FOR UPDATE
+    ), claim AS (
+      UPDATE vin_stock SET status = 'assigned', assigned_item_id = (SELECT id FROM target), assigned_at = now()
+       WHERE vin = ${next} AND status = 'available' AND EXISTS (SELECT 1 FROM target)
+      RETURNING vin
+    ), up AS (
+      UPDATE items i SET vin = ${next}, no_sticker = false, updated_at = now()
+        FROM target t
+       WHERE i.id = t.id
+         AND (NOT EXISTS (SELECT 1 FROM vin_stock v WHERE v.vin = ${next}) OR EXISTS (SELECT 1 FROM claim))
+      RETURNING i.id, i.vin, i.name, i.sku, i.size, i.upc, i.colorway, i.gender, i.with_box, t.from_vin
+    ), iss AS (
+      UPDATE inbound_issues SET vin = ${next} WHERE item_id IN (SELECT id FROM up) RETURNING id
+    ), ev AS (
+      INSERT INTO item_events (item_id, type, details, created_by)
+      SELECT id, 'note', jsonb_build_object('text', ${text}::text || from_vin), ${by || null} FROM up
+      RETURNING item_id
+    )
+    SELECT up.*, (SELECT count(*) FROM iss)::int AS issues_moved, (SELECT count(*) FROM ev)::int AS events FROM up`.catch((e) => {
+      // items.vin is UNIQUE: the same sticker scanned onto two pairs at the same instant.
+      if (e.code === '23505') return 'taken';
+      throw e;
+    });
+  if (rows === 'taken') return { error: `${next} was just put on another pair — use a fresh sticker.`, code: 409 };
+  if (!rows[0]) {
+    // Nothing was written. Say WHY, so the person knows whether to grab another sticker.
+    const taken = (await sql`SELECT vin, sku, size FROM items WHERE upper(vin) = ${next}`)[0];
+    if (taken) return { error: `${next} is already on another pair (${taken.sku || '?'} size ${taken.size || '?'}) — use a fresh sticker.`, code: 409 };
+    const gone = (await sql`SELECT sku, size FROM deleted_items WHERE upper(vin) = ${next} LIMIT 1`)[0];
+    if (gone) return { error: `${next} was on a pair that has been removed (${gone.sku || '?'} size ${gone.size || '?'}) — a number is never used twice. Use a fresh sticker.`, code: 409 };
+    const stock = (await sql`SELECT status FROM vin_stock WHERE vin = ${next}`)[0];
+    if (stock && stock.status !== 'available')
+      return { error: `${next} is ${stock.status === 'void' ? 'a voided sticker' : 'already used'} — use a fresh one.`, code: 409 };
+    return { error: 'No pair of that size is waiting for a 1ID — it may already be done, or it was just marked sold. Check the row and scan again.', code: 409 };
+  }
+  const left = (await listBarePreSell({ batchId, sku, size })).length;
+  return { items: rows, from: rows[0].from_vin, left };
 }
 
 // Hold a shoe that SHOULD have been marked pre-sell and wasn't.

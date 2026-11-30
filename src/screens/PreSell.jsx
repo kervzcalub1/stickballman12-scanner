@@ -29,7 +29,7 @@
 // pair has shipped would strand it if the pre-sale fell through.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { TopBar, Modal } from '../components/common.jsx';
+import { TopBar, Modal, LabelSheet } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { compareSizes } from '../lib/codes.js';
 import { estDate } from '../lib/format.js';
@@ -50,6 +50,12 @@ export function PreSell({ onHome, onSignOut }) {
   const scanRef = useRef(null);
   const [confirm, setConfirm] = useState(null); // { kind:'release'|'not_presell', ship, shoe?, n }
   const [holdPick, setHoldPick] = useState(null); // { ship, shoes|null }
+  // A size row whose pairs were received with no 1ID (pre-sell pairs need none) and now
+  // need one — they cannot be freed for listing bare. { ship, shoe, row, err }.
+  const [idFor, setIdFor] = useState(null);
+  const [idScan, setIdScan] = useState('');
+  const idScanRef = useRef(null);
+  const [labels, setLabels] = useState(null);
   // To work / Done. A shipment whose every pair is spoken for has nothing left to answer,
   // so it leaves the worklist — but stays one tap away, because a pre-sale that falls
   // through is normal and lowering its count is how the pair comes back. In the URL so
@@ -71,7 +77,7 @@ export function PreSell({ onHome, onSignOut }) {
       const n = (await api.presellList()).rows || [];
       setRows((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n));
     } catch (e) { if (e.unauthorized) onSignOut(); }
-  }, { mount: false, paused: busy || !!confirm || !!holdPick });
+  }, { mount: false, paused: busy || !!confirm || !!holdPick || !!idFor });
 
   const pulse = (kind, text) => { setFlash({ kind, text }); setTimeout(() => setFlash(null), 2200); };
 
@@ -128,12 +134,73 @@ export function PreSell({ onHome, onSignOut }) {
   async function doFree({ kind, ship, shoe }) {
     setConfirm(null); setBusy(true); setError('');
     try {
-      const r = await api.presellRelease(ship.id, shoe
-        ? { sku: shoe.sku, reason: kind === 'not_presell' ? 'not_presell' : null }
-        : {});
+      const reason = kind === 'not_presell' ? 'not_presell' : null;
+      let r;
+      if (shoe && shoe.sku == null) {
+        // A shoe with NO style code can only be told from another such shoe by its sizes
+        // (that is how this page lists them), so it is freed size by size — never by
+        // "code is empty", which would take every other code-less shoe of the shipment too.
+        r = { released: 0 };
+        for (const row of shoe.sizes) {
+          if (Number(row.remains) < 1) continue;
+          const one = await api.presellRelease(ship.id, { sku: null, size: row.size ?? null, reason });
+          r.released += Number(one.released) || 0;
+        }
+      } else {
+        r = await api.presellRelease(ship.id, shoe ? { sku: shoe.sku, reason } : {});
+      }
       pulse('ok', `${r.released} pair${r.released === 1 ? '' : 's'} freed — the PH team picks them up on New Inventory.`);
       await load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  // Put a 1ID on a bare pre-sell pair. Scan a pre-printed sticker (one pair per scan), or
+  // print labels — and printing is TWO steps: the labels are fetched and printed, and the
+  // pairs only stop being bare when somebody says the labels are on them. A print dialog
+  // that was cancelled changes nothing.
+  const bareLeft = idFor ? Number((rows || []).find((r) => Number(r.batch_id) === idFor.ship.id && r.sku === idFor.row.sku && r.size === idFor.row.size)?.no_sticker || 0) : 0;
+  const idFail = (e, code) => {
+    if (e.unauthorized) return onSignOut();
+    setIdFor((f) => (f ? { ...f, err: e.message } : f));
+    // A refused scan leaves a row (scan-failures.md) — "it keeps refusing my sticker" is
+    // then answerable from data.
+    if (code) api.scanFailure({ code, reason: 'presell_sticker_refused', detail: e.message, screen: 'presell' });
+  };
+  async function putId(code) {
+    const vin = String(code || '').trim();
+    setIdScan('');
+    if (!idFor || !vin) return;
+    setBusy(true); setIdFor((f) => (f ? { ...f, err: '' } : f));
+    try {
+      const r = await api.presellSticker(idFor.ship.id, idFor.row.sku, idFor.row.size, 'scan', { vin });
+      pulse('ok', `✓ ${r.items?.[0]?.vin || vin} is on a pair${r.left ? ` — ${r.left} more of this size` : ''}`);
+      if (!r.left) setIdFor(null);
+      await load();
+    } catch (e) { idFail(e, vin); }
+    finally { setBusy(false); setTimeout(() => idScanRef.current?.focus(), 0); }
+  }
+  async function printIds() {
+    if (!idFor) return;
+    setBusy(true); setIdFor((f) => (f ? { ...f, err: '' } : f));
+    try {
+      const r = await api.presellSticker(idFor.ship.id, idFor.row.sku, idFor.row.size, 'labels');
+      setIdFor((f) => (f ? { ...f, printed: (r.items || []).map((i) => i.vin) } : f));
+      setLabels(r.items || []);
+    } catch (e) { idFail(e); }
+    finally { setBusy(false); }
+  }
+  async function labelsOn() {
+    if (!idFor?.printed?.length) return;
+    setBusy(true); setIdFor((f) => (f ? { ...f, err: '' } : f));
+    try {
+      const r = await api.presellSticker(idFor.ship.id, idFor.row.sku, idFor.row.size, 'labelled', { vins: idFor.printed });
+      pulse('ok', `${r.confirmed} pair${r.confirmed === 1 ? '' : 's'} now ${r.confirmed === 1 ? 'has its' : 'have their'} label${r.left ? ` — ${r.left} of this size still ${r.left === 1 ? 'has' : 'have'} no 1ID` : ` — ${r.confirmed === 1 ? 'it' : 'they'} can be freed for listing.`}`);
+      // Anything still bare keeps the dialog open: closing it would read as "all done".
+      if (r.left) setIdFor((f) => (f ? { ...f, printed: null, err: `${r.left} pair${r.left === 1 ? '' : 's'} of this size still ${r.left === 1 ? 'has' : 'have'} no 1ID — scan a sticker onto each, or print again.` } : f));
+      else setIdFor(null);
+      await load();
+    } catch (e) { idFail(e); }
     finally { setBusy(false); }
   }
 
@@ -215,6 +282,7 @@ export function PreSell({ onHome, onSignOut }) {
                 </div>
                 <div className="presell-totals muted sm">
                   <b>{arrived}</b> arrived · <b>{sold}</b> sold · <b>{remaining}</b> to list
+                  {all.some((r) => Number(r.no_sticker) > 0) && <> · <b>{all.reduce((a, r) => a + Number(r.no_sticker || 0), 0)}</b> with no 1ID</>}
                 </div>
 
                 {[...ship.shoes.values()].map((sh) => (
@@ -226,7 +294,7 @@ export function PreSell({ onHome, onSignOut }) {
                           freeing the fourteen marked in error would otherwise free the
                           one that is genuinely spoken for with them. */}
                       <button className="btn ghost sm presell-shoe-act" disabled={busy}
-                        onClick={() => setConfirm({ kind: 'not_presell', ship, shoe: sh, n: sh.sizes.reduce((a, r) => a + Number(r.remains), 0) })}>
+                        onClick={() => setConfirm({ kind: 'not_presell', ship, shoe: sh, n: sh.sizes.reduce((a, r) => a + Number(r.remains), 0), bare: sh.sizes.reduce((a, r) => a + Number(r.no_sticker || 0), 0) })}>
                         Not pre-sell
                       </button>
                     </div>
@@ -236,7 +304,15 @@ export function PreSell({ onHome, onSignOut }) {
                       </div>
                       {sh.sizes.map((r) => (
                         <div className={`presell-row ${Number(r.remains) === 0 ? 'done' : ''}`} key={`${r.sku}|${r.size}`}>
-                          <span className="presell-size">{r.size || '—'}</span>
+                          <span className="presell-size">{r.size || '—'}
+                            {Number(r.no_sticker) > 0 && (
+                              <button type="button" className="presell-noid" disabled={busy}
+                                title="Received as pre-sell with no 1ID. Put one on before freeing it for listing."
+                                onClick={() => { setIdScan(''); setIdFor({ ship, shoe: sh, row: r, err: '' }); }}>
+                                no 1ID ×{r.no_sticker}
+                              </button>
+                            )}
+                          </span>
                           <span className="presell-n">{r.arrived}</span>
                           <span className="presell-sold">
                             {/* Uncontrolled so typing is never fought mid-edit — but keyed on
@@ -256,7 +332,7 @@ export function PreSell({ onHome, onSignOut }) {
 
                 <div className="presell-actions">
                   <button className="btn primary" disabled={busy || remaining < 1}
-                    onClick={() => setConfirm({ kind: 'release', ship, n: remaining })}>
+                    onClick={() => setConfirm({ kind: 'release', ship, n: remaining, bare: all.reduce((a, r) => a + Number(r.no_sticker || 0), 0) })}>
                     <Icon name="refresh" /> Free the {remaining} remaining for listing
                   </button>
                   {/* The mirror of "Not pre-sell". Under-holding is the expensive
@@ -280,12 +356,49 @@ export function PreSell({ onHome, onSignOut }) {
               ? `${confirm.n} pair${confirm.n === 1 ? '' : 's'} of this shoe stop being held and go to the PH team on New Inventory to price and list. The rest of ${confirm.ship.code} stays exactly as it is, and anything already marked sold stays put.`
               : 'They stop being pre-sell and land on New Inventory, where the PH team prices and lists them. Anything already marked sold stays put.'}
             onClose={() => setConfirm(null)}>
-            <button className="btn primary" disabled={busy} onClick={() => doFree(confirm)}>
-              {confirm.kind === 'not_presell' ? 'Free this shoe' : 'Free them'}
-            </button>
-            <button className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
+            {confirm.bare > 0 ? (
+              <div className="po-err">
+                {confirm.bare} of {confirm.n === 1 ? 'this pair' : 'these pairs'} {confirm.bare === 1 ? 'has' : 'have'} <b>no 1ID</b> yet.
+                A pair needs its 1ID before it can be listed — tap <b>no 1ID</b> beside each size, put one on, then free {confirm.bare === 1 ? 'it' : 'them'}.
+              </div>
+            ) : (
+              <button className="btn primary" disabled={busy} onClick={() => doFree(confirm)}>
+                {confirm.kind === 'not_presell' ? 'Free this shoe' : 'Free them'}
+              </button>
+            )}
+            <button className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>{confirm.bare > 0 ? 'Close' : 'Cancel'}</button>
           </Modal>
         )}
+
+        {idFor && (
+          <Modal type="warn"
+            title={`Put a 1ID on — ${idFor.shoe.name || idFor.shoe.sku}${idFor.row.size ? ` · size ${idFor.row.size}` : ''}`}
+            message={`${bareLeft || idFor.row.no_sticker} pair${(bareLeft || Number(idFor.row.no_sticker)) === 1 ? '' : 's'} of this size came in as pre-sell with no 1ID. A pair needs one before it can be listed: stick a pre-printed 1ID on each and scan it here, one at a time — or print labels, stick them on, and confirm.`}
+            onClose={() => setIdFor(null)}>
+            <form className="searchrow presell-id-scan" onSubmit={(e) => { e.preventDefault(); putId(idScan); }}>
+              <input ref={idScanRef} autoFocus value={idScan} autoCapitalize="characters" autoCorrect="off"
+                placeholder="Scan the 1ID sticker" onChange={(e) => setIdScan(e.target.value)} />
+              <button className="btn primary" disabled={busy || !idScan.trim()}>Put on</button>
+            </form>
+            {idFor.err && <div className="po-err">{idFor.err}</div>}
+            {idFor.printed?.length > 0 ? (
+              <>
+                <p className="muted sm presell-id-printed">
+                  {idFor.printed.length} label{idFor.printed.length === 1 ? ' was' : 's were'} sent to print. Nothing has changed yet —
+                  say so once {idFor.printed.length === 1 ? 'it is' : 'they are'} stuck on the pair{idFor.printed.length === 1 ? '' : 's'}.
+                </p>
+                <button className="btn primary" disabled={busy} onClick={labelsOn}>
+                  Yes — the label{idFor.printed.length === 1 ? ' is' : 's are'} on the pair{idFor.printed.length === 1 ? '' : 's'}
+                </button>
+                <button className="btn ghost" disabled={busy} onClick={printIds}>Print again</button>
+              </>
+            ) : (
+              <button className="btn ghost" disabled={busy} onClick={printIds}>Print labels instead</button>
+            )}
+            <button className="btn ghost" disabled={busy} onClick={() => setIdFor(null)}>{idFor.printed?.length ? 'Not yet — close' : 'Close'}</button>
+          </Modal>
+        )}
+        {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
 
         {holdPick && (
           <Modal type="warn" title={`Hold a shoe from ${holdPick.ship.code}`}

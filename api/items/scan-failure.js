@@ -11,7 +11,10 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { recordScanFailure, dbConfigured } from '../_lib/db.js';
 
-const REASONS = ['not_a_vin', 'not_found', 'available', 'assigned', 'assigned_gone', 'void', 'unknown', 'duplicate', 'already_done'];
+const REASONS = ['not_a_vin', 'not_found', 'available', 'assigned', 'assigned_gone', 'void', 'unknown', 'duplicate', 'already_done',
+  // Pre-sell pairs take no 1ID (pre-sell.md): a sticker with no pair to go on, one scanned
+  // before its shoe resolved, one whose row changed under it, one refused on the Pre-sell page.
+  'presell_no_pair', 'presell_sticker_early', 'sticker_row_changed', 'presell_sticker_refused'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);

@@ -18,12 +18,29 @@ export async function readKcSync(key = KC_SYNC_KEY) {
 export const kcSyncRunning = (s) => s?.state === 'running' && Date.now() - Date.parse(s.startedAt) < STALE_MS;
 
 let inFlight = null;
+let nextFresh = null;
 // `io` lets a test stand in for KicksCrew (and keep its state under its own key).
-export function runKcSync({ by = 'auto', io = null, key = KC_SYNC_KEY } = {}) {
-  if (inFlight) return inFlight;
-  inFlight = sync({ by, key, io: io || { list: kcListAllListings, product: kcProduct, configured: kcConfigured } })
-    .finally(() => { inFlight = null; });
-  return inFlight;
+// One read at a time: a second caller joins the read that is running. `fresh` is for a caller
+// that has just CHANGED KicksCrew (a send): a read already running may have taken its answer
+// before the change, so that caller gets a read that STARTS after the running one has ended.
+// Decided by the order of starts, never by a clock; any number of fresh callers waiting on
+// the same running read share ONE successor.
+export function runKcSync({ by = 'auto', io = null, key = KC_SYNC_KEY, fresh = false } = {}) {
+  const start = () => {
+    inFlight = sync({ by, key, io: io || { list: kcListAllListings, product: kcProduct, configured: kcConfigured } })
+      .finally(() => { inFlight = null; });
+    return inFlight;
+  };
+  if (!inFlight) return start();
+  if (!fresh) return inFlight;
+  if (!nextFresh) {
+    nextFresh = inFlight.catch(() => {}).then(() => {
+      nextFresh = null;
+      // Whatever is running now began after the read we waited for ended — and so after the change.
+      return inFlight || start();
+    });
+  }
+  return nextFresh;
 }
 
 async function sync({ by, io, key }) {
@@ -40,22 +57,30 @@ async function sync({ by, io, key }) {
     // would otherwise share one, and the second's cleanup would keep the first's rows.
     const saved = await (io.replace || replaceKcListings)(rows, `${startedAt}#${crypto.randomUUID()}`, { readAt: startedAt });
     // Catalogue: only what the compare needs, oldest answers first refreshed by age rules.
-    const wanted = kcCatalogWanted({ shopify: await listShopifyVariantsForKc(), listings: await listKcListings(), catalog: await listKcCatalog() });
+    const wanted = io.wanted ? await io.wanted() : kcCatalogWanted({ shopify: await listShopifyVariantsForKc(), listings: await listKcListings(), catalog: await listKcCatalog() });
     const want = wanted.slice(0, CATALOG_PER_RUN);
     let asked = 0; let missing = 0; let i = 0;
+    // EVERY worker has finished before this read ends — also when one of them fails: after
+    // the first failure no new lookup starts, the one in flight is awaited, and only then is
+    // the error raised. A read that ended with a worker still out would let the next read
+    // (a send's fresh one) save a newer answer for the older worker to overwrite.
+    let failed = null;
     const worker = async () => {
-      while (i < want.length) {
+      while (i < want.length && !failed) {
         const w = want[i++];
-        const p = await io.product(w.model_no).catch(() => null);
-        // Paced: several hundred lookups in a burst got the whole account rate-limited
-        // (429 on the NEXT listing read, 2026-11-29). Two at a time, a short breath between.
-        if (io.pace !== 0) await new Promise((ok) => setTimeout(ok, io.pace ?? 150));
-        if (!p) continue;                                   // could not tell — ask again next time
-        await saveKcCatalog({ style_key: w.style_key, model_no: p.model_no || w.model_no, found: p.found, title: p.title, gender: p.gender, sizes: p.sizes });
-        asked++; if (!p.found) missing++;
+        try {
+          const p = await io.product(w.model_no).catch(() => null);
+          // Paced: several hundred lookups in a burst got the whole account rate-limited
+          // (429 on the NEXT listing read, 2026-11-29). Two at a time, a short breath between.
+          if (io.pace !== 0) await new Promise((ok) => setTimeout(ok, io.pace ?? 150));
+          if (!p) continue;                                   // could not tell — ask again next time
+          await (io.saveCatalog || saveKcCatalog)({ style_key: w.style_key, model_no: p.model_no || w.model_no, found: p.found, title: p.title, gender: p.gender, sizes: p.sizes });
+          asked++; if (!p.found) missing++;
+        } catch (e) { failed = failed || e; }
       }
     };
     await Promise.all(Array.from({ length: 2 }, worker));
+    if (failed) throw failed;
     const lastOk = { at: new Date().toISOString(), by, listings: saved.saved, removed: saved.removed, catalogAsked: asked, catalogMissing: missing, catalogLeft: Math.max(0, wanted.length - asked), seconds: Math.round((Date.now() - Date.parse(startedAt)) / 1000) };
     const s = { state: 'ok', lastOk };
     await setSetting(key, JSON.stringify(s), by);

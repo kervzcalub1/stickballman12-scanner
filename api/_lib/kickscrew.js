@@ -6,7 +6,7 @@
 // send makes). One write: stock/batch-update (create a listing, or change one) — reachable
 // only when KC_SEND=on (kcSendEnabled); it is OFF by default. `DELETE /stock/all` exists on
 // their side and wipes the account's listings — it is deliberately not in this file.
-import { kcListingRow, kcStyleKey } from '../../src/lib/kicksCrew.js';
+import { kcListingRow, kcStyleKey, kcUsSizes } from '../../src/lib/kicksCrew.js';
 
 const BASE = () => (process.env.CREWSUPPLY_API_URL || 'https://api.crewsupply.kickscrew.com/sapi/v2').replace(/\/+$/, '');
 export const kcConfigured = () => !!process.env.CREWSUPPLY_API_KEY;
@@ -78,9 +78,27 @@ export async function kcListAllListings({ pageSize = 1000, maxPages = 200, page 
 
 // What KicksCrew holds for ONE model right now, per size (a size with no listing comes back
 // with qty 0 and no id). Used at send time: the stored copy can be minutes old.
-export async function kcModelListings(modelNo) {
-  const { status, json } = await call('POST', '/stock/get', { model_no: modelNo });
+//
+// A send WRITES on the strength of this answer, so it must be readable in full: every row has
+// to name the model that was asked for, a size, and a whole-number quantity ≥ 0. One row that
+// does not (a listing with no model, a quantity of null or "3") rejects the whole answer —
+// "could not tell" must never read as "nothing is listed". (`transport` is for the tests.)
+export async function kcModelListings(modelNo, { transport = call } = {}) {
+  const { status, json } = await transport('POST', '/stock/get', { model_no: modelNo });
   if ((status !== 200 && status !== 201) || !Array.isArray(json?.data)) throw new Error(`KicksCrew listings for ${modelNo}: ${status}`);
+  const want = kcStyleKey(modelNo);
+  for (const raw of json.data) {
+    const q = raw?.qty;
+    if (!raw || kcStyleKey(raw.model_no) !== want || raw.size == null || !String(raw.size).trim() || !String(raw.size_system || '').trim()
+      || typeof q !== 'number' || !Number.isInteger(q) || q < 0)
+      throw new Error(`KicksCrew listings for ${modelNo}: a row came back unreadable (model, size or quantity).`);
+    // Which US size is it? A row that names two (its own `size` says 10, its conversions say
+    // 11) or — while it holds stock — none at all cannot be placed, so it cannot be ruled out
+    // as the very size about to be written.
+    const us = kcUsSizes(raw);
+    if (us.length > 1 || (q > 0 && us.length !== 1))
+      throw new Error(`KicksCrew listings for ${modelNo}: a row came back unreadable (its US size is missing or contradicts itself).`);
+  }
   return json.data.map(kcListingRow);
 }
 
@@ -104,5 +122,8 @@ export async function kcBatchUpdate(items, { transport = call } = {}) {
   const { status, json } = await transport('POST', '/stock/batch-update', {
     items: items.map((i) => ({ ...i, check_pending_orders: true })), skipPriceUpdate: false,
   }, { timeoutMs: 60_000, retries: 0 });
-  return { status, ok: status === 200 || status === 201, data: json?.data || [], errors: json?.errors || [], message: json?.message || null };
+  // `readable`: KicksCrew's answer could be read as its documented shape ({ data: [...] }).
+  // The caller must not take an unreadable 200 as either a yes or a no.
+  const readable = !!json && typeof json === 'object' && Array.isArray(json.data) && (json.errors == null || Array.isArray(json.errors));
+  return { status, ok: status === 200 || status === 201, readable, data: readable ? json.data : [], errors: Array.isArray(json?.errors) ? json.errors : [], message: json?.message || null };
 }

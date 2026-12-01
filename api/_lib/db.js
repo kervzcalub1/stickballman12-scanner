@@ -16044,6 +16044,41 @@ export async function replaceShopifyListingProduct(productId, rows) {
                             AND NOT (variant_id = ANY(${keep}::text[])) RETURNING variant_id`;
   return { changed, removed: gone.length };
 }
+// The same replacement, made ONLY while the KicksCrew send claim is still `token`'s — checked
+// inside the transaction, with the claim row locked until it commits, so a send that has been
+// taken over cannot write its older answer over the newer sender's (api/_lib/kickscrew-submit.js).
+// → { held, changed, removed }; `held: false` = nothing was written.
+export async function replaceShopifyListingProductHeld(token, productId, rows) {
+  const chunk = JSON.stringify(rows.map((v) => ({
+    variant_id: v.variantId, product_id: v.productId, product_title: v.productTitle || '', status: v.status, handle: v.handle,
+    image: v.image, sku: v.sku || '', size: v.size || '', price: v.price == null ? null : String(v.price),
+    compare_at: v.compareAt == null ? null : String(v.compareAt), qty: v.qty == null ? null : Number(v.qty), style: v.style || null,
+  })));
+  const keep = rows.map((v) => v.variantId);
+  const sql = db();
+  const out = await sql.transaction([
+    sql`SELECT value FROM app_settings WHERE key = 'kc_send_claim' AND value = ${token} FOR UPDATE`,
+    sql`
+      INSERT INTO shopify_listing_variants (variant_id, product_id, product_title, status, handle, image, sku, size, price, compare_at, qty, style)
+      SELECT x.variant_id, x.product_id, x.product_title, x.status, x.handle, x.image, x.sku, x.size, x.price, x.compare_at, x.qty, x.style
+        FROM jsonb_to_recordset(${chunk}::jsonb) AS x(variant_id text, product_id text, product_title text, status text, handle text, image text,
+             sku text, size text, price text, compare_at text, qty int, style text)
+       WHERE EXISTS (SELECT 1 FROM app_settings WHERE key = 'kc_send_claim' AND value = ${token})
+      ON CONFLICT (variant_id) DO UPDATE SET
+        product_id = EXCLUDED.product_id, product_title = EXCLUDED.product_title, status = EXCLUDED.status, handle = EXCLUDED.handle,
+        image = EXCLUDED.image, sku = EXCLUDED.sku, size = EXCLUDED.size, price = EXCLUDED.price, compare_at = EXCLUDED.compare_at,
+        qty = EXCLUDED.qty, style = EXCLUDED.style, updated_at = now()
+      WHERE (shopify_listing_variants.product_id, shopify_listing_variants.product_title, shopify_listing_variants.status,
+             shopify_listing_variants.handle, shopify_listing_variants.image, shopify_listing_variants.sku, shopify_listing_variants.size,
+             shopify_listing_variants.price, shopify_listing_variants.compare_at, shopify_listing_variants.qty, shopify_listing_variants.style)
+        IS DISTINCT FROM (EXCLUDED.product_id, EXCLUDED.product_title, EXCLUDED.status, EXCLUDED.handle, EXCLUDED.image, EXCLUDED.sku,
+             EXCLUDED.size, EXCLUDED.price, EXCLUDED.compare_at, EXCLUDED.qty, EXCLUDED.style)
+      RETURNING variant_id`,
+    sql`DELETE FROM shopify_listing_variants WHERE product_id = ${productId} AND NOT (variant_id = ANY(${keep}::text[]))
+          AND EXISTS (SELECT 1 FROM app_settings WHERE key = 'kc_send_claim' AND value = ${token}) RETURNING variant_id`,
+  ]);
+  return { held: out[0].length > 0, changed: out[1].length, removed: out[2].length };
+}
 export async function countShopifyListingVariants() {
   const [r] = await db()`SELECT count(*)::int AS n FROM shopify_listing_variants`;
   return r.n;
@@ -17245,7 +17280,10 @@ export async function startKcSubmission({ by, byId, dryRun, items, result }) {
   return rows[0].id;
 }
 export async function finishKcSubmission(id, result) {
-  await db()`UPDATE kc_submissions SET result = ${JSON.stringify(result ?? null)}::jsonb WHERE id = ${id}`;
+  // The row must BE there: an UPDATE that matches nothing "succeeds" in SQL, and a send that
+  // believes its record was saved would carry on writing.
+  const rows = await db()`UPDATE kc_submissions SET result = ${JSON.stringify(result ?? null)}::jsonb WHERE id = ${id} RETURNING id`;
+  if (!rows.length) throw new Error('the audit row is gone');
 }
 // One send at a time, across processes: claim-then-act on app_settings. Returns true when
 // THIS call took the claim; a claim older than `staleSec` is treated as abandoned.
@@ -17259,4 +17297,26 @@ export async function claimKcSend(token, staleSec = 180) {
 }
 export async function releaseKcSend(token) {
   await db()`UPDATE app_settings SET value = '', updated_at = now() WHERE key = 'kc_send_claim' AND value = ${token}`;
+}
+// Still ours? — and if so, the claim's clock starts again. A sender calls this before every
+// write: once its claim has gone stale and another send has taken over, it gets `false` and
+// must not write another line.
+export async function holdKcSend(token) {
+  const rows = await db()`UPDATE app_settings SET updated_at = now() WHERE key = 'kc_send_claim' AND value = ${token} RETURNING value`;
+  return rows.length > 0;
+}
+// The lines of the real sends that may still be unsettled: [{ send: { model_no, size }, outcome, at }].
+// A line that is 'pending' (the send died), 'uncertain' (no readable answer) or 'accepted'
+// (KicksCrew may not show it yet) must not be sent again on the strength of an empty read
+// for `minutes` after ITS OWN write — each line carries the time its outcome was recorded
+// (`at`), because a later chunk goes out well after the row was created. Rows are fetched a
+// margin wider than the window (no send lasts that long), and a line with no time of its own
+// — still pending — is held for as long as its row is fetched.
+export const KC_SEND_ROW_MARGIN_MIN = 30;
+export async function recentKcSendLines(minutes = 60, now = Date.now()) {
+  const rows = await db()`
+    SELECT result->'lines' AS lines FROM kc_submissions
+    WHERE dry_run = false AND created_at > now() - make_interval(mins => ${minutes + KC_SEND_ROW_MARGIN_MIN})`;
+  const lines = rows.flatMap((r) => (Array.isArray(r.lines) ? r.lines : []));
+  return lines.filter((l) => { const t = Date.parse(l?.at); return !Number.isFinite(t) || now - t < minutes * 60_000; });
 }

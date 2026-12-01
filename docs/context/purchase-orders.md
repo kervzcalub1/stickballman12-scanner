@@ -456,6 +456,31 @@ Smaller things that matter:
   and needs the **label number typed back**; an order must keep at least one label.
 - Tests: `e2e/po-edit.spec.js`.
 
+### Restoring a removed label (2026-12-02)
+PH removed a full box (label + contents) from PO-100142 by mistake. Removal was a bare
+`DELETE`, the lines cascaded, and nothing could be put back. Now:
+- **`removePoBox` archives first** — `deleted_po_boxes` (`box_json` = the `po_boxes` row,
+  `children` = `{ po_lines, presell_box_lines }`, who / role / when), same transaction as
+  the delete. Same idea as `deleted_pos`, one level down.
+- **`po/label-restore`** — `GET ?poId` lists what was removed and is not back on the order
+  (warehouse/ph_team read); `POST` restores (ph_team/admin). Two sources:
+  - `archive` (`{ poId, archiveId }`) — comes back **whole**: same `po_boxes.id`, same line
+    ids, status, labels-PDF page. `restoreDeletedPoBox`.
+  - `note` (`{ poId, boxNumber, tracking }`) — a label removed **before** the archive. Only
+    the order's note survived, so the **label + tracking # come back, the contents do not**
+    (re-enter them: 📋 Paste a list / manifest import). Its PDF page is re-found by tracking
+    number in the order's `po_label_files.page_map`. `restorePoBoxFromNote`.
+- Rules: the order must not be reconciled/closed; a tracking # that is on another label by
+  now → 409 naming it; the label keeps its number if free, else goes on the end (the note
+  says so); only something on the order's own removed list can be restored (the list is
+  the check). An empty no-tracking box taken off a draft is not listed.
+- UI: **Removed labels (n)** under the Labels heading on the order (`PoRemovedLabels` in
+  `PoEdit.jsx`) — who removed it, when, Show contents, **Restore**. The remove dialog no
+  longer says "There is no undo".
+- The restore posts a system note ("Label 3 (…) restored, with the 2 line(s) / 5 pair(s)…"),
+  worded so `getPoLabelChangeNotes` never reads it as a removal.
+- `deleted_po_boxes` is in `LIVE_TABLES`. Needs `db:setup`. Tests: `e2e/po-label-restore.spec.js`.
+
 ## Link an already-received batch to its PO (+ delete a PO)
 "Receive against a purchase order" is a **step-1 choice**, so when PH opens the order
 *while the warehouse is already scanning the box* — it arrived before the paperwork —

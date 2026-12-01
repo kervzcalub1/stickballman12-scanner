@@ -19,6 +19,8 @@ const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—')
 const money = (n) => (n == null ? '—' : `$${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
 const RUNNING_STALE_MS = 10 * 60 * 1000;
 const PAGE = 300;
+// Lines whose KicksCrew count can be corrected (api/_lib/kickscrew-qty.js KC_QTY_STATUSES).
+const QTY_STATUSES = ['oversell', 'under', 'only_kc'];
 
 const TABS = [
   ['attention', 'Needs attention', KC_PROBLEMS],
@@ -61,6 +63,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   const [plan, setPlan] = useState(null);     // the preview (the server's dry run: nothing sent)
   const [fix, setFix] = useState(null);       // the line whose style code / size is being corrected
   const [fixNote, setFixNote] = useState('');
+  const [count, setCount] = useState(null);   // the line whose KicksCrew count is being corrected
   // A send that was REFUSED: kept apart from `err`, which every background re-read clears —
   // this stays on screen until it is dismissed or another preview / send is started.
   // A send in flight — its OWN flag, not `busy` (which Re-read and Preview also set, and
@@ -285,6 +288,10 @@ export function KicksCrew({ user, onHome, onSignOut }) {
                     <td className="num" data-label="KicksCrew price">{money(r.kc_price)}{r.kc_lowest ? <span className="kc-low" title="The lowest price on KicksCrew for this size">lowest</span> : null}</td>
                     <td data-label="Status"><span className={`kc-chip ${KC_STATUS[r.status]?.cls || ''}`} title={KC_STATUS[r.status]?.help}>{KC_STATUS[r.status]?.label || r.status}</span></td>
                     <td className="kc-fix-cell">
+                      {QTY_STATUSES.includes(r.status) && r.kc_ids?.length > 0 && (
+                        <button type="button" className="btn ghost sm" disabled={sending} onClick={() => { setFixNote(''); setCount(r); }}
+                          title="Set the KicksCrew quantity to the right count"># Correct count</button>
+                      )}
                       {(r.fix_products?.length || r.fix_variants?.length) ? (
                         <button type="button" className="btn ghost sm" disabled={sending} onClick={() => { setFixNote(''); setFix(r); }}
                           title="Enter the right style code, or correct the size">✎ Code / size</button>
@@ -298,10 +305,96 @@ export function KicksCrew({ user, onHome, onSignOut }) {
           </div>
         )}
       </div>
+      {count && (
+        <KcCountModal row={count} canWrite={canSend} sendEnabled={data?.sendEnabled !== false} adminStore={data?.adminStore || ''}
+          onClose={() => setCount(null)} onSignOut={onSignOut}
+          onDone={(note) => { setCount(null); setFixNote(note); load(); }} />
+      )}
       {fix && (
         <KcFixModal row={fix} onClose={() => setFix(null)} onSignOut={onSignOut}
           onDone={(note) => { setFix(null); setFixNote(note); dropPlan(); load(); }} />
       )}
+    </div>
+  );
+}
+
+// Oversell check → "# Correct count": set the quantity of ONE KicksCrew listing.
+// Our copy of Shopify can be 30 minutes old, so the dialog asks the server for both counts
+// LIVE when it opens, and still tells the person to verify the exact count on Shopify before
+// saving — the server refuses a count above Shopify's live count either way. The price is not
+// touched; 0 delists the size. api/kickscrew/qty.js.
+function KcCountModal({ row, canWrite, sendEnabled, adminStore, onClose, onDone, onSignOut }) {
+  const [live, setLive] = useState(null);
+  const [qty, setQty] = useState('');
+  const [busy, setBusy] = useState('check');
+  const [error, setError] = useState('');
+  const check = async () => {
+    setBusy('check'); setError('');
+    try {
+      const r = await api.kcQtyCheck(row.key);
+      setLive(r); setQty((q) => (q === '' ? String(Math.min(r.shopQty, 9999)) : q));
+    } catch (e) {
+      if (e.unauthorized) return onSignOut?.();
+      setError(e.message);
+    } finally { setBusy(''); }
+  };
+  useEffect(() => { check(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  const n = /^\d{1,4}$/.test(qty.trim()) ? Number(qty.trim()) : null;
+  const tooMany = live && n != null && n > live.shopQty;
+  const same = live && n != null && n === live.kcQty;
+  const save = async () => {
+    setBusy('save'); setError('');
+    try {
+      const r = await api.kcQtySet(row.key, n);
+      if (r.state === 'accepted') return onDone(`KicksCrew ${r.style} size ${r.size}: count set to ${r.to} (was ${r.from}).${r.to === 0 ? ' The size is delisted.' : ''} KicksCrew is being re-read; the line updates when that finishes.`);
+      setError(r.state === 'failed'
+        ? `KicksCrew refused the change${r.error ? ` (${r.error})` : ''}. Nothing was changed.`
+        : `It is not known whether KicksCrew took the change${r.error ? ` (${r.error})` : ''}. Check the KicksCrew seller portal before trying again.`);
+    } catch (e) {
+      if (e.unauthorized) return onSignOut?.();
+      setError(e.message);
+      if (e.data?.shopQty != null) setLive((l) => (l ? { ...l, shopQty: e.data.shopQty, kcQty: e.data.kcQty ?? l.kcQty } : l));
+    } finally { setBusy(''); }
+  };
+  const pid = (row.product_ids || [])[0];
+  const shopUrl = adminStore && pid ? `https://admin.shopify.com/store/${adminStore}/products/${String(pid).split('/').pop()}` : null;
+  return (
+    <div className="modal-overlay" onClick={busy === 'save' ? undefined : onClose}>
+      <div className="modal kc-fix" role="dialog" aria-modal="true" aria-label="Correct count" onClick={(e) => e.stopPropagation()} data-kc-count="">
+        <h3 className="modal-title">Correct the KicksCrew count</h3>
+        <p className="modal-msg">{row.title || row.style || '—'} · size <b>{row.size || '—'}</b>{row.style ? <span className="muted"> · {row.style}</span> : null}</p>
+        <div className="kc-count-note" role="note" data-kc-count-note="">
+          <b>Verify the exact count on Shopify before you save.</b> This page’s Shopify numbers can be up to 30 minutes
+          old. The counts below were read live just now — check the size on Shopify itself and enter that number.
+          {shopUrl && <> <a href={shopUrl} target="_blank" rel="noreferrer">Open this product on Shopify ↗</a></>}
+        </div>
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="kc-count-grid">
+          <div><span className="muted xs">Shopify now</span><b data-kc-live-shop="">{live ? live.shopQty : '…'}</b></div>
+          <div><span className="muted xs">KicksCrew now</span><b data-kc-live-kc="">{live ? live.kcQty : '…'}</b></div>
+          <button type="button" className="btn ghost sm" disabled={!!busy} onClick={check}>{busy === 'check' ? 'Reading…' : '↻ Read again'}</button>
+        </div>
+        {live && live.status === 'gone' && <p className="muted sm">KicksCrew no longer lists this size — there is nothing to correct.</p>}
+        {live && live.status !== 'gone' && live.listings !== 1 && <p className="muted sm">KicksCrew holds {live.listings} listings for this size, so one count cannot be set here. Correct it in the KicksCrew seller portal.</p>}
+        {live && live.status !== 'gone' && live.listings === 1 && (
+          <label className="kc-fix-field">
+            <span>Correct count for KicksCrew</span>
+            <input className="input" type="number" min={0} max={live.shopQty} step={1} inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)} disabled={!!busy} aria-label="Correct count" />
+            {tooMany && <span className="kc-fix-bad xs">Shopify has {live.shopQty} right now. KicksCrew cannot be set higher — correct the Shopify count first if it is wrong.</span>}
+            {n === 0 && <span className="muted xs">0 takes this size off KicksCrew.</span>}
+            <span className="muted xs">The price is not changed. KicksCrew takes its own unshipped orders off this number.</span>
+          </label>
+        )}
+        {!sendEnabled && <p className="muted sm" data-kc-count-off="">Writing to KicksCrew is switched off on this server, so the count can be checked here but not saved.</p>}
+        {sendEnabled && !canWrite && <p className="muted sm">Saving needs an admin, or the “Connect integrations” privilege.</p>}
+        <div className="modal-actions">
+          <button type="button" className="btn ghost" onClick={onClose} disabled={busy === 'save'}>Cancel</button>
+          <button type="button" className="btn primary" onClick={save}
+            disabled={!!busy || !live || live.status === 'gone' || live.listings !== 1 || n == null || tooMany || same || !sendEnabled || !canWrite}>
+            {busy === 'save' ? 'Saving…' : same ? 'Already that count' : `Set KicksCrew to ${n ?? '…'}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

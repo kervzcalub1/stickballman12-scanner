@@ -307,6 +307,40 @@ written differently — and until now the only cure was editing the Shopify titl
   shoe on a send — the line says "code set here" so it is visible.
 - Needs `db:setup` (`kc_overrides`, in `LIVE_TABLES`). Tests: `e2e/kickscrew-fix.spec.js`.
 
+## Correct a count (2026-12-01 EST)
+Oversell check → **# Correct count** on a line whose KicksCrew count differs from Shopify's
+(`oversell`, `under`, `only_kc`, with a KicksCrew listing). It sets the quantity of that ONE
+KicksCrew listing. `api/_lib/kickscrew-qty.js` (`runKcQty`, every outside call injectable) ·
+`POST /api/kickscrew/qty` · `KcCountModal` in the screen.
+
+- **Why live:** our Shopify copy is up to 30 minutes old, so a "+2" on the page may already be
+  a sale. Nothing is decided on the copy: Shopify (every product behind the line) and
+  KicksCrew (`stock/get`, every spelling of the code) are read live, the compare is run again
+  on those answers (corrections from `kc_overrides` applied), and the line as it is NOW is
+  used. `{ key, check: true }` returns those live counts and writes nothing — the dialog
+  calls it when it opens and on "↻ Read again".
+- **The note the owner asked for:** the dialog says "Verify the exact count on Shopify before
+  you save" (the page's numbers can be 30 minutes old) with a link to the product in Shopify
+  admin (`adminStore` on the listings answer). The input is prefilled with the live Shopify count.
+- **The write** (`{ key, qty, check: false }`): admin or Connect integrations, and
+  **`KC_SEND=on`** — the same owner switch as Send (`kcBatchUpdate` refuses without it). Takes
+  the one send claim (never runs across a Send), reads both sides AGAIN under the claim, then
+  `stock/batch-update` with `skipPriceUpdate: true` (price untouched; the listing's own price
+  is echoed because the field is required), `check_pending_orders: true`. `qty: 0` delists
+  (KicksCrew's documented behaviour). Never retried. Recorded in `kc_submissions`
+  (`items[0].kind = 'qty'`, from → to; no `lines`, so the send hold ignores it). Then a fresh
+  KicksCrew read.
+- **Refused, nothing written:** a count above Shopify's LIVE count (that would be an
+  oversell — fix Shopify first), the count KicksCrew already shows, two or more listings for
+  the size (portal), a line that is not one of the three statuses, Shopify stock with no
+  product id, either live read failing or unreadable, the switch off.
+- **Outcome:** `accepted` only on a readable 200 with no errors; a plain 4xx = `failed`;
+  anything else = `uncertain` ("not known whether KicksCrew took the change").
+- **Not proven live:** a real `skipPriceUpdate` write and a real `qty: 0` — both are from
+  KicksCrew's spec (read 2026-12-01), not from a call. With `KC_SEND` unset on prod the dialog
+  shows the live counts and says saving is switched off.
+- No schema change. Tests: `e2e/kickscrew-qty.spec.js`.
+
 ## Tests
 `e2e/kickscrew.spec.js` — rules, the complete-read guard, the atomic replace (real database,
 in a throwaway schema), the send against fakes (two sends at once, lost answers, unreadable

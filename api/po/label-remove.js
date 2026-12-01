@@ -1,7 +1,8 @@
 // POST /api/po/label-remove  (ph_team / admin)  { boxId, confirm }
 // Deletes a label that shouldn't be on the order — entered twice, or a box the supplier
 // cancelled. Its manifest lines go with it: that list described a box that no longer
-// exists. `confirm` is the label's own number typed back, because there is no undo.
+// exists. `confirm` is the label's own number typed back. The label and its lines are
+// archived first (deleted_po_boxes) and can be put back: POST /api/po/label-restore.
 //
 // A label with stock already counted into it is NEVER deleted — it can only be moved to
 // another order (POST /api/po/label-move). The record of what physically arrived has to
@@ -47,7 +48,7 @@ export default async function handler(req, res) {
     if (confirm !== String(box.box_number)) {
       return send(res, 400, { ok: false, error: `Type ${box.box_number} exactly to confirm removing this label.` });
     }
-    const r = await removePoBox(boxId);
+    const r = await removePoBox(boxId, { by: user.name || user.username || String(user.uid), role: user.role });
     if (r.error) return send(res, 409, { ok: false, error: r.error, mustMove: r.mustMove === true, received: r.received ?? 0 });
     await syncExpectedBoxes(box.po_id);
     await addPoComment({

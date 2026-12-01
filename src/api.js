@@ -810,6 +810,11 @@ export const api = {
   poAssignLabels: (poId, assignments) => post('/api/po/assign-labels', { poId, assignments }),
   poLabelUpdate: (boxId, patch) => post('/api/po/label-update', { boxId, ...patch }),
   poLabelRemove: (boxId, confirm) => post('/api/po/label-remove', { boxId, confirm }),
+  // Labels removed from an order, and putting one back. `target` is { archiveId } for a
+  // label removed since removals were archived (comes back whole), or { boxNumber,
+  // tracking } for an older one (the label only — its contents were not kept).
+  poRemovedLabels: (poId) => get(`/api/po/label-restore?poId=${encodeURIComponent(poId)}`),
+  poLabelRestore: (poId, target) => post('/api/po/label-restore', { poId, ...target }),
   // A label the warehouse already counted stock into can only be MOVED, never deleted:
   // pass an existing targetPoId, or newPo to raise one for it.
   poLabelMove: (boxId, target) => post('/api/po/label-move', { boxId, ...target }),

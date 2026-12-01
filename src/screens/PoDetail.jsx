@@ -27,7 +27,7 @@ import { ManifestPrint } from '../components/ManifestPrint.jsx';
 import { PoLinkBatchModal } from '../components/PoLinkBatch.jsx';
 import { PoLabelsFile, PoLabelDownload } from '../components/PoLabelsFile.jsx';
 import { PoDropoffReceipts } from '../components/PoDropoffReceipts.jsx';
-import { PoDetailsEdit, PoAddLabels, PoLabelTools } from '../components/PoEdit.jsx';
+import { PoDetailsEdit, PoAddLabels, PoRemovedLabels, PoLabelTools } from '../components/PoEdit.jsx';
 import { boxStatusLabel, boxChipCls, isBoxesOrder, shippedProgress, declaresPerBox } from '../lib/postatus.js';
 import { PoStatusChip } from '../components/PoStatusChip.jsx';
 import { PoKindChip } from '../components/PoKindChip.jsx';
@@ -447,6 +447,8 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
                   tracking number only turns up later. */}
               <PoAddLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} />
             </div>
+            {/* A label removed by mistake comes back from here, contents and all. */}
+            <PoRemovedLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} />
 
             {boxes.map((box) => {
               const boxLines = lines.filter((l) => Number(l.po_box_id) === Number(box.id));

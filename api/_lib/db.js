@@ -7248,9 +7248,13 @@ export async function getPoLabelChangeNotes(poId) {
         WHERE po_id = ${poId} AND kind = 'system' AND body LIKE 'Label %'
           AND (body LIKE '%) removed%' OR body LIKE '%) moved to %')
         ORDER BY created_at`,
-    sql`SELECT box_number FROM po_boxes WHERE po_id = ${poId}`,
+    sql`SELECT box_number, tracking_number FROM po_boxes WHERE po_id = ${poId}`,
   ]);
-  return { notes, liveNumbers: live.map((r) => Number(r.box_number)) };
+  return {
+    notes,
+    liveNumbers: live.map((r) => Number(r.box_number)),
+    liveTracking: live.map((r) => searchTrackKey(r.tracking_number || '')).filter(Boolean),
+  };
 }
 
 // Append one entry and keep the PO's denormalised counters in step, in the same request.
@@ -7859,7 +7863,7 @@ export async function updatePoBox(boxId, { trackingNumber, carrierKey, trackingS
 // Delete a label. Its manifest lines go with it (po_lines.po_box_id is ON DELETE
 // CASCADE) — that list described a box that no longer exists. Refused for anything the
 // caller should have to face instead of quietly losing: see the rules at the top.
-export async function removePoBox(boxId) {
+export async function removePoBox(boxId, { by = null, role = null } = {}) {
   const sql = db();
   const box = (await sql`SELECT * FROM po_boxes WHERE id = ${boxId}`)[0];
   if (!box) return { error: 'That label no longer exists.' };
@@ -7883,8 +7887,146 @@ export async function removePoBox(boxId) {
     return { error: 'An order has to keep at least one label. Delete the whole order instead if it was raised by mistake.' };
   }
   const lines = (await sql`SELECT count(*)::int AS n FROM po_lines WHERE po_box_id = ${boxId}`)[0].n;
-  await sql`DELETE FROM po_boxes WHERE id = ${boxId}`;
+  // Archive first, delete second, one transaction (deleted_po_boxes in db-setup.mjs): the
+  // label and everything declared for it, whole rows, so "Restore" on the order can put
+  // it back exactly. Until 2026-12-02 this was a bare DELETE and a removed label's
+  // contents were simply gone (PO-100142).
+  await sql.transaction([
+    sql`INSERT INTO deleted_po_boxes (po_id, po_code, po_box_id, box_number, tracking_number, line_count, unit_count,
+                                      box_json, children, deleted_by, deleted_by_role)
+        SELECT b.po_id, ${po?.po_code || null}, b.id, b.box_number, b.tracking_number,
+               (SELECT count(*) FROM po_lines l WHERE l.po_box_id = b.id)::int,
+               (SELECT coalesce(sum(l.qty_expected), 0) FROM po_lines l WHERE l.po_box_id = b.id)::int,
+               to_jsonb(b),
+               jsonb_build_object(
+                 'po_lines',          coalesce((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM po_lines l WHERE l.po_box_id = b.id), '[]'::jsonb),
+                 'presell_box_lines', coalesce((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM presell_box_lines x WHERE x.po_box_id = b.id), '[]'::jsonb)),
+               ${by || null}, ${role || null}
+          FROM po_boxes b WHERE b.id = ${boxId}`,
+    sql`DELETE FROM po_boxes WHERE id = ${boxId}`,
+  ]);
   return { ok: true, box, linesRemoved: lines };
+}
+
+// The labels removed from an order that can still be put back: newest first, with what
+// each one held (sku / size / qty — enough to recognise the box before restoring it).
+export async function listDeletedPoBoxes(poId) {
+  return db()`
+    SELECT d.id, d.po_id, d.po_box_id, d.box_number, d.tracking_number, d.line_count, d.unit_count,
+           d.deleted_by, d.deleted_by_role, d.deleted_at,
+           coalesce((SELECT jsonb_agg(jsonb_build_object('sku', l ->> 'sku', 'size', l ->> 'size', 'name', l ->> 'name',
+                                                         'qty', (l ->> 'qty_expected')::int) ORDER BY l ->> 'sku', l ->> 'size')
+                       FROM jsonb_array_elements(coalesce(d.children -> 'po_lines', '[]'::jsonb)) l), '[]'::jsonb) AS lines
+      FROM deleted_po_boxes d
+     WHERE d.po_id = ${poId} AND d.restored_at IS NULL
+       -- An empty box with no tracking # taken off a draft is the supplier tidying their
+       -- own form, not something anyone needs back (same rule as poRemovedBoxes.js).
+       AND (d.tracking_number IS NOT NULL OR d.line_count > 0)
+     ORDER BY d.deleted_at DESC, d.id DESC`;
+}
+
+// Shared by both restores: the order must still be open, and the tracking number must
+// not have been put on another label in the meantime (one parcel, one label).
+async function restoreChecks(poId, tracking) {
+  const po = await getPo(poId);
+  if (!po) return { error: 'Purchase order not found.' };
+  if (PO_FROZEN.includes(po.status)) {
+    return { error: `${po.po_code} is ${po.status} — its count is settled, so a label can't be put back on it. Reopen the order first.` };
+  }
+  const clash = tracking ? await poBoxByTracking(tracking) : null;
+  if (clash) {
+    return { error: `${tracking} is already label ${clash.box_number} on ${clash.po_code}, so this label can't be restored beside it.` };
+  }
+  return { po };
+}
+
+// The label keeps its number when that number is still free (it is what the warehouse
+// writes on the carton); otherwise it goes on the end, like a newly added label.
+async function freeBoxNumber(poId, wanted) {
+  const rows = await db()`SELECT box_number FROM po_boxes WHERE po_id = ${poId}`;
+  const used = new Set(rows.map((r) => Number(r.box_number)));
+  const n = Number(wanted);
+  if (Number.isInteger(n) && n > 0 && !used.has(n)) return n;
+  return Math.max(0, ...used) + 1;
+}
+
+// Put a removed label back exactly as it was — same id, its declared lines, its page in
+// the labels PDF. jsonb_populate_record maps the saved row onto TODAY's columns (see
+// restoreDeletedPo). Anything it pointed at that has since gone (a labels file, a store,
+// the user who typed a line) is blanked rather than failing the whole restore.
+export async function restoreDeletedPoBox(id, by) {
+  const sql = db();
+  const d = (await sql`SELECT * FROM deleted_po_boxes WHERE id = ${id}`)[0];
+  if (!d) return { error: 'That removed label is not in the archive.' };
+  if (d.restored_at) return { error: `Label ${d.box_number} was already restored.` };
+  const chk = await restoreChecks(d.po_id, d.tracking_number);
+  if (chk.error) return chk;
+  if ((await sql`SELECT 1 FROM po_boxes WHERE id = ${d.po_box_id}`).length)
+    return { error: `Label ${d.box_number} is already back on ${chk.po.po_code}.` };
+
+  const box = { ...(d.box_json || {}) };
+  const boxNumber = await freeBoxNumber(d.po_id, d.box_number);
+  box.box_number = boxNumber;
+  const files = new Set((await sql`SELECT id FROM po_label_files WHERE po_id = ${d.po_id}`).map((r) => Number(r.id)));
+  if (box.label_file_id != null && !files.has(Number(box.label_file_id))) {
+    box.label_file_id = null; box.label_page = null; box.label_page_end = null;
+  }
+  const stores = new Set((await sql`SELECT id FROM po_stores WHERE po_id = ${d.po_id}`).map((r) => Number(r.id)));
+  if (box.po_store_id != null && !stores.has(Number(box.po_store_id))) box.po_store_id = null;
+  const c = d.children || {};
+  const userIds = [...new Set((c.po_lines || []).map((l) => Number(l.entered_by)).filter(Boolean))];
+  const users = new Set(userIds.length
+    ? (await sql`SELECT id FROM users WHERE id = ANY(${userIds}::bigint[])`).map((r) => Number(r.id)) : []);
+  const lines = (c.po_lines || []).map((l) => ({
+    ...l,
+    entered_by: l.entered_by != null && users.has(Number(l.entered_by)) ? l.entered_by : null,
+    po_store_id: l.po_store_id != null && stores.has(Number(l.po_store_id)) ? l.po_store_id : null,
+  }));
+  await sql.transaction([
+    sql`INSERT INTO po_boxes OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_record(NULL::po_boxes, ${JSON.stringify(box)}::jsonb)`,
+    sql`INSERT INTO po_lines OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::po_lines, ${JSON.stringify(lines)}::jsonb)`,
+    sql`INSERT INTO presell_box_lines OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::presell_box_lines, ${JSON.stringify(c.presell_box_lines || [])}::jsonb)`,
+    sql`UPDATE deleted_po_boxes SET restored_at = now(), restored_by = ${by || null} WHERE id = ${id} AND restored_at IS NULL`,
+  ]);
+  await syncExpectedBoxes(d.po_id);
+  return {
+    ok: true, poId: Number(d.po_id), poCode: chk.po.po_code, boxId: Number(d.po_box_id), boxNumber,
+    wasNumber: Number(d.box_number), tracking: d.tracking_number || null, carrierKey: box.carrier_key ?? null,
+    linesRestored: lines.length, unitsRestored: lines.reduce((n, l) => n + (Number(l.qty_expected) || 0), 0), contents: true,
+  };
+}
+
+// A label removed BEFORE the archive existed: all that survived is the order's own note
+// ("Label 14 (1Z…) removed, with the 6 line(s) declared for it."). That is enough to put
+// the LABEL back — its number, its tracking number, its page in the labels PDF — but not
+// what was declared for it; the caller is told so and re-enters the contents. The caller
+// has already checked the note exists (api/po/label-restore.js).
+export async function restorePoBoxFromNote(poId, { boxNumber, tracking }, by) {
+  const sql = db();
+  const chk = await restoreChecks(poId, tracking);
+  if (chk.error) return chk;
+  const n = await freeBoxNumber(poId, boxNumber);
+  const row = (await sql`
+    INSERT INTO po_boxes (po_id, box_number, tracking_number, status, kind, created_by)
+    VALUES (${poId}, ${n}, ${tracking || null}, 'pending', 'original', ${by || null})
+    RETURNING *`)[0];
+  // Its page in a labels PDF the order still holds, found by tracking number (newest file
+  // wins) — the same rule attachPoLabels uses.
+  if (tracking) {
+    const files = await sql`SELECT id, pages, page_map FROM po_label_files WHERE po_id = ${poId} ORDER BY uploaded_at DESC, id DESC`;
+    for (const f of files) {
+      const r = labelPageRanges(f.page_map || [], f.pages).get(searchTrackKey(tracking));
+      if (!r) continue;
+      await sql`UPDATE po_boxes SET label_file_id = ${f.id}, label_page = ${r.page}, label_page_end = ${r.end} WHERE id = ${row.id}`;
+      break;
+    }
+  }
+  await syncExpectedBoxes(poId);
+  return {
+    ok: true, poId: Number(poId), poCode: chk.po.po_code, boxId: Number(row.id), boxNumber: n,
+    wasNumber: Number(boxNumber), tracking: tracking || null, carrierKey: null,
+    linesRestored: 0, unitsRestored: 0, contents: false,
+  };
 }
 
 // Move a label to another order, taking everything that describes it: its manifest lines

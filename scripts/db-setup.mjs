@@ -687,6 +687,32 @@ await sql(`
 `);
 await sql(`CREATE INDEX IF NOT EXISTS deleted_pos_code_idx ON deleted_pos (po_code)`);
 
+// A LABEL removed from an order (po/label-remove) — same idea as deleted_pos, one level
+// down. Until 2026-12-02 removing a label was a bare DELETE: its declared lines went with
+// it (ON DELETE CASCADE) and only a note on the order said it had existed. PH removed a
+// full box from PO-100142 by mistake and there was nothing to put back. Whole rows
+// (to_jsonb), so Restore returns the label with the same id. No FKs: the rows are gone.
+await sql(`
+  CREATE TABLE IF NOT EXISTS deleted_po_boxes (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    po_id           BIGINT NOT NULL,
+    po_code         TEXT,
+    po_box_id       BIGINT NOT NULL,   -- the original po_boxes.id
+    box_number      INT,
+    tracking_number TEXT,
+    line_count      INT,
+    unit_count      INT,
+    box_json        JSONB NOT NULL,    -- the po_boxes row
+    children        JSONB,             -- { po_lines, presell_box_lines }
+    deleted_by      TEXT,
+    deleted_by_role TEXT,
+    deleted_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    restored_at     TIMESTAMPTZ,
+    restored_by     TEXT
+  )
+`);
+await sql(`CREATE INDEX IF NOT EXISTS deleted_po_boxes_po_idx ON deleted_po_boxes (po_id)`);
+
 // Future — profit tracking. Schema now, UI later.
 await sql(`
   CREATE TABLE IF NOT EXISTS sales (
@@ -4384,7 +4410,7 @@ const LIVE_TABLES = [
   'shein_category_map', 'shein_brand_map',
   'cross_pool', 'cross_listings', 'cross_sales', 'cross_groups', 'cross_comp_log',
   'app_settings', 'payout_presets', 'shipment_issues', 'shipment_tracking',
-  'purchase_orders', 'po_boxes', 'po_lines', 'po_comments', 'po_resolutions', 'deleted_pos',
+  'purchase_orders', 'po_boxes', 'po_lines', 'po_comments', 'po_resolutions', 'deleted_pos', 'deleted_po_boxes',
   'po_stores', 'po_store_charges', 'po_store_receipts', 'po_dropoff_receipts', 'po_label_files', 'presell_stock_po', 'presell_box_lines',
   'rescale_requests', 'rescale_request_items',
   'buy_carts', 'buy_cart_lines', 'buy_cart_events', 'buy_cart_files', 'buy_cart_card_reads', 'buy_cart_gift_cards',

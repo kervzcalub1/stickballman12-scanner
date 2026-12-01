@@ -3669,6 +3669,17 @@ button.box-existing-size:hover { border-color: var(--primary); }
   flex-wrap: wrap; margin: 22px 0 4px; }
 .po-labels-head .rows-title { margin: 0; }
 .po-labels-head .po-add-label-btn { margin: 0; }
+/* Removed labels + Restore (PoRemovedLabels) */
+.po-removed { border: 1px dashed var(--border); border-radius: 12px; padding: 12px 14px; margin: 10px 0 14px; display: grid; gap: 10px; }
+.po-removed-title { margin: 0; font-size: 14px; }
+.po-removed-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.po-removed-title + .po-removed-row { border-top: 0; padding-top: 0; }
+.po-removed-main { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.po-removed-warn { color: var(--warn, #b7791f); }
+.po-removed-done { background: rgba(46,160,67,0.12); border: 1px solid rgba(46,160,67,0.4); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.po-removed .link-btn { justify-self: start; padding: 0; }
+.po-removed-lines { margin: 4px 0 0; padding-left: 18px; font-size: 13px; display: grid; gap: 2px; }
+@media (max-width: 768px) { .po-removed-row { flex-direction: column; } .po-removed-row .btn { width: 100%; } }
 .po-lbl { margin-bottom: 14px; }
 /* A reship isn't one of the supplier's numbered labels — it reads as its own thing. */
 .po-lbl.replacement { border-color: rgba(139, 124, 246, 0.45); }

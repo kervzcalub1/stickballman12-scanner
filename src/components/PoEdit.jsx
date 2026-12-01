@@ -14,6 +14,8 @@ import { api } from '../api.js';
 import { CARRIERS } from '../lib/carriers.js';
 import { Icon } from './NavIcons.jsx';
 import { saveLabelsSheet } from './PoLabelsFile.jsx';
+import { useLive } from '../hooks.js';
+import { PH_DATETIME } from '../lib/format.js';
 
 const FROZEN = ['reconciled', 'closed'];
 export const poEditable = (po) => !!po && !FROZEN.includes(po.status);
@@ -410,7 +412,7 @@ function LabelRemoveModal({ box, received, onClose, onDone, onSignOut, onMoveIns
           <>
             <p className="modal-msg">
               {box.tracking_number || 'No tracking number'} · anything declared for this label goes
-              with it. There is no undo.
+              with it. It can be put back from “Removed labels” on this order.
             </p>
             <label className="po-confirm">
               <span className="muted sm">Type <b>{box.box_number}</b> to confirm</span>
@@ -504,6 +506,105 @@ function LabelMoveModal({ po, box, pos, received, onClose, onDone, onSignOut }) 
           <button className="btn primary" onClick={move} disabled={busy || !target}>{busy ? 'Moving…' : 'Move label'}</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------- removed labels + restore --- */
+
+// Labels that were removed from this order, each with a Restore. Draws nothing when
+// there are none. Two kinds (api/po/label-restore.js): one removed since removals were
+// archived comes back whole — label, tracking #, every declared line; an older one has
+// only the order's note left, so the label and tracking # come back and the contents are
+// entered again. The row says which, before anyone presses the button.
+export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
+  const [rows, setRows] = useState([]);
+  const [open, setOpen] = useState(null);       // row whose contents are shown
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const poId = po?.id;
+  const load = () => {
+    if (!poId) return Promise.resolve();
+    return api.poRemovedLabels(poId)
+      .then((d) => setRows(d.removed || []))
+      .catch((e) => { if (e.unauthorized) onSignOut?.(); });
+  };
+  // boxes.length: a label removed (or restored) on this screen changes the list at once.
+  useEffect(() => { load(); }, [poId, boxes.length]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(['deleted_po_boxes', 'po_boxes'], load);
+  if (!rows.length && !done) return null;
+
+  const rowKey = (r) => (r.source === 'archive' ? `a${r.archiveId}` : `n${r.box_number}|${r.tracking || ''}`);
+  const frozen = !poEditable(po);
+  const restore = async (r) => {
+    setBusy(rowKey(r)); setError(''); setDone('');
+    try {
+      const out = await api.poLabelRestore(poId, r.source === 'archive'
+        ? { archiveId: r.archiveId }
+        : { boxNumber: r.box_number, tracking: r.tracking || '' });
+      setDone(out.contents
+        ? `Label ${out.boxNumber} is back on the order with its ${out.linesRestored} line(s) / ${out.unitsRestored} pair(s).`
+        : `Label ${out.boxNumber} is back on the order with its tracking number. Its contents were not kept — add them to the label again.`);
+      await load();
+      onChanged?.();
+    } catch (e) {
+      if (e.unauthorized) return onSignOut?.();
+      setError(e.message);
+    } finally { setBusy(null); }
+  };
+
+  return (
+    <div className="po-removed" data-testid="po-removed-labels">
+      {rows.length > 0 && (
+        <h4 className="po-removed-title">Removed labels <span className="muted">({rows.length})</span></h4>
+      )}
+      {done && <div className="po-removed-done" role="status">{done}</div>}
+      {error && <div className="po-err">{error}</div>}
+      {rows.map((r) => {
+        const k = rowKey(r);
+        const whole = r.source === 'archive';
+        return (
+          <div className="po-removed-row" key={k}>
+            <div className="po-removed-main">
+              <div>
+                <b>Label {r.box_number}</b> · {r.tracking || 'no tracking #'}
+                {' · '}
+                {whole
+                  ? `${r.lines} line(s), ${r.units} pair(s)`
+                  : `${r.lines} declared line(s)`}
+              </div>
+              <div className="muted sm">
+                Removed{r.by ? ` by ${r.by}` : ''}{r.by_role ? ` (${r.by_role})` : ''}
+                {r.at ? ` · ${PH_DATETIME.format(new Date(r.at))} EST` : ''}
+              </div>
+              {!whole && (
+                <div className="po-removed-warn sm">
+                  Removed before removed labels were kept: Restore brings back the label and its
+                  tracking number. Its contents have to be added again.
+                </div>
+              )}
+              {whole && r.lines > 0 && (
+                <button type="button" className="link-btn sm" onClick={() => setOpen(open === k ? null : k)}>
+                  {open === k ? 'Hide contents' : 'Show contents'}
+                </button>
+              )}
+              {whole && open === k && (
+                <ul className="po-removed-lines">
+                  {(r.contents || []).map((l, i) => (
+                    <li key={i}><span className="mono">{l.sku}</span> · size {l.size || '—'} × {l.qty}{l.name ? <span className="muted"> · {l.name}</span> : null}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <button type="button" className="btn primary sm" disabled={busy != null || frozen}
+              title={frozen ? `${po.po_code} is ${po.status} — reopen it to restore a label` : undefined}
+              onClick={() => restore(r)}>
+              {busy === k ? 'Restoring…' : 'Restore'}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

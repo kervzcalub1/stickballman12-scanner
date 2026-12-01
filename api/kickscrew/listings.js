@@ -5,11 +5,11 @@
 // POST /api/kickscrew/listings -> { ok, started }   re-read KicksCrew now, in the background
 // PH + admin. Read-only. docs/context/kickscrew.md
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, listKcListings, listKcCatalog, listShopifyVariantsForKc } from '../_lib/db.js';
+import { dbConfigured, listKcListings, listKcCatalog, listShopifyVariantsForKc, listKcOverrides } from '../_lib/db.js';
 import { kcConfigured, kcSendEnabled } from '../_lib/kickscrew.js';
 import { runKcSync, readKcSync, kcSyncRunning } from '../_lib/kickscrew-sync.js';
 import { kcWorkerEnabled } from '../_lib/kickscrew-worker.js';
-import { kcCompare } from '../../src/lib/kicksCrew.js';
+import { kcCompare, kcApplyOverrides } from '../../src/lib/kicksCrew.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -20,7 +20,9 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     try {
-      const [shopify, listings, catalog] = await Promise.all([listShopifyVariantsForKc(), listKcListings(), listKcCatalog()]);
+      const [raw, listings, catalog, overrides] = await Promise.all([listShopifyVariantsForKc(), listKcListings(), listKcCatalog(), listKcOverrides()]);
+      // Corrections kept on this page (kc_overrides): Shopify is read as if it said so.
+      const shopify = kcApplyOverrides(raw, overrides);
       const { rows, summary } = kcCompare({ shopify, listings, catalog });
       return send(res, 200, { ok: true, rows, summary, sync: await readKcSync(), configured: kcConfigured(), sendEnabled: kcSendEnabled(), auto: kcWorkerEnabled(), shopifyVariants: shopify.length });
     } catch (e) {

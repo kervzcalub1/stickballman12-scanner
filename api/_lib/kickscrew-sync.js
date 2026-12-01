@@ -1,9 +1,9 @@
 // The KicksCrew read (docs/context/kickscrew.md): our listings → kc_listings, then the catalogue
 // answers the compare still needs → kc_catalog. Read-only on KicksCrew. State in app_settings
 // (`kc_sync`), which is also what tells an open page to re-read.
-import { getSetting, setSetting, replaceKcListings, listKcListings, listKcCatalog, saveKcCatalog, listShopifyVariantsForKc } from './db.js';
+import { getSetting, setSetting, replaceKcListings, listKcListings, listKcCatalog, saveKcCatalog, listShopifyVariantsForKc, listKcOverrides } from './db.js';
 import { kcConfigured, kcListAllListings, kcProduct } from './kickscrew.js';
-import { kcCatalogWanted } from '../../src/lib/kicksCrew.js';
+import { kcCatalogWanted, kcApplyOverrides } from '../../src/lib/kicksCrew.js';
 import crypto from 'node:crypto';
 
 export const KC_SYNC_KEY = 'kc_sync';
@@ -57,7 +57,7 @@ async function sync({ by, io, key }) {
     // would otherwise share one, and the second's cleanup would keep the first's rows.
     const saved = await (io.replace || replaceKcListings)(rows, `${startedAt}#${crypto.randomUUID()}`, { readAt: startedAt });
     // Catalogue: only what the compare needs, oldest answers first refreshed by age rules.
-    const wanted = io.wanted ? await io.wanted() : kcCatalogWanted({ shopify: await listShopifyVariantsForKc(), listings: await listKcListings(), catalog: await listKcCatalog() });
+    const wanted = io.wanted ? await io.wanted() : kcCatalogWanted({ shopify: kcApplyOverrides(await listShopifyVariantsForKc(), await listKcOverrides()), listings: await listKcListings(), catalog: await listKcCatalog() });
     const want = wanted.slice(0, CATALOG_PER_RUN);
     let asked = 0; let missing = 0; let i = 0;
     // EVERY worker has finished before this read ends — also when one of them fails: after

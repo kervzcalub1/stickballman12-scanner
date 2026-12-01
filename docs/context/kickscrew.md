@@ -269,6 +269,44 @@ and price. Closing that needs a conditional create on KicksCrew's side.
 The read (`runKcSync`): every catalogue worker has finished before a read ends, also when
 one fails — so a send's fresh read can never be overwritten by a worker of the read before it.
 
+## Fix a style code or a size (2026-12-02)
+Every line with a Shopify side has **✎ Code / size**. Why: the gap is mostly codes KicksCrew
+spells differently (`1K80191303 WHT` vs `1K80-191-303-WHT`), titles with no code, and sizes
+written differently — and until now the only cure was editing the Shopify title by hand.
+
+- **Style code** = per Shopify **product** (every size of it). **Size** = per **variant**.
+- The person picks where the correction lives:
+  - **KicksCrew page only** (default) → `kc_overrides` (`target` = product / variant gid,
+    `kind` code|size, `value`, who, the old value). Shopify is not touched.
+    `kcApplyOverrides` rewrites Shopify's rows before the engine sees them — the title
+    carries exactly that code (`kcTitleWithCode`), the variant that size — so the page reads
+    Shopify *as if the listing said so*. Applied in all three readers: the page
+    (`kickscrew/listings`), the catalogue lookups (`kickscrew-sync`, so the new code is asked
+    about on the next read — until then the line is "Catalogue not checked"), and a **send**
+    (`runKcSubmit`: on the stored copy AND on Shopify's live answer; read once per send).
+    Lines show **code set here** / **set here · Shopify 9**; the dialog has "Remove the … set
+    on this page".
+  - **Also change the Shopify listing** → live write. Code: Shopify's title is read NOW,
+    `kcTitleWithCode` replaces any code it carried with `(CODE)` (non-code brackets such as
+    `(GS)` stay), `shopifyUpdateProduct`. Size: `shopifyVariantSize` reads the variant's size
+    option (its real name), `shopifySetVariantSize` sets the option value
+    (`productVariantsBulkUpdate` + `optionValues`) and is believed only when Shopify answers
+    with the new size. Logged in `shopify_listing_edits` (`source: 'kickscrew'`, field
+    `title` / `size`), our copy is updated at once and the product queued for the listings
+    watcher, and a page-only correction of the same thing is dropped.
+- A field is sent only when the person changed it (or is moving a page-only correction onto
+  Shopify) — opening the dialog to fix a size never rewrites the title.
+- `POST /api/kickscrew/fix` — ph_team + admin. Targets are checked against our copy of
+  Shopify; a code must look like a code (`kcCodeOk`), a size like a size (`kcSizeOk`); one
+  size cannot be given to two variants of the same product.
+- Rows carry `fix_products` / `fix_variants` (what a correction acts on) and
+  `ov_code` / `ov_size` / `orig_title` / `orig_size`.
+- **Not exercised against live Shopify:** the two writes. Verified read-only on 2026-12-02:
+  the store's API has `ProductVariantsBulkInput.optionValues` (`optionName` + `name`) and
+  `shopifyVariantSize` reads a real variant. A wrong code typed here can list the wrong
+  shoe on a send — the line says "code set here" so it is visible.
+- Needs `db:setup` (`kc_overrides`, in `LIVE_TABLES`). Tests: `e2e/kickscrew-fix.spec.js`.
+
 ## Tests
 `e2e/kickscrew.spec.js` — rules, the complete-read guard, the atomic replace (real database,
 in a throwaway schema), the send against fakes (two sends at once, lost answers, unreadable

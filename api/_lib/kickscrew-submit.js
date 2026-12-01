@@ -26,14 +26,14 @@
 //      Anything uncertain — or an audit record that cannot be saved — stops the send.
 import crypto from 'node:crypto';
 import {
-  listKcListings, listKcCatalog, listShopifyVariantsForKc, replaceShopifyListingProductHeld,
+  listKcListings, listKcCatalog, listShopifyVariantsForKc, listKcOverrides, replaceShopifyListingProductHeld,
   startKcSubmission, finishKcSubmission, claimKcSend, releaseKcSend, holdKcSend, recentKcSendLines,
 } from './db.js';
 import { kcConfigured, kcBatchUpdate, kcModelListings } from './kickscrew.js';
 import { shopifyConfigured, shopifyProductListingVariants } from './shopify.js';
 import { runKcSync } from './kickscrew-sync.js';
 import { queueShopifyListingProduct } from './listings-watch.js';
-import { kcCompare, kcSubmitPlan, kcStyleKey, kcSizeKey, kcTargetKey } from '../../src/lib/kicksCrew.js';
+import { kcCompare, kcSubmitPlan, kcStyleKey, kcSizeKey, kcTargetKey, kcApplyOverrides } from '../../src/lib/kicksCrew.js';
 
 export const KC_SEND_MAX = 500;
 export const KC_HOLD_MINUTES = 60;
@@ -49,6 +49,7 @@ const liveToStored = (v) => ({
 export const kcSubmitIo = () => ({
   configured: () => kcConfigured() && shopifyConfigured(),
   shopify: listShopifyVariantsForKc, listings: listKcListings, catalog: listKcCatalog,
+  overrides: listKcOverrides,
   liveProduct: shopifyProductListingVariants,
   saveProduct: (id, variants, token) => replaceShopifyListingProductHeld(token, id, variants),
   requeueProduct: (id) => queueShopifyListingProduct(id),
@@ -129,7 +130,11 @@ export function kcReadAnswer(chunk, r) {
 
 export async function runKcSubmit({ user, keys, pct = 100, dryRun = true, io = kcSubmitIo() }) {
   const by = user?.name || user?.username || '';
-  const [shopify, listings, catalog] = await Promise.all([io.shopify(), io.listings(), io.catalog()]);
+  const [rawShopify, listings, catalog, overrides] = await Promise.all([io.shopify(), io.listings(), io.catalog(), io.overrides ? io.overrides() : []]);
+  // Corrections kept on the KicksCrew page (kc_overrides) shape the plan exactly as they
+  // shape the page — on the stored copy here, and on Shopify's live answer below. They are
+  // read ONCE, so both plans of this send use the same corrections.
+  const shopify = kcApplyOverrides(rawShopify, overrides);
   const first = kcSubmitPlan(kcCompare({ shopify, listings, catalog }).rows, keys, { pct });
 
   if (dryRun) {
@@ -226,7 +231,7 @@ export async function runKcSubmit({ user, keys, pct = 100, dryRun = true, io = k
     } catch (e) {
       throw new Refused(502, `Could not confirm the live stock before sending (${String(e.message || e).slice(0, 140)}). Nothing was sent.`);
     }
-    const shopifyNow = [...shopify.filter((v) => !freshShopify.has(v.product_id)), ...[...freshShopify.values()].flat()];
+    const shopifyNow = [...shopify.filter((v) => !freshShopify.has(v.product_id)), ...kcApplyOverrides([...freshShopify.values()].flat(), overrides)];
     const listingsNow = [...listings.filter((l) => !freshListings.has(l.style_key)), ...[...freshListings.values()].flat()];
 
     // 5. plan again, from what is true now

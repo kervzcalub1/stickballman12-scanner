@@ -12,7 +12,7 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
 import { hasPriv } from '../lib/constants.js';
-import { KC_STATUS, KC_ORDER, KC_PROBLEMS, kcSendFailure, kcSendResultOk, kcSendStore } from '../lib/kicksCrew.js';
+import { KC_STATUS, KC_ORDER, KC_PROBLEMS, kcSendFailure, kcSendResultOk, kcSendStore, kcCodeOk, kcSizeOk, kcTitleWithCode } from '../lib/kicksCrew.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—');
@@ -59,6 +59,8 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   const [picked, setPicked] = useState(() => new Set());
   const [pct, setPct] = useState('100');
   const [plan, setPlan] = useState(null);     // the preview (the server's dry run: nothing sent)
+  const [fix, setFix] = useState(null);       // the line whose style code / size is being corrected
+  const [fixNote, setFixNote] = useState('');
   // A send that was REFUSED: kept apart from `err`, which every background re-read clears —
   // this stays on screen until it is dismissed or another preview / send is started.
   // A send in flight — its OWN flag, not `busy` (which Re-read and Preview also set, and
@@ -83,7 +85,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   }
   // On opening the page, and again when a send ENDS — also one started before this instance existed.
   useEffect(() => { if (!sending || !loadSeq.current) load(); }, [sending]); // eslint-disable-line react-hooks/exhaustive-deps
-  useLive(['app_settings', 'shopify_listing_variants', 'kc_listings', 'kc_catalog'], load, { mount: false });
+  useLive(['app_settings', 'shopify_listing_variants', 'kc_listings', 'kc_catalog', 'kc_overrides'], load, { mount: false });
 
   const sync = data?.sync || null;
   const running = sync?.state === 'running' && Date.now() - Date.parse(sync.startedAt) < RUNNING_STALE_MS;
@@ -258,12 +260,13 @@ export function KicksCrew({ user, onHome, onSignOut }) {
           </div>
         )}
 
+        {fixNote && <div className="ok mt" role="status" data-kc-fix-note="">{fixNote} <button type="button" className="btn ghost sm" onClick={() => setFixNote('')}>Dismiss</button></div>}
         {!data ? <p className="muted sm">Loading…</p> : !shown.length ? <p className="muted sm kc-empty">{inTab.length ? 'Nothing matches that search.' : 'Nothing here.'}</p> : (
           <div className="kc-table-wrap">
             <table className="kc-table" data-kc-table="">
               <thead><tr>
                 {picking && <th />}
-                <th>Shoe</th><th>Size</th><th className="num">Shopify</th><th className="num">KicksCrew</th><th className="num">Shopify price</th><th className="num">KicksCrew price</th><th>Status</th>
+                <th>Shoe</th><th>Size</th><th className="num">Shopify</th><th className="num">KicksCrew</th><th className="num">Shopify price</th><th className="num">KicksCrew price</th><th>Status</th><th />
               </tr></thead>
               <tbody>
                 {page.map((r) => (
@@ -272,14 +275,21 @@ export function KicksCrew({ user, onHome, onSignOut }) {
                     <td data-label="Shoe">
                       <span className="kc-title">{r.title || (r.status === 'only_kc' ? 'No Shopify product matches this listing' : '—')}</span>
                       <span className="muted xs kc-meta">{r.style ? <b className="mono">{r.style}</b> : 'no style code'}{r.sku ? <> · SKU {r.sku}</> : null}
-                        {r.matched_by === 'name' && <span className="kc-byname" title="The Shopify title has no style code, so this was paired with the KicksCrew listing by the shoe’s name and sizes. Check it if it looks wrong.">matched by name</span>}</span>
+                        {r.matched_by === 'name' && <span className="kc-byname" title="The Shopify title has no style code, so this was paired with the KicksCrew listing by the shoe’s name and sizes. Check it if it looks wrong.">matched by name</span>}
+                        {r.ov_code && <span className="kc-byname kc-ov" data-kc-ov="code" title={`Style code set on this page only. The Shopify title still reads: ${r.orig_title || '—'}`}>code set here</span>}</span>
                     </td>
-                    <td data-label="Size">{r.size || '—'}</td>
+                    <td data-label="Size">{r.size || '—'}{r.ov_size && <span className="kc-byname kc-ov" data-kc-ov="size" title={`Size set on this page only. Shopify still says ${r.orig_size || '—'}.`}>set here · Shopify {r.orig_size || '—'}</span>}</td>
                     <td className="num" data-label="Shopify">{r.variants ? r.shop_qty : '—'}</td>
                     <td className="num" data-label="KicksCrew">{r.kc_ids.length ? r.kc_qty : '—'}{r.over_by > 0 && <span className="kc-over">+{r.over_by}</span>}</td>
                     <td className="num" data-label="Shopify price">{money(r.shop_price)}</td>
                     <td className="num" data-label="KicksCrew price">{money(r.kc_price)}{r.kc_lowest ? <span className="kc-low" title="The lowest price on KicksCrew for this size">lowest</span> : null}</td>
                     <td data-label="Status"><span className={`kc-chip ${KC_STATUS[r.status]?.cls || ''}`} title={KC_STATUS[r.status]?.help}>{KC_STATUS[r.status]?.label || r.status}</span></td>
+                    <td className="kc-fix-cell">
+                      {(r.fix_products?.length || r.fix_variants?.length) ? (
+                        <button type="button" className="btn ghost sm" disabled={sending} onClick={() => { setFixNote(''); setFix(r); }}
+                          title="Enter the right style code, or correct the size">✎ Code / size</button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -287,6 +297,101 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             {shown.length > limit && <button type="button" className="btn ghost sm kc-more" onClick={() => setLimit((n) => n + PAGE)}>Show {fmt(Math.min(PAGE, shown.length - limit))} more ({fmt(shown.length - limit)} left)</button>}
           </div>
         )}
+      </div>
+      {fix && (
+        <KcFixModal row={fix} onClose={() => setFix(null)} onSignOut={onSignOut}
+          onDone={(note) => { setFix(null); setFixNote(note); dropPlan(); load(); }} />
+      )}
+    </div>
+  );
+}
+
+// Correct the style code and/or the size behind one line. The person chooses where the
+// correction lives: on this page only (Shopify untouched — the compare, the catalogue
+// lookups and a send read Shopify as if it said so), or on the Shopify listing itself.
+// A style code belongs to the whole Shopify product (every size of it); a size to this
+// size only. The server re-checks everything (api/kickscrew/fix.js).
+function KcFixModal({ row, onClose, onDone, onSignOut }) {
+  const [code, setCode] = useState(row.style || '');
+  const [size, setSize] = useState(row.size || '');
+  const [toShopify, setToShopify] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const c = code.trim(); const z = size.trim();
+  const hasProduct = (row.fix_products || []).length > 0;
+  const hasVariant = (row.fix_variants || []).length > 0;
+  // A field is sent when the person changed it — or when it is a page-only correction being
+  // moved onto Shopify. An untouched field is never rewritten.
+  const sendCode = hasProduct && !!c && (c !== (row.style || '') || (toShopify && !!row.ov_code));
+  const sendSize = hasVariant && !!z && (z !== (row.size || '') || (toShopify && !!row.ov_size));
+  const codeBad = !!c && c !== (row.style || '') && !kcCodeOk(c);
+  const sizeBad = !!z && z !== (row.size || '') && !kcSizeOk(z);
+  const shopTitle = row.orig_title || row.title || '';
+  const save = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await api.kcFix({
+        productIds: sendCode ? row.fix_products : [], variantIds: sendSize ? row.fix_variants : [],
+        ...(sendCode ? { code: c } : {}), ...(sendSize ? { size: z } : {}), shopify: toShopify,
+      });
+      const parts = [sendCode ? `style code ${c}` : null, sendSize ? `size ${z}` : null].filter(Boolean).join(' and ');
+      const failed = (r.failed || []).length;
+      onDone(`${toShopify ? 'Changed on the Shopify listing' : 'Saved for the KicksCrew page only (Shopify not changed)'}: ${parts}.`
+        + (failed ? ` ${failed} could not be changed: ${r.failed[0].error}` : ''));
+    } catch (e) {
+      if (e.unauthorized) return onSignOut?.();
+      setError(e.message); setBusy(false);
+    }
+  };
+  const undo = async (what) => {
+    setBusy(true); setError('');
+    try {
+      await api.kcFix({ clear: true, what, productIds: row.fix_products || [], variantIds: row.fix_variants || [] });
+      onDone(`The ${what === 'code' ? 'style code' : 'size'} set on this page was removed. Shopify’s own value is used again.`);
+    } catch (e) {
+      if (e.unauthorized) return onSignOut?.();
+      setError(e.message); setBusy(false);
+    }
+  };
+  return (
+    <div className="modal-overlay" onClick={busy ? undefined : onClose}>
+      <div className="modal kc-fix" role="dialog" aria-modal="true" aria-label="Style code and size" onClick={(e) => e.stopPropagation()} data-kc-fix="">
+        <h3 className="modal-title">Style code / size</h3>
+        <p className="modal-msg">{shopTitle || '—'}{row.sku ? <span className="muted"> · SKU {row.sku}</span> : null}</p>
+        {error && <div className="error" role="alert">{error}</div>}
+        <label className="kc-fix-field">
+          <span>Style code (as KicksCrew writes it)</span>
+          <input className="input mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="DD1391-100" disabled={!hasProduct || busy} autoFocus aria-label="Style code" />
+          {codeBad && <span className="kc-fix-bad xs">Letters, digits and hyphens, at least three digits — DD1391-100, 1K80-191-303-WHT.</span>}
+          {hasProduct && <span className="muted xs">Applies to every size of this Shopify product.</span>}
+          {row.ov_code && <button type="button" className="link-btn xs" disabled={busy} onClick={() => undo('code')}>Remove the code set on this page</button>}
+        </label>
+        <label className="kc-fix-field">
+          <span>Size (US)</span>
+          <input className="input" value={size} onChange={(e) => setSize(e.target.value)} placeholder="9.5" disabled={!hasVariant || busy} aria-label="Size" />
+          {sizeBad && <span className="kc-fix-bad xs">A size like 9, 10.5, 7Y, 12C or 8.5W.</span>}
+          {hasVariant && <span className="muted xs">Applies to this size only.</span>}
+          {row.ov_size && <button type="button" className="link-btn xs" disabled={busy} onClick={() => undo('size')}>Remove the size set on this page (Shopify says {row.orig_size || '—'})</button>}
+        </label>
+        <fieldset className="kc-fix-where">
+          <legend>Where should this change apply?</legend>
+          <label><input type="radio" name="kc-fix-where" checked={!toShopify} onChange={() => setToShopify(false)} disabled={busy} />
+            <span><b>KicksCrew page only</b> — the Shopify listing is not changed. This page, and a send to KicksCrew, use the corrected value.</span></label>
+          <label><input type="radio" name="kc-fix-where" checked={toShopify} onChange={() => setToShopify(true)} disabled={busy} />
+            <span><b>Also change the Shopify listing</b> — live, for every channel that reads Shopify.</span></label>
+        </fieldset>
+        {toShopify && (sendCode || sendSize) && (
+          <div className="kc-fix-preview sm" data-kc-fix-preview="">
+            {sendCode && !codeBad && <div>Shopify title becomes: <b>{kcTitleWithCode(shopTitle, c)}</b></div>}
+            {sendSize && !sizeBad && <div>Shopify size becomes: <b>{z}</b> (was {row.orig_size || row.size || '—'})</div>}
+          </div>
+        )}
+        <div className="modal-actions">
+          <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="btn primary" disabled={busy || codeBad || sizeBad || (!sendCode && !sendSize)} onClick={save}>
+            {busy ? 'Saving…' : toShopify ? 'Save and change Shopify' : 'Save for KicksCrew only'}
+          </button>
+        </div>
       </div>
     </div>
   );

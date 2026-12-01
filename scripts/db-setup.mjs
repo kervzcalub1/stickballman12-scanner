@@ -4157,6 +4157,22 @@ await sql(`
     sizes        JSONB,                        -- [{us, uk, eu}]
     checked_at   TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
+// kc_overrides: a style code (per Shopify product) or a size (per Shopify variant) that the
+// KicksCrew page should read INSTEAD of what the Shopify listing says — kept here when the
+// person chose not to change Shopify. `target` is the product / variant gid. The compare,
+// the catalogue lookups and a send all apply them (src/lib/kicksCrew.js kcApplyOverrides).
+await sql(`
+  CREATE TABLE IF NOT EXISTS kc_overrides (
+    target        TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN ('code', 'size')),
+    value         TEXT NOT NULL,
+    product_id    TEXT,
+    product_title TEXT,
+    old_value     TEXT,
+    by_name       TEXT,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+`);
 // kc_submissions: every preview and every send of new listings — who, what was sent, what came back.
 // A send's row is written BEFORE KicksCrew is called and updated after each chunk.
 await sql(`
@@ -4404,7 +4420,7 @@ await sql(`
   )`);
 
 const LIVE_TABLES = [
-  'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog',
+  'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
   'products', 'product_photos', 'locations', 'vin_stock', 'sales', 'suppliers', 'users',
   'shein_category_map', 'shein_brand_map',

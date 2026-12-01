@@ -525,6 +525,10 @@ export const api = {
   // keeps it on the KicksCrew page only; `true` writes the Shopify listing. `clear` undoes
   // a page-only correction.
   kcFix: (body) => post('/api/kickscrew/fix', body),
+  // Oversell check → Correct count. `kcQtyCheck` reads Shopify and KicksCrew LIVE for one
+  // line (writes nothing); `kcQtySet` sets that KicksCrew listing's quantity.
+  kcQtyCheck: (key) => post('/api/kickscrew/qty', { key, check: true }),
+  kcQtySet: (key, qty) => post('/api/kickscrew/qty', { key, qty, check: false }),
   kcSubmit: (keys, pct = 100, dryRun = true) => post('/api/kickscrew/submit', { keys, pct, dryRun }),
   sheinOrders: (from, to) => get(`/api/shein/orders?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
   sheinLiveAllItems: (runId) => get(`/api/shein/live?run=${encodeURIComponent(runId)}&all=1`),

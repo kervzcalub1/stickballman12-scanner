@@ -8173,6 +8173,12 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .kc-byname { margin-left: 8px; padding: 0 6px; border: 1px dashed var(--border); border-radius: 999px; font-size: 10px; }
 .kc-ov { border-style: solid; color: var(--accent, #6ea8fe); border-color: currentColor; white-space: nowrap; }
 .kc-fix-cell { text-align: right; white-space: nowrap; }
+.kc-fix-cell .btn + .btn { margin-left: 6px; }
+.kc-count-note { border: 1px solid rgba(214,158,46,0.5); background: rgba(214,158,46,0.12); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.45; }
+.kc-count-note a { display: block; margin-top: 6px; color: var(--accent, #6ea8fe); font-weight: 600; }
+.kc-count-grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+.kc-count-grid > div { display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.kc-count-grid b { font-size: 22px; }
 .kc-fix { max-width: 520px; width: 100%; display: grid; gap: 12px; text-align: left; }
 .kc-fix .modal-title { text-align: left; }
 .kc-fix .modal-msg { margin: 0; overflow-wrap: anywhere; }

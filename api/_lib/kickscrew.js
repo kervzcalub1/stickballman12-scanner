@@ -115,12 +115,14 @@ export async function kcProduct(modelNo) {
 
 // Create listings (or change existing ones). ≤ 1000 items per call on their side; we send 200.
 // `check_pending_orders` asks KicksCrew to take unshipped orders off the quantity itself.
-export async function kcBatchUpdate(items, { transport = call } = {}) {
+// `skipPriceUpdate: true` changes the quantity only and leaves the listing's price as it is
+// (the count correction, api/_lib/kickscrew-qty.js). A quantity of 0 delists the size.
+export async function kcBatchUpdate(items, { transport = call, skipPriceUpdate = false } = {}) {
   // The last line of defence: the WRITER itself refuses unless Send is switched on, whoever
   // calls it. (`transport` exists so a test can prove this without a network.)
   if (!kcSendEnabled()) throw new Error('Sending to KicksCrew is switched off (KC_SEND is not "on").');
   const { status, json } = await transport('POST', '/stock/batch-update', {
-    items: items.map((i) => ({ ...i, check_pending_orders: true })), skipPriceUpdate: false,
+    items: items.map((i) => ({ ...i, check_pending_orders: true })), skipPriceUpdate: skipPriceUpdate === true,
   }, { timeoutMs: 60_000, retries: 0 });
   // `readable`: KicksCrew's answer could be read as its documented shape ({ data: [...] }).
   // The caller must not take an unreadable 200 as either a yes or a no.

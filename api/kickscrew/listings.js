@@ -7,6 +7,7 @@
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, listKcListings, listKcCatalog, listShopifyVariantsForKc, listKcOverrides } from '../_lib/db.js';
 import { kcConfigured, kcSendEnabled } from '../_lib/kickscrew.js';
+import { shopifyAdminStore } from '../_lib/shopify.js';
 import { runKcSync, readKcSync, kcSyncRunning } from '../_lib/kickscrew-sync.js';
 import { kcWorkerEnabled } from '../_lib/kickscrew-worker.js';
 import { kcCompare, kcApplyOverrides } from '../../src/lib/kicksCrew.js';
@@ -24,7 +25,7 @@ export default async function handler(req, res) {
       // Corrections kept on this page (kc_overrides): Shopify is read as if it said so.
       const shopify = kcApplyOverrides(raw, overrides);
       const { rows, summary } = kcCompare({ shopify, listings, catalog });
-      return send(res, 200, { ok: true, rows, summary, sync: await readKcSync(), configured: kcConfigured(), sendEnabled: kcSendEnabled(), auto: kcWorkerEnabled(), shopifyVariants: shopify.length });
+      return send(res, 200, { ok: true, rows, summary, sync: await readKcSync(), configured: kcConfigured(), sendEnabled: kcSendEnabled(), auto: kcWorkerEnabled(), shopifyVariants: shopify.length, adminStore: shopifyAdminStore() });
     } catch (e) {
       console.error('[kickscrew/listings]', e.message);
       return send(res, 500, { ok: false, error: 'Could not build the KicksCrew compare.' });

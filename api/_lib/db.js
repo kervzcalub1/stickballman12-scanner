@@ -7891,7 +7891,16 @@ export async function removePoBox(boxId, { by = null, role = null } = {}) {
   // label and everything declared for it, whole rows, so "Restore" on the order can put
   // it back exactly. Until 2026-12-02 this was a bare DELETE and a removed label's
   // contents were simply gone (PO-100142).
-  await sql.transaction([
+  //
+  // The three locks come first so the archive is what the delete actually takes: with
+  // the box row locked nobody can add a line under it (a child insert needs a key-share
+  // lock on its parent), and with the lines locked an edit already in flight commits
+  // before the snapshot is read (each statement here sees what was committed before it).
+  // A second removal of the same box waits on the first lock, then finds no row.
+  const out = await sql.transaction([
+    sql`SELECT id FROM po_boxes WHERE id = ${boxId} FOR UPDATE`,
+    sql`SELECT id FROM po_lines WHERE po_box_id = ${boxId} FOR UPDATE`,
+    sql`SELECT id FROM presell_box_lines WHERE po_box_id = ${boxId} FOR UPDATE`,
     sql`INSERT INTO deleted_po_boxes (po_id, po_code, po_box_id, box_number, tracking_number, line_count, unit_count,
                                       box_json, children, deleted_by, deleted_by_role)
         SELECT b.po_id, ${po?.po_code || null}, b.id, b.box_number, b.tracking_number,
@@ -7902,31 +7911,50 @@ export async function removePoBox(boxId, { by = null, role = null } = {}) {
                  'po_lines',          coalesce((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM po_lines l WHERE l.po_box_id = b.id), '[]'::jsonb),
                  'presell_box_lines', coalesce((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) FROM presell_box_lines x WHERE x.po_box_id = b.id), '[]'::jsonb)),
                ${by || null}, ${role || null}
-          FROM po_boxes b WHERE b.id = ${boxId}`,
+          FROM po_boxes b WHERE b.id = ${boxId}
+        RETURNING line_count`,
     sql`DELETE FROM po_boxes WHERE id = ${boxId}`,
   ]);
-  return { ok: true, box, linesRemoved: lines };
+  if (!out[3].length) return { error: 'That label no longer exists.' };
+  return { ok: true, box, linesRemoved: Number(out[3][0].line_count) || lines };
 }
 
 // The labels removed from an order that can still be put back: newest first, with what
 // each one held (sku / size / qty — enough to recognise the box before restoring it).
+// `presell` = the 📦 box-contents entries PH typed for an undeclared box; they are
+// contents too, so a box holding only those is listed and shown like any other.
 export async function listDeletedPoBoxes(poId) {
   return db()`
     SELECT d.id, d.po_id, d.po_box_id, d.box_number, d.tracking_number, d.line_count, d.unit_count,
            d.deleted_by, d.deleted_by_role, d.deleted_at,
            coalesce((SELECT jsonb_agg(jsonb_build_object('sku', l ->> 'sku', 'size', l ->> 'size', 'name', l ->> 'name',
                                                          'qty', (l ->> 'qty_expected')::int) ORDER BY l ->> 'sku', l ->> 'size')
-                       FROM jsonb_array_elements(coalesce(d.children -> 'po_lines', '[]'::jsonb)) l), '[]'::jsonb) AS lines
+                       FROM jsonb_array_elements(coalesce(d.children -> 'po_lines', '[]'::jsonb)) l), '[]'::jsonb) AS lines,
+           coalesce((SELECT jsonb_agg(jsonb_build_object('sku', x ->> 'sku', 'size', x ->> 'size',
+                                                         'qty', (x ->> 'qty')::int) ORDER BY x ->> 'sku', x ->> 'size')
+                       FROM jsonb_array_elements(coalesce(d.children -> 'presell_box_lines', '[]'::jsonb)) x), '[]'::jsonb) AS presell
       FROM deleted_po_boxes d
-     WHERE d.po_id = ${poId} AND d.restored_at IS NULL
+     WHERE d.po_id = ${poId} AND d.restored_at IS NULL AND d.box_json ->> 'legacy_note' IS NULL
        -- An empty box with no tracking # taken off a draft is the supplier tidying their
        -- own form, not something anyone needs back (same rule as poRemovedBoxes.js).
-       AND (d.tracking_number IS NOT NULL OR d.line_count > 0)
+       AND (d.tracking_number IS NOT NULL OR d.line_count > 0
+            OR jsonb_array_length(coalesce(d.children -> 'presell_box_lines', '[]'::jsonb)) > 0)
      ORDER BY d.deleted_at DESC, d.id DESC`;
 }
 
+// Every archive row of the order, restored or not, light — api/po/label-restore.js uses
+// it to tell which removal NOTES already have a row behind them (so a note is never
+// offered as a second, contents-less copy of a label the archive holds or has restored).
+export async function listPoBoxArchiveKeys(poId) {
+  return db()`
+    SELECT id, box_number, tracking_number, deleted_at, restored_at, (box_json ->> 'legacy_note' IS NOT NULL) AS legacy
+      FROM deleted_po_boxes WHERE po_id = ${poId}`;
+}
+
 // Shared by both restores: the order must still be open, and the tracking number must
-// not have been put on another label in the meantime (one parcel, one label).
+// not have been put on another label in the meantime (one parcel, one label). These give
+// the caller a clear reason; the restore statement itself re-checks all of it under the
+// order's row lock, so a change between here and the write can't slip through.
 async function restoreChecks(poId, tracking) {
   const po = await getPo(poId);
   if (!po) return { error: 'Purchase order not found.' };
@@ -7940,60 +7968,171 @@ async function restoreChecks(poId, tracking) {
   return { po };
 }
 
-// The label keeps its number when that number is still free (it is what the warehouse
-// writes on the carton); otherwise it goes on the end, like a newly added label.
-async function freeBoxNumber(poId, wanted) {
-  const rows = await db()`SELECT box_number FROM po_boxes WHERE po_id = ${poId}`;
-  const used = new Set(rows.map((r) => Number(r.box_number)));
-  const n = Number(wanted);
-  if (Number.isInteger(n) && n > 0 && !used.has(n)) return n;
-  return Math.max(0, ...used) + 1;
+// A store order's box has to sit under one of the order's stores (po/request-labels
+// refuses an original box without one, and the store's receiving / audit totals are
+// keyed on it). Returns the store id to use, or { error, needStore }.
+async function restoreStore(po, wanted, chosen) {
+  if (!po.by_store) return { id: null };
+  const stores = new Set((await db()`SELECT id FROM po_stores WHERE po_id = ${po.id}`).map((r) => Number(r.id)));
+  if (wanted != null && stores.has(Number(wanted))) return { id: Number(wanted) };
+  if (chosen != null && stores.has(Number(chosen))) return { id: Number(chosen) };
+  return { error: `${po.po_code} is split by store — pick the store this box ships from.`, needStore: true };
 }
+
+// The label's page in a labels PDF the order still holds, found by tracking number
+// (newest file wins) — the same rule attachPoLabels uses.
+async function findLabelPage(poId, tracking) {
+  if (!tracking) return null;
+  const files = await db()`SELECT id, pages, page_map FROM po_label_files WHERE po_id = ${poId} ORDER BY uploaded_at DESC, id DESC`;
+  for (const f of files) {
+    const r = labelPageRanges(f.page_map || [], f.pages).get(searchTrackKey(tracking));
+    if (r) return { label_file_id: Number(f.id), label_page: r.page, label_page_end: r.end };
+  }
+  return null;
+}
+
+const SYNC_EXPECTED = (sql, poId) => sql`
+  UPDATE purchase_orders p
+     SET expected_boxes = GREATEST(coalesce(p.expected_boxes, 0),
+           (SELECT count(*) FROM po_boxes b WHERE b.po_id = p.id AND b.kind <> 'replacement'))
+   WHERE p.id = ${poId}`;
 
 // Put a removed label back exactly as it was — same id, its declared lines, its page in
 // the labels PDF. jsonb_populate_record maps the saved row onto TODAY's columns (see
-// restoreDeletedPo). Anything it pointed at that has since gone (a labels file, a store,
-// the user who typed a line) is blanked rather than failing the whole restore.
-export async function restoreDeletedPoBox(id, by) {
+// restoreDeletedPo). Anything it pointed at that has since gone (a labels file, the user
+// who typed a line) is re-found or blanked rather than failing the whole restore.
+//
+// The write is ONE statement behind a lock on the order's row: it re-checks that the
+// archive row is still unrestored, the order still open and the tracking # still free,
+// picks the number, and inserts the label, its lines and the "restored" stamp together.
+// Two people pressing Restore, or a restore racing a reconcile, get one winner.
+export async function restoreDeletedPoBox(id, by, { poStoreId = null } = {}) {
   const sql = db();
   const d = (await sql`SELECT * FROM deleted_po_boxes WHERE id = ${id}`)[0];
-  if (!d) return { error: 'That removed label is not in the archive.' };
+  if (!d || d.box_json?.legacy_note) return { error: 'That removed label is not in the archive.' };
   if (d.restored_at) return { error: `Label ${d.box_number} was already restored.` };
   const chk = await restoreChecks(d.po_id, d.tracking_number);
   if (chk.error) return chk;
-  if ((await sql`SELECT 1 FROM po_boxes WHERE id = ${d.po_box_id}`).length)
-    return { error: `Label ${d.box_number} is already back on ${chk.po.po_code}.` };
+  const po = chk.po;
+  const c = d.children || {};
+
+  // A box's own list can't go back onto an order that now runs on a whole-order list
+  // only: scan-order would refuse the mix and reconciliation would ignore these lines.
+  if ((c.po_lines || []).length && !declaresPerBox(po)) {
+    return { error: `${po.po_code} now uses one list for the whole order, so this label's own list can't be put back beside it. Remove the whole-order list first, or add the label again without contents.` };
+  }
+  // 📦 box-contents entries: the same cap the pre-sell editor applies — a size can't end
+  // up with more pairs in boxes than the order's own list has.
+  const over = await presellRestoreOver(d.po_id, c.presell_box_lines || []);
+  if (over.length) {
+    return { error: `Putting this box back would place more pairs in boxes than ${po.po_code} lists — ${over.join('; ')}. Lower the other boxes first.` };
+  }
 
   const box = { ...(d.box_json || {}) };
-  const boxNumber = await freeBoxNumber(d.po_id, d.box_number);
-  box.box_number = boxNumber;
+  const store = await restoreStore(po, box.po_store_id, poStoreId);
+  if (store.error) return store;
+  box.po_store_id = store.id;
   const files = new Set((await sql`SELECT id FROM po_label_files WHERE po_id = ${d.po_id}`).map((r) => Number(r.id)));
   if (box.label_file_id != null && !files.has(Number(box.label_file_id))) {
-    box.label_file_id = null; box.label_page = null; box.label_page_end = null;
+    // Its file was deleted since. Another file on the order may still carry the page.
+    const page = await findLabelPage(d.po_id, d.tracking_number);
+    box.label_file_id = page?.label_file_id ?? null;
+    box.label_page = page?.label_page ?? null;
+    box.label_page_end = page?.label_page_end ?? null;
   }
   const stores = new Set((await sql`SELECT id FROM po_stores WHERE po_id = ${d.po_id}`).map((r) => Number(r.id)));
-  if (box.po_store_id != null && !stores.has(Number(box.po_store_id))) box.po_store_id = null;
-  const c = d.children || {};
   const userIds = [...new Set((c.po_lines || []).map((l) => Number(l.entered_by)).filter(Boolean))];
   const users = new Set(userIds.length
     ? (await sql`SELECT id FROM users WHERE id = ANY(${userIds}::bigint[])`).map((r) => Number(r.id)) : []);
   const lines = (c.po_lines || []).map((l) => ({
     ...l,
     entered_by: l.entered_by != null && users.has(Number(l.entered_by)) ? l.entered_by : null,
-    po_store_id: l.po_store_id != null && stores.has(Number(l.po_store_id)) ? l.po_store_id : null,
+    po_store_id: l.po_store_id != null && stores.has(Number(l.po_store_id)) ? l.po_store_id : store.id,
   }));
-  await sql.transaction([
-    sql`INSERT INTO po_boxes OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_record(NULL::po_boxes, ${JSON.stringify(box)}::jsonb)`,
-    sql`INSERT INTO po_lines OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::po_lines, ${JSON.stringify(lines)}::jsonb)`,
-    sql`INSERT INTO presell_box_lines OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::presell_box_lines, ${JSON.stringify(c.presell_box_lines || [])}::jsonb)`,
-    sql`UPDATE deleted_po_boxes SET restored_at = now(), restored_by = ${by || null} WHERE id = ${id} AND restored_at IS NULL`,
+  const tKey = searchTrackKey(d.tracking_number || '');
+
+  const out = await sql.transaction([
+    sql`SELECT id FROM purchase_orders WHERE id = ${d.po_id} FOR UPDATE`,
+    sql`
+      WITH ok AS (
+        SELECT 1 AS y FROM purchase_orders p
+         WHERE p.id = ${d.po_id} AND p.status <> ALL(${PO_FROZEN}::text[])
+           AND EXISTS (SELECT 1 FROM deleted_po_boxes a WHERE a.id = ${id} AND a.restored_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM po_boxes b WHERE b.id = ${d.po_box_id})
+           AND (${tKey} = '' OR NOT EXISTS (
+                 SELECT 1 FROM po_boxes b
+                  WHERE regexp_replace(upper(coalesce(b.tracking_number, '')), '[^A-Z0-9]', '', 'g') = ${tKey}))
+      ), num AS (
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM po_boxes b WHERE b.po_id = ${d.po_id} AND b.box_number = ${d.box_number}::int)
+                      OR ${d.box_number}::int IS NULL
+                    THEN (SELECT coalesce(max(b.box_number), 0) + 1 FROM po_boxes b WHERE b.po_id = ${d.po_id})
+                    ELSE ${d.box_number}::int END AS n
+      ), b AS (
+        INSERT INTO po_boxes OVERRIDING SYSTEM VALUE
+        SELECT r.* FROM ok, num,
+               jsonb_populate_record(NULL::po_boxes, ${JSON.stringify(box)}::jsonb || jsonb_build_object('box_number', num.n)) r
+        RETURNING id, box_number
+      ), l AS (
+        INSERT INTO po_lines OVERRIDING SYSTEM VALUE
+        SELECT r.* FROM jsonb_populate_recordset(NULL::po_lines, ${JSON.stringify(lines)}::jsonb) r
+         WHERE EXISTS (SELECT 1 FROM b)
+        RETURNING id
+      ), x AS (
+        INSERT INTO presell_box_lines OVERRIDING SYSTEM VALUE
+        SELECT r.* FROM jsonb_populate_recordset(NULL::presell_box_lines, ${JSON.stringify(c.presell_box_lines || [])}::jsonb) r
+         WHERE EXISTS (SELECT 1 FROM b)
+        RETURNING id
+      ), u AS (
+        UPDATE deleted_po_boxes SET restored_at = now(), restored_by = ${by || null}
+         WHERE id = ${id} AND restored_at IS NULL AND EXISTS (SELECT 1 FROM b)
+        RETURNING id
+      )
+      SELECT b.box_number, (SELECT count(*) FROM l)::int AS lines, (SELECT count(*) FROM x)::int AS presell,
+             (SELECT count(*) FROM u)::int AS stamped
+        FROM b`,
+    SYNC_EXPECTED(sql, d.po_id),
   ]);
-  await syncExpectedBoxes(d.po_id);
+  const won = out[1][0];
+  if (!won) {
+    // Somebody got there first, or the order changed under us: say which.
+    const again = await restoreChecks(d.po_id, d.tracking_number);
+    return { error: again.error || `Label ${d.box_number} was already restored.` };
+  }
   return {
-    ok: true, poId: Number(d.po_id), poCode: chk.po.po_code, boxId: Number(d.po_box_id), boxNumber,
+    ok: true, poId: Number(d.po_id), poCode: po.po_code, boxId: Number(d.po_box_id), boxNumber: Number(won.box_number),
     wasNumber: Number(d.box_number), tracking: d.tracking_number || null, carrierKey: box.carrier_key ?? null,
-    linesRestored: lines.length, unitsRestored: lines.reduce((n, l) => n + (Number(l.qty_expected) || 0), 0), contents: true,
+    linesRestored: lines.length, unitsRestored: lines.reduce((n, l) => n + (Number(l.qty_expected) || 0), 0),
+    presellRestored: (c.presell_box_lines || []).length, contents: true,
   };
+}
+
+// Sizes that would hold more pairs in boxes than the order's own (order-level) list has,
+// if these box-contents entries came back. No order-level line for a size → no cap, the
+// same as the editor (api/presell-listings/action.js boxContentsAction).
+async function presellRestoreOver(poId, entries) {
+  const want = (entries || []).filter((e) => Number(e.qty) > 0);
+  if (!want.length) return [];
+  const sql = db();
+  const norm = (s) => String(s || '').trim().toUpperCase();
+  const [expected, placed] = await Promise.all([
+    sql`SELECT upper(btrim(sku)) AS sku, btrim(size) AS size, sum(qty_expected)::int AS n
+          FROM po_lines WHERE po_id = ${poId} AND po_box_id IS NULL GROUP BY 1, 2`,
+    sql`SELECT upper(btrim(x.sku)) AS sku, btrim(x.size) AS size, coalesce(sum(x.qty), 0)::int AS n
+          FROM presell_box_lines x JOIN po_boxes b ON b.id = x.po_box_id
+         WHERE b.po_id = ${poId} GROUP BY 1, 2`,
+  ]);
+  const key = (sku, size) => `${norm(sku)}|${String(size || '').trim()}`;
+  const exp = new Map(expected.map((r) => [key(r.sku, r.size), Number(r.n)]));
+  const have = new Map(placed.map((r) => [key(r.sku, r.size), Number(r.n)]));
+  const add = new Map();
+  for (const e of want) add.set(key(e.sku, e.size), (add.get(key(e.sku, e.size)) || 0) + Number(e.qty));
+  const out = [];
+  for (const [k, n] of add) {
+    if (!exp.has(k)) continue;
+    const total = (have.get(k) || 0) + n;
+    if (total > exp.get(k)) out.push(`${k.replace('|', ' size ')}: ${total} in boxes but the order lists ${exp.get(k)}`);
+  }
+  return out;
 }
 
 // A label removed BEFORE the archive existed: all that survived is the order's own note
@@ -8001,31 +8140,69 @@ export async function restoreDeletedPoBox(id, by) {
 // the LABEL back — its number, its tracking number, its page in the labels PDF — but not
 // what was declared for it; the caller is told so and re-enters the contents. The caller
 // has already checked the note exists (api/po/label-restore.js).
-export async function restorePoBoxFromNote(poId, { boxNumber, tracking }, by) {
+//
+// One removal authorises one restore, and that has to hold when two people press the
+// button and after the label is later renumbered, re-tracked or removed again — so the
+// restore CLAIMS the note: a `deleted_po_boxes` row marked `legacy_note` (the note's own
+// number, tracking # and time), written in the same statement as the label, behind the
+// order's row lock. A note with a claim is never offered again.
+export async function restorePoBoxFromNote(poId, { boxNumber, tracking, removedAt, poStoreId = null }, by) {
   const sql = db();
   const chk = await restoreChecks(poId, tracking);
   if (chk.error) return chk;
-  const n = await freeBoxNumber(poId, boxNumber);
-  const row = (await sql`
-    INSERT INTO po_boxes (po_id, box_number, tracking_number, status, kind, created_by)
-    VALUES (${poId}, ${n}, ${tracking || null}, 'pending', 'original', ${by || null})
-    RETURNING *`)[0];
-  // Its page in a labels PDF the order still holds, found by tracking number (newest file
-  // wins) — the same rule attachPoLabels uses.
-  if (tracking) {
-    const files = await sql`SELECT id, pages, page_map FROM po_label_files WHERE po_id = ${poId} ORDER BY uploaded_at DESC, id DESC`;
-    for (const f of files) {
-      const r = labelPageRanges(f.page_map || [], f.pages).get(searchTrackKey(tracking));
-      if (!r) continue;
-      await sql`UPDATE po_boxes SET label_file_id = ${f.id}, label_page = ${r.page}, label_page_end = ${r.end} WHERE id = ${row.id}`;
-      break;
-    }
+  const po = chk.po;
+  const store = await restoreStore(po, null, poStoreId);
+  if (store.error) return store;
+  const page = await findLabelPage(poId, tracking);
+  const tKey = searchTrackKey(tracking || '');
+  const at = removedAt ? new Date(removedAt).toISOString() : new Date().toISOString();
+  const claim = JSON.stringify({ legacy_note: true });
+
+  const out = await sql.transaction([
+    sql`SELECT id FROM purchase_orders WHERE id = ${poId} FOR UPDATE`,
+    sql`
+      WITH ok AS (
+        SELECT 1 AS y FROM purchase_orders p
+         WHERE p.id = ${poId} AND p.status <> ALL(${PO_FROZEN}::text[])
+           AND NOT EXISTS (
+                 SELECT 1 FROM deleted_po_boxes a
+                  WHERE a.po_id = ${poId} AND a.box_json ->> 'legacy_note' IS NOT NULL
+                    AND a.box_number = ${boxNumber}::int AND a.deleted_at = ${at}::timestamptz
+                    AND regexp_replace(upper(coalesce(a.tracking_number, '')), '[^A-Z0-9]', '', 'g') = ${tKey})
+           AND (${tKey} = '' OR NOT EXISTS (
+                 SELECT 1 FROM po_boxes b
+                  WHERE regexp_replace(upper(coalesce(b.tracking_number, '')), '[^A-Z0-9]', '', 'g') = ${tKey}))
+      ), num AS (
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM po_boxes b WHERE b.po_id = ${poId} AND b.box_number = ${boxNumber}::int)
+                    THEN (SELECT coalesce(max(b.box_number), 0) + 1 FROM po_boxes b WHERE b.po_id = ${poId})
+                    ELSE ${boxNumber}::int END AS n
+      ), b AS (
+        INSERT INTO po_boxes (po_id, box_number, tracking_number, status, kind, created_by, po_store_id,
+                              label_file_id, label_page, label_page_end)
+        SELECT ${poId}, num.n, ${tracking || null}, 'pending', 'original', ${by || null}, ${store.id}::bigint,
+               ${page?.label_file_id ?? null}::bigint, ${page?.label_page ?? null}::int, ${page?.label_page_end ?? null}::int
+          FROM ok, num
+        RETURNING id, box_number
+      ), a AS (
+        INSERT INTO deleted_po_boxes (po_id, po_code, po_box_id, box_number, tracking_number, line_count, unit_count,
+                                      box_json, children, deleted_at, restored_at, restored_by)
+        SELECT ${poId}, ${po.po_code}, b.id, ${boxNumber}::int, ${tracking || null}, 0, 0,
+               ${claim}::jsonb, '{}'::jsonb, ${at}::timestamptz, now(), ${by || null}
+          FROM b
+        RETURNING id
+      )
+      SELECT b.id, b.box_number, (SELECT count(*) FROM a)::int AS claimed FROM b`,
+    SYNC_EXPECTED(sql, poId),
+  ]);
+  const won = out[1][0];
+  if (!won) {
+    const again = await restoreChecks(poId, tracking);
+    return { error: again.error || `Label ${boxNumber} was already restored.` };
   }
-  await syncExpectedBoxes(poId);
   return {
-    ok: true, poId: Number(poId), poCode: chk.po.po_code, boxId: Number(row.id), boxNumber: n,
+    ok: true, poId: Number(poId), poCode: po.po_code, boxId: Number(won.id), boxNumber: Number(won.box_number),
     wasNumber: Number(boxNumber), tracking: tracking || null, carrierKey: null,
-    linesRestored: 0, unitsRestored: 0, contents: false,
+    linesRestored: 0, unitsRestored: 0, presellRestored: 0, contents: false,
   };
 }
 

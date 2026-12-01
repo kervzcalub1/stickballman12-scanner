@@ -480,6 +480,29 @@ PH removed a full box (label + contents) from PO-100142 by mistake. Removal was 
 - The restore posts a system note ("Label 3 (…) restored, with the 2 line(s) / 5 pair(s)…"),
   worded so `getPoLabelChangeNotes` never reads it as a removal.
 - `deleted_po_boxes` is in `LIVE_TABLES`. Needs `db:setup`. Tests: `e2e/po-label-restore.spec.js`.
+- **Hardening after Codex QA round 1 (same day):**
+  - *Remove* locks the box, its lines and its box-contents rows before the snapshot, so an
+    edit landing mid-removal is in the archive, and a double removal archives once.
+  - *Restore* is ONE statement behind a `FOR UPDATE` on the order row: it re-checks
+    unrestored / order open / tracking free, picks the number and inserts everything. Two
+    people pressing Restore → one 200, one 409.
+  - A **note** restore writes a *claim* (`deleted_po_boxes` row with `box_json.legacy_note`,
+    the note's number + tracking + time) in that statement — one removal note, one restore,
+    even after the label is re-tracked, moved or removed again. Only the NEWEST removal
+    note per (number, tracking) is ever offered; a note within 2 min of an archive row is
+    that archive row.
+  - Eligibility no longer drops a note because its **number** is in use (that filter is
+    Reconciliation's display rule) — it restores onto the end. A note whose **tracking #**
+    is live on the order is hidden, and POST answers 409 naming the live label.
+  - 📦 box-contents entries (`presell_box_lines`) count as contents: listed, previewed,
+    restored with their ids, and refused (409, archive kept) when they would exceed the
+    order's own count for a size.
+  - Refused (409, archive kept): a box's own list onto an order that is now whole-order
+    scope only. **Store order**: the label keeps its store; if that is gone, or the label
+    comes from a note, the caller must pick one (`400 needStore` → a store select in the row).
+  - A labels file deleted since → the page is re-found in the order's other files.
+  - The panel shows "Could not check for removed labels · Try again" instead of nothing.
+  - Tests: `e2e/po-label-restore-qa.spec.js` (10).
 
 ## Link an already-received batch to its PO (+ delete a PO)
 "Receive against a purchase order" is a **step-1 choice**, so when PH opens the order

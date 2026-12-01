@@ -517,32 +517,40 @@ function LabelMoveModal({ po, box, pos, received, onClose, onDone, onSignOut }) 
 // archived comes back whole — label, tracking #, every declared line; an older one has
 // only the order's note left, so the label and tracking # come back and the contents are
 // entered again. The row says which, before anyone presses the button.
-export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
+export function PoRemovedLabels({ po, boxes = [], stores = [], onChanged, onSignOut }) {
   const [rows, setRows] = useState([]);
   const [open, setOpen] = useState(null);       // row whose contents are shown
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [storeFor, setStoreFor] = useState({});   // row key -> chosen store (store orders)
+  const [askStore, setAskStore] = useState({});   // row key -> the server asked for a store
   const poId = po?.id;
   const load = () => {
     if (!poId) return Promise.resolve();
     return api.poRemovedLabels(poId)
-      .then((d) => setRows(d.removed || []))
-      .catch((e) => { if (e.unauthorized) onSignOut?.(); });
+      .then((d) => { setRows(d.removed || []); setLoadError(''); })
+      .catch((e) => {
+        if (e.unauthorized) return onSignOut?.();
+        // An empty panel must mean "nothing was removed", never "the lookup failed".
+        setLoadError('Could not check for removed labels.');
+      });
   };
   // boxes.length: a label removed (or restored) on this screen changes the list at once.
   useEffect(() => { load(); }, [poId, boxes.length]);   // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['deleted_po_boxes', 'po_boxes'], load);
-  if (!rows.length && !done) return null;
+  if (!rows.length && !done && !loadError) return null;
 
   const rowKey = (r) => (r.source === 'archive' ? `a${r.archiveId}` : `n${r.box_number}|${r.tracking || ''}`);
   const frozen = !poEditable(po);
   const restore = async (r) => {
     setBusy(rowKey(r)); setError(''); setDone('');
     try {
+      const store = storeFor[rowKey(r)] ? { poStoreId: Number(storeFor[rowKey(r)]) } : {};
       const out = await api.poLabelRestore(poId, r.source === 'archive'
-        ? { archiveId: r.archiveId }
-        : { boxNumber: r.box_number, tracking: r.tracking || '' });
+        ? { archiveId: r.archiveId, ...store }
+        : { boxNumber: r.box_number, tracking: r.tracking || '', ...store });
       setDone(out.contents
         ? `Label ${out.boxNumber} is back on the order with its ${out.linesRestored} line(s) / ${out.unitsRestored} pair(s).`
         : `Label ${out.boxNumber} is back on the order with its tracking number. Its contents were not kept — add them to the label again.`);
@@ -550,6 +558,7 @@ export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
       onChanged?.();
     } catch (e) {
       if (e.unauthorized) return onSignOut?.();
+      if (e.data?.needStore) setAskStore((m) => ({ ...m, [rowKey(r)]: true }));
       setError(e.message);
     } finally { setBusy(null); }
   };
@@ -560,6 +569,11 @@ export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
         <h4 className="po-removed-title">Removed labels <span className="muted">({rows.length})</span></h4>
       )}
       {done && <div className="po-removed-done" role="status">{done}</div>}
+      {loadError && (
+        <div className="po-err">
+          {loadError} <button type="button" className="link-btn sm" onClick={load}>Try again</button>
+        </div>
+      )}
       {error && <div className="po-err">{error}</div>}
       {rows.map((r) => {
         const k = rowKey(r);
@@ -573,6 +587,7 @@ export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
                 {whole
                   ? `${r.lines} line(s), ${r.units} pair(s)`
                   : `${r.lines} declared line(s)`}
+                {whole && (r.presell || []).length > 0 && ` · ${r.presell.length} box-contents entr${r.presell.length === 1 ? 'y' : 'ies'}`}
               </div>
               <div className="muted sm">
                 Removed{r.by ? ` by ${r.by}` : ''}{r.by_role ? ` (${r.by_role})` : ''}
@@ -584,7 +599,19 @@ export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
                   tracking number. Its contents have to be added again.
                 </div>
               )}
-              {whole && r.lines > 0 && (
+              {/* A store order's box has to sit under a store. A label that comes back from
+                  the note alone has lost that; one from the archive only asks if its store
+                  has been removed since. */}
+              {po.by_store && stores.length > 0 && (!whole || askStore[k]) && (
+                <label className="po-removed-store sm">
+                  <span className="muted">Store this box ships from</span>
+                  <select value={storeFor[k] || ''} onChange={(e) => setStoreFor((m) => ({ ...m, [k]: e.target.value }))}>
+                    <option value="">Pick a store…</option>
+                    {stores.map((st) => <option key={st.id} value={st.id}>{st.name || st.store_name || `Store ${st.id}`}</option>)}
+                  </select>
+                </label>
+              )}
+              {whole && (r.lines > 0 || (r.presell || []).length > 0) && (
                 <button type="button" className="link-btn sm" onClick={() => setOpen(open === k ? null : k)}>
                   {open === k ? 'Hide contents' : 'Show contents'}
                 </button>
@@ -593,6 +620,9 @@ export function PoRemovedLabels({ po, boxes = [], onChanged, onSignOut }) {
                 <ul className="po-removed-lines">
                   {(r.contents || []).map((l, i) => (
                     <li key={i}><span className="mono">{l.sku}</span> · size {l.size || '—'} × {l.qty}{l.name ? <span className="muted"> · {l.name}</span> : null}</li>
+                  ))}
+                  {(r.presell || []).map((l, i) => (
+                    <li key={`p${i}`}><span className="mono">{l.sku}</span> · size {l.size || '—'} × {l.qty ?? '?'} <span className="muted">· box contents</span></li>
                   ))}
                 </ul>
               )}

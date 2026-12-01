@@ -5,14 +5,14 @@
 //   Needs attention · Oversell check · Not on KicksCrew (pick → preview → send) · Catalogue gaps · Everything
 // The rules live in src/lib/kicksCrew.js. Only "Send to KicksCrew" writes anything, and the
 // server plans that again from its own data.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api.js';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { api, tokenUid } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
 import { hasPriv } from '../lib/constants.js';
-import { KC_STATUS, KC_ORDER, KC_PROBLEMS } from '../lib/kicksCrew.js';
+import { KC_STATUS, KC_ORDER, KC_PROBLEMS, kcSendFailure, kcSendResultOk, kcSendStore } from '../lib/kicksCrew.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—');
@@ -22,7 +22,7 @@ const PAGE = 300;
 
 const TABS = [
   ['attention', 'Needs attention', KC_PROBLEMS],
-  ['oversell', 'Oversell check', ['oversell', 'only_kc', 'name_match']],
+  ['oversell', 'Oversell check', ['oversell', 'only_kc', 'two_codes', 'name_match']],
   ['missing', 'Not on KicksCrew', ['not_listed']],
   ['catalogue', 'Catalogue gaps', ['size_not_in_catalog', 'not_in_catalog', 'unchecked', 'no_style']],
   ['all', 'Everything', KC_ORDER],
@@ -43,6 +43,12 @@ function csvOf(rows) {
   return [head, ...body].map((l) => l.map(esc).join(',')).join('\n');
 }
 
+// The send in flight and its outcome live OUTSIDE the component, for as long as this browser
+// tab keeps the app loaded (`kcSendStore`, src/lib/kicksCrew.js). Leaving the page (← Home)
+// and coming back makes a new KicksCrew instance; with the state inside it, the new one would
+// know nothing of a send whose answer is still out.
+const sendStore = kcSendStore();
+
 export function KicksCrew({ user, onHome, onSignOut }) {
   const [tab, setTab] = useQueryParam('tab', 'attention');
   const [status, setStatus] = useQueryParam('status', '');
@@ -53,20 +59,36 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   const [picked, setPicked] = useState(() => new Set());
   const [pct, setPct] = useState('100');
   const [plan, setPlan] = useState(null);     // the preview (the server's dry run: nothing sent)
-  const [result, setResult] = useState(null); // the send's answer
+  // A send that was REFUSED: kept apart from `err`, which every background re-read clears —
+  // this stays on screen until it is dismissed or another preview / send is started.
+  // A send in flight — its OWN flag, not `busy` (which Re-read and Preview also set, and
+  // would hand the Send button back while the first send's answer is still out). While it is
+  // true nothing on the page can start another send, a preview or a re-read.
+  // All three are read from the store above, so they outlive this instance.
+  const sent = useSyncExternalStore(sendStore.subscribe, sendStore.get);
+  const me = tokenUid();                                    // the ACCOUNT (the token's uid), not the username
+  const sending = sent.sending;
+  const { result, sendErr } = sendStore.of(me);             // this account's own last outcome
+  const isSending = () => sendStore.get().sending;
   const [limit, setLimit] = useState(PAGE);
   const canSend = ['admin', 'superadmin'].includes(user?.role) || hasPriv(user, 'connect_integrations');
 
+  // Only the answer to the NEWEST read is shown: a slow older one arriving late would put
+  // back a size the newer one had already taken off the list.
+  const loadSeq = useRef(0);
   async function load() {
-    try { setData(await api.kcListings()); setErr(''); }
-    catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
+    const seq = ++loadSeq.current;
+    try { const d = await api.kcListings(); if (seq === loadSeq.current) { setData(d); setErr(''); } }
+    catch (e) { if (e.unauthorized) onSignOut(); else if (seq === loadSeq.current) setErr(e.message); }
   }
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // On opening the page, and again when a send ENDS — also one started before this instance existed.
+  useEffect(() => { if (!sending || !loadSeq.current) load(); }, [sending]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['app_settings', 'shopify_listing_variants', 'kc_listings', 'kc_catalog'], load, { mount: false });
 
   const sync = data?.sync || null;
   const running = sync?.state === 'running' && Date.now() - Date.parse(sync.startedAt) < RUNNING_STALE_MS;
   async function reread() {
+    if (isSending()) return;
     setBusy('sync'); setErr('');
     try { await api.kcSync(); await load(); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
@@ -97,21 +119,32 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   const pctOk = Number.isFinite(pctN) && pctN >= 50 && pctN <= 300;
 
   async function dryRun() {
-    setBusy('dry'); setErr(''); setResult(null);
+    if (isSending()) return;
+    setBusy('dry'); setErr(''); sendStore.clear(me);
     const seq = ++planSeq.current;
     try { const p = await api.kcSubmit([...picked], pctN, true); if (seq === planSeq.current) setPlan(p); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
     finally { setBusy(''); }
   }
   async function sendNow() {
-    if (!plan?.items?.length) return;
+    if (!plan?.items?.length || isSending()) return;             // one send at a time, whatever else was clicked
     if (!window.confirm(`Create ${plan.items.length} listing${plan.items.length === 1 ? '' : 's'} on KicksCrew? This writes to the live KicksCrew account.`)) return;
-    setBusy('send'); setErr('');
+    if (!sendStore.start(me)) { if (!me) setErr('Sign in again before sending.'); return; }
+    setErr('');
+    // The outcome goes to the store in the SAME step that ends `sending`: whichever instance
+    // of the page is on screen then shows it, and no instance sees "free" without it.
+    let out = { result: null, sendErr: null };
     try {
       const r = await api.kcSubmit(plan.items.map((i) => i.key), pctN, false);
-      setResult(r); dropPlan(); setPicked(new Set()); await load();
-    } catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
-    finally { setBusy(''); }
+      // An answer that is not a whole result (its body was cut off) is not a result at all.
+      out = kcSendResultOk(r) ? { result: r, sendErr: null } : { result: null, sendErr: { sure: false, message: 'the answer was cut off' } };
+      dropPlan(); setPicked(new Set());
+    } catch (e) {
+      // A 401 is our own sign-in check, which runs before anything is sent.
+      out = { result: null, sendErr: e.unauthorized ? { sure: true, message: 'Your sign-in had expired. Sign in and preview again.' } : kcSendFailure(e) };
+      dropPlan(); if (e.unauthorized) onSignOut();
+    }
+    finally { sendStore.finish(out); }
   }
   function download() {
     const url = URL.createObjectURL(new Blob([csvOf(shown)], { type: 'text/csv' }));
@@ -126,7 +159,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
       <div className="card" data-kc="">
         <p className="muted sm">Our KicksCrew listings next to live Shopify stock, matched on style code and size. KicksCrew’s own Shopify app creates the listings; this page checks them and can list what it missed.</p>
         <div className="kc-sync">
-          <button type="button" className="btn sm" disabled={busy === 'sync' || running || data?.configured === false} onClick={reread}>{running ? 'Reading KicksCrew…' : '↻ Re-read now'}</button>
+          <button type="button" className="btn sm" disabled={busy === 'sync' || running || sending || data?.configured === false} onClick={reread}>{running ? 'Reading KicksCrew…' : '↻ Re-read now'}</button>
           <span className="muted xs" data-kc-sync="">
             {data?.configured === false ? 'KicksCrew isn’t set up on this server (no API key).'
               : running ? 'Reading our listings from KicksCrew… about a minute.'
@@ -140,6 +173,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             <div className="kc-tile"><b>{fmt(sum.listings)}</b><span>live on KicksCrew</span></div>
             <div className={`kc-tile ${sum.oversell + sum.only_kc ? 'bad' : ''}`}><b>{fmt((sum.oversell || 0) + (sum.only_kc || 0))}</b><span>oversell risk · {fmt(sum.oversell_units)} pairs</span></div>
             <div className={`kc-tile ${sum.name_match ? 'warn' : ''}`} title="Listed on KicksCrew; a Shopify product with no style code looks like the same shoe. Not confirmed — put the style code in the Shopify title."><b>{fmt(sum.name_match)}</b><span>matched by name · {fmt(sum.unconfirmed_units)} pairs to check</span></div>
+            {sum.two_codes ? <div className="kc-tile bad" title="The Shopify title carries two style codes that KicksCrew sizes differently, or its catalogue has not answered for both. Compare the quantities by hand."><b>{fmt(sum.two_codes)}</b><span>two style codes · {fmt(sum.two_codes_units)} pairs to check by hand</span></div> : null}
             <div className={`kc-tile ${sum.not_listed ? 'warn' : ''}`}><b>{fmt(sum.not_listed)}</b><span>not on KicksCrew · {fmt(sum.not_listed_units)} pairs</span></div>
             <div className="kc-tile"><b>{fmt(sum.not_in_catalog)}</b><span>not in their catalogue</span></div>
             <div className="kc-tile ok"><b>{fmt(sum.synced)}</b><span>synced</span></div>
@@ -176,7 +210,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             <label className="kc-check"><input type="checkbox" checked={pickable.length > 0 && pickedHere.length === Math.min(pickable.length, 500)} onChange={(e) => pickAll(e.target.checked)} /> Tick all shown{pickable.length > 500 ? ' (first 500)' : ''}</label>
             <span className="muted sm"><b>{fmt(picked.size)}</b> ticked</span>
             <label className="kc-pct">Price <input className="input" type="number" min={50} max={300} step={1} inputMode="numeric" value={pct} onChange={(e) => { setPct(e.target.value); dropPlan(); }} aria-label="Percent of the Shopify price" /> % of the Shopify price, rounded up to a whole dollar</label>
-            <button type="button" className="btn sm" disabled={!picked.size || !pctOk || busy === 'dry'} onClick={dryRun}>{busy === 'dry' ? 'Working it out…' : `Preview${picked.size ? ` (${fmt(picked.size)})` : ''}`}</button>
+            <button type="button" className="btn sm" disabled={!picked.size || !pctOk || busy === 'dry' || sending} onClick={dryRun}>{busy === 'dry' ? 'Working it out…' : `Preview${picked.size ? ` (${fmt(picked.size)})` : ''}`}</button>
           </div>
         )}
         {picking && plan && (
@@ -196,20 +230,30 @@ export function KicksCrew({ user, onHome, onSignOut }) {
               {data?.sendEnabled === false
                 ? <span className="muted sm" data-kc-send-off="">Sending to KicksCrew is switched off for now. This preview is what would be listed.</span>
                 : canSend
-                ? <button type="button" className="btn primary sm" disabled={!plan.items.length || busy === 'send'} onClick={sendNow}>{busy === 'send' ? 'Sending…' : `Send ${fmt(plan.items.length)} to KicksCrew`}</button>
+                ? <button type="button" className="btn primary sm" disabled={!plan.items.length || sending} onClick={sendNow}>{sending ? 'Sending…' : `Send ${fmt(plan.items.length)} to KicksCrew`}</button>
                 : <span className="muted sm">Sending needs an admin, or the “Connect integrations” privilege.</span>}
               <button type="button" className="btn ghost sm" onClick={dropPlan}>Close</button>
             </div>
           </div>
         )}
+        {sendErr && (
+          <div className="error mt" role="alert" data-kc-send-error="">
+            {sendErr.sure
+              ? <><b>Not sent.</b> {sendErr.message}</>
+              : <><b>It is not known whether this was sent.</b> The answer did not reach this page ({sendErr.message}). KicksCrew may have created the listings. Do not send them again: check the KicksCrew seller portal, or wait for the next re-read.</>}
+            {' '}<button type="button" className="btn ghost sm" onClick={() => sendStore.clear(me, 'sendErr')}>Dismiss</button>
+          </div>
+        )}
         {result && (
-          <div className={`${result.failed || result.uncertain || result.notAttempted || result.errors?.length ? 'error' : 'ok'} mt`} role="status" data-kc-result="">
-            KicksCrew accepted <b>{fmt(result.sent)}</b> of {fmt(result.items.length)} listing{result.items.length === 1 ? '' : 's'}.
-            {result.uncertain ? <> <b>{fmt(result.uncertain)} uncertain</b>: KicksCrew did not answer, so they may or may not exist. Do not send them again until the re-read shows what is there.</> : null}
+          <div className={`${result.failed || result.uncertain || result.notAttempted || result.auditFailed || result.errors?.length ? 'error' : 'ok'} mt`} role="status" data-kc-result="">
+            KicksCrew accepted <b>{fmt(result.sent)}</b> of {fmt(result.items?.length)} listing{result.items?.length === 1 ? '' : 's'}.
+            {result.uncertain ? <> <b>{fmt(result.uncertain)} uncertain</b>: KicksCrew did not confirm them, so they may or may not exist. They are held for an hour and cannot be sent again until then; check the KicksCrew seller portal.</> : null}
+            {result.stopped ? <> The send stopped: {result.stopped}</> : null}
+            {result.auditFailed ? <> <b>The record of this send could not be saved in full</b> — note the numbers on this line.</> : null}
             {result.failed ? <> {fmt(result.failed)} refused.</> : null}
             {result.notAttempted ? <> {fmt(result.notAttempted)} not attempted after the stop.</> : null}
-            {result.skipped?.length ? <> {fmt(result.skipped.length)} left out by the live check (already listed, sold or changed).</> : null}
-            {result.errors?.length ? <> {fmt(result.errors.length)} error{result.errors.length === 1 ? '' : 's'}: {result.errors.slice(0, 5).map((e) => (typeof e === 'string' ? e : e.message || JSON.stringify(e))).join(' · ')}</> : null}
+            {result.skipped?.length ? <> {fmt(result.skipped.length)} left out by the live check (already listed, sold, held or changed).</> : null}
+            {result.errors?.length ? <> {fmt(result.errors.length)} error{result.errors.length === 1 ? '' : 's'}: {result.errors.slice(0, 5).map((e) => (typeof e === 'string' ? e : e?.message || JSON.stringify(e ?? 'error'))).join(' · ')}</> : null}
             {' '}KicksCrew is being re-read; the lines update when that finishes.
           </div>
         )}
@@ -224,7 +268,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
               <tbody>
                 {page.map((r) => (
                   <tr key={r.key} className={picked.has(r.key) && picking ? 'on' : ''} data-kc-row={r.key}>
-                    {picking && <td><input type="checkbox" aria-label={`Pick ${r.style} size ${r.size}`} disabled={!r.can_send} title={r.can_send ? undefined : 'Matched to KicksCrew by name only — put the style code in the Shopify title first.'} checked={picked.has(r.key) && r.can_send} onChange={() => { toggle(r.key); dropPlan(); }} /></td>}
+                    {picking && <td><input type="checkbox" aria-label={`Pick ${r.style} size ${r.size}`} disabled={!r.can_send} title={r.can_send ? undefined : r.multi ? 'The Shopify title carries two style codes — list this shoe on KicksCrew by hand.' : r.no_pid_qty > 0 ? 'Some of its Shopify stock cannot be re-checked live.' : 'Matched to KicksCrew by name only — put the style code in the Shopify title first.'} checked={picked.has(r.key) && r.can_send} onChange={() => { toggle(r.key); dropPlan(); }} /></td>}
                     <td data-label="Shoe">
                       <span className="kc-title">{r.title || (r.status === 'only_kc' ? 'No Shopify product matches this listing' : '—')}</span>
                       <span className="muted xs kc-meta">{r.style ? <b className="mono">{r.style}</b> : 'no style code'}{r.sku ? <> · SKU {r.sku}</> : null}

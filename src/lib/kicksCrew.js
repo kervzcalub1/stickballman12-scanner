@@ -8,6 +8,9 @@
 //   oversell             KicksCrew offers MORE than Shopify has — the one that costs money
 //   under                KicksCrew offers fewer than Shopify has (safe; stock not offered)
 //   only_kc              listed on KicksCrew, no such size on Shopify at all — also an oversell risk
+//   two_codes            the Shopify title carries two style codes that KicksCrew sizes on
+//                        DIFFERENT scales (a men's and a women's model), or we cannot tell yet.
+//                        A bare `9` could be either, so nothing is paired or judged: check by hand.
 //   name_match           listed on KicksCrew, and a code-less Shopify product LOOKS like the same
 //                        shoe by name. Never "synced": a name cannot prove it (Dunk High vs Dunk
 //                        Low share every other word). Stays visible until the Shopify title
@@ -26,6 +29,7 @@
 export const KC_STATUS = {
   oversell:            { label: 'Oversell risk', cls: 'bad', help: 'KicksCrew offers more pairs than Shopify has.' },
   only_kc:             { label: 'Only on KicksCrew', cls: 'bad', help: 'Listed on KicksCrew, but no Shopify size could be matched to it.' },
+  two_codes:           { label: 'Two style codes — check by hand', cls: 'bad', help: 'The Shopify title carries two style codes that KicksCrew sizes differently (men’s and women’s), or its catalogue has not answered for both yet. Compare the quantities by hand.' },
   name_match:          { label: 'Matched by name — check', cls: 'warn', help: 'A Shopify product with no style code looks like this KicksCrew listing by name and size. It is not confirmed: put the style code in the Shopify title.' },
   not_listed:          { label: 'Not on KicksCrew', cls: 'warn', help: 'In stock on Shopify and in KicksCrew’s catalogue in this size, but not listed.' },
   under:               { label: 'Fewer on KicksCrew', cls: 'warn', help: 'KicksCrew offers fewer pairs than Shopify has.' },
@@ -35,9 +39,9 @@ export const KC_STATUS = {
   no_style:            { label: 'No style code', cls: '', help: 'The Shopify title has no style code, so it cannot be matched.' },
   synced:              { label: 'Synced', cls: 'ok', help: 'Same quantity on both.' },
 };
-export const KC_ORDER = ['oversell', 'only_kc', 'name_match', 'not_listed', 'under', 'size_not_in_catalog', 'not_in_catalog', 'unchecked', 'no_style', 'synced'];
+export const KC_ORDER = ['oversell', 'only_kc', 'two_codes', 'name_match', 'not_listed', 'under', 'size_not_in_catalog', 'not_in_catalog', 'unchecked', 'no_style', 'synced'];
 // What "needs attention" means on the page's default view.
-export const KC_PROBLEMS = ['oversell', 'only_kc', 'not_listed', 'under'];
+export const KC_PROBLEMS = ['oversell', 'only_kc', 'two_codes', 'not_listed', 'under'];
 
 // Style code: letters and digits only (`DD1391-100` = `DD1391 100` = `dd1391100`).
 export const kcStyleKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -111,6 +115,14 @@ const dollars = (p) => { const n = Number(p); return Number.isFinite(n) && n > 0
 
 // One row of the Seller API's listing → the row we store. `us_size` is ONLY ever a real US
 // size: a UK or EU listing with no US conversion keeps it null and can match nothing.
+// Every US size a raw listing claims: its own `size` when the system is US, and each US entry
+// of `size_values`. More than one distinct value = the row contradicts itself.
+export const kcUsSizes = (l) => {
+  const out = new Set();
+  if (String(l?.size_system).toUpperCase() === 'US' && l?.size != null && String(l.size).trim() !== '') out.add(kcSizeKey(l.size));
+  for (const v of Array.isArray(l?.size_values) ? l.size_values : []) if (String(v?.size_system).toUpperCase() === 'US' && v?.size != null && String(v.size).trim() !== '') out.add(kcSizeKey(v.size));
+  return [...out];
+};
 export function kcListingRow(l) {
   const us = (l.size_values || []).find((v) => String(v.size_system).toUpperCase() === 'US')?.size
     ?? (String(l.size_system).toUpperCase() === 'US' ? l.size : null);
@@ -191,9 +203,12 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
   // "(DD1391 100)" the title parser stores the stem `DD1391`, which every Dunk colourway
   // shares — a stem must never be the line, and never join two colourways.
   const cands = new Map();           // variant_id → primary key | null
+  // A YEAR-SUFFIX spelling ("924453-405-24") is the same model written twice, not a second
+  // code: it never makes a shoe "two codes". (Unless some title also names it in a slash pair.)
+  const yearKeys = new Set(); const slashKeys = new Set();
   for (const v of shopify) {
     const { codes, aliases } = kcTitleAliases(v.product_title);
-    for (const [x, y] of aliases) { add(kcStyleKey(x), x); add(kcStyleKey(y), y); union(kcStyleKey(x), kcStyleKey(y)); }
+    for (const [x, y] of aliases) { add(kcStyleKey(x), x); add(kcStyleKey(y), y); union(kcStyleKey(x), kcStyleKey(y)); slashKeys.add(kcStyleKey(x)); slashKeys.add(kcStyleKey(y)); }
     const sk = kcStyleKey(v.style);
     const styleInTitle = sk.length >= 5 && kcStyleKey(String(v.product_title || '').replace(DASHES, '-')).includes(sk);
     const inTitle = knownInTitle(v.product_title);
@@ -202,7 +217,7 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     const same = codes.find((c) => kcStyleKey(c) === sk);
     const withYear = !same && styleInTitle ? codes.find(yearOf) : null;
     if (same) { primary = sk; add(sk, same); }
-    else if (withYear) { primary = sk; add(sk, v.style); const k = kcStyleKey(withYear); add(k, withYear); union(sk, k); }
+    else if (withYear) { primary = sk; add(sk, v.style); const k = kcStyleKey(withYear); add(k, withYear); union(sk, k); yearKeys.add(k); }
     else if (codes.length) { primary = kcStyleKey(codes[0]); add(primary, codes[0]); }
     else if (styleInTitle) { primary = sk; add(sk, v.style); }
     else if (inTitle) { primary = kcStyleKey(inTitle); add(primary, inTitle); }
@@ -223,6 +238,32 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     return known.get(k) || cat.get(k)?.model_no || codeText.get(k) || k;
   };
   const resolve = (v) => { const c = cands.get(v.variant_id); return c ? { key: gid(c), code: codeOf(c) } : null; };
+  // Every code of a shoe, readable — what a send re-reads live before it writes.
+  // The codes of a shoe that count as separate models.
+  const realCodes = (g) => membersOf(g).filter((m) => slashKeys.has(m) || !yearKeys.has(m));
+  // A code the catalogue does not carry, with no listing under it, cannot hold a listing.
+  const dead = (m) => { const c = cat.get(m); return !!c && !c.found && !known.has(m); };
+  // EVERY spelling, the year-suffix one included: KicksCrew answers an unknown model with an
+  // empty list, so asking costs nothing, and a listing under any spelling must be seen.
+  const codesOf = (g) => membersOf(g).map((m) => known.get(m) || cat.get(m)?.model_no || codeText.get(m) || m);
+  // A shoe with two codes is judged by this page only when KicksCrew sizes both codes on the
+  // SAME scale (two regional codes of one men's shoe). A men's and a women's code under one
+  // title cannot be told apart from a bare Shopify `9`, so such a shoe — and one whose codes
+  // the catalogue has not all answered for — is "check by hand": no pairing is claimed.
+  // (A code the catalogue does not carry, with no listing under it, cannot hold stock: ignored.)
+  const handCheck = (g) => {
+    const list = realCodes(g);
+    if (list.length < 2) return false;
+    const scales = [];
+    for (const m of list) {
+      if (dead(m)) continue;
+      const c = cat.get(m);
+      scales.push(c?.found ? kcScale(c.gender) : null);
+    }
+    // One unanswered code is enough: until the catalogue has spoken for every code that can
+    // hold a listing, the scales are not known to agree.
+    return scales.includes(null) || new Set(scales).size > 1;
+  };
 
   // KicksCrew by GROUP too: a listing under either code of a shoe lands on the shoe's line.
   const kcByCode = kc; kc = new Map();
@@ -317,9 +358,11 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     const price = dollars(v.price);
     const cur = shop.get(k) || {
       key: k, style_key: r.key, style: r.code, size: v.size, size_key: z, title: v.product_title || '', image: v.image || null, sku: v.sku || '',
-      shop_qty: 0, active: false, variants: 0, matched_by: named ? 'name' : null, product_ids: [], _sell: [],
+      shop_qty: 0, active: false, variants: 0, matched_by: named ? 'name' : null, product_ids: [], no_pid_qty: 0, _sell: [],
     };
     cur.shop_qty += qty; cur.variants += 1;
+    // Stock from a variant with no product id cannot be re-read live before a send.
+    if (!v.product_id) cur.no_pid_qty += qty;
     if (on) cur.active = true;
     if (v.product_id && !cur.product_ids.includes(v.product_id)) cur.product_ids.push(v.product_id);
     // The price of the stock being sold: only an ACTIVE variant WITH stock and a real price
@@ -374,7 +417,9 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     const ls = pairs.get(k).map((x) => kc.get(x));
     const kcQty = ls.reduce((n, l) => n + l.kc_qty, 0);
     let status; let sendSize = null; let sendModel = null;
-    if (ls.length && s.matched_by === 'name') status = 'name_match';      // a name never proves it
+    const multi = realCodes(s.style_key).length > 1;
+    if (s.matched_by !== 'name' && handCheck(s.style_key)) { if (!ls.length && s.shop_qty <= 0) continue; status = 'two_codes'; }
+    else if (ls.length && s.matched_by === 'name') status = 'name_match';      // a name never proves it
     else if (ls.length) status = kcQty === s.shop_qty ? 'synced' : kcQty > s.shop_qty ? 'oversell' : 'under';
     else if (s.shop_qty <= 0) continue;
     else if (s.matched_by === 'name') status = 'no_style';                // the product's other sizes: still code-less
@@ -405,38 +450,46 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
         const looseKeys = [...new Set(loose.map((x) => `${kcStyleKey(x.model)}|${x.zk}`))];
         const pick = exactModels.length === 1 ? exact[0] : (!exact.length && looseKeys.length === 1 ? loose[0] : null);
         if (pick) { sendSize = pick.size; sendModel = pick.model || null; }
-        status = sendSize ? 'not_listed' : (cats.every(([, c]) => c) ? 'size_not_in_catalog' : 'unchecked');
+        // Two codes that BOTH take this exact size: the catalogue does carry it — there is
+        // just no single target (and a two-code shoe is listed by hand anyway).
+        status = sendSize || exact.length ? 'not_listed' : (cats.every(([, c]) => c) ? 'size_not_in_catalog' : 'unchecked');
       }
     }
     const rest = s;
     rows.push({
       ...rest, status, kc_qty: kcQty, kc_price: ls[0]?.kc_price ?? null, kc_lowest: ls.length ? ls.every((l) => l.kc_lowest !== false) && ls[0].kc_lowest : null,
-      kc_ids: ls.flatMap((l) => l.kc_ids), over_by: ls.length ? Math.max(0, kcQty - s.shop_qty) : 0,
-      unconfirmed: status === 'name_match' ? kcQty : 0,
+      kc_ids: ls.flatMap((l) => l.kc_ids), over_by: ls.length && status !== 'two_codes' ? Math.max(0, kcQty - s.shop_qty) : 0,
+      unconfirmed: status === 'name_match' || status === 'two_codes' ? kcQty : 0,
       model_no: sendModel || ls[0]?.kc_model || s.style, send_size: sendSize,
-      // Sendable = confirmed by the catalogue AND matched on a real code, never on a name.
-      can_send: status === 'not_listed' && s.matched_by !== 'name',
+      multi, codes: s.matched_by === 'name' ? [] : codesOf(s.style_key),
+      // Sendable = confirmed by the catalogue AND matched on a real code, never on a name;
+      // every pair of it re-readable live; and a shoe with ONE code (two codes: by hand).
+      can_send: status === 'not_listed' && s.matched_by !== 'name' && !multi && !(s.no_pid_qty > 0),
     });
   }
   for (const [k, l] of kc) {
     if (taken.has(k)) continue;
     rows.push({
       key: k, style_key: l.style_key, style: l.kc_model, size: l.kc_us ?? `${l.kc_system || ''} ${l.kc_size ?? ''}`.trim(), size_key: k.split('|')[1],
-      title: membersOf(l.style_key).map((m) => cat.get(m)?.title).find(Boolean) || '', image: null, sku: '', shop_qty: 0, shop_price: null, active: false, variants: 0, matched_by: null, product_ids: [],
-      status: 'only_kc', kc_qty: l.kc_qty, kc_price: l.kc_price, kc_lowest: l.kc_lowest, kc_ids: l.kc_ids, over_by: l.kc_qty, model_no: l.kc_model, send_size: null, can_send: false,
+      title: membersOf(l.style_key).map((m) => cat.get(m)?.title).find(Boolean) || '', image: null, sku: '', shop_qty: 0, shop_price: null, active: false, variants: 0, matched_by: null, product_ids: [], no_pid_qty: 0,
+      ...(handCheck(l.style_key)
+        ? { status: 'two_codes', over_by: 0, unconfirmed: l.kc_qty }
+        : { status: 'only_kc', over_by: l.kc_qty, unconfirmed: 0 }),
+      kc_qty: l.kc_qty, kc_price: l.kc_price, kc_lowest: l.kc_lowest, kc_ids: l.kc_ids, model_no: l.kc_model, send_size: null, can_send: false,
+      multi: realCodes(l.style_key).length > 1, codes: codesOf(l.style_key),
       no_us_size: l.kc_us == null,
     });
   }
   for (const n of noStyle.values()) {
     rows.push({
-      ...n, style_key: '', style: '', active: true, matched_by: null, product_ids: [], status: 'no_style',
+      ...n, style_key: '', style: '', active: true, matched_by: null, product_ids: [], no_pid_qty: 0, multi: false, codes: [], unconfirmed: 0, status: 'no_style',
       kc_qty: 0, kc_price: null, kc_lowest: null, kc_ids: [], over_by: 0, model_no: '', send_size: null, can_send: false,
     });
   }
   rows.sort((a, b) => KC_ORDER.indexOf(a.status) - KC_ORDER.indexOf(b.status)
     || b.over_by - a.over_by || String(a.title).localeCompare(String(b.title)) || String(a.size_key).localeCompare(String(b.size_key), 'en', { numeric: true }));
 
-  const summary = { total: rows.length, listings: live.length, oversell_units: 0, not_listed_units: 0, by_name: 0, unconfirmed_units: 0 };
+  const summary = { total: rows.length, listings: live.length, oversell_units: 0, not_listed_units: 0, by_name: 0, unconfirmed_units: 0, two_codes_units: 0 };
   for (const st of KC_ORDER) summary[st] = 0;
   for (const r of rows) {
     summary[r.status] += 1;
@@ -444,6 +497,7 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     if (r.status === 'not_listed') summary.not_listed_units += r.shop_qty;
     if (r.matched_by === 'name') summary.by_name += 1;
     if (r.status === 'name_match') summary.unconfirmed_units += r.kc_qty;   // exposure nobody has confirmed stock for
+    if (r.status === 'two_codes') summary.two_codes_units += r.kc_qty;      // …and the same, on shoes to check by hand
   }
   return { rows, summary };
 }
@@ -455,12 +509,20 @@ export function kcCatalogWanted({ shopify = [], listings = [], catalog = [], now
   const live = listings.filter((l) => Number(l.qty) > 0);
   const listed = new Set(live.filter((l) => l.us_size != null).map((l) => `${l.style_key}|${kcSizeKey(l.us_size)}`));
   const want = new Map();
+  // A title with two codes: whether that shoe can be judged at all hangs on the catalogue's
+  // word on BOTH — asked whatever the stock, and whichever record carries the stock.
+  for (const v of shopify) {
+    const { codes, aliases } = kcTitleAliases(v.product_title);
+    if (!aliases.length) continue;
+    for (const c of codes) { const k = kcStyleKey(c); if (!want.has(k) && stale(k)) want.set(k, c); }
+  }
   for (const v of shopify) {
     if (!active(v.status) || !(Number(v.qty) > 0)) continue;
     const style = kcStyleKey(v.style);
     const z = kcSizeKey(v.size);
     const codes = [...(style ? [[style, v.style]] : []), ...kcTitleCodes(v.product_title).map((c) => [kcStyleKey(c), c])];
-    if (codes.some(([k]) => listed.has(`${k}|${z}`))) continue;        // already on KicksCrew in this size
+    // Already on KicksCrew in this size → nothing to ask.
+    if (codes.some(([k]) => listed.has(`${k}|${z}`))) continue;
     // Every code the title carries: the compare needs the catalogue's word on each to pick one.
     for (const [k, code] of codes) if (!want.has(k) && stale(k)) want.set(k, code);
   }
@@ -480,7 +542,47 @@ export function kcCatalogWanted({ shopify = [], listings = [], catalog = [], now
  * catalogue, matched on a real style code. Size = the catalogue's own spelling. Price =
  * Shopify's price × pct, rounded UP to a whole dollar (KicksCrew takes no cents).
  */
-export function kcSubmitPlan(rows, keys, { pct = 100 } = {}) {
+/**
+ * What the page may say about a send whose request FAILED. Only the server's own word —
+ * `nothingSent: true`, which it puts on every refusal made before the first write — allows
+ * "Not sent". A request that died on the way (no answer reached the browser), a gateway
+ * error, or a failure the server could not place means the outcome is NOT KNOWN: KicksCrew
+ * may hold the listings.
+ */
+// Is this the full answer of a send? The browser's API client hands back `{}` when a 200's
+// body was cut off mid-way — that is NOT a result ("0 of undefined accepted"); the outcome is
+// unknown, exactly as if no answer had come.
+export const kcSendResultOk = (r) => !!r && typeof r === 'object' && r.ok === true && r.dryRun === false && Array.isArray(r.items)
+  && Array.isArray(r.lines) && ['sent', 'failed', 'uncertain', 'notAttempted'].every((k) => Number.isInteger(r[k]) && r[k] >= 0);
+// The send in flight and each account's last outcome, for as long as the browser tab keeps
+// the app loaded — NOT per screen: ← Home and back makes a new screen, which must still find
+// the send that is out. One send at a time for the tab; an outcome belongs to the account
+// that started the send (`who`, from the token's uid) and only that account sees, replaces
+// or dismisses it — someone else signing in on the same tab neither reads nor wipes it.
+const NO_OUTCOME = Object.freeze({ result: null, sendErr: null });
+export function kcSendStore() {
+  let state = { sending: false, by: null, outcomes: {} };
+  const subs = new Set();
+  const set = (next) => { state = next; for (const f of [...subs]) f(); };
+  const key = (who) => `id:${who}`;
+  const put = (who, out) => ({ ...state.outcomes, [key(who)]: out });
+  return {
+    get: () => state,
+    subscribe(f) { subs.add(f); return () => subs.delete(f); },
+    of: (who) => (who && state.outcomes[key(who)]) || NO_OUTCOME,
+    // false = a send is already out (or nobody is signed in): start nothing.
+    start(who) { if (state.sending || !who) return false; set({ sending: true, by: who, outcomes: put(who, NO_OUTCOME) }); return true; },
+    // The outcome and the end of `sending` in ONE step: no screen sees "free" without it.
+    finish(out) { if (!state.sending) return; set({ sending: false, by: null, outcomes: put(state.by, { result: out?.result || null, sendErr: out?.sendErr || null }) }); },
+    clear(who, only) { const cur = who && state.outcomes[key(who)]; if (!cur) return; set({ ...state, outcomes: put(who, only === 'sendErr' ? { ...cur, sendErr: null } : NO_OUTCOME) }); },
+  };
+}
+export function kcSendFailure(e) {
+  const sure = e?.data?.nothingSent === true;
+  return { sure, message: String(e?.message || 'The request failed.') };
+}
+export const kcTargetKey = (model, size) => `${kcStyleKey(model)}|${kcSizeKey(size)}`;
+export function kcSubmitPlan(rows, keys, { pct = 100, held = null } = {}) {
   const pick = new Set(keys || []);
   const items = []; const skipped = []; const targets = new Set();
   for (const r of rows) {
@@ -488,15 +590,20 @@ export function kcSubmitPlan(rows, keys, { pct = 100 } = {}) {
     pick.delete(r.key);
     if (r.status !== 'not_listed') { skipped.push({ key: r.key, why: `It is “${KC_STATUS[r.status]?.label || r.status}” now, not “Not on KicksCrew”.` }); continue; }
     if (r.matched_by === 'name') { skipped.push({ key: r.key, why: 'It was matched to KicksCrew by name only. Put the style code in the Shopify title first.' }); continue; }
+    if (r.multi) { skipped.push({ key: r.key, why: 'The Shopify title carries two style codes. List this shoe on KicksCrew by hand.' }); continue; }
+    if (r.no_pid_qty > 0) { skipped.push({ key: r.key, why: 'Some of its Shopify stock cannot be re-checked live (no product id).' }); continue; }
     if (!r.send_size) { skipped.push({ key: r.key, why: 'KicksCrew’s catalogue does not confirm this size.' }); continue; }
     if (!(r.shop_qty > 0)) { skipped.push({ key: r.key, why: 'Shopify has none in stock.' }); continue; }
     if (!(r.shop_price > 0)) { skipped.push({ key: r.key, why: 'Shopify has no price for it.' }); continue; }
     // Two picked lines must never aim at the same KicksCrew size.
-    const target = `${kcStyleKey(r.model_no || r.style)}|${kcSizeKey(r.send_size)}`;
+    const target = kcTargetKey(r.model_no || r.style, r.send_size);
+    // A recent send may already have created it (its answer was lost, or KicksCrew has not
+    // shown it yet): never send the same size twice on a guess.
+    if (held?.has(target)) { skipped.push({ key: r.key, why: 'A send in the last hour may already have created this listing. Wait for the next KicksCrew read.' }); continue; }
     if (targets.has(target)) { skipped.push({ key: r.key, why: 'Another picked line already goes to that KicksCrew size.' }); continue; }
     targets.add(target);
     items.push({
-      key: r.key, title: r.title, shop_qty: r.shop_qty, shop_price: r.shop_price, product_ids: r.product_ids || [],
+      key: r.key, title: r.title, shop_qty: r.shop_qty, shop_price: r.shop_price, product_ids: r.product_ids || [], codes: r.codes || [],
       send: { model_no: r.model_no || r.style, size_system: 'US', size: r.send_size, qty: r.shop_qty, price: Math.ceil(r.shop_price * pct / 100 - 1e-9) },
     });
   }

@@ -448,7 +448,8 @@ function listingVariantRow(v, product) {
     image: product?.featuredMedia?.preview?.image?.url || null,
     sku: v.sku || '', size: String(size ?? '').trim(),
     price: v.price, compareAt: v.compareAtPrice ?? null,
-    qty: v.inventoryQuantity == null ? null : Number(v.inventoryQuantity),
+    // A whole number or nothing: `true`, "3" or 1.5 is not a quantity (Number(true) is 1).
+    qty: typeof v.inventoryQuantity === 'number' && Number.isInteger(v.inventoryQuantity) ? v.inventoryQuantity : null,
     style: styleFromTitle(product?.title) || skuStyle,
   };
 }
@@ -457,24 +458,40 @@ function listingVariantRow(v, product) {
  * ONE product's variants as Shopify has them now (a webhook said it changed) → { variants } ·
  * { gone: true } when Shopify no longer has it · { error } when the read failed.
  */
-export async function shopifyProductListingVariants(productId) {
-  if (!shopifyConfigured()) return { error: 'Shopify is not configured on the server.', code: 'config' };
+export async function shopifyProductListingVariants(productId, { run = null } = {}) {
+  // (`run` stands in for the Shopify call in a test.)
+  if (!run && !shopifyConfigured()) return { error: 'Shopify is not configured on the server.', code: 'config' };
   const id = String(productId).startsWith('gid://') ? String(productId) : `gid://shopify/Product/${productId}`;
-  const out = [];
+  const out = []; const seen = new Set();
   let after = null;
   for (let page = 0; page < 10; page++) {
-    const r = await gql(`query($id: ID!, $after: String) { product(id: $id) {
+    const r = await (run || gql)(`query($id: ID!, $after: String) { product(id: $id) {
       id title status handle featuredMedia { preview { image { url(transform: { maxWidth: 96 }) } } }
       variants(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
         edges { node { id sku title price compareAtPrice inventoryQuantity selectedOptions { name value } } } } } }`, { id, after });
     if (!r.ok) return failure(r, 'read');
-    const p = r.data?.product;
-    if (!p) return { gone: true, productId: id };
-    for (const { node } of p.variants?.edges || []) out.push(listingVariantRow(node, p));
-    if (!p.variants?.pageInfo?.hasNextPage) return { productId: id, variants: out };
+    // "Gone" only on Shopify's own word: an answer that carries `product: null`. An answer
+    // with no `product` field at all (an unreadable 200) is not a deletion — callers drop the
+    // stored copy on `gone`, and a KicksCrew send takes it as "nothing in stock".
+    if (!r.data || typeof r.data !== 'object' || !('product' in r.data)) return { error: 'Shopify answered without the product.', code: 'empty' };
+    const p = r.data.product;
+    if (p === null) return { gone: true, productId: id };
+    if (typeof p !== 'object' || !Array.isArray(p.variants?.edges) || typeof p.variants?.pageInfo?.hasNextPage !== 'boolean')
+      return { error: 'Shopify answered with a product that could not be read.', code: 'empty' };
+    // The answer must be about the product that was asked for (callers REPLACE their copy of
+    // `id` with it), and a variant may appear once: the same one on two pages would count twice.
+    if (p.id !== id) return { error: 'Shopify answered with a different product.', code: 'empty' };
+    for (const edge of p.variants.edges) {
+      const node = edge?.node;
+      if (!node || typeof node.id !== 'string' || !node.id || seen.has(node.id)) return { error: 'Shopify answered with a variant list that could not be read.', code: 'empty' };
+      seen.add(node.id);
+      out.push(listingVariantRow(node, p));
+    }
+    if (!p.variants.pageInfo.hasNextPage) return { productId: id, variants: out };
     after = p.variants.pageInfo.endCursor;
   }
-  return { productId: id, variants: out };
+  // Still more pages after the cap: a partial list must not pass for the whole product.
+  return { error: 'This product has more variants than could be read.', code: 'partial' };
 }
 /** The product an inventory item belongs to (an inventory_levels/update webhook names only the item). */
 export async function shopifyProductForInventoryItem(inventoryItemId) {

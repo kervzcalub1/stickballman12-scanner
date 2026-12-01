@@ -49,6 +49,17 @@ function dropExpired() {
 dropExpired();
 adoptShared();
 
+// The account id the server signed into this tab's token (`uid`) — the only thing here that
+// tells two accounts apart for certain: a username can be deleted and registered again.
+// '' when there is no token or it cannot be read. For keying UI state only; nothing trusts it.
+export function tokenUid() {
+  try {
+    const body = String(getToken()).split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+    const { uid } = JSON.parse(atob(body + '='.repeat((4 - (body.length % 4)) % 4)));
+    return uid == null ? '' : String(uid);
+  } catch { return ''; }
+}
+
 export function getToken() {
   const s = home();
   return (s && read(s, TOKEN_KEY)) || '';

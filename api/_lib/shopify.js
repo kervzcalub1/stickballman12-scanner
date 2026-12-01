@@ -574,6 +574,39 @@ export async function shopifyUpdateVariants(productId, variants) {
   return { ok: true, updated: new Map((res?.productVariants || []).map((v) => [v.id, { price: v.price, compareAt: v.compareAtPrice ?? null }])) };
 }
 
+// The size of ONE variant. A size is an option value, so the variant's size option is read
+// first (its real name — "Size", "US Size" …) and Shopify's current value comes back with
+// it: the caller compares that with what the person saw before anything is written.
+export async function shopifyVariantSize(variantId) {
+  const r = await gql(`query V($id: ID!) { node(id: $id) { ... on ProductVariant {
+    id title product { id title } selectedOptions { name value }
+  } } }`, { id: variantId });
+  if (!r.ok) return failure(r, 'read');
+  const v = r.data?.node;
+  if (!v?.id) return { error: 'Shopify no longer has that size.', code: 'gone' };
+  const opts = v.selectedOptions || [];
+  const opt = opts.find((o) => /size/i.test(o.name)) || (opts.length === 1 ? opts[0] : null);
+  if (!opt) return { error: 'That Shopify product has no size option to change.', code: 'no_option' };
+  return { ok: true, productId: v.product?.id, productTitle: v.product?.title || '', optionName: opt.name, size: String(opt.value ?? '').trim() };
+}
+export async function shopifySetVariantSize(productId, variantId, optionName, size) {
+  const r = await gql(`mutation Size($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+    productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+      productVariants { id selectedOptions { name value } }
+      userErrors { field message }
+    }
+  }`, { productId, variants: [{ id: variantId, optionValues: [{ optionName, name: size }] }] });
+  if (!r.ok) return failure(r, 'write');
+  const res = r.data?.productVariantsBulkUpdate;
+  const errs = res?.userErrors || [];
+  if (errs.length) return { error: errs.map((e) => e.message).join(' | '), code: 'rejected' };
+  const got = (res?.productVariants || []).find((v) => v.id === variantId);
+  const now = (got?.selectedOptions || []).find((o) => o.name === optionName)?.value;
+  // Believed only on Shopify's own word that the variant now carries the new size.
+  if (String(now ?? '').trim() !== size) return { error: 'Shopify did not confirm the new size.', code: 'unconfirmed' };
+  return { ok: true, size };
+}
+
 // Title and/or status (ACTIVE | DRAFT | ARCHIVED) of one product.
 export async function shopifyUpdateProduct(product) {
   const r = await gql(`mutation Product($product: ProductUpdateInput!) {

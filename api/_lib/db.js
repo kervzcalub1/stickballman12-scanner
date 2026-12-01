@@ -17587,6 +17587,40 @@ export async function listShopifyVariantsForKc() {
     SELECT variant_id, product_id, product_title, status, image, sku, size, price, qty, style
     FROM shopify_listing_variants`;
 }
+// Corrections kept on the KicksCrew page only (kc_overrides in db-setup.mjs).
+export async function listKcOverrides() {
+  return db()`SELECT target, kind, value, product_id, product_title, old_value, by_name, updated_at FROM kc_overrides`;
+}
+export async function saveKcOverrides(rows, by) {
+  const sql = db();
+  if (!rows.length) return 0;
+  await sql.transaction(rows.map((r) => sql`
+    INSERT INTO kc_overrides (target, kind, value, product_id, product_title, old_value, by_name, updated_at)
+    VALUES (${r.target}, ${r.kind}, ${r.value}, ${r.productId || null}, ${r.productTitle || null}, ${r.oldValue ?? null}, ${by || null}, now())
+    ON CONFLICT (target) DO UPDATE
+       SET kind = EXCLUDED.kind, value = EXCLUDED.value, product_id = EXCLUDED.product_id,
+           product_title = EXCLUDED.product_title, old_value = EXCLUDED.old_value, by_name = EXCLUDED.by_name, updated_at = now()`));
+  return rows.length;
+}
+export async function deleteKcOverrides(targets) {
+  if (!targets.length) return 0;
+  return (await db()`DELETE FROM kc_overrides WHERE target = ANY(${targets}::text[]) RETURNING target`).length;
+}
+// The variants a correction would act on, from our copy of Shopify — the endpoint checks
+// every id it is handed against these, so nothing outside the copy can be targeted.
+export async function shopifyCopyForKcFix(productIds, variantIds) {
+  return db()`
+    SELECT variant_id, product_id, product_title, size, style FROM shopify_listing_variants
+     WHERE product_id = ANY(${productIds}::text[]) OR variant_id = ANY(${variantIds}::text[])`;
+}
+// After a Shopify write the copy is brought in line at once (the listings watcher re-reads
+// the product too): the page must not show the old title until the next 30-minute read.
+export async function setShopifyCopyTitle(productId, title, style) {
+  await db()`UPDATE shopify_listing_variants SET product_title = ${title}, style = ${style || null} WHERE product_id = ${productId}`;
+}
+export async function setShopifyCopySize(variantId, size) {
+  await db()`UPDATE shopify_listing_variants SET size = ${size} WHERE variant_id = ${variantId}`;
+}
 // The audit trail of previews and sends. `by_id` is TEXT: the built-in admin accounts have
 // the ids 'admin' / 'superadmin', not numbers. A send writes its row BEFORE it calls
 // KicksCrew (state 'sending') and fills in the outcome after each chunk, so a crash or a

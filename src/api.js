@@ -521,6 +521,10 @@ export const api = {
   poizonOrdersSync: () => post('/api/poizon/orders', {}),
   kcListings: () => get('/api/kickscrew/listings'),
   kcSync: () => post('/api/kickscrew/listings', {}),
+  // Correct a style code (per Shopify product) and/or a size (per variant). `shopify: false`
+  // keeps it on the KicksCrew page only; `true` writes the Shopify listing. `clear` undoes
+  // a page-only correction.
+  kcFix: (body) => post('/api/kickscrew/fix', body),
   kcSubmit: (keys, pct = 100, dryRun = true) => post('/api/kickscrew/submit', { keys, pct, dryRun }),
   sheinOrders: (from, to) => get(`/api/shein/orders?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
   sheinLiveAllItems: (runId) => get(`/api/shein/live?run=${encodeURIComponent(runId)}&all=1`),

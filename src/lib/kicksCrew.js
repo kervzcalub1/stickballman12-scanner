@@ -91,6 +91,47 @@ export const kcTitleAliases = (title) => {
   return { codes, aliases };
 };
 export const kcTitleCodes = (title) => kcTitleAliases(title).codes;
+
+// ── Corrections: the right style code for a product, the right size for a variant ──
+// (docs/context/kickscrew.md "Fix a style code or a size".) A correction is either kept on
+// this page only (`kc_overrides`: the compare reads Shopify AS IF the listing said so) or
+// written to the Shopify listing itself. Both go through the two functions below, so the
+// page shows exactly what the Shopify change would produce.
+export const kcCodeOk = (c) => { const t = String(c || '').trim(); return t.length <= 40 && isCode(t.replace(DASHES, '-')); };
+export const kcSizeOk = (z) => { const t = String(z || '').trim(); return t.length >= 1 && t.length <= 12 && /^[A-Za-z0-9. /-]+$/.test(t) && /[A-Za-z0-9]/.test(t); };
+// The title with ONE style code: every code it carried is taken out (a bracket holding a
+// code, a slash pair written without brackets) and `(CODE)` goes on the end. Brackets that
+// are not codes — (GS), (2E Wide), (2024) — stay where they are.
+export const kcTitleWithCode = (title, code) => {
+  const c = String(code || '').trim();
+  let t = String(title || '');
+  t = t.replace(/\(([^()]*)\)/g, (g, inner) => (inner.replace(DASHES, '-').split('/').some((p) => isCode(p.trim())) ? ' ' : g));
+  t = t.replace(/([A-Za-z0-9][A-Za-z0-9-]{4,})\s*\/\s*([A-Za-z0-9][A-Za-z0-9-]{4,})/g, (m, a, b) => (isCode(a) || isCode(b) ? ' ' : m));
+  t = t.replace(/\s+/g, ' ').trim();
+  const tail = ` (${c})`;
+  return `${t.slice(0, 255 - tail.length).trim()}${tail}`.trim();
+};
+// Shopify's variants as the compare should read them: a product with a code correction gets
+// a title that carries exactly that code; a variant with a size correction gets that size.
+// The originals ride along (`orig_title`, `orig_size`) so the page can say what was changed.
+// `overrides` = [{ target (product or variant gid), kind: 'code' | 'size', value }].
+export function kcApplyOverrides(shopify = [], overrides = []) {
+  if (!overrides || !overrides.length) return shopify;
+  const code = new Map(); const size = new Map();
+  for (const o of overrides) {
+    if (o?.kind === 'code' && kcCodeOk(o.value)) code.set(String(o.target), String(o.value).trim());
+    else if (o?.kind === 'size' && kcSizeOk(o.value)) size.set(String(o.target), String(o.value).trim());
+  }
+  return shopify.map((v) => {
+    const c = v.product_id ? code.get(String(v.product_id)) : undefined;
+    const z = size.get(String(v.variant_id));
+    if (c === undefined && z === undefined) return v;
+    const out = { ...v };
+    if (c !== undefined) { out.orig_title = v.product_title || ''; out.product_title = kcTitleWithCode(v.product_title, c); out.style = c; out.ov_code = c; }
+    if (z !== undefined) { out.orig_size = v.size || ''; out.size = z; out.ov_size = z; }
+    return out;
+  });
+}
 // The words of a shoe's name, for matching a KicksCrew title to a Shopify one. Gender tags and
 // filler are dropped; `II` and `2` are the same word.
 const KC_STOP = new Set(['wmns', 'gs', 'ps', 'td', 'women', 'womens', 'men', 'mens', 's', 'shoes', 'shoe', 'x', 'the', 'and']);
@@ -339,6 +380,15 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
   // ── Shopify, one entry per style + size ──
   const shop = new Map();
   const noStyle = new Map();
+  // What a correction on this line would act on (its Shopify products and variants), and
+  // whether a correction kept on this page is already shaping it.
+  const noteFix = (cur, v) => {
+    if (v.product_id && !cur.fix_products.includes(v.product_id)) cur.fix_products.push(v.product_id);
+    if (v.variant_id && !cur.fix_variants.includes(v.variant_id)) cur.fix_variants.push(v.variant_id);
+    if (v.ov_code) { cur.ov_code = v.ov_code; cur.orig_title = v.orig_title; }
+    if (v.ov_size) { cur.ov_size = v.ov_size; cur.orig_size = v.orig_size; }
+    return cur;
+  };
   for (const v of shopify) {
     const on = active(v.status);
     const qty = on ? Math.max(0, Number(v.qty) || 0) : 0;
@@ -350,8 +400,8 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
       // One line per code-less PRODUCT + size: two variants of one size add up.
       const nk = `nostyle|${v.product_id || v.variant_id}|${z}`;
       const cur = noStyle.get(nk);
-      if (cur) { cur.shop_qty += qty; cur.variants += 1; }
-      else noStyle.set(nk, { key: nk, title: v.product_title || '', size: v.size, size_key: z, image: v.image || null, sku: v.sku || '', shop_qty: qty, shop_price: dollars(v.price), variants: 1 });
+      if (cur) { cur.shop_qty += qty; cur.variants += 1; noteFix(cur, v); }
+      else noStyle.set(nk, noteFix({ key: nk, title: v.product_title || '', size: v.size, size_key: z, image: v.image || null, sku: v.sku || '', shop_qty: qty, shop_price: dollars(v.price), variants: 1, fix_products: [], fix_variants: [] }, v));
       continue;
     }
     const k = `${r.key}|${z}`;
@@ -359,8 +409,9 @@ export function kcCompare({ shopify = [], listings = [], catalog = [] }) {
     const cur = shop.get(k) || {
       key: k, style_key: r.key, style: r.code, size: v.size, size_key: z, title: v.product_title || '', image: v.image || null, sku: v.sku || '',
       shop_qty: 0, active: false, variants: 0, matched_by: named ? 'name' : null, product_ids: [], no_pid_qty: 0, _sell: [],
+      fix_products: [], fix_variants: [],
     };
-    cur.shop_qty += qty; cur.variants += 1;
+    cur.shop_qty += qty; cur.variants += 1; noteFix(cur, v);
     // Stock from a variant with no product id cannot be re-read live before a send.
     if (!v.product_id) cur.no_pid_qty += qty;
     if (on) cur.active = true;

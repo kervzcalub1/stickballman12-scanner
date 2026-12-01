@@ -448,7 +448,7 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
               <PoAddLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} />
             </div>
             {/* A label removed by mistake comes back from here, contents and all. */}
-            <PoRemovedLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} />
+            <PoRemovedLabels po={po} boxes={boxes} stores={detail.stores || []} onChanged={load} onSignOut={onSignOut} />
 
             {boxes.map((box) => {
               const boxLines = lines.filter((l) => Number(l.po_box_id) === Number(box.id));

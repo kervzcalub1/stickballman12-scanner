@@ -50,7 +50,8 @@ import { priceInquiryForSkuSizes } from '../_lib/intake.js';
 import { stockxConfigured, stockxPriceForSkuSize } from '../_lib/stockx.js';
 import { shopifyConfigured, shopifyTopSellers, shopifyVelocity,
   shopifyInventoryForSku } from '../_lib/shopify.js';
-import { DEFAULT_FEE_PCT, BUY_MIN_PROFIT, BUY_MIN_ROI } from '../../src/lib/payout.js';
+import { DEFAULT_FEE_PCT, criteriaRule } from '../../src/lib/payout.js';
+import { loadCriteria, criteriaNow } from '../_lib/criteria.js';
 import { searchSop, articleById, sopRoleForAccount } from '../../src/lib/sop/index.js';
 import { estToday, estDate, estCivilFromYmd, ymd } from '../../src/lib/format.js';
 import { ADVISOR_NAME } from '../../src/lib/advisorContext.js';
@@ -793,8 +794,7 @@ LOOKING THINGS UP:
 HOW TO DECIDE:
 - Platform fees: Alias ${DEFAULT_FEE_PCT.alias}%, StockX ${DEFAULT_FEE_PCT.stockx}%. payout = sale price − fees.
   profit = payout − their final cost. ROI = profit ÷ cost.
-- A BUY needs BOTH: at least $${BUY_MIN_PROFIT} profit a pair AND at least ${BUY_MIN_ROI}% ROI. One of the
-  two is a WATCH; neither is a PASS. Use their cost from the screen when it's there.
+- ${criteriaRule(criteriaNow())} Use their cost from the screen when it's there.
 - **How many** comes off how fast it sells and what we already hold: a style selling
   weekly with 12 on our shelf does not need another twelve. Give a number or a range,
   and say what it's based on.
@@ -1008,8 +1008,7 @@ PURCHASE ORDERS — and the four ways to misread one:
 THE NUMBERS THIS APP USES (live values — use these, not your own rules of thumb):
 - Platform fees: Alias ${DEFAULT_FEE_PCT.alias}% (7% commission + 2.9% ACH), StockX ${DEFAULT_FEE_PCT.stockx}% (7% seller + 3% payment).
 - payout = sale price − fees. profit = payout − cost. ROI = profit ÷ cost.
-- A BUY needs BOTH: at least $${BUY_MIN_PROFIT} profit a pair AND at least ${BUY_MIN_ROI}% ROI.
-  One of the two is a WATCH; neither is a PASS.
+- ${criteriaRule(criteriaNow())}
 - Alias is quoted "With You" (we hold the pair and ship on sale) unless told otherwise.
   Consigned is a different, usually higher number.
 - StockX's API has no last-sale figure. Never quote one for StockX; Alias last-sold is real.
@@ -1061,6 +1060,7 @@ export default async function handler(req, res) {
   if (!history.length) return send(res, 400, { ok: false, error: 'Nothing to ask.' });
 
   const ctx = body.context && typeof body.context === 'object' ? body.context : {};
+  await loadCriteria();   // the prompts below quote the purchasing criteria in force (criteriaNow)
   const prompt = isSupplier(user) ? supplierPrompt : systemPrompt;
   const messages = [{ role: 'system', content: prompt(renderScreen(ctx), user) }, ...history];
   const tools = toolsFor(user);

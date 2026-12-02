@@ -30,6 +30,8 @@ import { dbConfigured } from '../_lib/db.js';
 import { priceInquiryForSkuSizes } from '../_lib/intake.js';
 import { stockxConfigured, stockxPriceForSkuSize } from '../_lib/stockx.js';
 import { shopifyConfigured, shopifyVelocity } from '../_lib/shopify.js';
+import { readMarketSales } from '../_lib/marketSales.js';
+import { loadCriteria, criteriaKnown } from '../_lib/criteria.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -64,10 +66,12 @@ export default async function handler(req, res) {
   try {
     // Both sources at once — neither waits on the other, and a StockX outage can't
     // take the Alias half of the answer down with it (hence allSettled, not all).
-    const [alias, sx, vel] = await Promise.allSettled([
+    const [alias, sx, vel, sales, crit] = await Promise.allSettled([
       priceInquiryForSkuSizes(sku, sizes, { consigned }),
       quoteStockx(sku, sizes, upc),
       shopifyConfigured() ? shopifyVelocity(sku, { days: 30 }) : Promise.resolve(null),
+      marketSalesFor(sku, sizes),
+      loadCriteria(),
     ]);
     if (alias.status === 'rejected') throw alias.reason;
     const { configured, results } = alias.value;
@@ -79,11 +83,30 @@ export default async function handler(req, res) {
     // Velocity is a bonus on this endpoint — a failed lookup must not cost the prices.
     const v = vel.status === 'fulfilled' ? vel.value : null;
     const velocity = v && !v.error ? v : null;
-    return send(res, 200, { ok: true, configured, results, consigned, stockx, velocity });
+    // MARKET sales per size (Alias/GOAT recent sales) — how often the size sells out there, which
+    // the purchasing criteria judge (T-1427). `marketSales[size]` is the summary, or null when it
+    // could not be read: null is "unknown", never "no sales". With it, the criteria in force.
+    const marketSales = sales.status === 'fulfilled' ? sales.value : Object.fromEntries(sizes.map((z) => [z, null]));
+    // Only a rule that was really read is handed over — never the built-in defaults standing in
+    // for a read that failed.
+    const criteria = crit.status === 'fulfilled' && criteriaKnown() ? crit.value : null;
+    return send(res, 200, { ok: true, configured, results, consigned, stockx, velocity, marketSales, criteria });
   } catch (e) {
     console.error('[payout/quote]', e.message);
     return send(res, 500, { ok: false, error: 'Could not fetch prices.' });
   }
+}
+
+// One Alias read per size (cached 10 min in marketSales.js), four at a time. Past 6 sizes it is a
+// size RUN being compared (Best platform by size), not a pair being decided — not read there.
+async function marketSalesFor(sku, sizes) {
+  const out = Object.fromEntries(sizes.map((z) => [z, null]));
+  if (sizes.length > 6) return out;
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(4, sizes.length) }, async () => {
+    while (i < sizes.length) { const z = sizes[i++]; out[z] = await readMarketSales({ sku, size: z }).catch(() => null); }
+  }));
+  return out;
 }
 
 // StockX side of the quote: one lookup per size, sequential because the sizes of a

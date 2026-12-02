@@ -4418,6 +4418,19 @@ button.box-existing-size:hover { border-color: var(--primary); }
 .pc-risk.high { color: #e08f5a; }
 .pc-risk.loss { color: var(--err); }
 .pc-verdict-note { margin: 12px 0 0; font-size: 13px; color: var(--text); }
+/* Purchasing criteria (T-1427): the market-sales strip and the per-criterion checks. */
+.pc-mkt { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: rgba(79,124,255,0.07); border: 1px solid rgba(79,124,255,0.22); }
+.pc-mkt-h { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.pc-mkt-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.pc-mkt-rows > div { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; }
+.pc-mkt-foot { margin: 6px 0 0; }
+.pc-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.pc-checks li { display: flex; gap: 8px; align-items: baseline; }
+.pc-check-mark { flex: none; width: 16px; text-align: center; font-weight: 700; }
+.pc-checks li.ok .pc-check-mark { color: #4ade80; }
+.pc-checks li.no .pc-check-mark { color: #f87171; }
+.pc-checks li.unknown .pc-check-mark { color: #e9c46a; }
+.pc-criteria-edit { margin-left: 6px; }
 /* A catalogue near-miss on StockX — the right shoe in the wrong colourway prices
    very differently, so the warning sits ON the strip, not in a tooltip. */
 .pc-market-note {

@@ -46,7 +46,7 @@ const money = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? 0 :
  * $400 off the batch and turn a Pass into a Buy. Whoever wants it applies it to the one
  * pair it belongs to, upstairs.
  */
-export function analyseRow(row, quote, { costMode = 'shelf', stack = {}, feePct = {} } = {}) {
+export function analyseRow(row, quote, { costMode = 'shelf', stack = {}, feePct = {}, criteria } = {}) {
   const out = { ...row, alias: null, stockx: null, best: null, verdict: null };
   const aliasRow = forSize(quote?.alias?.results, row.size);
   const sxRow = forSize(quote?.stockx?.results, row.size);
@@ -89,7 +89,10 @@ export function analyseRow(row, quote, { costMode = 'shelf', stack = {}, feePct 
   if (!payouts.length) { out.status = 'no_price'; return out; }
 
   out.best = bestPayout(payouts);
-  out.verdict = dealVerdict(payouts, out.finalCost);
+  // The purchasing criteria's MONEY half (ROI, profit a pair). A batch is hundreds of rows and
+  // nobody reads each one's market sales here, so that criterion is not judged in a batch — the
+  // panel says so; the calculator (one pair) and a buying request (per line) do judge it.
+  out.verdict = dealVerdict(payouts, out.finalCost, '', { criteria });
   out.status = out.verdict?.call || 'no_price';
   // What the LINE is worth, not the pair — a $6 margin on forty pairs is a different
   // conversation from a $6 margin on one, and it's the number that decides the deal.

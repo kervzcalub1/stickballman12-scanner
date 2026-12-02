@@ -1119,6 +1119,9 @@ No `db:setup` — the opt-out is a cart event, no new column.
 - Tests: `buy-cart.spec.js` › Telegram, direct › "changing how many after the cards are out".
 
 ### Market sales per size (Alex)
+**Since 2026-12-03 the snapshot also feeds the buy call**: `repriceLine` judges a line by the
+purchasing criteria (`payout-calculator.md` → "Purchasing criteria"), and one that makes the money
+but sold fewer times on the market than the rule is a Watch, not a Buy.
 What StockX's *Sales* tab shows — sold in 30 days / this week, avg · low · high, the last 5
 sales — per line, for the approver. **From Alias (GOAT) recent sales, not StockX**: the
 sanctioned StockX API has no sales history (`integrations.md`), and the gateway that does is

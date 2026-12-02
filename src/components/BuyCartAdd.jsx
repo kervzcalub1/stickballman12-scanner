@@ -39,7 +39,7 @@ import { compareSizes } from '../lib/codes.js';
 const CameraScanner = lazy(() => import('./CameraScanner.jsx'));
 
 const money = (n) => (n == null || !Number.isFinite(Number(n)) ? '—' : `$${Number(n).toFixed(2)}`);
-const VERDICT_LABEL = { buy: 'Buy', watch: 'Watch', pass: 'Pass' };
+export const VERDICT_LABEL = { buy: 'Buy', watch: 'Watch', pass: 'Pass' };
 
 export function VerdictChip({ verdict, className = '' }) {
   if (!verdict) return null;
@@ -58,7 +58,7 @@ export function VerdictChip({ verdict, className = '' }) {
  * Returns null when the line carries no market price at all, which is the honest answer:
  * nobody priced it, and that is different from having priced it badly.
  */
-export function lineCall(line, stack = {}) {
+export function lineCall(line, stack = {}, criteria) {
   const shelf = Number(line?.shelf_price);
   if (!(shelf > 0)) return null;
   const alias = Number(line.alias_price) > 0 ? Number(line.alias_price) : null;
@@ -69,7 +69,12 @@ export function lineCall(line, stack = {}) {
     ...(alias ? [calcPayout('alias', alias, cost.finalCost, DEFAULT_FEE_PCT.alias)] : []),
     ...(stockx ? [calcPayout('stockx', stockx, cost.finalCost, DEFAULT_FEE_PCT.stockx)] : []),
   ];
-  return dealVerdict(payouts, cost.finalCost, line.liquidity || '');
+  // The same rule the server judged it by (api/_lib/buycart.js repriceLine): the criteria in
+  // force and, when the line carries this size's sales snapshot, the market-sales criterion —
+  // so the sentence explains a Watch that the sales (or a custom ROI) caused.
+  const snap = line.market_sales && typeof line.market_sales === 'object' ? line.market_sales : null;
+  const sameSize = snap && (snap.size == null || String(snap.size).trim().toLowerCase() === String(line.size ?? '').trim().toLowerCase());
+  return dealVerdict(payouts, cost.finalCost, line.liquidity || '', { criteria, ...(sameSize ? { market: snap } : {}) });
 }
 
 export function BuyCartAdd({ cart, onAdded, onSignOut }) {

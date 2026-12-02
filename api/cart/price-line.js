@@ -17,9 +17,10 @@
 // Same sources and same failure independence as `payout/quote` — a StockX outage must
 // not cost the Alias half of the answer.
 import { getJsonBody, send, applySecurity, rateLimit, requireAuth, blockIfMustChange } from '../_lib/util.js';
-import { getBuyCartFull, priceBuyCartLine, setBuyCartLineSales, dbConfigured } from '../_lib/db.js';
+import { getBuyCartFull, priceBuyCartLine, dbConfigured } from '../_lib/db.js';
 import { readMarketForLine } from '../_lib/lineMarket.js';
 import { readMarketSales } from '../_lib/marketSales.js';
+import { loadCriteria } from '../_lib/criteria.js';
 import { cartVisibleTo, canWriteCosts, canSeeBuyCall, costStackEditable, repriceLine } from '../_lib/buycart.js';
 
 const fmt = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
@@ -37,6 +38,7 @@ export default async function handler(req, res) {
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
   const body = await getJsonBody(req);
+  await loadCriteria();   // the purchasing criteria repriceLine judges by
   const cartId = Number(body.cartId);
   const lineId = Number(body.lineId);
   if (!Number.isInteger(cartId) || !Number.isInteger(lineId))
@@ -81,7 +83,6 @@ export default async function handler(req, res) {
       readMarketForLine({ sku: line.sku, size: line.size, upc: line.upc, consigned }),
       readMarketSales({ sku: line.sku, size: line.size }).catch(() => null),
     ]);
-    if (sales) await setBuyCartLineSales(cartId, lineId, sales);
     const sxInexact = marketOut.stockxInexact;
 
     // Neither side answered. Say so rather than writing two more zeros — the whole
@@ -94,9 +95,13 @@ export default async function handler(req, res) {
           : `No Alias or StockX price for ${line.sku} in size ${line.size} right now.`,
       });
 
+    // The sales snapshot is saved only WITH the new call, in the same write (priceBuyCartLine).
+    // On its own — no price came back, or the second write failed — it would sit beside a
+    // verdict it never fed: "Buy" next to "1 sold in 30 days".
     const snap = {
-      ...repriceLine({ ...line, alias_price: aliasPrice, stockx_price: stockxPrice, liquidity }, full.cost_stack || {}),
+      ...repriceLine({ ...line, alias_price: aliasPrice, stockx_price: stockxPrice, liquidity, market_sales: sales || line.market_sales }, full.cost_stack || {}),
       aliasPrice, stockxPrice, liquidity,
+      marketSales: sales,
     };
     const was = line.verdict
       ? `was ${line.verdict}, ${fmt(line.profit)} profit`
@@ -104,7 +109,7 @@ export default async function handler(req, res) {
     const saved = await priceBuyCartLine(cartId, lineId, snap, user,
       `${line.sku}${line.size ? ` size ${line.size}` : ''} — Alias ${fmt(aliasPrice)}`
       + ` · StockX ${stockxPrice == null ? (sxInexact ? 'no style-code match, ignored' : '—') : `${fmt(stockxPrice)}${sxInexact ? ' (matched by name)' : ''}`}`
-      + ` → ${snap.verdict || 'no call'}, ${fmt(snap.profit)} profit (${was})`);
+      + ` → ${snap.verdict || 'no call'}, ${fmt(snap.profit)} profit (${was})`, { onlySize: line.size });
     if (!saved) return send(res, 404, { ok: false, error: 'That line does not exist.' });
 
     return send(res, 200, { ok: true, line: saved, priced: true, market: marketOut });

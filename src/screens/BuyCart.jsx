@@ -9,13 +9,15 @@
 // The ten conditions come from the server (`cart.checks`) rather than being worked out
 // here, so the list a person reads is byte-for-byte the list `cart/close` will enforce.
 // A gate that lives in the UI is a gate a stale tab walks straight through.
+import { useCriteria } from '../lib/useCriteria.js';
+import { judgeNumbers } from '../lib/payout.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { poHref } from '../lib/poLink.js';
 import { BuyCartProgress } from '../components/BuyCartProgress.jsx';
 import { TopBar, PriceInput, FormModal, Modal } from '../components/common.jsx';
-import { BuyCartAdd, VerdictChip, lineCall } from '../components/BuyCartAdd.jsx';
+import { BuyCartAdd, VerdictChip, lineCall, VERDICT_LABEL } from '../components/BuyCartAdd.jsx';
 import { BuyCartGiftCards } from '../components/BuyCartGiftCards.jsx';
 import { BuyCartReceipt } from '../components/BuyCartReceipt.jsx';
 import { BuyCartCosts } from '../components/BuyCartCosts.jsx';
@@ -212,7 +214,19 @@ function Checks({ checks, status }) {
 // The NUMBERS come off the stored snapshot; only the prose is re-derived (`lineCall`), so
 // there is one source of truth for anything a person decides on.
 function LineCall({ line, stack, onPrice, canPrice, busy }) {
-  const v = lineCall(line, stack);
+  // Explained by the purchasing criteria in force — the rule the server judged the line by.
+  const [criteria, , , criteriaReady] = useCriteria();
+  const v = lineCall(line, stack, criteria);
+  // The badge is the call RECORDED when the line was priced; the sentence is derived now. When the
+  // rule (or the sales) moved since, the two differ — said outright, with what to press.
+  // Judged on the line's STORED profit and ROI (the server's own — they include this shoe's tip
+  // and leave shipping out, which the prose's re-derived cost does not), so "today it would be"
+  // is exactly what a re-price at the same prices would record.
+  const snap = line.market_sales && typeof line.market_sales === 'object' ? line.market_sales : null;
+  const sameSize = snap && (snap.size == null || String(snap.size).trim().toLowerCase() === String(line.size ?? '').trim().toLowerCase());
+  const today = line.verdict && line.profit != null && line.roi != null
+    ? judgeNumbers({ profit: line.profit, roi: line.roi }, criteria, sameSize ? { market: snap } : {}) : null;
+  const moved = !!(criteriaReady && today && today.call !== line.verdict);
   const alias = Number(line.alias_price) > 0 ? Number(line.alias_price) : null;
   const stockx = Number(line.stockx_price) > 0 ? Number(line.stockx_price) : null;
   return (
@@ -225,7 +239,15 @@ function LineCall({ line, stack, onPrice, canPrice, busy }) {
         </span>
         {v?.risk && <span className={`bc-risk ${v.risk}`}>{v.risk} risk</span>}
       </div>
-      {v && <p className="bc-call-note">{v.note}</p>}
+      {v && !moved && <p className="bc-call-note">{v.note}</p>}
+      {v && moved && (
+        <p className="bc-call-note" data-call-moved="">
+          <b>{VERDICT_LABEL[line.verdict] || line.verdict}</b> is the call recorded when this pair was priced.
+          Under today’s purchasing criteria and its saved sales it would be <b>{VERDICT_LABEL[today.call] || today.call}</b>
+          {' '}({today.checks.map((k) => `${k.label} ${k.have} — needs ${k.need}`).join('; ')}).{today.salesNote}
+          {canPrice ? ' Re-price it to record today’s call.' : ''}
+        </p>
+      )}
       {/* Why there is no call, in the words of what actually happened. "Not priced" on
           its own sends people looking for a setting that doesn't exist. */}
       {!v && (

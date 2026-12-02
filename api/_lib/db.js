@@ -304,6 +304,26 @@ export async function getSettingRow(key) {
   return rows[0] || null;
 }
 
+// Write a setting ONLY if it still holds `expected` (null = the row must not exist yet). One
+// statement, so two saves that both read the same value can't both win. → the row, or null when
+// someone else got there first. (Packing-slip settings; docs/context/ebay-packing-slips.md.)
+export async function setSettingIf(key, value, expected, updatedBy) {
+  let rows;
+  if (expected == null) {
+    rows = await db()`
+      INSERT INTO app_settings (key, value, updated_by, updated_at)
+      VALUES (${key}, ${String(value)}, ${updatedBy || null}, now())
+      ON CONFLICT (key) DO NOTHING
+      RETURNING key, value`;
+  } else {
+    rows = await db()`
+      UPDATE app_settings SET value = ${String(value)}, updated_by = ${updatedBy || null}, updated_at = now()
+       WHERE key = ${key} AND value = ${String(expected)}
+      RETURNING key, value`;
+  }
+  return rows[0] || null;
+}
+
 export async function setSetting(key, value, updatedBy) {
   const rows = await db()`
     INSERT INTO app_settings (key, value, updated_by, updated_at)

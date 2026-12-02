@@ -11,6 +11,7 @@ import { estDate, estToday, PH_DATETIME } from '../lib/format.js';
 import { SHIP_STATES, shipState, shippedLate } from '../lib/ebayOrders.js';
 import { ebayPickEntries, EBAY_AWAITING } from '../lib/pickList.js';
 import { PickListBar } from '../components/PickListBar.jsx';
+import { PackingSlipBar } from '../components/PackingSlipBar.jsx';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const usd = (c) => (c == null ? '—' : `$${(c / 100).toFixed(2)}`);
@@ -146,6 +147,7 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
           <PickListBar platform="ebay" picked={pickedOrders.length} pairs={pickedPairs} awaiting={awaiting.length}
             onSelectAwaiting={() => setMany(awaiting, true)} onClear={() => setPicked(new Set())} entries={() => ebayPickEntries(pickedOrders)} />
         )}
+        {!!orders.length && <PackingSlipBar picked={pickedOrders.length} orderIds={() => pickedOrders.map((o) => o.order_id)} onSignOut={onSignOut} />}
         {!data ? <p className="muted">Loading…</p> : !shown.length ? <p className="muted">{orders.length ? 'Nothing matches.' : 'No orders yet — load them from eBay.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table ebo-table">

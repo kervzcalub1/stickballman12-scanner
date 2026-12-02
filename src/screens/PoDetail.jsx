@@ -276,6 +276,16 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
                 </div>
               </div>
 
+              {/* The order's note (typed on the create form beside the labels upload, or
+                  in "Edit details"). It used to live only inside that edit form, so
+                  nobody reading the order knew a note existed. */}
+              {String(po.notes || '').trim() && (
+                <div className="po-order-note" data-testid="po-order-note">
+                  <span className="po-order-note-h">Note</span>
+                  <span className="po-order-note-t">{String(po.notes).trim()}</span>
+                </div>
+              )}
+
               <div className="po-detail-actions">
                 <button className="btn ghost sm" disabled={trackBusy || trackBoxBusy != null} onClick={() => refreshTracking()}>
                   <Icon name="refresh" /> {trackBusy ? 'Checking…' : 'Refresh all tracking'}

@@ -104,6 +104,29 @@ test('the order’s own details can be corrected, and boxes-expected can’t dro
   expect(sys.some((c) => c.body.includes('Order details edited'))).toBeTruthy();
 });
 
+// The note is typed on the create form (beside the labels upload) or in "Edit details" —
+// and used to be readable ONLY by opening that edit form again. An order with no note —
+// NULL, or whitespace somebody wrote straight into the column — shows no empty box.
+test('the order’s note shows on the order page without opening Edit details', async ({ page }) => {
+  const NOTE = 'Labels for boxes 1-2 only.\nRest ship Thursday';
+  await q('UPDATE purchase_orders SET notes = $2 WHERE id = $1', [poA, `  ${NOTE}\n`]);
+  await q("UPDATE purchase_orders SET notes = E' \t\n ' WHERE id = $1", [poPdf]);
+  try {
+    await loginAs(page, 'ph_team');
+    await page.goto(`/ph/po-status?po=${poA}`);
+    const note = page.getByTestId('po-order-note');
+    await expect(note).toBeVisible();
+    await expect(note.locator('.po-order-note-t')).toHaveText(NOTE, { useInnerText: true });   // line break kept
+    for (const [id, code] of [[poB, CODE.b], [poPdf, CODE.pdf]]) {     // NULL, then whitespace-only
+      await page.goto(`/ph/po-status?po=${id}`);
+      await expect(page.locator('.po-code').first()).toContainText(code);
+      await expect(page.getByTestId('po-order-note')).toHaveCount(0);
+    }
+  } finally {
+    await q('UPDATE purchase_orders SET notes = NULL WHERE id = $1', [poPdf]);
+  }
+});
+
 test('labels can be added, and a tracking number can only ever be on one label', async ({ request }) => {
   const dup = await post(request, '/api/po/label-add', { poId: poA, labels: [{ trackingNumber: TRK.one }] });
   expect(dup.status()).toBe(409);

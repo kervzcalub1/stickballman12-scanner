@@ -404,6 +404,8 @@ different order entirely. All of it is staff-side (`ph_team`/admin) on
 | Delete a label | per label: "Remove" | `po/label-remove` |
 | Move a label to another order (existing or new) | per label: "Move…" | `po/label-move` |
 
+The order's **note** (`purchase_orders.notes`, typed on the create form beside the labels upload or in "Edit details") is **shown under the order header on the staff PO page** (`.po-order-note` in `PoDetail.jsx`) — it used to be readable only by opening the edit form. Nothing renders when it is blank. Not shown on the supplier's page (unchanged).
+
 Three rules hold across all of it (`PO_FROZEN`, `movePoBox` in `api/_lib/db.js`):
 
 1. **A reconciled or closed order is frozen.** Its count has been settled with the

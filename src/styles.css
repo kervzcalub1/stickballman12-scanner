@@ -2981,6 +2981,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); box-sh
   background: rgba(198,135,26,0.13); color: #e9c46a; border: 1px solid rgba(198,135,26,0.38);
 }
 .po-labels-wanted b { color: #f0d79a; }
+.po-order-note {
+  margin: 10px 0 4px; padding: 9px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.45;
+  display: flex; gap: 10px; align-items: baseline;
+  background: rgba(90,140,220,0.12); border: 1px solid rgba(90,140,220,0.36); color: var(--text, #e8eaf0);
+}
+.po-order-note-h {
+  flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #9db9ee;
+}
+.po-order-note-t { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sup-new-btn { width: 100%; margin-bottom: 12px; }
 /* The "start a shipment yourself" form. Built as its own stack rather than reusing
    `batch-form` + `modal-actions`: those are sized for a wide staff screen, and on a

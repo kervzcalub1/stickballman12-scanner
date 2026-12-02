@@ -29,6 +29,64 @@ export const PLATFORMS = [
 export const BUY_MIN_PROFIT = 15;
 export const BUY_MIN_ROI = 15;
 
+// PURCHASING CRITERIA (T-1427, Alex 2026-12): the rule a product has to meet for a green light,
+// kept in the system (`app_settings.purchasing_criteria`, edited by an admin on the Payout
+// Calculator) instead of in somebody's head — so a buy can be decided without waiting for him.
+//   · minRoi        — % return on what the pair costs us
+//   · minProfit     — $ profit a pair (0 = not a criterion)
+//   · minSalesMonth — MARKET sales of that size in the last 30 days, from Alias/GOAT recent sales
+//                     (0 = not a criterion). His example: "sells at least three times a month
+//                     and makes a minimum of 15% ROI → green light".
+// The defaults are that example plus the $15 floor the calculator always had.
+export const DEFAULT_CRITERIA = { minRoi: BUY_MIN_ROI, minProfit: BUY_MIN_PROFIT, minSalesMonth: 3 };
+export const CRITERIA_LIMITS = { minRoi: [0, 500], minProfit: [0, 1000], minSalesMonth: [0, 200] };
+// Anything (a saved row, a posted form, nothing) → a whole, in-range criteria object.
+export function cleanCriteria(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const [k, [lo, hi]] of Object.entries(CRITERIA_LIMITS)) {
+    const n = Number(r[k]);
+    out[k] = r[k] === '' || r[k] == null || !Number.isFinite(n) ? DEFAULT_CRITERIA[k] : Math.min(hi, Math.max(lo, k === 'minSalesMonth' ? Math.round(n) : Math.round(n * 100) / 100));
+  }
+  return out;
+}
+// Why a posted form can't be saved as typed ([] = fine). Saving says so instead of clamping.
+export function criteriaProblems(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  if (!r) return ['The criteria are missing.'];
+  const label = { minRoi: 'Minimum ROI', minProfit: 'Minimum profit a pair', minSalesMonth: 'Minimum market sales a month' };
+  const out = [];
+  for (const [k, [lo, hi]] of Object.entries(CRITERIA_LIMITS)) {
+    const n = Number(r[k]);
+    // A number, or a string that is one — never an array, a blank or a boolean that merely coerces.
+    const typed = typeof r[k] === 'number' || (typeof r[k] === 'string' && r[k].trim() !== '');
+    if (!typed || !Number.isFinite(n)) out.push(`${label[k]} needs a number (0 switches it off).`);
+    else if (n < lo || n > hi) out.push(`${label[k]} must be between ${lo} and ${hi}.`);
+    else if (k === 'minSalesMonth' && !Number.isInteger(n)) out.push(`${label[k]} must be a whole number.`);
+  }
+  return out;
+}
+// "3+ market sales a month · 15% ROI · $15 profit a pair" — the rule in one line, for the screen and the advisor.
+export function criteriaSentence(c) {
+  const k = cleanCriteria(c);
+  // 0 switches a criterion off — ALL of them work that way, the ROI included.
+  return [
+    k.minSalesMonth > 0 ? `${k.minSalesMonth}+ market sale${k.minSalesMonth === 1 ? '' : 's'} a month` : null,
+    k.minRoi > 0 ? `${k.minRoi}% ROI` : null,
+    k.minProfit > 0 ? `$${k.minProfit} profit a pair` : null,
+    // With both money criteria off one money rule is still in force — and it is said, not implied.
+    k.minRoi > 0 || k.minProfit > 0 ? null : 'makes a profit',
+  ].filter(Boolean).join(' · ');
+}
+// The rule as instructions (the advisor's prompt): only the criteria that are switched on.
+export function criteriaRule(c) {
+  const k = cleanCriteria(c);
+  const sales = k.minSalesMonth > 0
+    ? ` Market sales = that size's sales on GOAT/Alias in the last 30 days; a pair that makes the money but sold fewer than ${k.minSalesMonth}, or whose sales could not be read, is a WATCH, never a BUY.`
+    : ' Market sales are NOT a criterion right now — do not hold a BUY back over them.';
+  return `PURCHASING CRITERIA (set by the owner, live): ${criteriaSentence(k)}. A BUY — the green light — needs ALL of them; missing some of the money criteria is a WATCH, all of them a PASS.${sales}`;
+}
+
 export const LIQUIDITY = [
   { key: 'daily', label: 'Daily', hint: 'Sells daily — fast turnaround, low holding risk.' },
   { key: 'weekly', label: 'Weekly', hint: 'Sells weekly — moderate turnaround. Don’t overstock.' },
@@ -158,23 +216,77 @@ export function riskLevel(margin, liquidity) {
 }
 
 /**
+ * The purchasing criteria applied to a pair's NUMBERS — profit a pair and ROI — plus, when
+ * `opts` carries the `market` key, that size's market sales. The core of `dealVerdict`, on its
+ * own so a call can also be judged from numbers already stored (a buying line's `profit` /
+ * `roi`), which are the server's and include everything the server counted in the cost.
+ */
+export function judgeNumbers({ profit, roi }, criteria, opts = {}) {
+  const c = cleanCriteria(criteria);
+  const best = { profit: Number(profit) || 0, roi: Number(roi) || 0 };
+  // The MONEY criteria that are switched on (0 = off, for each). All met → buy, some → watch,
+  // none → pass. With both off the only money question left is "does it make a profit at all".
+  const roiOn = c.minRoi > 0;
+  const profitOn = c.minProfit > 0;
+  const roiPass = best.roi >= c.minRoi;
+  const profitPass = best.profit >= c.minProfit;
+  const checks = [
+    ...(roiOn ? [{ key: 'roi', label: 'ROI', pass: roiPass, have: `${best.roi.toFixed(1)}%`, need: `${c.minRoi}%` }] : []),
+    ...(profitOn ? [{ key: 'profit', label: 'Profit a pair', pass: profitPass, have: `$${best.profit.toFixed(2)}`, need: `$${c.minProfit}` }] : []),
+  ];
+  // Both switched off: the money rule left is "makes a profit" — a check like any other, so a
+  // losing pair never shows Pass with every listed check ticked.
+  if (!checks.length) checks.push({ key: 'profit', label: 'Makes a profit', pass: best.profit > 0, have: `$${best.profit.toFixed(2)}`, need: 'more than $0' });
+  const met = checks.filter((k) => k.pass).length;
+  let call = met === checks.length ? 'buy' : met > 0 ? 'watch' : 'pass';
+  const salesOn = c.minSalesMonth > 0 && Object.prototype.hasOwnProperty.call(opts, 'market');
+  let salesNote = '';
+  if (salesOn) {
+    const m = opts.market;
+    const known = !!m && Number.isFinite(Number(m.sold_30d));
+    const sold = known ? Number(m.sold_30d) : null;
+    // `capped` = Alias returned its maximum and all of it is inside 30 days: "200+".
+    const pass = known ? (sold >= c.minSalesMonth || !!m.capped) : null;
+    checks.push({ key: 'sales', label: 'Market sales, 30 days', pass, have: known ? `${sold}${m.capped ? '+' : ''} sold` : 'not read', need: `${c.minSalesMonth}+` });
+    if (pass !== true && call === 'buy') {
+      call = 'watch';
+      salesNote = pass === false
+        ? ` But it sold only ${sold} time${sold === 1 ? '' : 's'} on the market in 30 days — the rule is ${c.minSalesMonth}+.`
+        : ' But its market sales could not be read, so it is not a green light yet.';
+    } else if (pass === false) salesNote = ` It also sold only ${sold} time${sold === 1 ? '' : 's'} on the market in 30 days.`;
+  }
+
+  return { call, checks, salesNote, roiOn, roiPass, criteria: c };
+}
+
+/**
  * The buy call. Returns null until there's both a cost and at least one priced
  * platform — an empty form should say nothing rather than advise "Pass" on no data.
+ *
+ * `opts.criteria` = the purchasing criteria (defaults above). `opts.market` = the size's market
+ * sales summary (api/_lib/marketSales.js): pass it — even as null, "we tried and couldn't read
+ * it" — and the sales criterion is judged; leave the key out and it is not (batch analysis,
+ * which prices hundreds of rows without reading each one's sales).
+ *
+ * BUY (the green light) = every criterion met. Money first, as it always was: profit and ROI
+ * both met is a buy, one of them a WATCH, neither a PASS. Then the market: a pair that makes
+ * the money but does not sell often enough — or whose sales could not be read — is a WATCH,
+ * never a buy. `checks[]` says which criterion passed, failed or is unknown, with the numbers.
  */
-export function dealVerdict(payouts, finalCost, liquidity = '') {
+export function dealVerdict(payouts, finalCost, liquidity = '', opts = {}) {
   const best = bestPayout(payouts);
   if (!best || num(finalCost) <= 0) return null;
+  const c = cleanCriteria(opts.criteria);
 
-  const profitPass = best.profit >= BUY_MIN_PROFIT;
-  const roiPass = best.roi >= BUY_MIN_ROI;
-  const call = profitPass && roiPass ? 'buy' : (profitPass || roiPass) ? 'watch' : 'pass';
+  const { call, checks, salesNote, roiOn, roiPass } = judgeNumbers({ profit: best.profit, roi: best.roi }, c, opts);
 
   let note;
   if (best.profit <= 0) note = `Not profitable at these prices — you'd lose $${Math.abs(best.profit).toFixed(2)} a pair.`;
-  else if (best.roi >= 30) note = `Strong deal — ${best.roi.toFixed(1)}% ROI via ${best.label}.`;
-  else if (best.roi >= BUY_MIN_ROI) note = `Good deal — a solid ${best.roi.toFixed(1)}% ROI via ${best.label}.`;
+  else if (best.roi >= 30 && roiPass) note = `Strong deal — ${best.roi.toFixed(1)}% ROI via ${best.label}.`;
+  else if (roiOn ? roiPass : best.roi >= BUY_MIN_ROI) note = `Good deal — a solid ${best.roi.toFixed(1)}% ROI via ${best.label}.`;
   else if (best.roi >= 5) note = `Marginal — ${best.roi.toFixed(1)}% ROI via ${best.label}. Thin, and fees eat thin.`;
   else note = `Risky — only ${best.roi.toFixed(1)}% ROI. A small price drop erases it.`;
+  note += salesNote;
 
   const liq = LIQUIDITY.find((l) => l.key === liquidity);
   if (liq) note += ` ${liq.hint}`;
@@ -186,7 +298,7 @@ export function dealVerdict(payouts, finalCost, liquidity = '') {
     ? Math.max(...priced.map((p) => p.profit)) - Math.min(...priced.map((p) => p.profit))
     : null;
 
-  return { call, best, risk: riskLevel(best.margin, liquidity), spread, note };
+  return { call, best, risk: riskLevel(best.margin, liquidity), spread, note, checks, criteria: c };
 }
 
 /**

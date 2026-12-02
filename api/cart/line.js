@@ -15,13 +15,14 @@ import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_li
 import {
   getBuyCart, getBuyCartLine, addBuyCartLine, updateBuyCartLine, removeBuyCartLine,
   priceBuyCartLine, askBuyCart, cartHasShoePhoto, cartShoePhotos, dbConfigured,
-  setBuyCartLineSales, skipBuyCartLine, getBuyCartLinesForSku,
+  clearBuyCartLineSales, setBuyCartLineSalesIfUnpriced, skipBuyCartLine, getBuyCartLinesForSku,
 } from '../_lib/db.js';
 import { notifyLineAsked, notifyGroupAsked, notifyLineSkipped, notifyIssuersIfReady } from '../_lib/notify.js';
 import { cartVisibleTo, hasCostPrivilege, canSeeBuyCall, redactLineForViewer, redactCartForViewer, shelfPricesEditable, repriceLine, requireBuyerAccess } from '../_lib/buycart.js';
 import { buyerCanAdd, listOpen, LIST_ADDABLE } from '../../src/lib/buycartRules.js';
 import { readMarketForLine } from '../_lib/lineMarket.js';
 import { readMarketSales } from '../_lib/marketSales.js';
+import { loadCriteria } from '../_lib/criteria.js';
 import { sizeKey } from '../../src/lib/buyPaste.js';
 
 const MAX_LINES = 200;
@@ -53,6 +54,7 @@ export default async function handler(req, res) {
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
   const body = await getJsonBody(req);
+  await loadCriteria();   // the purchasing criteria repriceLine judges by
   const cartId = Number(body.cartId);
   if (!Number.isInteger(cartId)) return send(res, 400, { ok: false, error: 'A valid cartId is required.' });
 
@@ -320,6 +322,8 @@ export default async function handler(req, res) {
       const call = shelfMoved || patch.tipTouched
         ? repriceLine({
           ...was,
+          // The size as it will be: a snapshot of the OLD size must not judge the new one.
+          size: patch.size ?? was.size,
           shelf_price: patch.shelfPrice ?? was.shelf_price,
           ...(patch.tipTouched ? { tip_proposed: patch.tipProposed, tip_status: patch.tipProposed != null ? 'proposed' : null, tip_approved: null } : {}),
         }, cart.cost_stack || {})
@@ -332,6 +336,12 @@ export default async function handler(req, res) {
         return send(res, buyerFix ? 409 : 404, { ok: false, error: buyerFix
           ? 'The desk answered this pair while you were editing it — nothing was changed. Ask them to change it.'
           : 'That line does not exist.' });
+      // A new size: the sales snapshot on the line is the old size's. Dropped (whoever edited),
+      // so the row never shows size 10's demand under size 11; pricing reads the new size's.
+      if (sizeMoved) {
+        await clearBuyCartLineSales(cartId, Number(line.id)).catch((e) => console.warn('[cart/line] old-size sales not cleared:', e.message));
+        line.market_sales = null; line.market_sales_at = null;
+      }
 
       // The group decides from the CARD, and the card still quotes the old numbers. A
       // buyer's change re-posts the pair as a fresh card headed by what changed; a new
@@ -604,31 +614,40 @@ async function priceInBackground(cartId, lineId, { sku, size, upc, basis, shelfP
 async function priceLineNow(cartId, lineId, { sku, size, upc, basis, shelfPrice, tipProposed }, stack) {
   try {
     // The size's MARKET SALES are read beside the price (Alias recent sales — how many
-    // sold, avg/high/low) and kept on the line whatever the price read does: the card
-    // and the approver's screen both show them. Their failure never costs the price.
+    // sold, avg/high/low). They are saved WITH the call they feed, in one write
+    // (priceBuyCartLine) — never on their own, or a verdict sits beside sales it was not
+    // judged on. Their failure never costs the price.
     const [read, sales] = await Promise.all([
       readMarketForLine({ sku, size, upc, consigned: basis === 'consigned' }).then((v) => ({ v }), (e) => ({ e })),
       readMarketSales({ sku, size }).catch(() => null),
     ]);
-    if (sales) await setBuyCartLineSales(cartId, lineId, sales).catch((e) => console.warn('[cart/line] sales snapshot not saved:', e.message));
     if (read.e) throw read.e;
     const m = read.v;
     // Nothing answered. Leave the row alone rather than stamping two zeros on it — a
     // stored zero reads as "priced, and worthless".
-    if (!m.priced) return;
+    if (!m.priced) {
+      // No price — but the demand was read. A line with no call yet keeps it (the approver
+      // judges an unpriced pair by hand, and the card shows it); one that already has a call
+      // is left alone, since that call was not judged on these sales.
+      if (sales) await setBuyCartLineSalesIfUnpriced(cartId, lineId, sales, size).catch((e) => console.warn('[cart/line] sales snapshot not saved:', e.message));
+      return;
+    }
     const snap = {
       ...repriceLine({
+        size,                                     // repriceLine only trusts a snapshot of the line's own size
         shelf_price: shelfPrice,
         alias_price: m.aliasPrice, stockx_price: m.stockxPrice, liquidity: m.liquidity,
         tip_proposed: tipProposed, tip_status: tipProposed != null ? 'proposed' : null,
+        market_sales: sales,                      // the size's market sales, read just above
       }, stack),
       aliasPrice: m.aliasPrice, stockxPrice: m.stockxPrice, liquidity: m.liquidity,
+      marketSales: sales,                         // saved in the same write as the call
     };
     if (!snap.finalCost) return;
     await priceBuyCartLine(cartId, lineId, snap, null,
       `${sku}${size ? ` size ${size}` : ''} — priced on arrival: Alias ${m.aliasPrice == null ? '—' : `$${m.aliasPrice.toFixed(2)}`}`
       + ` · StockX ${m.stockxPrice == null ? '—' : `$${m.stockxPrice.toFixed(2)}`}`
-      + ` → ${snap.verdict || 'no call'}`);
+      + ` → ${snap.verdict || 'no call'}`, { onlySize: size });
   } catch (e) {
     console.error('[cart/line] background pricing failed, line stays unpriced:', e.message);
   }

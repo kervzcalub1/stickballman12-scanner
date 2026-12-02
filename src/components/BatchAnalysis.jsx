@@ -56,7 +56,7 @@ function stackWords(stack = {}) {
   return bits.length ? bits.join(', ') : 'which is currently empty, so the price is used as-is';
 }
 
-export function BatchAnalysis({ stack, feeOverride, basis, onSignOut }) {
+export function BatchAnalysis({ stack, feeOverride, basis, criteria, criteriaReady = true, onSignOut }) {
   const [text, setText] = useState('');
   const [rows, setRows] = useState(null);      // parsed + editable, before pricing
   const [shape, setShape] = useState('');
@@ -83,7 +83,11 @@ export function BatchAnalysis({ stack, feeOverride, basis, onSignOut }) {
   // The stack above is live: change a discount and the last analysis is stale, so it
   // goes rather than sitting there looking current.
   const stackKey = JSON.stringify(stack || {});
-  React.useEffect(() => { setAnalysed(null); }, [stackKey, costMode]);
+  // …and so is the rule: an analysis made under the old criteria is not shown under the new.
+  const criteriaKey = JSON.stringify(criteria || {});
+  const criteriaRef = React.useRef(criteria);
+  criteriaRef.current = criteria;
+  React.useEffect(() => { setAnalysed(null); }, [stackKey, costMode, criteriaKey]);
   const dropRow = (key) => { setRows((a) => a.filter((r) => r.key !== key)); setAnalysed(null); };
   const addRow = () => { setRows((a) => [...(a || []), blankBatchRow()]); setAnalysed(null); };
 
@@ -102,7 +106,8 @@ export function BatchAnalysis({ stack, feeOverride, basis, onSignOut }) {
       }
       const payload = [...bySku.entries()].map(([sku, sizes]) => ({ sku, sizes: [...sizes] }));
       const res = await api.payoutBatch(payload, basis === 'consigned');
-      setAnalysed(analyseBatch(ready, res.quotes, { costMode, stack, feePct: feeOverride }));
+      // Judged by the criteria in force when the answer LANDS (a ref — not the ones this call started under).
+      setAnalysed(analyseBatch(ready, res.quotes, { costMode, stack, feePct: feeOverride, criteria: criteriaRef.current }));
       if (res.skipped) setNotice(`${res.skipped} style${res.skipped === 1 ? '' : 's'} past the ${res.limit}-style limit weren’t priced — run them as a second batch.`);
     } catch (e) {
       if (e.unauthorized) return onSignOut();
@@ -123,6 +128,7 @@ export function BatchAnalysis({ stack, feeOverride, basis, onSignOut }) {
         A style code and a size on every line, or a header line with the code and its sizes underneath —
         <code> 9 x 2</code>. Prices, quantities and names are picked up where they’re there.
       </p>
+      <p className="muted sm pc-batch-help">Batch calls are judged on the money criteria (ROI and profit a pair). Market sales are per size and are checked on the single pair above, and on each line of a buying request.</p>
       <textarea className="pc-batch-text" rows={7} value={text} spellCheck={false}
         placeholder={SAMPLE} onChange={(e) => setText(e.target.value)} />
       <div className="pc-batch-actions">
@@ -186,7 +192,8 @@ export function BatchAnalysis({ stack, feeOverride, basis, onSignOut }) {
           </p>
 
           <div className="pc-batch-actions">
-            <button type="button" className="btn primary" disabled={busy || !ready.length} onClick={analyse}>
+            {/* No calls until the saved purchasing criteria are in hand — the defaults may be looser. */}
+            <button type="button" className="btn primary" disabled={busy || !ready.length || !criteriaReady} title={criteriaReady ? undefined : 'Loading the purchasing criteria…'} onClick={analyse}>
               {busy ? 'Pricing…' : `Analyse ${ready.length} row${ready.length === 1 ? '' : 's'}`}
             </button>
             <span className="muted sm">{ready.length} of {rows.length} rows priceable</span>

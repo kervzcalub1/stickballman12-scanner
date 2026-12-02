@@ -298,6 +298,12 @@ export async function getSetting(key) {
   return rows[0]?.value ?? null;
 }
 
+// The whole row — value plus who saved it and when — or null when the key was never saved.
+export async function getSettingRow(key) {
+  const rows = await db()`SELECT value, updated_by, updated_at FROM app_settings WHERE key = ${key} LIMIT 1`;
+  return rows[0] || null;
+}
+
 export async function setSetting(key, value, updatedBy) {
   const rows = await db()`
     INSERT INTO app_settings (key, value, updated_by, updated_at)
@@ -9248,17 +9254,39 @@ export async function updateBuyCartLine(cartId, lineId, patch, actor, call = nul
 // rather than anything automatic.
 //
 // `quoted_at` moves with it, so the screen can say how old the numbers are.
-export async function priceBuyCartLine(cartId, lineId, snap, actor, note) {
+export async function priceBuyCartLine(cartId, lineId, snap, actor, note, { onlySize } = {}) {
   const sql = db();
-  const rows = await sql`
-    UPDATE buy_cart_lines SET
-      verdict = ${snap.verdict}, final_cost = ${snap.finalCost},
-      best_platform = ${snap.bestPlatform}, best_payout = ${snap.bestPayout},
-      profit = ${snap.profit}, roi = ${snap.roi},
-      alias_price = ${snap.aliasPrice}, stockx_price = ${snap.stockxPrice},
-      liquidity = ${snap.liquidity}, quoted_at = now(), updated_at = now()
-    WHERE id = ${lineId} AND cart_id = ${cartId}
-    RETURNING *`;
+  // `onlySize`: the size this market read was FOR. A background read that comes back after the
+  // line's size was corrected must not write size 10's call and sales onto what is now size 11.
+  const sizeGate = onlySize == null ? null : String(onlySize).trim().toLowerCase();
+  // `snap.marketSales` (the size's market sales read WITH these prices) is saved in the same
+  // statement as the call it fed — never one without the other, or a verdict ends up beside a
+  // sales number it was not judged on. Two statements because the shim can't nest fragments.
+  let rows;
+  if (snap.marketSales) {
+    rows = await sql`
+      UPDATE buy_cart_lines SET
+        verdict = ${snap.verdict}, final_cost = ${snap.finalCost},
+        best_platform = ${snap.bestPlatform}, best_payout = ${snap.bestPayout},
+        profit = ${snap.profit}, roi = ${snap.roi},
+        alias_price = ${snap.aliasPrice}, stockx_price = ${snap.stockxPrice},
+        liquidity = ${snap.liquidity}, quoted_at = now(), updated_at = now(),
+        market_sales = ${JSON.stringify(snap.marketSales)}::jsonb, market_sales_at = now()
+      WHERE id = ${lineId} AND cart_id = ${cartId}
+        AND (${sizeGate}::text IS NULL OR lower(btrim(COALESCE(size, ''))) = ${sizeGate})
+      RETURNING *`;
+  } else {
+    rows = await sql`
+      UPDATE buy_cart_lines SET
+        verdict = ${snap.verdict}, final_cost = ${snap.finalCost},
+        best_platform = ${snap.bestPlatform}, best_payout = ${snap.bestPayout},
+        profit = ${snap.profit}, roi = ${snap.roi},
+        alias_price = ${snap.aliasPrice}, stockx_price = ${snap.stockxPrice},
+        liquidity = ${snap.liquidity}, quoted_at = now(), updated_at = now()
+      WHERE id = ${lineId} AND cart_id = ${cartId}
+        AND (${sizeGate}::text IS NULL OR lower(btrim(COALESCE(size, ''))) = ${sizeGate})
+      RETURNING *`;
+  }
   if (!rows[0]) return null;
   await logCartEvent({ cartId, kind: 'line_priced', lineId, actor, body: note });
   return lineOut(rows[0]);
@@ -9332,6 +9360,23 @@ export async function setBuyCartCostStack(cartId, stack, calls, actor, note) {
 
 // The market-sales SNAPSHOT for one line (api/_lib/marketSales.js). No trail row: it is a
 // reading taken alongside the price, not a decision, and the price read already logs one.
+// A line's SIZE was changed: the sales snapshot it carries is another size's. Dropped, so nothing
+// shows (or judges) size 10's demand under size 11; the next pricing reads the new size.
+export async function clearBuyCartLineSales(cartId, lineId) {
+  await db()`UPDATE buy_cart_lines SET market_sales = NULL, market_sales_at = NULL WHERE id = ${lineId} AND cart_id = ${cartId}`;
+}
+
+// Sales for a line that has NO call yet (the price read returned nothing): the approver still
+// gets the demand to judge it by hand. Never onto a line that already has a verdict — that
+// verdict was not judged on these — and only while the line is still the size they are for.
+export async function setBuyCartLineSalesIfUnpriced(cartId, lineId, summary, size) {
+  if (!summary) return;
+  const gate = String(size ?? '').trim().toLowerCase();
+  await db()`UPDATE buy_cart_lines SET market_sales = ${JSON.stringify(summary)}::jsonb, market_sales_at = now()
+              WHERE id = ${lineId} AND cart_id = ${cartId} AND verdict IS NULL
+                AND lower(btrim(COALESCE(size, ''))) = ${gate}`;
+}
+
 export async function setBuyCartLineSales(cartId, lineId, summary) {
   if (!summary) return;
   await db()`UPDATE buy_cart_lines SET market_sales = ${JSON.stringify(summary)}::jsonb, market_sales_at = now()

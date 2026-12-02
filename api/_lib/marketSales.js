@@ -14,6 +14,7 @@ import { PH_DATE } from '../../src/lib/format.js';
 
 const DAY = 86_400_000;
 const CATALOG_TTL = 12 * 3600_000;
+const MISS_TTL = 60_000;
 const SALES_TTL = 10 * 60_000;
 const catalogCache = new Map();   // sku → { at, id }
 const salesCache = new Map();     // catalogId|size → { at, summary }
@@ -33,10 +34,23 @@ export function summarizeSales(sales, { now, limit = 200 } = {}) {
   const in7 = in30.filter((s) => now - t(s) <= 7 * DAY);
   const prices = in30.map((s) => Number(s.price));
   const oldest = list.length ? list[list.length - 1].at : null;
+  // AVERAGES (T-1427): per week and per month. Over 90 days when the list reaches that far back
+  // (it does unless the API's maximum came back first); otherwise over the days it does cover,
+  // never fewer than 30 — a hot size's 200 sales in 12 days is "200+ a month", not an average.
+  const in90 = list.filter((s) => now - t(s) <= 90 * DAY);
+  const full = list.length >= limit;
+  const reach = oldest != null ? (now - new Date(oldest).getTime()) / DAY : 0;
+  const days = !full || reach >= 90 ? 90 : Math.max(30, Math.floor(reach));
+  const inWindow = days === 90 ? in90 : list.filter((s) => now - t(s) <= days * DAY);
+  const r1 = (n) => Math.round(n * 10) / 10;
   return {
     source: 'alias',
     sold_7d: in7.length,
     sold_30d: in30.length,
+    sold_90d: in90.length,
+    avg_days: days,                                    // the window the two averages are over
+    per_week: r1((inWindow.length * 7) / days),
+    per_month: r1((inWindow.length * 30) / days),
     capped: list.length >= limit && oldest != null && now - new Date(oldest).getTime() <= 30 * DAY,
     avg_30d: prices.length ? round2(prices.reduce((a, b) => a + b, 0) / prices.length) : null,
     high_30d: prices.length ? Math.max(...prices) : null,
@@ -51,7 +65,9 @@ export function summarizeSales(sales, { now, limit = 200 } = {}) {
 async function catalogIdFor(sku) {
   const key = primarySku(sku).toUpperCase();
   const hit = catalogCache.get(key);
-  if (hit && Date.now() - hit.at < CATALOG_TTL) return hit.id;
+  // A found id is good for 12 h. "Not found" may just be Alias having a bad minute (the lookup
+  // can't tell us which), and it now decides a green light — so it is retried after 60 s.
+  if (hit && Date.now() - hit.at < (hit.id ? CATALOG_TTL : MISS_TTL)) return hit.id;
   const c = await aliasCatalogBySku(key);
   catalogCache.set(key, { at: Date.now(), id: c?.catalogId || null });
   return c?.catalogId || null;

@@ -15,19 +15,21 @@
 // stack a given supplier buys at (tip fee, shipping, sales tax, gift-card discount).
 // Those live in the DATABASE, not in prefs, because a supplier's tip fee is a fact
 // about the supplier rather than about the phone it was typed on.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
-import { TopBar, ShoeThumb, NumField } from '../components/common.jsx';
+import { TopBar, ShoeThumb, NumField, FormModal } from '../components/common.jsx';
 import { BatchAnalysis } from '../components/BatchAnalysis.jsx';
 import { PlatformBySize } from '../components/PlatformBySize.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { useAdvisorContext } from '../lib/advisorContext.js';
+import { useCriteria } from '../lib/useCriteria.js';
+import { estDate } from '../lib/format.js';
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
-  BUY_MIN_PROFIT, BUY_MIN_ROI,
+  CRITERIA_LIMITS, cleanCriteria, criteriaSentence,
 } from '../lib/payout.js';
 
 const money = (v) => `$${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -388,6 +390,20 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   const [liquidity, setLiquidity] = useState('');
   const [liquidityTouched, setLiquidityTouched] = useState(false);
   const [velocity, setVelocity] = useState(null);   // { sold_30d, per_week, liquidity, … }
+  // MARKET sales of the size on screen (Alias/GOAT recent sales, T-1427): undefined = not asked
+  // yet (no size picked), null = asked and unreadable, else the summary. Distinct from `velocity`
+  // above, which is how fast WE sell the style.
+  const [mktSales, setMktSales] = useState(undefined);
+  // The purchasing criteria in force (app_settings, admin-edited) — live: a change made on
+  // another screen re-judges the pair on this one.
+  const [criteria, criteriaInfo, setCriteriaNow, criteriaReady] = useCriteria({ onSignOut });
+  const [editCriteria, setEditCriteria] = useState(false);
+  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+  // Each size tap / lookup / clear takes the next number; an answer that comes back for an older
+  // one is dropped. Without it a slow reply for size 9 lands under "size 10" — and now decides a buy.
+  const quoteSeq = useRef(0);
+  const criteriaReadyRef = useRef(false);
+  criteriaReadyRef.current = criteriaReady;
 
   // Supplier presets — the fixed cost stack a given supplier buys at. These live in the
   // DATABASE, unlike the rates above: a supplier's tip fee is a fact about the supplier,
@@ -495,13 +511,29 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // With the switch ON the call is made on the marked-up prices — that's the whole
   // point of turning it on. `marketVerdict` is what the same pair would be called at
   // the market price, and the gap between the two is what gets shouted about below.
+  // The purchasing criteria judge it. Market sales are per SIZE, so they are known only for a
+  // size that was picked AND read. Anything else — no size (prices typed by hand), a read still
+  // in flight, a read that failed — is "unknown", and with the sales criterion on, unknown is
+  // never a green light: the money shows, the call waits at Watch.
+  const salesKnown = !!size && mktSales !== undefined && mktSales !== null;
+  const judge = useMemo(
+    () => ({ criteria, market: salesKnown ? mktSales : null }),
+    [criteria, salesKnown, mktSales],
+  );
+  // Until the saved rule has been read, the defaults in hand may be looser than the owner's: a
+  // Buy is held at Watch and says why, rather than green-lighting under a rule nobody set.
+  const hold = (v) => (v && !criteriaReady && v.call === 'buy'
+    ? { ...v, call: 'watch', note: `${v.note} The purchasing criteria haven’t loaded yet, so this isn’t a green light — it re-checks by itself.` }
+    : v);
   const verdict = useMemo(
-    () => dealVerdict(payouts, breakdown.finalCost, liquidity),
-    [payouts, breakdown.finalCost, liquidity],
+    () => hold(dealVerdict(payouts, breakdown.finalCost, liquidity, judge)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [payouts, breakdown.finalCost, liquidity, judge, criteriaReady],
   );
   const marketVerdict = useMemo(
-    () => dealVerdict(marketPayouts, breakdown.finalCost, liquidity),
-    [marketPayouts, breakdown.finalCost, liquidity],
+    () => hold(dealVerdict(marketPayouts, breakdown.finalCost, liquidity, judge)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [marketPayouts, breakdown.finalCost, liquidity, judge, criteriaReady],
   );
   // The case worth interrupting someone over: the markup is the ONLY reason this reads
   // the way it does. Comparing the calls, not the profits — a markup always moves the
@@ -513,7 +545,8 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     const sku = String(skuInput || '').trim();
     if (!sku) return;
     setLooking(true); setError(''); setNotConfigured(false); setProduct(null); setMarket(null);
-    setVelocity(null); setLiquidityTouched(false);
+    quoteSeq.current++; setPricing(false);
+    setVelocity(null); setLiquidityTouched(false); setMktSales(undefined);
     // Drop the selected size too. It belonged to the previous shoe: leaving it set left a
     // chip highlighted with no market behind it, and tapping that chip DESELECTED it
     // instead of pricing it — the one action a highlighted size invites.
@@ -531,18 +564,30 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // it, so a mis-tap costs nothing but the call already made.
   // `basisOverride` lets the basis toggle re-price the size already on screen without
   // waiting for the state update to land.
-  async function tapSize(sz, basisOverride) {
+  async function tapSize(sz, basisOverride, { salesOnly = false } = {}) {
     const nextBasis = basisOverride || basis;
-    if (!basisOverride && String(sz) === String(size)) { setSize(''); setMarket(null); setSx(null); return; }
-    setSize(String(sz)); setMarket(null); setSx(null); setError(''); setNotConfigured(false);
+    const seq = ++quoteSeq.current;
+    if (salesOnly) return readAgain(sz, nextBasis, seq);
+    if (!basisOverride && String(sz) === String(size)) { setSize(''); setMarket(null); setSx(null); setMktSales(undefined); return; }
+    setSize(String(sz)); setMarket(null); setSx(null); setMktSales(undefined); setError(''); setNotConfigured(false);
     if (!product?.sku) return;
     setPricing(true);
     try {
       const res = await api.payoutQuote(product.sku, [String(sz)], nextBasis === 'consigned');
+      if (seq !== quoteSeq.current) return;      // a newer tap / lookup / clear owns the screen now
       // StockX is read first and independently: Alias being unconfigured must not
       // hide a StockX quote we did get, and vice versa.
       // Per style, not per size — it rides beside the results.
       setVelocity(res.velocity || null);
+      // This size's sales on the market — null when it couldn't be read (never "no sales").
+      // (A server that sends no `marketSales` at all did not look: not judged, rather than "unreadable".)
+      setMktSales(res.marketSales ? (res.marketSales[String(sz)] ?? null) : undefined);
+      // The quote carries the rule in force on the server. Used ONLY while this screen has not
+      // read the setting itself (slow or failed read): once it has, its own live copy is newer
+      // than a quote that set off before an admin's change.
+      if (res.criteria && !criteriaReadyRef.current) setCriteriaNow(res.criteria);
+      // "Try again" on unreadable sales re-reads the DEMAND only: the prices on screen — typed,
+      // or picked from the strip — are what the person is evaluating and are left alone.
       if (res.velocity?.liquidity && res.velocity.sold > 0 && !liquidityTouched) {
         setLiquidity(res.velocity.liquidity);
       }
@@ -570,8 +615,23 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       setMarket(aliasHit || { size: String(sz), _empty: true });
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      setError(err.message);
-    } finally { setPricing(false); }
+      if (seq === quoteSeq.current) setError(err.message);
+    } finally { if (seq === quoteSeq.current) setPricing(false); }
+  }
+
+  // The demand alone, for the size already on screen (the unreadable-sales "Try again").
+  async function readAgain(sz, nextBasis, seq) {
+    if (!product?.sku) return;
+    setPricing(true);
+    try {
+      const res = await api.payoutQuote(product.sku, [String(sz)], nextBasis === 'consigned');
+      if (seq !== quoteSeq.current) return;
+      setMktSales(res.marketSales ? (res.marketSales[String(sz)] ?? null) : undefined);
+      if (res.criteria && !criteriaReadyRef.current) setCriteriaNow(res.criteria);
+    } catch (err) {
+      if (err.unauthorized) return onSignOut();
+      if (seq === quoteSeq.current) setError(err.message);
+    } finally { if (seq === quoteSeq.current) setPricing(false); }
   }
 
   // Switching basis re-prices whatever size is on screen — leaving the old number under
@@ -586,7 +646,8 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     setShelfPrice(''); setCouponAmt(''); setTipAmt(''); setShippingAmt('');
     setSale({ alias: '', stockx: '' }); setFeeOverride({ alias: '', stockx: '' });
     setMarkup({ alias: '', stockx: '' }); setMarkupOn(false);
-    setLiquidity(''); setLiquidityTouched(false); setVelocity(null);
+    quoteSeq.current++; setPricing(false);
+    setLiquidity(''); setLiquidityTouched(false); setVelocity(null); setMktSales(undefined);
     setMarket(null); setSx(null); setSize(''); setProduct(null); setSkuInput('');
     setError(''); setNotConfigured(false);
     // The rates survive Clear (they're the store trip), but tip and shipping don't — so
@@ -643,12 +704,16 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     salesVelocity: velocity && velocity.sold > 0
       ? `${velocity.sold} sold in ${velocity.days} days (${Object.entries(velocity.channels || {}).map(([c, n]) => `${c} ${n}`).join(', ')}), ${velocity.per_week}/week`
       : null,
+    marketSales: mktSales
+      ? `size ${size} on GOAT/Alias: ${mktSales.sold_30d}${mktSales.capped ? '+' : ''} sold in 30 days, about ${mktSales.per_week}/week and ${mktSales.per_month}/month over ${mktSales.avg_days} days${mktSales.avg_30d ? `, average sold price ${money(mktSales.avg_30d)}` : ''}`
+      : (size && mktSales === null ? 'could not be read for this size' : null),
+    purchasingCriteria: `${criteriaSentence(criteria)} — a Buy needs all of them`,
     verdict: verdict
       ? `${CALL_LABEL[verdict.call]} — best on ${verdict.best.label}, profit ${money(verdict.best.profit)}, ROI ${pct(verdict.best.roi)}, risk ${RISK_LABEL[verdict.risk]}`
       : 'not enough entered for a call yet',
   }), [product, size, basis, shelfPrice, couponAmt, tipAmt, shippingAmt, liquidity,
     breakdown.finalCost, payouts, market, sxRow, rates, velocity, measured,
-    activePreset, presetEdited]);
+    activePreset, presetEdited, mktSales, criteria]);
 
   return (
     <div className="app">
@@ -930,6 +995,34 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           ) : null}
         </div>
 
+        {/* How often this SIZE sells on the market (GOAT/Alias) — the number the purchasing
+            criteria judge. Ours above is how fast WE sell the style; this is everybody. */}
+        {size && mktSales !== undefined && (
+          <div className="pc-mkt" data-market-sales="">
+            <span className="pc-mkt-h">Market sales · size {size} <span className="muted">(GOAT / Alias)</span></span>
+            {mktSales ? (
+              <>
+                <div className="pc-mkt-rows">
+                  <div><span className="muted sm">Last 30 days</span><span><b>{mktSales.sold_30d}{mktSales.capped ? '+' : ''}</b> sold</span></div>
+                  <div><span className="muted sm">Last 7 days</span><span>{mktSales.sold_7d} sold</span></div>
+                  <div><span className="muted sm">Average a week</span><span>{mktSales.per_week}</span></div>
+                  <div><span className="muted sm">Average a month</span><span>{mktSales.per_month}</span></div>
+                  {mktSales.avg_30d != null && <div><span className="muted sm">Sold for (30 days)</span><span>{money(mktSales.avg_30d)} avg · {money(mktSales.low_30d)}–{money(mktSales.high_30d)}</span></div>}
+                </div>
+                <p className="muted sm pc-mkt-foot">
+                  Averages over the last {mktSales.avg_days} days.
+                  {mktSales.capped ? ' Selling faster than the 200 sales Alias returns at once, so these are floors.' : ''}
+                  {!mktSales.sold_30d && mktSales.last?.[0] ? ` Last sold ${estDate(mktSales.last[0].at)} EST for ${money(mktSales.last[0].price)}.` : ''}
+                  {!mktSales.sold_30d && !mktSales.last?.length ? ' No sales on record for this size.' : ''}
+                </p>
+              </>
+            ) : (
+              <p className="muted sm pc-mkt-foot">Couldn’t be read from Alias just now.{criteria.minSalesMonth > 0 ? ' Until it is, this pair can’t get a green light.' : ''}{' '}
+                <button type="button" className="btn ghost sm" disabled={pricing} onClick={() => tapSize(size, basis, { salesOnly: true })}>{pricing ? 'Reading…' : 'Try again'}</button></p>
+            )}
+          </div>
+        )}
+
         {verdict ? (
           <div className={`pc-verdict ${verdict.call}${markupMovedCall ? ' markup-moved' : ''}`}>
             <div className="pc-verdict-top">
@@ -946,6 +1039,15 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
               )}
             </div>
             <p className="pc-verdict-note">{verdict.note}</p>
+            {/* Which purchasing criterion it met, missed, or couldn't be checked against. */}
+            <ul className="pc-checks" data-criteria-checks="">
+              {verdict.checks.map((c) => (
+                <li key={c.key} className={c.pass === true ? 'ok' : c.pass === false ? 'no' : 'unknown'}>
+                  <span className="pc-check-mark" aria-hidden="true">{c.pass === true ? '✓' : c.pass === false ? '✕' : '?'}</span>
+                  <span>{c.label}: <b>{c.key === 'sales' && c.pass === null ? (!size ? 'not checked — pick a size' : pricing ? 'reading…' : 'not read') : c.have}</b> <span className="muted">(needs {c.need})</span></span>
+                </li>
+              ))}
+            </ul>
             {/* The one thing on this screen worth interrupting someone over: the call
                 they're reading is their markup's, not the market's. Loud, specific, and
                 it names what the answer would be without it — a warning that doesn't say
@@ -971,9 +1073,28 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         ) : (
           <p className="muted mt">Enter a shelf price and at least one sale price to get a call.</p>
         )}
-        <p className="pc-note muted sm">
-          “Buy” needs both: at least {money(BUY_MIN_PROFIT)} profit a pair and {pct(BUY_MIN_ROI)} ROI. One of the two is a “Watch”.
+        <p className="pc-note muted sm" data-criteria="">
+          <b>Purchasing criteria:</b> {criteriaSentence(criteria)}. “Buy” (the green light) needs all of them{criteria.minSalesMonth > 0 ? '; making the money without the market sales — or before they are read — is a “Watch”' : ''}.
+          {!criteriaReady ? ' (Loading the saved criteria…)' : ''}
+          {criteriaInfo && !criteriaInfo.saved ? ' These are the starting values.' : ''}
+          {criteriaInfo?.saved && criteriaInfo.by ? ` Set by ${criteriaInfo.by}.` : ''}
+          {isAdmin && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
         </p>
+        {editCriteria && (
+          <FormModal title="Purchasing criteria" submitLabel="Save"
+            message="What a pair must meet to get a green light (Buy) — here, on buying requests, and for the advisor. Market sales are that size’s sales on GOAT/Alias in the last 30 days. 0 switches a criterion off."
+            fields={[
+              { name: 'minSalesMonth', label: 'Minimum market sales a month', type: 'number', value: String(criteria.minSalesMonth), min: CRITERIA_LIMITS.minSalesMonth[0], max: CRITERIA_LIMITS.minSalesMonth[1], required: true },
+              { name: 'minRoi', label: 'Minimum ROI (%)', type: 'number', step: '0.1', value: String(criteria.minRoi), min: CRITERIA_LIMITS.minRoi[0], max: CRITERIA_LIMITS.minRoi[1], required: true },
+              { name: 'minProfit', label: 'Minimum profit a pair ($)', type: 'number', step: '0.01', value: String(criteria.minProfit), min: CRITERIA_LIMITS.minProfit[0], max: CRITERIA_LIMITS.minProfit[1], required: true, hint: '0 = judge on ROI and sales only.' },
+            ]}
+            onSubmit={async (v) => {
+              const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit) });
+              setCriteriaNow(r.criteria, { saved: true, by: user?.name || user?.username || 'you', when: new Date().toISOString() });
+              setEditCriteria(false);
+            }}
+            onClose={() => setEditCriteria(false)} />
+        )}
 
         {/* 4½ — the same shoe, every size: which platform each one sells best on. The
             cost is the one above (the shelf price doesn't change with the size); only
@@ -1003,6 +1124,8 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             the same market and the same cost stack you just filled in above.
           </p>
           <BatchAnalysis
+            criteria={criteria}
+            criteriaReady={criteriaReady}
             stack={{
               storePct: rates.storePct, promoPct: rates.promoPct, giftPct: rates.giftPct,
               cashbackPct: rates.cashbackPct, taxPct: rates.taxPct,

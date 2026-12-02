@@ -311,9 +311,16 @@ export async function aliasRecentSales({ catalogId, size, limit = 200 }) {
     },
   });
   if (!r.ok) return null;
-  return (Array.isArray(r.data?.recent_sales) ? r.data.recent_sales : [])
+  // A 200 that is not JSON, or has no `recent_sales` list, told us NOTHING — that is "unknown"
+  // (null), not "nobody bought it". Only a real, empty list is zero sales.
+  if (!Array.isArray(r.data?.recent_sales)) return null;
+  const usable = r.data.recent_sales
     .map((s) => ({ at: s.purchased_at || null, price: centsToDollars(s.price_cents), consigned: !!s.consigned }))
-    .filter((s) => s.at && s.price != null && s.price > 0);
+    .filter((s) => s.at && !Number.isNaN(Date.parse(s.at)) && s.price != null && s.price > 0);
+  // Sales came back but none of them could be read (no date, no price): that is a broken
+  // answer, not "zero sales".
+  if (r.data.recent_sales.length && !usable.length) return null;
+  return usable;
 }
 
 // Resolve a size's listing price by walking PRICE_HIERARCHY — Global Indicator,

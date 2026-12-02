@@ -8,6 +8,7 @@
 import { send, requireAuth, isPrivileged, blockIfMustChange } from './util.js';
 import { getPoReconciliation, userHasPrivilege, decideBuyCartLines, linesAwaitingQty, linesWithoutPhotos, decideBuyCartTip, getBuyCartLine } from './db.js';
 import { calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT } from '../../src/lib/payout.js';
+import { criteriaNow, loadCriteria } from './criteria.js';
 import { decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, fundingWords, auditTarget } from '../../src/lib/buycartRules.js';
 import { alertLinesDecided } from './alerts.js';
 
@@ -280,7 +281,7 @@ export function lineTip(line) {
  *
  * Returns null for a line with no usable shelf price — nothing to recompute from.
  */
-export function repriceLine(line, stack) {
+export function repriceLine(line, stack, { criteria = criteriaNow() } = {}) {
   const shelf = Number(line?.shelf_price);
   if (!(shelf > 0)) return null;
   const r2 = (n) => Math.round(Number(n) * 100) / 100;
@@ -295,7 +296,15 @@ export function repriceLine(line, stack) {
     ...(alias ? [calcPayout('alias', alias, cost.finalCost, DEFAULT_FEE_PCT.alias)] : []),
     ...(stockx ? [calcPayout('stockx', stockx, cost.finalCost, DEFAULT_FEE_PCT.stockx)] : []),
   ];
-  const v = dealVerdict(payouts, cost.finalCost, line.liquidity || '');
+  // The purchasing criteria (T-1427). The market-sales criterion is judged when the line carries
+  // its sales snapshot (`market_sales`, read beside the price); a line with none — a desk's own
+  // add before "Price it", or a read that failed — is judged on the money alone, as before.
+  // …and only when the snapshot is of THIS size: a size corrected after pricing still carries the
+  // old size's sales until it is re-read, and those say nothing about the new one.
+  const snap = line.market_sales && typeof line.market_sales === 'object' ? line.market_sales : null;
+  const sameSize = snap && (snap.size == null || String(snap.size).trim().toLowerCase() === String(line.size ?? '').trim().toLowerCase());
+  const market = sameSize ? { market: snap } : {};
+  const v = dealVerdict(payouts, cost.finalCost, line.liquidity || '', { criteria, ...market });
   return {
     id: Number(line.id),
     finalCost: r2(cost.finalCost),
@@ -734,6 +743,7 @@ export const allChecksPass = (checks) => checks.every((c) => c.ok);
  * Returns `{ lines, outcome }` or `{ code, error }`.
  */
 export async function decideTip({ cart, lines, action, amount = null, actor }) {
+  await loadCriteria();   // reached from the page and from Telegram: the criteria repriceLine judges by
   if (['closed', 'cancelled'].includes(cart?.status))
     return { code: 409, error: 'This request is closed — the tip can no longer be changed.' };
   // A PREMIUM shoe with no tip proposed is the desk's to set (2026-10-27: a blank tip box

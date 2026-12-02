@@ -10,6 +10,9 @@ import { loginAs } from './helpers/auth.js';
 // which re-runs on every navigation and would wipe the prefs a reload is meant to
 // prove survived.
 async function openCalc(page, role = 'warehouse') {
+  // These tests are about the money maths. The market-sales criterion (purchasing-criteria.spec.js)
+  // is switched off here, so a call is the money's alone, as it was when they were written.
+  await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria: { minRoi: 15, minProfit: 15, minSalesMonth: 0 }, saved: true, by: 'E2E' } }));
   await loginAs(page, role);
   await page.goto('/payout');
   await expect(page.locator('.topbar .brand')).toContainText('Payout Calculator');

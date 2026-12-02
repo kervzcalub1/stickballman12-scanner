@@ -17,6 +17,7 @@
 // rate that moved, what it moved from, and whose name it moved under, so a favourable
 // stack is visible as the buyer's beside the number the approver replaced it with.
 import { getJsonBody, send, applySecurity, rateLimit, requireAuth, blockIfMustChange } from '../_lib/util.js';
+import { loadCriteria } from '../_lib/criteria.js';
 import { getBuyCartFull, setBuyCartCostStack, dbConfigured } from '../_lib/db.js';
 import {
   cartVisibleTo, canWriteCosts, costStackEditable,
@@ -34,6 +35,7 @@ export default async function handler(req, res) {
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
   const body = await getJsonBody(req);
+  await loadCriteria();   // the purchasing criteria repriceLine judges by
   const cartId = Number(body.cartId);
   if (!Number.isInteger(cartId)) return send(res, 400, { ok: false, error: 'A valid cartId is required.' });
 

@@ -452,9 +452,103 @@ ROI               44.8%
   runs on. StockX fills itself too when configured (added 2026-08-22), and stays a
   plain manual box when it isn't.
 
+## Purchasing criteria (T-1427, Alex, built 2026-12-03)
+Alex's ask: put the buying rule IN the system — average weekly and monthly sales volume,
+profit per product, ROI, and an automatic green light when a product meets the criteria
+("sells at least three times a month and makes a minimum of 15% ROI") — so a buy can be
+decided without waiting for him. Nothing new was built beside the calculator: the same
+screen, cost stack and verdict, judged against a rule that is now a setting.
+
+- **The criteria** — `app_settings.purchasing_criteria` (JSON `{ minRoi, minProfit,
+  minSalesMonth }`), defaults `DEFAULT_CRITERIA` = 15 % ROI · $15 profit a pair · 3 market
+  sales a month (his example plus the $15 floor the calculator always had; **0 switches a
+  criterion off — any of the three**: it leaves the rule sentence, the checks and the call;
+  set profit to 0 for his example exactly; with BOTH money criteria off one money rule is
+  still in force and is shown as a check and in the sentence: "makes a profit"). `GET /api/payout/criteria`
+  (everyone who can use the calculator, suppliers included — the rule is printed under
+  every call) · `POST` **admin only** (`criteriaProblems` refuses a wrong value; nothing is
+  clamped silently). Server readers: `api/_lib/criteria.js` — `loadCriteria()` (async,
+  cached 30 s; a failed read keeps the last good value) and `criteriaNow()` (sync, for
+  `repriceLine` and the advisor's prompt after their handler awaited `loadCriteria()`).
+  A never-saved or unparsable row = the defaults, reported as `saved: false`.
+  Client: `useCriteria()` (`src/lib/useCriteria.js`) — reads once and **re-reads live**
+  (`app_settings` is a live table), so an open calculator, an open batch (its analysis is
+  cleared when the rule moves) and a buying request never keep judging by a retired rule.
+  The hook's 4th value, `ready`, is false until the saved rule was really read (a failed
+  read retries); **until then the calculator holds a Buy at Watch** and says the criteria
+  are loading — the defaults in hand may be looser than what the owner saved. The quote
+  response carries the rule in force too and is used **only while this screen has not read
+  the setting itself** (a quote that set off before an admin's change must not put the old
+  rule back). Server side a failed read is never passed off as the defaults: `GET
+  /api/payout/criteria` answers 503, and the quote sends `criteria: null` until the row has
+  really been read (`criteriaKnown`). Batch **Analyse** is disabled until `ready`.
+- **Market sales = Alias/GOAT recent sales for that SIZE** (`api/_lib/marketSales.js`, the
+  module the buying request already used). **Not StockX**: its official API has no sales
+  history at all (`integrations.md`); the owner chose Alias (2026-12-03). `summarizeSales`
+  now also gives `sold_90d`, `per_week`, `per_month` and `avg_days` — the averages are over
+  90 days when the list reaches that far, else over the days Alias's 200-sale maximum
+  covers, never fewer than 30 (`capped` = the maximum came back inside 30 days: "200+", the
+  numbers are floors). `POST /api/payout/quote` returns `marketSales: { [size]: summary |
+  null }` (null = unreadable, never "no sales"; not read for a run of more than 6 sizes)
+  and the `criteria` in force. This is separate from `velocity` (how fast WE sell the
+  style, from Shopify), which still drives the liquidity picker and the risk band.
+- **The call** — `dealVerdict(payouts, finalCost, liquidity, { criteria, market })`:
+  **Buy (the green light) = every criterion met.** The money half is what it always was
+  (profit and ROI both → buy, one → watch, neither → pass; with the profit floor off, ROI
+  alone decides buy / pass). Then the market: money met but **fewer market sales than the
+  rule, or sales that could not be read → Watch**, never a Buy; plenty of sales never
+  rescues bad money. The `market` KEY decides whether sales are judged at all: present
+  (even `null`) → judged; absent → not (see batch). **"Unreadable" is strict**:
+  `aliasRecentSales` returns null (unknown) for a 200 that is not JSON or has no
+  `recent_sales` list — only a real empty list is "no sales". `verdict.checks[]` = each criterion
+  with pass `true / false / null`, what it has and what it needs; the note says which one
+  held it back.
+- **On the calculator**: a **Market sales · size N** strip (30 days, 7 days, average a
+  week, average a month, sold-for average and range, the window the averages are over),
+  the per-criterion checks under the call, the rule in one line (`criteriaSentence`) with
+  who set it, and — admin only — **Change criteria**. **The calculator always passes the
+  `market` key**: sales are known only for a size that was picked AND read, so prices
+  typed by hand with no size, a read still in flight, or a failed quote are all "unknown"
+  → the money shows, the call waits at Watch ("not checked — pick a size" / "reading…" /
+  "not read"). Each tap / lookup / clear takes a sequence number (`quoteSeq`) and a reply
+  for an older one is dropped — a slow answer for size 9 can't land under "size 10". The
+  last-sale date is the EST day (`estDate`). Unreadable sales show a **Try again** button
+  (re-reads the DEMAND for the same size and leaves the prices on screen alone); a catalogue miss is cached 60 s, not 12 h, so a bad minute at
+  Alias doesn't hold a SKU at Watch for the shift.
+- **Where else the same rule applies**
+  - **Buying requests** (`repriceLine`): judged on sales when the line carries its
+    `market_sales` snapshot **of the line's current size** (read beside the price / by
+    Price it; a snapshot of another size — the size was corrected since — is ignored); a
+    line with none is judged on the money, as before. Stored verdicts change only when a
+    line is re-priced. Sales are saved **in the same write as the call they fed**
+    (`priceBuyCartLine` takes `snap.marketSales`; both pricing paths; `onlySize` makes the
+    write land only while the line is still the size the read was for), and a size change
+    drops the old size's snapshot (`clearBuyCartLineSales`) — a sales number never sits
+    beside a verdict it didn't feed. A line with NO call yet (the price read returned
+    nothing) still keeps its sales (`setBuyCartLineSalesIfUnpriced`). "What would today's
+    rule say" on the row is `judgeNumbers` on the line's STORED profit and ROI (the
+    server's own numbers, premium tip included). The row's "why" (`lineCall`) uses today's criteria and
+    the snapshot; when that differs from the RECORDED call the row says so ("Watch is the
+    call recorded when this pair was priced. Under today's criteria it would be Buy… Re-price
+    it to record today's call").
+  - **Batch analysis**: the money criteria only (hundreds of rows; nobody reads each
+    one's sales) — the panel says so.
+  - **The advisor**: its prompt quotes the live rule (`criteriaRule`) — only the criteria
+    that are switched on, and it is told NOT to hold a Buy over sales when that one is off.
+- Tests: `e2e/purchasing-criteria.spec.js`.
+- **Known gap (pre-existing, not changed here)**: a DESK size-only edit keeps the line's old
+  prices and verdict until somebody presses Price it (only a buyer's size change is re-read
+  in the background). Its old-size sales are dropped now, but the call is still the old size's.
+- **Not verified / limits**: the Alias read itself was not exercised in tests (stubbed);
+  StockX sales are not available; a stored buying-line verdict is not recomputed when the
+  criteria change (it is a snapshot — "Price it" refreshes it).
+
 ## The call (`dealVerdict`)
 - **Buy** needs **both** ≥ `BUY_MIN_PROFIT` ($15/pair) **and** ≥ `BUY_MIN_ROI` (15%).
   One of the two is a **Watch**; neither is a **Pass**. Their thresholds, kept.
+  **Since 2026-12-03 those two numbers are the DEFAULTS of the purchasing criteria
+  (above), which an admin can change, and a third criterion — market sales a month —
+  can hold a Buy back to a Watch.**
 - **No verdict at all** until there's a cost *and* at least one priced platform — an
   empty form must say nothing rather than advise "Pass" on no data.
 - **Risk** reads off *margin* (profit ÷ sale), with the bands shifted by **liquidity**:

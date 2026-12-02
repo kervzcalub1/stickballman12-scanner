@@ -426,6 +426,8 @@ export const api = {
   // Supplier presets for the calculator's Store cost step (api/payout/presets.js).
   // SHARED, unlike prefs.payoutRates: a supplier's tip fee is a fact about the
   // supplier, not about the device it was typed on.
+  payoutCriteria: () => get('/api/payout/criteria'),
+  payoutCriteriaSave: (criteria) => post('/api/payout/criteria', { criteria }),
   payoutPresets: () => get('/api/payout/presets'),
   payoutPresetSave: (preset) => post('/api/payout/presets', { preset }),
   payoutPresetDelete: (deleteId) => post('/api/payout/presets', { deleteId }),

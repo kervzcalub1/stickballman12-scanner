@@ -73,7 +73,12 @@ test('on the calculator it carries that screen’s numbers', async ({ page }) =>
     ok: true, configured: true,
     results: [{ size: '10', lowest_listing: 130, highest_offer: 90, last_sold: 118, global_indicator: 100 }],
     stockx: { configured: false, results: [] },
+    // The size's market sales (purchasing criteria, T-1427): without a sales read a pair that
+    // makes the money is held at Watch — this one sells, so it is a Buy.
+    marketSales: { 10: { source: 'alias', sold_7d: 3, sold_30d: 9, sold_90d: 27, avg_days: 90, per_week: 2.1, per_month: 9, capped: false, avg_30d: 128, high_30d: 140, low_30d: 118, last: [] } },
   } }));
+  // The rule in force, pinned so the test does not depend on what the database holds.
+  await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria: { minRoi: 15, minProfit: 15, minSalesMonth: 3 }, saved: true, by: 'E2E' } }));
   await stub(page, (route) => { sent = route.request().postDataJSON(); return reply('Buy it.')(route); });
 
   await page.goto('/payout');
@@ -95,6 +100,9 @@ test('on the calculator it carries that screen’s numbers', async ({ page }) =>
   expect(sent.context.cost.finalCost).toBeCloseTo(100, 2);
   expect(sent.context.payouts.find((p) => p.label === 'Alias').salePrice).toBe(130);
   expect(sent.context.verdict).toContain('Buy');
+  // …and the advisor is told the market sales and the rule the call was judged by
+  expect(sent.context.marketSales).toContain('9 sold in 30 days');
+  expect(sent.context.purchasingCriteria).toContain('3+ market sales a month');
 });
 
 test('leaving a screen drops its context — a stale answer is worse than none', async ({ page }) => {

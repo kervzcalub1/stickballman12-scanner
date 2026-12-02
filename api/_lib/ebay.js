@@ -520,6 +520,29 @@ export async function fetchEbayOrders({ from, to, modifiedSince }, onPage = () =
   }
   return out;
 }
+// These exact orders, read fresh — the packing slips (docs/context/ebay-packing-slips.md). The
+// only call that returns the buyer's ship-to address; nothing from it is stored.
+// ONE getOrder per order, not getOrders?orderIds=…: eBay ignores every other parameter when
+// orderIds is given, and the slip needs fieldGroups=TAX_BREAKDOWN (the fees a state adds come
+// back itemised only with it). 6 at a time. → { orders, missing: [ids eBay has no order for] };
+// any other refusal throws — a slip is never made from part of an answer.
+// `get(path)` is the transport — the default reads eBay; a test passes its own.
+export async function fetchEbayOrdersByIds(orderIds, { get = (path) => rest(HOST.api(), path, { label: 'eBay order' }) } = {}) {
+  const ids = [...new Set((orderIds || []).map((x) => String(x || '').trim()).filter((x) => /^[0-9A-Za-z!-]{6,40}$/.test(x)))];
+  const got = new Map(); const missing = [];
+  let i = 0; let failed = null;
+  // allSettled, and every worker stops taking ids once one read is refused: a rate-limited
+  // batch must not go on spending the account's calls after the person was told to try again.
+  await Promise.allSettled(Array.from({ length: Math.min(6, ids.length) }, async () => {
+    while (i < ids.length && !failed) {
+      const id = ids[i++];
+      try { got.set(id, await get(`/sell/fulfillment/v1/order/${encodeURIComponent(id)}?fieldGroups=TAX_BREAKDOWN`)); }
+      catch (e) { if (e.status === 404) missing.push(id); else failed = failed || e; }
+    }
+  }));
+  if (failed) throw failed;
+  return { orders: ids.map((id) => got.get(id)).filter(Boolean), missing };
+}
 // DELIVERED, from eBay itself (2026-11-17 — the owner: eBay Orders must not spend 17TRACK
 // quota; eBay has the parcel's status). The Fulfillment API has no delivered field; the Trading
 // API's GetOrders does: ShippingServiceSelected.ShippingPackageInfo.ActualDeliveryTime, on the

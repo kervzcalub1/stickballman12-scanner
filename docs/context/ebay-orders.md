@@ -45,6 +45,10 @@ Shared strip: `src/components/PickListBar.jsx`; the SHEIN page has the same (`sh
 Tests: `e2e/pick-list.spec.js` (layout numbers, entries, the real SQL, both tabs' download read back with
 pdf-lib + pdf.js, file named by the EST day with the browser in Manila).
 
+## Packing slips (PH + admin; built 2026-12-03)
+The same ticks → **Download packing slips (n)**: one order per 4 x 6 page with ship-to, size, SKU, the
+money and the store coupon. Its own strip (`PackingSlipBar`) under the pick-list strip → `ebay-packing-slips.md`.
+
 ## Sales report (ADMIN only — `requireAdmin`)
 Period: Year to date (default) · This month · Last month · Pick a month · Last year · Custom.
 Totals from eBay's money records (Finances API, by booking date, EST): orders sold, pairs,

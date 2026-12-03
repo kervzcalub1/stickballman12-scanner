@@ -27,8 +27,12 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 &&
  * The lookup can name the shoe and not its size (an Alias match by style only). On a receipt
  * that printed no size either, the row is not finished: it says so instead of looking done.
  */
-export const sized = (r) => (r.sku && !r.size && !r.note
-  ? { ...r, note: `UPC ${r.upc} gave the style code but not the size. Type the size off the box.` } : r);
+export const sized = (r) => {
+  if (!(r.sku && !r.size)) return r;
+  const ask = `UPC ${r.upc} gave the style code but not the size. Type the size off the box.`;
+  // Said even beside another note (a name that disagrees): both are things to act on.
+  return { ...r, note: r.note ? `${r.note} ${ask}` : ask };
+};
 
 export default async function handler(req, res) {
   applySecurity(req, res);

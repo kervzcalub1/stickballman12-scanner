@@ -183,7 +183,8 @@ test('the prompt: its self-check works for a line of two pairs, and its examples
   const { parseReceipt, RECEIPT_CHATGPT_PROMPT: P } = await import('../src/lib/receiptParse.js');
   const { checkReceiptRead } = await import('../src/lib/receiptCheck.js');
   expect(P).toContain('Add up the QTY of every ITEM line');
-  expect(P).toContain('Add up QTY x PRICE of every ITEM line');
+  expect(P).toContain("Add up the amount of every ITEM line (QTY x PRICE, or the line's TOTAL where you wrote one)");
+  expect(P).toContain('TOTAL may take the place of PRICE');
   expect(P).not.toContain('count your ITEM lines');
   // Each example, read on its own, satisfies the checks the prompt asks ChatGPT to make.
   const blocks = P.split(/\nExample for a receipt[^\n]*\n\n/).slice(1).map((b) => b.split('\n').filter((l) => /^(ITEM|SUBTOTAL|TAX|TOTAL|ITEMS) \|/.test(l)).join('\n'));
@@ -217,4 +218,15 @@ test('the paste format, round 2: one amount per field, a whole item count, a lin
   expect(sized({ sku: 'ID1481', size: null, upc: '196478217290' }).note).toMatch(/gave the style code but not the size/);
   expect(sized({ sku: 'ID1481', size: '10', upc: '196478217290' }).note).toBeUndefined();
   expect(sized({ sku: '', size: null, upc: '196478217290', note: 'not found' }).note).toBe('not found');
+  // …and that is said beside another note, not instead of it.
+  expect(sized({ sku: 'ID1481', size: null, upc: '196478217290', note: 'UPC 196478217290 is “Gazelle” — the receipt says “Samba”.' }).note)
+    .toMatch(/is “Gazelle”.*gave the style code but not the size/);
+  // A till's own column heading is not the format: the till reader still reads what is under it.
+  const { isReceiptFormat } = await import('../src/lib/receiptParse.js');
+  const till = 'Item | Size | Qty | Price\nCT4838-004  8   1   195.00\nDD1391-100  10  1   195.00\nTotal 390.00';
+  expect(isReceiptFormat(till)).toBe(false);
+  expect(parseReceipt(till)).toMatchObject({ statedTotal: 390 });
+  expect(parseReceipt(till).rows.map((r) => r.sku)).toEqual(['CT4838-004', 'DD1391-100']);
+  // An ITEM line with no labelled field, among real ones, is listed as left out.
+  expect(parseReceipt([I('QTY: 1 | PRICE: 25.00'), 'ITEM | Shoe | 9 | 1 | 25.00'].join('\n')).unread).toEqual(['ITEM | Shoe | 9 | 1 | 25.00']);
 });

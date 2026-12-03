@@ -1698,13 +1698,17 @@ NOTE | <what could not be read>
   price and says why (`readUpcField`, used by the parser and the endpoint).
 - Everything pasted and not in the table is said: unusable ITEM lines, lines past the 300 cap, and the
   receipt's own `NOTE |` line. A name-only line shows its printed name under the style-code box.
-- **A late lookup never overwrites the table** (`readNo`, `fk`): its answer is merged only into rows
-  of the read that asked, only where no style code was typed since; Cancel or a new read drops it.
-  The lookup's size is the one shown (it was checked, and carries W / Y / C); a size typed during the
-  lookup that disagrees is NOT overridden and no code is filled — the row says what each claims. A row
-  the answer changes loses its tick. **Save is off while a lookup is out.** A style code with no size
-  on a line that printed none gets a note. The whole prompt is also in the fold-out (copy fallback
-  via `copyToClipboard`); it tells ChatGPT to write `TOTAL:` for a multi-pair line with no unit price.
+- **The review is locked while a lookup is out** (`looking`, its own flag — not `busy`, which an
+  upload or save would take over): the rows are shown with their prices inside a disabled
+  `fieldset.bc-review-lock`; no edit, tick, add, remove, save or upload until the answer is in (a few
+  seconds). Cancel is the one thing left and drops the answer (`readNo`). So the answer always lands
+  on exactly the rows that were sent: each looked-up line takes the style code, the UPC's own size
+  (checked against a printed one; carries W / Y / C) and the note; other lines are not touched.
+  A style code with no size on a line that printed none says so, even beside another note (`sized`).
+- The whole prompt is also in the fold-out (copy falls back through `copyToClipboard`). It tells
+  ChatGPT to write `TOTAL:` in place of `PRICE:` for a multi-pair line that prints no unit price.
+- A till's own heading such as `Item | Size | Qty | Price` is not the format (an ITEM line needs a
+  labelled field), so the till reader still reads what is under it.
 - Receipt section: **Copy the ChatGPT prompt** beside Read it, and a fold-out showing the format.
   The prompt forbids guessing: a style code or size that is not PRINTED stays empty (the app looks
   the UPC up; an invented code would be saved as a fact), one ITEM line per printed line (never

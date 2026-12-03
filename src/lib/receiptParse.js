@@ -221,7 +221,11 @@ export function readUpcField(v) {
 }
 
 /** Is this text written in the paste format? (One ITEM line is enough.) */
-export const isReceiptFormat = (text) => String(text || '').split(/\r?\n/).some((l) => FORMAT_ITEM_RE.test(l));
+// An ITEM line of the format has at least one LABELLED field. A till's own column heading
+// ("Item | Size | Qty | Price") has none, and must not switch the reader.
+const FORMAT_LABEL_RE = /\|\s*(?:NAME|SKU|STYLE|UPC|CODE|SIZE|QTY|QUANTITY|PRICE|UNIT|EACH|TOTAL|LINE\s*TOTAL)\s*[:=]/i;
+const isFormatItem = (l) => FORMAT_ITEM_RE.test(l) && FORMAT_LABEL_RE.test(l);
+export const isReceiptFormat = (text) => String(text || '').split(/\r?\n/).some(isFormatItem);
 
 /**
  * The paste format → `{ rows, total, statedTotal, subtotal, tax, itemsSold, skipped, format: true, unread, notes }`.
@@ -253,6 +257,7 @@ export function parseReceiptFormat(text, { source = 'paste' } = {}) {
     const remark = line.match(/^[\s>*•\-–]*NOTE\s*[|:]\s*(.+)$/i);
     if (remark) { if (notes.length < 5) notes.push(remark[1].trim().slice(0, 200)); continue; }
     if (!FORMAT_ITEM_RE.test(line)) continue;                 // a heading, a code fence, a remark
+    if (!isFormatItem(line)) { unread.push(line.slice(0, 160)); continue; }   // "ITEM | …" with no labelled field
     if (rows.length >= MAX_ROWS) { skipped++; continue; }
     const parts = line.replace(FORMAT_ITEM_RE, '').split('|').map((x) => x.trim());
     const got = {};
@@ -308,7 +313,7 @@ TOTAL | <amount>
 ITEMS | <number of items sold>
 
 Rules:
-1. Every ITEM line has all five labels (SKU, UPC, SIZE, QTY, PRICE). When the receipt does not print one, leave it empty after the colon, like "SKU:" - do not write N/A, do not invent it, do not look it up.
+1. Every ITEM line has all five labels (SKU, UPC, SIZE, QTY, PRICE). When the receipt does not print one, leave it empty after the colon, like "SKU:" - do not write N/A, do not invent it, do not look it up. The one exception is in rule 6: TOTAL may take the place of PRICE.
 2. SKU is the brand's style code, such as DD1391-100, HQ4614-001 or IE7002. A long number of 12 to 14 digits is a UPC, not a SKU: put it under UPC. A short store item number is neither: leave it out.
 3. UPC: digits only, every digit exactly as printed, including leading zeros. If a digit is unreadable, write the digits you can read with ? in place of each one you cannot.
 4. SIZE only when the receipt prints a size for that item (9, 10.5, 7Y, 8W). Otherwise leave it empty.
@@ -317,7 +322,7 @@ Rules:
    If a line is for several of an item and the receipt prints ONLY the amount for the whole line (no price for one), do not divide it yourself: write TOTAL: <amount for the line> in place of PRICE, for example "QTY: 3 | TOTAL: 100.00".
 7. Leave out everything that is not a purchased item: coupons and discounts printed on their own line, bags, gift cards, payments, change, loyalty points, survey text.
 8. Copy the name exactly as printed, even when it is cut off. Do not complete or correct it. If the name contains a | character, replace it with /.
-9. When you finish, check yourself. Add up the QTY of every ITEM line: if the receipt prints an item count, the two must match. Add up QTY x PRICE of every ITEM line: it should equal the printed subtotal. If either does not match, read the receipt again before answering.
+9. When you finish, check yourself. Add up the QTY of every ITEM line: if the receipt prints an item count, the two must match. Add up the amount of every ITEM line (QTY x PRICE, or the line's TOTAL where you wrote one): it should equal the printed subtotal. If either does not match, read the receipt again before answering.
 10. If part of the receipt is missing or unreadable, still write what you can read, and add one last line: NOTE | <what is missing>
 
 Example for a receipt that prints a name, a barcode number and a price, and no style code or size:

@@ -15337,6 +15337,45 @@ export async function listManifestReports({ view = 'open', days = 90 } = {}) {
 }
 const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 
+// ── II Export (docs/context/ii-export.md) ────────────────────────────────────────────
+// Every pair we HOLD and could put up for sale, for the bulk upload to Intelligent
+// Inventory. "Hold" = boxed, and not in a state that means gone or set aside:
+//   sold / shipped / used (terminal), missing, issue (held for a claim), no_box and
+//   box_swap (not sellable until boxed), returned; nor a pre-sold pair (already someone's)
+//   or one on the waitlist (deliberately kept off listing until its date). Empty shoe
+//   boxes (batches.kind = 'boxes') are stock, but not shoes: never in this file.
+// Each row also carries the newest cost we hold for the same UPC and for the same style
+// code + size, so a pair with no cost of its own can still go up with one.
+export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned'];
+export const II_EXPORT_MAX = 60000;
+export async function listIiExportItems() {
+  const rows = await rawQuery(`
+    WITH by_upc AS (
+      SELECT DISTINCT ON (ltrim(upc, '0')) ltrim(upc, '0') AS k, cost
+        FROM items WHERE cost IS NOT NULL AND upc IS NOT NULL AND ltrim(upc, '0') <> ''
+       ORDER BY ltrim(upc, '0'), created_at DESC, id DESC),
+    by_size AS (
+      SELECT DISTINCT ON (upper(btrim(sku)), upper(btrim(coalesce(size, ''))))
+             upper(btrim(sku)) AS s, upper(btrim(coalesce(size, ''))) AS z, cost
+        FROM items WHERE cost IS NOT NULL AND sku IS NOT NULL AND btrim(sku) <> ''
+       ORDER BY upper(btrim(sku)), upper(btrim(coalesce(size, ''))), created_at DESC, id DESC)
+    SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost,
+           u.cost AS upc_cost, z.cost AS size_cost, i.created_at, i.location_code,
+           b.date_received, b.kind
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      LEFT JOIN by_upc u ON i.upc IS NOT NULL AND u.k = ltrim(i.upc, '0')
+      LEFT JOIN by_size z ON z.s = upper(btrim(i.sku)) AND z.z = upper(btrim(coalesce(i.size, '')))
+     WHERE i.with_box = true
+       AND i.status <> ALL($1::text[])
+       AND i.pre_sell = false
+       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+       AND (b.kind IS NULL OR b.kind <> 'boxes')
+     ORDER BY upper(coalesce(i.sku, '')), i.size, i.id
+     LIMIT $2`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_MAX + 1]);
+  return { rows: rows.slice(0, II_EXPORT_MAX), capped: rows.length > II_EXPORT_MAX };
+}
+
 /**
  * An OPEN manifest / online-order case already about this parcel (same tracking number,
  * letters and digits only) — the report's duplicate guard, and what stops the automatic

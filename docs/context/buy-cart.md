@@ -1678,7 +1678,8 @@ ITEMS | 18
 NOTE | <what could not be read>
 ```
 - `src/lib/receiptParse.js`: `isReceiptFormat`, `parseReceiptFormat`, **`RECEIPT_CHATGPT_PROMPT`**.
-  Fields after the name are **labelled** (any order; `TOTAL:` = line total instead of `PRICE:`); any
+  **The first field is always the name as printed** (a shoe printed as "Style: Samba OG" or
+  "SKU: Samba OG" is a name, never a field). Fields after it are **labelled** (any order; `TOTAL:` = line total instead of `PRICE:`); any
   of SKU / UPC / SIZE may be empty (`SKU:`, `-`, `N/A`). One ITEM line switches the whole paste to
   this reader — the till reader is not run on the same text (a shoe would count twice). A line with
   no price, or with nothing naming the shoe, is listed as left out, never dropped silently.
@@ -1709,7 +1710,8 @@ NOTE | <what could not be read>
   A style code with no size on a line that printed none says so, even beside another note (`sized`).
   **Every reader starts with `newRead()`** (paste, photo, email, re-read): a lookup still out for the
   previous reading has no table to land on, so rows, totals and source always come from one read.
-  The email readers cannot be started while the table is locked. An email that comes back with NO lines
+  The email readers cannot be started while the table is locked. A save ends the reading too (`newRead()`), and
+  nothing can be read in while a save is on its way. An email that comes back with NO lines
   replaces nothing: a reading on screen keeps its rows, its lock and its lookup. Lines past the 300 cap
   are counted, and the message says the receipt cannot be saved complete here (the save endpoint keeps
   300 lines at most — as it always has).

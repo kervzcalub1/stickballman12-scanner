@@ -1369,6 +1369,48 @@ test('a UPC lookup that fails says so on the reading\'s own line, and an email t
   }
 });
 
+test('while a re-read is being saved nothing new can be read in, so a late lookup cannot reopen the saved review', async ({ page }) => {
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: save then paste','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  let release = null; let upcCalls = 0;
+  await page.route('**/api/cart/receipt-upcs', (route) => { upcCalls += 1; return route.fulfill({ json: { ok: true, looked: 0, rows: route.request().postDataJSON().rows } }); });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'save then paste' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    // A first receipt, saved.
+    await card.locator('.bc-paste-box').fill('ITEM | Saved Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 80.00\nTOTAL | 80.00');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await rows.nth(0).locator('.bc-row-tick').click();
+    await card.getByRole('button', { name: 'Save these lines' }).click();
+    await card.getByRole('button', { name: 'Re-read the receipt' }).click();
+    await expect(rows).toHaveCount(1);
+    // Saving the re-read is held; meanwhile another receipt is in the paste box.
+    await page.route('**/api/cart/receipt', (route) => new Promise((done) => { release = () => done(route.continue()); }));
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00\nSUBTOTAL | 25.00\nNOTE | receipt is torn');
+    await card.getByRole('button', { name: 'Save these lines' }).click();
+    await expect.poll(() => typeof release).toBe('function');
+    await expect(card.getByRole('button', { name: 'Read it' })).toBeDisabled();
+    release();
+    // Saved: the review is closed and stays closed; the paste was never read, so no lookup went out.
+    await expect(card.getByRole('button', { name: 'Re-read the receipt' })).toBeVisible();
+    await expect(rows).toHaveCount(0);
+    await page.waitForTimeout(400);
+    await expect(rows).toHaveCount(0);
+    expect(upcCalls).toBe(0);
+    const saved = await pool.query('SELECT sku, total_price FROM buy_cart_receipt_lines WHERE cart_id = $1 AND removed_at IS NULL ORDER BY id', [cartId]);
+    expect(saved.rows.map((r) => `${r.sku}:${Number(r.total_price)}`)).toEqual(['DD1391-100:80']);
+  } finally {
+    await pool.query('DELETE FROM buy_cart_receipt_lines WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
 test('receipt-upcs: who may ask, a UPC that fails its check digit is said and never repaired, a printed style code is left alone', async ({ request }) => {
   const mine = Number((await pool.query(
     `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)

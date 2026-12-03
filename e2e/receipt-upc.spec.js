@@ -231,8 +231,12 @@ test('the paste format, round 2: one amount per field, a whole item count, a lin
   const styled = parseReceipt('ITEM | Style: Samba OG | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00').rows[0];
   expect(styled).toMatchObject({ name: 'Style: Samba OG', sku: '', upc: '196478217290', totalPrice: 25 });
   expect(parseReceipt('ITEM | Code: Red Retro | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Code: Red Retro', sku: 'DD1391-100' });
-  // …unless the name was left off and the line starts with one of the format's own labels.
-  expect(parseReceipt('ITEM | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: null, sku: 'DD1391-100', size: '9' });
+  // Even one of the format's own labels: the first field is never a field.
+  const own = parseReceipt('ITEM | SKU: Samba OG | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00').rows[0];
+  expect(own).toMatchObject({ name: 'SKU: Samba OG', sku: '', upc: '196478217290', totalPrice: 25 });
+  expect(parseReceipt('ITEM | Price: 80.00 | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Price: 80.00', totalPrice: 25, unitPrice: 25 });
+  expect(parseReceipt('ITEM | Size: 12 Runner | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Size: 12 Runner', size: '9' });
+  // "NAME:" is the name saying it is one.
   expect(parseReceipt('ITEM | NAME: Dunk Low | SKU: DD1391-100 | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Dunk Low', sku: 'DD1391-100' });
   // An ITEM line with no labelled field, among real ones, is listed as left out.
   expect(parseReceipt([I('QTY: 1 | PRICE: 25.00'), 'ITEM | Shoe | 9 | 1 | 25.00'].join('\n')).unread).toEqual(['ITEM | Shoe | 9 | 1 | 25.00']);

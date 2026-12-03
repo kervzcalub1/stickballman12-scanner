@@ -236,6 +236,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const sumsUp = subN != null && taxN != null && totalN != null && Math.abs((subN + taxN) - totalN) <= 0.02;
 
   function read(t, source) {
+    if (busy === 'save') return;      // a save is on its way: what is on screen is what is being saved
     newRead();
     setEmailHit(null);          // this reading is not from an email, whatever the last one was
     // Clearing it matters: a note left over from a previous AI read would sit above a
@@ -496,7 +497,10 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         String(subtotal).trim() === '' ? null : Number(subtotal),
         String(tax).trim() === '' ? null : Number(tax),
       );
-      setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn(''); setReadSaid('');
+      // Saved: this reading is over. Nothing still on its way for it (or for anything read since)
+      // may reopen the table.
+      newRead();
+      setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn('');
       onChanged();
     } catch (ex) { if (ex.unauthorized) return onSignOut(); setErr(ex.message); }
     finally { setBusy(''); }
@@ -692,7 +696,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             onChange={(e) => setText(e.target.value)}
             placeholder="…or paste the receipt / order email text here" />
           <div className="bc-paste-btns">
-            <button type="button" className="btn" disabled={!text.trim()} onClick={() => read(text, 'paste')}>Read it</button>
+            <button type="button" className="btn" disabled={!text.trim() || busy === 'save' || looking} onClick={() => read(text, 'paste')}>Read it</button>
             <button type="button" className="btn ghost" onClick={copyPrompt}>{copied ? 'Copied ✓' : 'Copy the ChatGPT prompt'}</button>
           </div>
           <details className="bc-paste-help">

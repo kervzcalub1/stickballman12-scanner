@@ -262,13 +262,13 @@ export function parseReceiptFormat(text, { source = 'paste' } = {}) {
     const parts = line.replace(FORMAT_ITEM_RE, '').split('|').map((x) => x.trim());
     const got = {};
     let name = '';
-    // The FIRST field is the name as printed, whatever it looks like: a shoe printed as
-    // "Style: Samba OG" is a name, not a style code. It is read as a field only when it is
-    // plainly one of the format's own labels (the name was left off the line).
+    // The FIRST field is the name as printed — always, whatever it looks like. A shoe printed as
+    // "Style: Samba OG", "SKU: Samba OG" or "Price: 80.00" is a NAME; reading it as a field would
+    // put a made-up style code or price on the row and skip the labelled field that follows.
+    // (Only a leading "NAME:" is dropped, since that is the name saying it is one.)
     const first = parts[0] ?? '';
-    const firstIsField = /^(?:NAME|SKU|UPC|SIZE|QTY|QUANTITY|PRICE|TOTAL)\s*[:=]/i.test(first);
-    if (!firstIsField) name = field(first, 120);
-    for (const part of firstIsField ? parts : parts.slice(1)) {
+    name = field(first.replace(/^NAME\s*[:=]\s*/i, ''), 120);
+    for (const part of parts.slice(1)) {
       const m = part.match(/^(NAME|SKU|STYLE|UPC|CODE|SIZE|QTY|QUANTITY|PRICE|UNIT|EACH|TOTAL|LINE\s*TOTAL)\s*[:=]\s*(.*)$/i);
       if (!m) continue;
       const k = m[1].toUpperCase().replace(/\s+/g, '');

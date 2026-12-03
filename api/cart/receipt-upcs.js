@@ -23,6 +23,13 @@ const MAX_UPCS = 120;
 const str = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n < 1e7 ? Math.round(n * 100) / 100 : null; };
 
+/**
+ * The lookup can name the shoe and not its size (an Alias match by style only). On a receipt
+ * that printed no size either, the row is not finished: it says so instead of looking done.
+ */
+export const sized = (r) => (r.sku && !r.size && !r.note
+  ? { ...r, note: `UPC ${r.upc} gave the style code but not the size. Type the size off the box.` } : r);
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
@@ -51,7 +58,9 @@ export default async function handler(req, res) {
       const qty = Number.isInteger(Number(r?.qty)) && Number(r.qty) > 0 ? Math.min(Number(r.qty), 999) : 1;
       // The same reading of a UPC the paste parser does: incomplete (a `?`, a letter) or the wrong
       // length is never looked up, and never cut down to a number that happens to be valid.
-      const code = r?.upc == null || r.upc === '' ? {} : readUpcField(String(r.upc).slice(0, 60));
+      // The WHOLE field is read, however long (the body is capped at 256 KB): cutting it first
+      // could cut off the very character that makes it incomplete.
+      const code = r?.upc == null || r.upc === '' ? {} : readUpcField(String(r.upc));
       const sku = str(r?.sku, 40).toUpperCase();
       const note = str(r?.note, 240);
       return {
@@ -74,7 +83,7 @@ export default async function handler(req, res) {
     const bad = (r) => ({ ...r, sku: '', note: `UPC ${r.upc} fails its check digit — a digit is wrong or missing. Check it against the receipt, or type the style code.` });
     const done = await resolveReceiptUpcs(need.filter((r) => gtinValid(r.upc)));
     let i = 0;
-    const out = rows.map((r) => (!(r.upc && !r.sku) ? r : gtinValid(r.upc) ? done[i++] : bad(r)));
+    const out = rows.map((r) => (!(r.upc && !r.sku) ? r : gtinValid(r.upc) ? sized(done[i++]) : bad(r)));
     return send(res, 200, { ok: true, rows: out, looked: distinct.size });
   } catch (e) {
     console.error('[cart/receipt-upcs]', e.message);

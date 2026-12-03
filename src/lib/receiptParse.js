@@ -189,7 +189,9 @@ const field = (v, n) => (blankish(v) ? '' : String(v).replace(/\s+/g, ' ').trim(
 // looks for money inside a line of till text and reads "1300.00" as 300.00 (it only knows
 // comma-grouped thousands); here a figure that is not plainly one amount is no figure at all.
 const fmtMoney = (v) => {
-  const t = String(v ?? '').replace(/[$\s]|usd/gi, '');
+  // One currency mark at the front or the back is dropped; nothing INSIDE the value is, so two
+  // amounts in one field ("$25 $30.00") stay two amounts and are not a figure.
+  const t = String(v ?? '').trim().replace(/^(?:usd\s*|\$\s*)/i, '').replace(/\s*usd$/i, '');
   if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(t)) return undefined;
   const n = Number(t.replace(/,/g, ''));
   return n < 1e7 ? Math.round(n * 100) / 100 : undefined;
@@ -236,7 +238,12 @@ export function parseReceiptFormat(text, { source = 'paste' } = {}) {
     const sum = !FORMAT_ITEM_RE.test(line) && line.match(FORMAT_SUM_RE);
     if (sum) {
       const what = sum[1].toUpperCase().replace(/[\s-]/g, '');
-      if (what === 'ITEMS') { const n = Number(String(sum[2]).replace(/[^0-9]/g, '')); if (Number.isInteger(n) && n > 0 && n < 10000) itemsSold = n; continue; }
+      if (what === 'ITEMS') {
+        // A whole number or it is not a count: "2.0" is 2, never 20; "2?" is not 2.
+        const m = String(sum[2]).trim().match(/^(\d{1,4})(?:\.0+)?$/);
+        if (m && Number(m[1]) > 0) itemsSold = Number(m[1]); else unread.push(line.slice(0, 160));
+        continue;
+      }
       const v = fmtMoney(sum[2]);
       if (v == null) { unread.push(line.slice(0, 160)); continue; }      // "TOTAL | about 300" is said, not guessed at
       if (what === 'SUBTOTAL') subtotal = v; else if (what === 'TAX' || what === 'SALESTAX') tax = v; else statedTotal = v;
@@ -307,6 +314,7 @@ Rules:
 4. SIZE only when the receipt prints a size for that item (9, 10.5, 7Y, 8W). Otherwise leave it empty.
 5. Do NOT merge lines. If the same shoe is printed on six lines, write six ITEM lines, QTY: 1 each. Use a QTY above 1 only when the receipt itself prints a quantity on that line (for example "2 @ 37.97").
 6. PRICE is what was paid for ONE of that item after its own discount: if the receipt prints an original price and then a lower sale, net or "you paid" price for the item, use the lower one. No $ sign, two decimals.
+   If a line is for several of an item and the receipt prints ONLY the amount for the whole line (no price for one), do not divide it yourself: write TOTAL: <amount for the line> in place of PRICE, for example "QTY: 3 | TOTAL: 100.00".
 7. Leave out everything that is not a purchased item: coupons and discounts printed on their own line, bags, gift cards, payments, change, loyalty points, survey text.
 8. Copy the name exactly as printed, even when it is cut off. Do not complete or correct it. If the name contains a | character, replace it with /.
 9. When you finish, check yourself. Add up the QTY of every ITEM line: if the receipt prints an item count, the two must match. Add up QTY x PRICE of every ITEM line: it should equal the printed subtotal. If either does not match, read the receipt again before answering.

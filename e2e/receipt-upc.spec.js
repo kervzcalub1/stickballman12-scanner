@@ -196,3 +196,25 @@ test('the prompt: its self-check works for a line of two pairs, and its examples
   }
   expect(parseReceipt(blocks[1]).rows[0]).toMatchObject({ qty: 2, unitPrice: 84.99, totalPrice: 169.98 });
 });
+
+test('the paste format, round 2: one amount per field, a whole item count, a line total kept exact, a style code with no size says so', async () => {
+  const { parseReceipt, RECEIPT_CHATGPT_PROMPT: P } = await import('../src/lib/receiptParse.js');
+  const I = (rest) => `ITEM | Shoe | SKU: AB1234-100 | UPC: | SIZE: 9 | ${rest}`;
+  // Two amounts in one field are not one amount.
+  for (const line of [I('QTY: 1 | PRICE: $25 $30.00'), I('QTY: 1 | PRICE: 25 30'), I('QTY: 1 | TOTAL: $25 $30.00')]) {
+    const out = parseReceipt(line); expect(out.rows).toEqual([]); expect(out.unread).toHaveLength(1);
+  }
+  expect(parseReceipt([I('QTY: 1 | PRICE: 25.00'), 'TOTAL | $25 $30.00'].join('\n'))).toMatchObject({ statedTotal: null, unread: ['TOTAL | $25 $30.00'] });
+  for (const ok of ['$25.00', '25.00 USD', 'USD 25', '$ 25.00']) expect(parseReceipt(I(`QTY: 1 | PRICE: ${ok}`)).rows[0].totalPrice).toBe(25);
+  // The item count is a whole number or it is said to be unreadable.
+  expect(parseReceipt([I('QTY: 2 | PRICE: 25.00'), 'ITEMS | 2.0'].join('\n'))).toMatchObject({ itemsSold: 2, unread: [] });
+  for (const bad of ['2?', '2 pairs', '1.5', '0']) expect(parseReceipt([I('QTY: 2 | PRICE: 25.00'), `ITEMS | ${bad}`].join('\n'))).toMatchObject({ itemsSold: null, unread: [`ITEMS | ${bad}`] });
+  // Three for $100.00 with no price for one: the prompt says to write the line total, and it stays $100.00.
+  expect(P).toContain('write TOTAL: <amount for the line> in place of PRICE');
+  expect(parseReceipt(I('QTY: 3 | TOTAL: 100.00')).rows[0]).toMatchObject({ qty: 3, totalPrice: 100, unitPrice: 33.33 });
+  // A UPC that gave a style code and no size, on a line with no printed size, is not a finished row.
+  const { sized } = await import('../api/cart/receipt-upcs.js');
+  expect(sized({ sku: 'ID1481', size: null, upc: '196478217290' }).note).toMatch(/gave the style code but not the size/);
+  expect(sized({ sku: 'ID1481', size: '10', upc: '196478217290' }).note).toBeUndefined();
+  expect(sized({ sku: '', size: null, upc: '196478217290', note: 'not found' }).note).toBe('not found');
+});

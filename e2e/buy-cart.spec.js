@@ -1076,6 +1076,8 @@ test('a receipt pasted in the ITEM format: UPC-only lines get their style code a
     await expect(card.getByRole('button', { name: 'Copy the ChatGPT prompt' })).toBeVisible();
     await card.getByText('A receipt with no style code on it').click();
     await expect(card.locator('.bc-paste-format')).toContainText('ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290');
+    // The whole prompt is on the page too, for a browser that cannot copy for you.
+    expect(await card.getByLabel(/The prompt for ChatGPT/).inputValue()).toContain('Reply with ONE code block and nothing else');
 
     await card.locator('.bc-paste-box').fill([
       '```',
@@ -1127,13 +1129,16 @@ test('the ITEM format on the page: a late UPC answer never overwrites the table,
   await page.route('**/api/cart/receipt-upcs', (route) => new Promise((done) => {
     calls += 1;
     const body = route.request().postDataJSON();
-    answer = () => done(route.fulfill({ json: { ok: true, looked: 2, rows: body.rows.map((r) => (r.upc && !r.sku ? { ...r, sku: 'ID1481', size: '10' } : r)) } }));
+    const sizeOf = { 196478217375: '13W', 196478217382: '11' };       // the lookup's own size, with its suffix
+    answer = () => done(route.fulfill({ json: { ok: true, looked: 4, rows: body.rows.map((r) => (r.upc && !r.sku ? { ...r, sku: 'ID1481', size: sizeOf[r.upc] || '10' } : r)) } }));
   }));
   const PASTE = ['ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00',
     'ITEM | adidas Gazelle Shoes | SKU: | UPC: 196478217306 | SIZE: | QTY: 1 | PRICE: 25.00',
     'ITEM | Torn Barcode Shoe | SKU: | UPC: 1?96478217290 | SIZE: | QTY: 1 | PRICE: 25.00',
     'ITEM | Nike Name Only A | SKU: | UPC: | SIZE: | QTY: 1 | PRICE: 25.00',
     'ITEM | Nike Name Only B | SKU: | UPC: | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | adidas Wide Shoe | SKU: | UPC: 196478217375 | SIZE: 13 | QTY: 1 | PRICE: 25.00',
+    'ITEM | adidas Other Shoe | SKU: | UPC: 196478217382 | SIZE: | QTY: 1 | PRICE: 25.00',
     'ITEM | Bad Quantity | SKU: | UPC: | SIZE: | QTY: 1.5 | PRICE: 25.00',
     'SUBTOTAL | 1125.00', 'NOTE | bottom of the receipt is torn off'].join('\n');
   try {
@@ -1144,9 +1149,14 @@ test('the ITEM format on the page: a late UPC answer never overwrites the table,
     const rows = card.locator('.bc-review-table tbody tr');
     const readIt = async () => { answer = null; await card.locator('.bc-paste-box').fill(PASTE); await card.getByRole('button', { name: 'Read it' }).click(); await expect.poll(() => typeof answer).toBe('function'); };
 
-    // 1. Cancel while the lookup is out: the answer does not bring the table back.
+    // 1. While the lookup is out the lines cannot be saved, even with every row ticked and a total typed:
+    //    a line still waiting for its style code would be left off the receipt.
     await readIt();
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(7);
+    for (const tick of await rows.locator('.bc-row-tick').all()) await tick.click();
+    await card.getByLabel('Total charged').fill('175');
+    await expect(card.getByRole('button', { name: 'Save these lines' })).toBeDisabled();
+    //    Cancel while it is out: the answer does not bring the table back.
     await card.getByRole('button', { name: 'Cancel' }).click();
     await expect(rows).toHaveCount(0);
     answer();
@@ -1155,7 +1165,7 @@ test('the ITEM format on the page: a late UPC answer never overwrites the table,
 
     // 2. Edit, tick and remove while it is out: all of it survives the answer.
     await readIt();
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(7);
     // What was pasted and is not a row is said: the bad quantity, and the receipt's own note.
     await expect(card.locator('.error')).toContainText('1 line was left out');
     await expect(card.locator('.error')).toContainText('Bad Quantity');
@@ -1172,15 +1182,24 @@ test('the ITEM format on the page: a late UPC answer never overwrites the table,
     await rows.nth(0).locator('input').nth(4).fill('20');                 // the first Samba's total: 25 → 20
     await rows.nth(0).locator('.bc-row-tick').click();
     await rows.nth(1).locator('input').first().fill('TYPED-001');         // the Gazelle's style code typed by hand
+    await rows.nth(6).locator('input').nth(1).fill('12');                  // a size typed while the lookup is out (it will say 11)
     await rows.nth(4).getByRole('button', { name: 'Remove row' }).click();
-    await expect(rows).toHaveCount(4);
+    await expect(rows).toHaveCount(6);
     answer();
     await expect(rows.nth(0).locator('input').first()).toHaveValue('ID1481');          // the answer filled the blank code…
     await expect(rows.nth(0).locator('input').nth(1)).toHaveValue('10');
     await expect(rows.nth(0).locator('input').nth(4)).toHaveValue('20');                // …and left the edit,
-    await expect(rows.nth(0)).toHaveClass(/bc-row-ok/);                                 // the tick,
     await expect(rows.nth(1).locator('input').first()).toHaveValue('TYPED-001');        // the typed code,
-    await expect(rows).toHaveCount(4);                                                  // and the removal.
+    await expect(rows).toHaveCount(6);                                                  // and the removal.
+    // The tick was given to a row with no style code and no size. What will be saved has changed, so it is asked for again.
+    await expect(rows.nth(0)).toHaveClass(/bc-row-pending/);
+    // The receipt printed 13; the UPC is 13W. The checked size, with its suffix, is the one shown.
+    await expect(rows.nth(4).locator('input').first()).toHaveValue('ID1481');
+    await expect(rows.nth(4).locator('input').nth(1)).toHaveValue('13W');
+    // A size typed during the lookup that the UPC does not agree with: no style code is filled in, and the row says why.
+    await expect(rows.nth(5).locator('input').first()).toHaveValue('');
+    await expect(rows.nth(5).locator('input').nth(1)).toHaveValue('12');
+    await expect(rows.nth(5)).toContainText('is ID1481 size 11, but size 12 is typed here');
     await expect(card.locator('.error')).toContainText('The receipt’s own note');       // still said after the answer
     expect(calls).toBe(2);
   } finally {
@@ -1222,6 +1241,12 @@ test('receipt-upcs: who may ask, a UPC that fails its check digit is said and ne
     expect(torn.body.rows[0].note).toMatch(/has a digit that could not be read/);
     expect(torn.body.rows[1].note).toMatch(/19 digits/);
     expect(torn.body.rows[2].note).toBe('kept as sent');
+    // The whole field is read before anything is cut: an unreadable digit far along it still counts.
+    const padded = await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [
+      { sku: '', upc: `196478217290${' '.repeat(48)}?`, qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste' }] });
+    expect(padded.body.looked).toBe(0);
+    expect(padded.body.rows[0].upc).toBeUndefined();
+    expect(padded.body.rows[0].note).toMatch(/has a digit that could not be read/);
 
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [] })).status).toBe(400);
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: 999999999, rows })).status).toBe(404);

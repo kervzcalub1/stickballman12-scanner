@@ -23,7 +23,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api.js';
 import { lazyImport } from '../lib/chunkLoad.js';
 import { textFromPdf } from '../lib/pdfText.js';
-import { PriceInput } from './common.jsx';
+import { PriceInput, copyToClipboard } from './common.jsx';
 import { parseReceipt, compareReceiptToApproved, RECEIPT_CHATGPT_PROMPT } from '../lib/receiptParse.js';
 import { receiptCheckSentence, checkReceiptRead } from '../lib/receiptCheck.js';
 import { receiptAfterRemoval } from '../lib/buycartRules.js';
@@ -171,8 +171,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const [note, setNote] = useState('');
   const [copied, setCopied] = useState(false);
   async function copyPrompt() {
-    try { await navigator.clipboard.writeText(RECEIPT_CHATGPT_PROMPT); setCopied(true); setTimeout(() => setCopied(false), 2500); }
-    catch { setErr('Could not copy from this browser. Open “A receipt with no style code on it” below for the format.'); }
+    if (await copyToClipboard(RECEIPT_CHATGPT_PROMPT)) { setCopied(true); setTimeout(() => setCopied(false), 2500); }
+    else setErr('Could not copy from this browser. Open “A receipt with no style code on it” below: the whole prompt is there to select and copy.');
   }
   // The order number off the shop's email. A string, never a number: a leading zero is
   // part of it, and adidas / Nike numbers carry letters and dashes.
@@ -298,12 +298,22 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       const found = new Map(keyed.map((k, i) => [k.fk, r.rows[i]]));
       const cur = rowsNow.current;
       if (!cur) return;
-      // Only a row still as it was read (no style code typed, the same UPC) takes the answer;
-      // its tick, its price and every other row are left exactly as the person has them.
+      // A row takes the answer only while it is still the row that was asked about: no style
+      // code typed since, the same UPC. Its price and every other row stay as the person has them.
+      const sent = new Map(keyed.map((k) => [k.fk, k]));
+      const sameSize = (a, b) => parseFloat(String(a).replace(/[^0-9.]/g, '')) === parseFloat(String(b).replace(/[^0-9.]/g, ''));
       const after = cur.map((row) => {
         const hit = row.fk && found.get(row.fk);
         if (!hit || String(row.sku || '').trim() || row.upc !== hit.upc) return row;
-        return { ...row, sku: hit.sku || '', size: row.size || hit.size || '', note: hit.note };
+        const typed = String(row.size || '').trim();
+        const wasSent = String(sent.get(row.fk)?.size || '').trim();
+        // A size typed WHILE the lookup was out, which the UPC does not agree with: neither is
+        // taken on trust. The code is not filled in; the row says what each one claims.
+        if (hit.sku && hit.size && typed && typed !== wasSent && !sameSize(typed, hit.size))
+          return { ...row, ok: false, note: `UPC ${hit.upc} is ${hit.sku} size ${hit.size}, but size ${typed} is typed here. Check which is right, then type the style code.` };
+        // Otherwise the lookup's size is the one that was checked (and it carries the W / Y / C).
+        // What is about to be saved has changed, so a tick given to the empty row no longer stands.
+        return { ...row, sku: hit.sku || '', size: hit.size || typed, note: hit.note, ok: false };
       });
       setRows(after); say(after);
     } catch (ex) {
@@ -455,6 +465,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const uncheckedCount = (rows || []).filter((r) => !r.ok).length;
 
   async function commit() {
+    // Not while style codes are still on their way: a line without one is not sent, and saving
+    // now would file the receipt short of the lines the lookup is about to complete.
+    if (busy === 'upc') return;
     setBusy('save'); setErr('');
     try {
       await api.cartSaveReceipt(
@@ -670,6 +683,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               Copy the prompt, give it to ChatGPT with the photo of the receipt, and paste what it answers into the box above.
               It writes one line per item in the shape below; leave empty whatever the receipt does not print. A UPC is looked up here for its style code and size.
             </p>
+            <label className="field-label" htmlFor={`bc-prompt-${cart.id}`}>The prompt for ChatGPT (tap inside, select all, copy)</label>
+            <textarea id={`bc-prompt-${cart.id}`} className="input bc-paste-prompt" rows={6} readOnly value={RECEIPT_CHATGPT_PROMPT} onFocus={(e) => e.target.select()} />
             <pre className="bc-paste-format">{'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97\nSUBTOTAL | 918.49\nTAX | 75.78\nTOTAL | 994.27\nITEMS | 18'}</pre>
           </details>
         </div>
@@ -764,7 +779,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 </span>
               )}
             </div>
-            <button type="button" className="btn primary" disabled={busy === 'save' || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
+            <button type="button" className="btn primary" disabled={busy === 'save' || busy === 'upc' || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
               title={uncheckedCount > 0 ? `Tick the ${uncheckedCount} unchecked row${uncheckedCount === 1 ? '' : 's'} first` : undefined}>
               {busy === 'save' ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
             </button>

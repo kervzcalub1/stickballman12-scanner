@@ -339,6 +339,7 @@ export function ManifestReports({ onHome, onSignOut }) {
   const [newOpen, setNewOpen] = useQueryParam('new', '');
   const [data, setData] = useState(null);
   const [focusRow, setFocusRow] = useState(null);
+  const [focusMissing, setFocusMissing] = useState('');   // the ?id= that could not be read
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [taking, setTaking] = useState(null);
@@ -358,23 +359,30 @@ export function ManifestReports({ onHome, onSignOut }) {
     const n = ++reads.current; const v = viewRef.current; const f = focusRef.current;
     try {
       const d = await api.manifestReports(v);
-      const one = f ? (await api.inboundIssue(f)).row : null;
       if (n !== reads.current) return;
-      setData(d); setError('');
-      if (f) setFocusRow(one);
-    } catch (e) { if (e.unauthorized) return onSignOut(); if (n === reads.current) setError(e.message); }
+      setData(d); setError('');          // the list is usable whatever happens to the one report below
+    } catch (e) { if (e.unauthorized) return onSignOut(); if (n === reads.current) setError(e.message); return; }
+    if (!f) return;
+    try {
+      const one = (await api.inboundIssue(f)).row;
+      if (n === reads.current) setFocusRow(one);
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      if (n === reads.current) { setFocusRow(null); setFocusMissing(String(f)); setError(`Report #${f} could not be opened: ${e.message}`); }
+    }
   }
   useEffect(() => { setData(null); load(); }, [view, focus]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['inbound_issues'], load, { mount: false });
 
   const rows = useMemo(() => {
     if (focus && focusRow) return [focusRow];
+    if (focus && focusMissing === String(focus)) return [];     // never another case shown as the one asked for
     const t = q.trim().toUpperCase();
     return (data?.rows || []).filter((r) => !t
       || [`#${r.id}`, r.supplier, r.manifest?.store, r.manifest?.orderNumber, r.online_store, r.online_order_number, r.tracking_number,
         r.batch_code, r.owner, r.reported_by, r.description, typeLabel(r.scope, r.type)]
         .some((v) => String(v || '').toUpperCase().includes(t)));
-  }, [data, q, focus, focusRow]);
+  }, [data, q, focus, focusRow, focusMissing]);
   // One order from one store = one card, however many parcels were reported on it.
   const groups = useMemo(() => groupManifestReports(rows), [rows]);
   const canWork = !!data?.canWork;
@@ -448,7 +456,8 @@ export function ManifestReports({ onHome, onSignOut }) {
 
       <div className="ii-list">
         {!data ? <div className="card"><p className="muted">Loading…</p></div> : !rows.length ? (
-          <div className="card"><p className="muted">{data.rows.length ? 'Nothing matches the search.'
+          <div className="card"><p className="muted">{focus && focusMissing === String(focus) ? `Report #${focus} is not shown. Use “Show all” above for the list.`
+            : data.rows.length ? 'Nothing matches the search.'
             : view === 'open' ? 'Nothing waiting. Every reported discrepancy has an owner.'
               : view === 'working' ? 'Nothing being worked right now.' : 'Nothing here yet.'}</p></div>
         ) : groups.map((g) => (g.rows.length > 1 ? (

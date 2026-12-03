@@ -111,8 +111,28 @@ export const reportOrderNo = (r) => str(r?.manifest?.orderNumber || r?.online_or
 // Letters and digits only, of any alphabet, case folded: "Macy's" = "Macys", "Foot Locker" =
 // "FootLocker", "Nike™" = "Nike", "Straße" = "STRASSE". Symbols are DROPPED, never spelled out
 // (no compatibility folding: that would turn "™" into the letters TM), so a value made only of
-// symbols has no key and stands alone; two stores that differ in any letter stay two stores.
-const sameKey = (v) => String(v || '').normalize('NFC').toLowerCase().toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+// symbols has no key and stands alone. Accents are part of the letter and are KEPT (\p{M}):
+// upper-casing can split an accented letter into letter + mark, and dropping the mark would
+// make "ǰ" the same as "j".
+export const sameKey = (v) => String(v || '').toLowerCase().toUpperCase().normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]/gu, '');
+
+/**
+ * The store + order # a report is ABOUT, as one pair from one source — for grouping. The
+ * two display helpers above each fall back on their own, which is fine for showing a fact
+ * but could pair a hand report's store with the order # of a DIFFERENT store's linked order.
+ *   · the report typed an order #          -> its own store (or the supplier) + that number;
+ *   · it did not, an online order is linked -> the linked order's store + number, unless the
+ *     report names another store (then there is no pair: it stands alone);
+ *   · neither                               -> no pair.
+ */
+export function reportIdentity(r) {
+  const typedStore = str(r?.manifest?.store, 120); const typedOrder = str(r?.manifest?.orderNumber, 80);
+  if (typedOrder) return { store: typedStore || str(r?.supplier, 120), orderNumber: typedOrder };
+  const linkedOrder = str(r?.online_order_number, 80); const linkedStore = str(r?.online_store, 120);
+  if (!linkedOrder) return null;
+  if (typedStore && linkedStore && sameKey(typedStore) !== sameKey(linkedStore)) return null;
+  return { store: linkedStore || typedStore || str(r?.supplier, 120), orderNumber: linkedOrder };
+}
 
 /**
  * One order, one card (owner, 2026-12-04: "some inbounds have the same order number, from
@@ -131,18 +151,20 @@ const sameKey = (v) => String(v || '').normalize('NFC').toLowerCase().toUpperCas
 export function groupManifestReports(rows) {
   const out = []; const at = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {
-    const order = sameKey(reportOrderNo(r)); const store = sameKey(reportStore(r));
+    const about = reportIdentity(r);
+    const order = sameKey(about?.orderNumber); const store = sameKey(about?.store);
     const key = order && store ? `${store}|${order}` : `#${r?.id}`;
     if (at.has(key)) { out[at.get(key)].rows.push(r); continue; }
     at.set(key, out.length);
-    out.push({ key, store: reportStore(r), orderNumber: reportOrderNo(r), rows: [r] });
+    out.push({ key, store: about?.store || reportStore(r), orderNumber: about?.orderNumber || reportOrderNo(r), rows: [r] });
   }
   // Inside a card the parcels read in the order they were reported, whatever the tab's sort,
   // and the card is named the way the first report typed it.
   for (const g of out) {
     if (g.rows.length < 2) continue;
     g.rows.sort((x, y) => Number(x.id) - Number(y.id));
-    g.store = reportStore(g.rows[0]); g.orderNumber = reportOrderNo(g.rows[0]);
+    const first = reportIdentity(g.rows[0]);
+    g.store = first.store; g.orderNumber = first.orderNumber;
   }
   return out;
 }

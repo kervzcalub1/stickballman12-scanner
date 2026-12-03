@@ -11,7 +11,7 @@ import { test, expect } from '@playwright/test';
 import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
-import { groupManifestReports, groupSummary, groupGapWords } from '../src/lib/manifestReports.js';
+import { groupManifestReports, groupSummary, groupGapWords, reportIdentity } from '../src/lib/manifestReports.js';
 
 loadEnv();
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -165,6 +165,18 @@ test('grouping: same order # AND same store go together; anything less stands al
   expect(ids([r(1, '™', 'A1'), r(2, 'TM', 'A1')])).toEqual([[1], [2]]);
   expect(ids([r(1, 'Straße', 'A1'), r(2, 'STRAẞE', 'A1'), r(3, 'strasse', 'A1')])).toEqual([[1, 2, 3]]);
   expect(ids([r(1, 'Nike', 'Ord™1'), r(2, 'Nike', 'ORD1'), r(3, 'Nike', '™'), r(4, 'Nike', 'TM')])).toEqual([[1, 2], [3], [4]]);
+  // An accent is part of the letter (kept); case is not. On the store AND on the order #.
+  expect(ids([r(1, 'Nike', 'Aǰ1'), r(2, 'Nike', 'Aj1'), r(3, 'Nike', 'AJ1')])).toEqual([[1], [2, 3]]);
+  expect(ids([r(1, 'Nike', 'Μαΐου'), r(2, 'Nike', 'Μαΐου'.toUpperCase()), r(3, 'Nike', 'Μαιου')])).toEqual([[1, 2], [3]]);
+  expect(ids([r(1, 'Μαΐου', 'A1'), r(2, 'Μαΐου'.toUpperCase(), 'A1'), r(3, 'Μαιου', 'A1'), r(4, 'Café', 'A1'), r(5, 'CAFÉ', 'a1'), r(6, 'Cafe', 'A1')])).toEqual([[1, 2], [3], [4, 5], [6]]);
+  // Store and order # come as ONE pair from one source: a hand report of Kohls with no order #
+  // of its own never borrows the number of a Nike order its parcel happens to be linked to.
+  const linked = (id, store, more) => ({ id, type: 'manifest', status: 'open', expected_count: 2, received_count: 1, manifest: { store, orderNumber: '' }, ...more });
+  expect(reportIdentity(linked(1, 'Kohls', { online_store: 'Nike', online_order_number: 'A1' }))).toBeNull();
+  expect(ids([linked(1, 'Kohls', { online_store: 'Nike', online_order_number: 'A1' }), r(2, 'Kohls', 'A1')])).toEqual([[1], [2]]);
+  // …while a linked order of the SAME store still supplies the missing number, and an app find groups on its own pair.
+  expect(ids([linked(1, 'kohl’s', { online_store: 'Kohls', online_order_number: 'A-1' }), r(2, 'Kohls', 'A1'),
+    { id: 3, type: 'online_order', status: 'open', supplier: 'Some Supplier', online_store: 'KOHLS', online_order_number: 'a1' }])).toEqual([[1, 2, 3]]);
   // Equal totals over several parcels is not "different pairs": one short and one over cancel out.
   expect(groupGapWords(4, 4)).toBe('same total — see each parcel');
   expect(groupGapWords(7, 4)).toBe('SHORT by 3 in total');
@@ -317,4 +329,20 @@ test('Take all on a phone: the reader changes tab while it runs and stays there;
   await expect(page.getByRole('button', { name: /Take/ })).toHaveCount(0);
   // The 80-character order # is in the result line, and the page still does not scroll sideways.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test('a report link that cannot be read: the page settles, says so, and the list and counts stay usable', async ({ page }) => {
+  const one = { id: 9200, type: 'manifest', scope: 'shipment', status: 'open', expected_count: 2, received_count: 1, supplier: 'Kohls', tracking_number: '1ZMOCK9200',
+    created_at: new Date().toISOString(), reported_by: 'E2E MR Brent', photos: [], manifest: { origin: 'online', store: 'Kohls', orderNumber: 'C-3', lines: [], boxPhotos: [], manifestPhotos: [], labelPhotos: [] } };
+  await page.route('**/api/inbound-issues/manifests?*', (route) => route.fulfill({ json: { ok: true, rows: [one], counts: { open: 1, working: 0 }, canWork: true, me: PH_USER.uid } }));
+  await page.route('**/api/inbound-issues/get?*', (route) => route.fulfill({ status: 404, json: { ok: false, error: 'No such case.' } }));
+  await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
+    [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
+  await page.goto('/ph/manifest-reports?view=open&id=4242');
+  await expect(page.locator('.error')).toContainText('Report #4242 could not be opened: No such case.');
+  await expect(page.getByText('Loading…')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Not taken (1)' })).toBeVisible();          // the counts came with the list
+  await expect(page.locator('#report-9200')).toHaveCount(0);                             // another case is not shown as #4242
+  await page.getByRole('button', { name: 'Show all' }).click();
+  await expect(page.locator('#report-9200')).toBeVisible();
 });

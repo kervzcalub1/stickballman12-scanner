@@ -63,7 +63,10 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
 - **One order, one card** (owner, 2026-12-04: *"some inbounds have the same order number, from the
   same supplier — consolidate them into one card"*). Reports whose **order # AND store / supplier**
   are both known and equal (letters and digits only, of any alphabet, any case: *Macy's* = *Macys*,
-  *Foot Locker* = *FootLocker*, *Nike™* = *Nike*; symbols are dropped, never spelled out) are shown as one card
+  *Foot Locker* = *FootLocker*, *Nike™* = *Nike*; symbols are dropped, never spelled out; an accent is part of the letter and is
+  kept — `sameKey`) are shown as one card. The store and the order # are taken as **one pair from one
+  source** (`reportIdentity`): the report's own order # with its own store, else the linked online
+  order's store + number unless the report names a different store. They are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is
@@ -78,7 +81,9 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   every Take button is off. What could not be taken is named by number with the server's reason on
   its own line (`claimErr`, `role="alert"`), which a list refresh does not clear; what was taken is
   said beside it. The refresh after a Take reads the tab **on screen** (`viewRef`), and a late answer
-  never replaces a newer one (`reads`), so changing tab mid-run is safe.
+  never replaces a newer one (`reads`), so changing tab mid-run is safe. The list is saved as soon as it
+  arrives; a `?id=` that cannot be read says so (`Report #N could not be opened`) and shows no other
+  case in its place.
 - PH / admin: **Take it** here (the normal `claim`); everything after that (waiting on the store,
   ask the warehouse, resolve with the refund) is on the case: **Open the case →** Inbound Issues.
 - Home: card badge + "Manifest discrepancies not taken" (admins), PH home "Manifest discrepancies

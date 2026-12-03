@@ -108,9 +108,11 @@ export const trackKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/
 /** The store / supplier and the order # a report is about, wherever they came from. */
 export const reportStore = (r) => str(r?.manifest?.store || r?.online_store || r?.supplier, 120);
 export const reportOrderNo = (r) => str(r?.manifest?.orderNumber || r?.online_order_number, 80);
-// Letters and digits only, of any alphabet: "Macy's" = "Macys", "Foot Locker" = "FootLocker",
-// and two stores that differ only in non-Latin letters stay two stores.
-const sameKey = (v) => String(v || '').normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+// Letters and digits only, of any alphabet, case folded: "Macy's" = "Macys", "Foot Locker" =
+// "FootLocker", "Nike™" = "Nike", "Straße" = "STRASSE". Symbols are DROPPED, never spelled out
+// (no compatibility folding: that would turn "™" into the letters TM), so a value made only of
+// symbols has no key and stands alone; two stores that differ in any letter stay two stores.
+const sameKey = (v) => String(v || '').normalize('NFC').toLowerCase().toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /**
  * One order, one card (owner, 2026-12-04: "some inbounds have the same order number, from

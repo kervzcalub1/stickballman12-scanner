@@ -8027,7 +8027,7 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .mr-parcel.ii-resolved { border-left-color: #6bbf8a; }
 .mr-group.ii-resolved { opacity: 1; }
 /* An order # can be 80 characters with no space in it: it breaks rather than widen the page. */
-.mr-group > .ii-head > b { min-width: 0; overflow-wrap: anywhere; }
+.mr-group > .ii-head > b, .mr-msg { min-width: 0; overflow-wrap: anywhere; }
 .mr-form { max-width: 560px; }
 .mr-order { font-size: 13px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(110,168,254,.45); background: rgba(110,168,254,.1); }
 .mr-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; align-items: end; }

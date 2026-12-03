@@ -348,11 +348,21 @@ export function ManifestReports({ onHome, onSignOut }) {
   const [claimErr, setClaimErr] = useState('');
   const [big, setBig] = useState(null);
 
+  // The tab and the open report as they are NOW. A Take that started on one tab finishes by
+  // reading the list again, possibly after the reader moved to another tab: it must read the
+  // tab on screen, and an answer that comes back after a newer read must not replace it.
+  const viewRef = useRef(view); viewRef.current = view;
+  const focusRef = useRef(focus); focusRef.current = focus;
+  const reads = useRef(0);
   async function load() {
+    const n = ++reads.current; const v = viewRef.current; const f = focusRef.current;
     try {
-      setData(await api.manifestReports(view)); setError('');
-      if (focus) setFocusRow((await api.inboundIssue(focus)).row);
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+      const d = await api.manifestReports(v);
+      const one = f ? (await api.inboundIssue(f)).row : null;
+      if (n !== reads.current) return;
+      setData(d); setError('');
+      if (f) setFocusRow(one);
+    } catch (e) { if (e.unauthorized) return onSignOut(); if (n === reads.current) setError(e.message); }
   }
   useEffect(() => { setData(null); load(); }, [view, focus]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['inbound_issues'], load, { mount: false });
@@ -431,9 +441,9 @@ export function ManifestReports({ onHome, onSignOut }) {
           {!focus && <input className="input ii-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Store, supplier, order #, tracking # or #case" aria-label="Search" />}
         </div>
         {focus && <div className="ii-focus muted sm">Showing report #{focus}. <button type="button" className="btn xs ghost" onClick={() => { setFocus(''); setFocusRow(null); }}>Show all</button></div>}
-        {error && <div className="error mt">{error}</div>}
-        {claimErr && <div className="error mt" role="alert">{claimErr}</div>}
-        {note && <div className="ok mt" role="status">{note}</div>}
+        {error && <div className="error mt mr-msg">{error}</div>}
+        {claimErr && <div className="error mt mr-msg" role="alert">{claimErr}</div>}
+        {note && <div className="ok mt mr-msg" role="status">{note}</div>}
       </div>
 
       <div className="ii-list">

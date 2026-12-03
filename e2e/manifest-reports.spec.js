@@ -160,6 +160,11 @@ test('grouping: same order # AND same store go together; anything less stands al
   expect(ids([r(1, 'Foot Locker', 'W-123'), r(2, 'FootLocker', 'w123'), r(3, 'Finish Line', 'W123')])).toEqual([[1, 2], [3]]);
   expect(ids([r(1, 'Nike 東京', 'A1'), r(2, 'Nike 大阪', 'A1')])).toEqual([[1], [2]]);
   expect(ids([r(1, '東京', 'A1'), r(2, '大阪', 'A1'), r(3, '!!', 'A1'), r(4, '??', 'A1')])).toEqual([[1], [2], [3], [4]]);   // no letters left = no key
+  // Symbols are dropped, never spelled out; case is folded. On the store AND on the order #.
+  expect(ids([r(1, 'Nike™', 'A-1'), r(2, 'Nike', 'A1'), r(3, 'NIKE®', 'a1')])).toEqual([[1, 2, 3]]);
+  expect(ids([r(1, '™', 'A1'), r(2, 'TM', 'A1')])).toEqual([[1], [2]]);
+  expect(ids([r(1, 'Straße', 'A1'), r(2, 'STRAẞE', 'A1'), r(3, 'strasse', 'A1')])).toEqual([[1, 2, 3]]);
+  expect(ids([r(1, 'Nike', 'Ord™1'), r(2, 'Nike', 'ORD1'), r(3, 'Nike', '™'), r(4, 'Nike', 'TM')])).toEqual([[1, 2], [3], [4]]);
   // Equal totals over several parcels is not "different pairs": one short and one over cancel out.
   expect(groupGapWords(4, 4)).toBe('same total — see each parcel');
   expect(groupGapWords(7, 4)).toBe('SHORT by 3 in total');
@@ -273,4 +278,43 @@ test('Take all: a parcel someone else took is named and stays named; one run at 
   await expect(B.getByRole('button', { name: '✋ Take all 2' })).toBeEnabled();
   await expect(page.getByRole('status')).toHaveCount(0);
   expect(claims).toEqual([9001, 9002, 9003, 9004]);                          // each parcel asked for exactly once
+});
+
+test('Take all on a phone: the reader changes tab while it runs and stays there; a long order # in the result still fits', async ({ page }) => {
+  const LONG = 'W'.repeat(80);
+  const row = (id, status, orderNumber) => ({ id, type: 'manifest', scope: 'shipment', status, expected_count: 2, received_count: 1,
+    supplier: 'Kohls', tracking_number: `1ZMOCK${id}`, created_at: new Date().toISOString(), reported_by: 'E2E MR Brent', photos: [],
+    owner: status === 'open' ? null : 'E2E MR Ruby', manifest: { origin: 'online', store: 'Kohls', orderNumber, lines: [], boxPhotos: [], manifestPhotos: [], labelPhotos: [] } });
+  const LISTS = { open: [row(9003, 'open', LONG), row(9004, 'open', LONG)], working: [row(9100, 'in_progress', 'B-2')] };
+  const asked = []; const claims = [];
+  await page.route('**/api/inbound-issues/manifests?*', (route) => {
+    const view = new URL(route.request().url()).searchParams.get('view'); asked.push(view);
+    return route.fulfill({ json: { ok: true, rows: LISTS[view] || [], counts: { open: 2, working: 1 }, canWork: true, me: PH_USER.uid } });
+  });
+  await page.route('**/api/inbound-issues/action', async (route) => {
+    claims.push(route.request().postDataJSON().id);
+    await new Promise((done) => setTimeout(done, 700));
+    return route.fulfill({ json: { ok: true, row: {} } });
+  });
+  await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
+    [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/ph/manifest-reports?view=open');
+
+  await page.getByRole('button', { name: '✋ Take all 2' }).click();
+  // Mid-run (the first claim has not answered yet) the reader moves to Being worked.
+  const mark = asked.length;
+  await page.getByRole('tab', { name: /Being worked/ }).click();
+  await expect(page.locator('#report-9100')).toBeVisible();
+  // The run finishes and reads the list again: the tab ON SCREEN, not the one it started on.
+  await expect(page.getByRole('status')).toContainText(`#9003, #9004 are yours (order #${LONG})`);
+  expect(claims).toEqual([9003, 9004]);
+  await expect.poll(() => asked.at(-1)).toBe('working');
+  expect(asked.slice(mark)).not.toContain('open');                            // never the tab it started on
+  await expect(page.getByRole('tab', { name: /Being worked/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#report-9100')).toBeVisible();
+  await expect(page.locator('#report-9003, #report-9004')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Take/ })).toHaveCount(0);
+  // The 80-character order # is in the result line, and the page still does not scroll sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 });

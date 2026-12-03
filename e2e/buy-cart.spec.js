@@ -1183,9 +1183,10 @@ test('the ITEM format on the page: the review is locked while UPCs are looked up
     // 2. Read again and let it answer.
     await readIt();
     // What was pasted and is not a row is said: the bad quantity, and the receipt's own note.
-    await expect(card.locator('.error')).toContainText('1 line was left out');
-    await expect(card.locator('.error')).toContainText('Bad Quantity');
-    await expect(card.locator('.error')).toContainText('The receipt’s own note: bottom of the receipt is torn off');
+    const said = card.locator('.bc-read-said');
+    await expect(said).toContainText('1 line was left out');
+    await expect(said).toContainText('Bad Quantity');
+    await expect(said).toContainText('The receipt’s own note: bottom of the receipt is torn off');
     // A subtotal that printed above $999.99 is that amount, and an absent tax / total is not called $0.00.
     await expect(card.getByLabel('Goods (subtotal)')).toHaveValue('1175');
     await expect(card).not.toContainText('tax $0.00');
@@ -1205,7 +1206,7 @@ test('the ITEM format on the page: the review is locked while UPCs are looked up
     await expect(sku(6)).toHaveValue('DD1391-100'); await expect(size(6)).toHaveValue('9');
     // Every row waits for its tick: none was given before the style codes were in.
     await expect(card).toContainText('7 of 7 still to check');
-    await expect(card.locator('.error')).toContainText('The receipt’s own note');             // still said after the answer
+    await expect(said).toContainText('The receipt’s own note');                               // still said after the answer
     // And now it is an ordinary review: edit, tick, remove.
     await rows.nth(0).locator('input').nth(4).fill('20');
     await rows.nth(0).locator('.bc-row-tick').click();
@@ -1251,7 +1252,7 @@ test('one receipt on screen at a time: an email that answers while pasted UPCs a
     await expect(card.getByLabel('Total charged')).toHaveValue('25');
     // The email answers: the table is now the EMAIL's receipt — rows, totals and source. Nothing the
     // paste said about itself (its own NOTE) is left hanging over the email's lines.
-    await expect(card.locator('.error')).toContainText('The receipt’s own note: corner torn off');
+    await expect(card.locator('.bc-read-said')).toContainText('The receipt’s own note: corner torn off');
     emailAnswer();
     await expect(card.locator('.error')).toHaveCount(0);
     await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
@@ -1294,14 +1295,18 @@ test('an email with nothing on it leaves a pasted receipt and its UPC lookup exa
     await card.getByPlaceholder(/Order \/ transaction number/).fill('W112233');
     await card.getByRole('button', { name: 'Find it in the email' }).click();
     await expect.poll(() => typeof emailAnswer).toBe('function');
-    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00\nITEM | Printed Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 15.00\nTOTAL | 40.00');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00\nITEM | Printed Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 15.00\nITEM | No Price Shoe | SKU: | UPC: | SIZE: | QTY: 1 | PRICE:\nTOTAL | 40.00\nNOTE | receipt is torn');
     await card.getByRole('button', { name: 'Read it' }).click();
     await expect.poll(() => typeof upcAnswer).toBe('function');
     // The email comes back with no lines: said, and nothing else moves. The table is still the paste's,
     // still locked, and not relabelled as read from that email.
     emailAnswer();
-    await expect(card.locator('.error')).toContainText('nothing on it read as a purchased item');
-    await expect(card.locator('.error')).toContainText('The lines on screen are unchanged');
+    const said = card.locator('.bc-read-said'); const other = card.locator('.error:not(.bc-read-said)');
+    await expect(other).toContainText('nothing on it read as a purchased item');
+    await expect(other).toContainText('The lines on screen are unchanged');
+    // What the paste said about itself is still there, beside the email's message, not under it.
+    await expect(said).toContainText('1 line was left out');
+    await expect(said).toContainText('The receipt’s own note: receipt is torn');
     await expect(rows).toHaveCount(2);
     await expect(card.locator('fieldset.bc-review-lock')).toHaveJSProperty('disabled', true);
     await expect(card).not.toContainText('Read from the email');
@@ -1313,6 +1318,8 @@ test('an email with nothing on it leaves a pasted receipt and its UPC lookup exa
     await expect(rows.nth(1).locator('input').first()).toHaveValue('DD1391-100');
     await expect(card.getByLabel('Total charged')).toHaveValue('40');
     await expect(card.locator('fieldset.bc-review-lock')).toHaveJSProperty('disabled', false);
+    await expect(said).toContainText('1 line was left out');                        // and after the lookup too
+    await expect(said).toContainText('The receipt’s own note: receipt is torn');
   } finally {
     await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
     await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);

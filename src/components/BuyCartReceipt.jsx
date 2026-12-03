@@ -280,7 +280,11 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // read (a UPC answer above all) no longer has a table to land on. One receipt on screen at a time —
   // its rows, its totals and its source always come from the same read.
   const rowsNow = useRef(null); rowsNow.current = rows;
-  const newRead = () => { readNo.current += 1; setLooking(false); return readNo.current; };
+  // What the reading on screen says about ITSELF — lines left out, lines past the cap, the receipt's
+  // own NOTE. Its own line, not `err`: any later message (an email that found nothing, a failed
+  // lookup) would overwrite it there, and it must stay for as long as these rows do.
+  const [readSaid, setReadSaid] = useState('');
+  const newRead = () => { readNo.current += 1; setLooking(false); setReadSaid(''); return readNo.current; };
   async function readFormat(parsed) {
     const mine = newRead();
     const keyed = parsed.rows.map((r, i) => ({ ...r, fk: `${mine}:${i}` }));
@@ -296,11 +300,12 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       ...parsed.notes.map((n) => `The receipt’s own note: ${n}`),
     ].filter(Boolean).join(' ');
     if (!keyed.length) { setRows(null); setErr(`No ITEM line could be read. ${said}`.trim()); return; }
+    setReadSaid(said);
     // Only the figures the receipt printed are checked: an absent tax is unknown, not $0.00.
     const given = (v) => (v == null ? undefined : v);
     const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: given(parsed.subtotal), tax: given(parsed.tax), statedTotal: given(parsed.statedTotal), itemsSold: given(parsed.itemsSold) })));
     say(keyed);
-    setErr(said);
+    setErr('');
     if (!keyed.some((r) => r.upc && !r.sku)) return;
     setLooking(true);
     try {
@@ -318,7 +323,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       setRows(unchecked(after)); say(after);
     } catch (ex) {
       if (ex.unauthorized) return onSignOut();
-      if (mine === readNo.current) setErr(`${said} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or press Read it again.`.trim());
+      if (mine === readNo.current) setErr(`The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or Cancel and read it again.`);
     } finally { if (mine === readNo.current) setLooking(false); }
   }
 
@@ -489,7 +494,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         String(subtotal).trim() === '' ? null : Number(subtotal),
         String(tax).trim() === '' ? null : Number(tax),
       );
-      setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn('');
+      setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn(''); setReadSaid('');
       onChanged();
     } catch (ex) { if (ex.unauthorized) return onSignOut(); setErr(ex.message); }
     finally { setBusy(''); }
@@ -797,7 +802,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               title={uncheckedCount > 0 ? `Tick the ${uncheckedCount} unchecked row${uncheckedCount === 1 ? '' : 's'} first` : undefined}>
               {busy === 'save' ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
             </button>
-            <button type="button" className="btn ghost" onClick={() => { readNo.current += 1; setLooking(false); setRows(null); setRereading(false); setEmailHit(null); setErr(''); setNote(''); }}>Cancel</button>
+            <button type="button" className="btn ghost" onClick={() => { newRead(); setRows(null); setRereading(false); setEmailHit(null); setErr(''); setNote(''); }}>Cancel</button>
           </div>
         </div>
       )}
@@ -807,6 +812,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
           burying it in the same grey as everything else wastes the one sentence that
           tells a reviewer how hard to look. */}
       {note && <p className={`bc-read-note ${/does not|gap|but the receipt|missing/i.test(note) ? 'bad' : 'ok'}`}>{note}</p>}
+      {readSaid && rows && <div className="error mt bc-read-said" role="status">{readSaid}</div>}
       {err && <div className="error mt">{err}</div>}
     </section>
   );

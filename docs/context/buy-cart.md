@@ -1697,7 +1697,9 @@ NOTE | <what could not be read>
   unreadable digit) or not 12–14 digits is **never looked up and never cut down** — the row keeps its
   price and says why (`readUpcField`, used by the parser and the endpoint).
 - Everything pasted and not in the table is said: unusable ITEM lines, lines past the 300 cap, and the
-  receipt's own `NOTE |` line. A name-only line shows its printed name under the style-code box.
+  receipt's own `NOTE |` line. It has its own line on the screen (`readSaid`, `.bc-read-said`), kept for as
+  long as that reading's rows are — another message (an email that found nothing, a failed lookup)
+  goes beside it, never over it. A name-only line shows its printed name under the style-code box.
 - **The review is locked while a lookup is out** (`looking`, its own flag — not `busy`, which an
   upload or save would take over): the rows are shown with their prices inside a disabled
   `fieldset.bc-review-lock`; no edit, tick, add, remove, save or upload until the answer is in (a few

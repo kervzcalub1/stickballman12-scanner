@@ -21,8 +21,14 @@ const MAX_ROWS = 300;
 // Distinct UPCs looked up in one call. Each is up to four catalogue requests.
 const MAX_UPCS = 120;
 const str = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
-// Absent stays absent: `Number(null)` and `Number('')` are 0, and a missing price is not a price of $0.00.
-const num = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) && n >= 0 && n < 1e7 ? Math.round(n * 100) / 100 : null; };
+// Absent stays absent: `Number(null)`, `Number('')`, `Number('  ')` and `Number([])` are all 0, and a
+// missing price is not a price of $0.00. Only a number, or a string that is one, is an amount.
+const num = (v) => {
+  const t = typeof v === 'string' ? v.trim() : v;
+  if (!(typeof t === 'number' || (typeof t === 'string' && t !== ''))) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 && n < 1e7 ? Math.round(n * 100) / 100 : null;
+};
 
 /**
  * The lookup can name the shoe and not its size (an Alias match by style only). On a receipt

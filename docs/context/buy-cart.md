@@ -1707,7 +1707,10 @@ NOTE | <what could not be read>
   A style code with no size on a line that printed none says so, even beside another note (`sized`).
   **Every reader starts with `newRead()`** (paste, photo, email, re-read): a lookup still out for the
   previous reading has no table to land on, so rows, totals and source always come from one read.
-  The email readers cannot be started while the table is locked.
+  The email readers cannot be started while the table is locked. An email that comes back with NO lines
+  replaces nothing: a reading on screen keeps its rows, its lock and its lookup. Lines past the 300 cap
+  are counted, and the message says the receipt cannot be saved complete here (the save endpoint keeps
+  300 lines at most — as it always has).
 - The whole prompt is also in the fold-out (copy falls back through `copyToClipboard`). It tells
   ChatGPT to write `TOTAL:` in place of `PRICE:` for a multi-pair line that prints no unit price.
 - A till's own heading such as `Item | Size | Qty | Price` is not the format (an ITEM line needs a

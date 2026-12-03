@@ -279,6 +279,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // EVERY reader that fills the review table starts here: whatever was on its way for the previous
   // read (a UPC answer above all) no longer has a table to land on. One receipt on screen at a time —
   // its rows, its totals and its source always come from the same read.
+  const rowsNow = useRef(null); rowsNow.current = rows;
   const newRead = () => { readNo.current += 1; setLooking(false); return readNo.current; };
   async function readFormat(parsed) {
     const mine = newRead();
@@ -291,7 +292,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     // lines past the cap, and what the receipt's own NOTE says is missing.
     const said = [
       parsed.unread.length ? `${parsed.unread.length} line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no usable price or quantity, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}` : '',
-      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. Add them by hand with “Add a row”.` : '',
+      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. A receipt is saved with ${parsed.rows.length} lines at most, so this one cannot be saved complete from here: tell an admin before saving.` : '',
       ...parsed.notes.map((n) => `The receipt’s own note: ${n}`),
     ].filter(Boolean).join(' ');
     if (!keyed.length) { setRows(null); setErr(`No ITEM line could be read. ${said}`.trim()); return; }
@@ -442,13 +443,21 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   }
 
   function applyEmailReading(r, id) {
-      newRead();
-      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
       if (!r.rows?.length) {
-        setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.`);
+        // An email with nothing on it replaces NOTHING. A reading already on screen (and a UPC
+        // lookup still out for it) is left exactly as it is: it keeps its lock, its rows and
+        // its source. Only the message is new.
+        const open = rowsNow.current != null;
+        if (!open) setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
+        setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.${open ? ' The lines on screen are unchanged.' : ''}`);
         if (r.file) onChanged();   // the evidence was still filed; the list should show it
         return;
       }
+      // It has lines: it becomes the receipt on screen, whole. Whatever the previous reading said
+      // about itself (lines left out, its own NOTE) goes with that reading.
+      newRead();
+      setErr('');
+      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
       setRows(unchecked(r.rows));
       setStatedTotal(r.statedTotal != null ? String(r.statedTotal) : '');
       setSubtotal(r.subtotal != null ? String(r.subtotal) : '');

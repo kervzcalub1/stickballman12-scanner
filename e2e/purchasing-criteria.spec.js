@@ -483,6 +483,25 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     await expect(page.locator('[data-criteria-checks] li').last()).toContainText('4 sold (needs 6+)');
   });
 
+  // Label left / value right across a wide column put each figure nearer the NEXT label
+  // than its own. Every figure must start right under its own label.
+  test('on a desktop each market figure sits right under its own label', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openCalc(page, { role: 'admin', marketSales: SUMMARY });
+    await priceSize10(page);
+    await expect(page.locator('[data-market-sales]')).toBeVisible();
+    const pairs = await page.evaluate(() => [...document.querySelectorAll('[data-market-sales] .pc-mkt-rows > div')].map((d) => {
+      const [l, v] = [...d.children].map((el) => el.getBoundingClientRect());
+      return { label: d.children[0].textContent, dx: Math.round(Math.abs(v.left - l.left)), dy: Math.round(v.top - l.bottom) };
+    }));
+    expect(pairs.map((p) => p.label)).toEqual(['Last 30 days', 'Last 7 days', 'Average a week', 'Average a month', 'Sold for (30 days)']);
+    for (const p of pairs) {
+      expect(p.dx, `${p.label}: value starts under its label`).toBeLessThanOrEqual(1);
+      expect(p.dy, `${p.label}: value is just below its label`).toBeGreaterThanOrEqual(0);
+      expect(p.dy, `${p.label}: value is just below its label`).toBeLessThanOrEqual(8);
+    }
+  });
+
   test('on a phone the strip and the checks fit; nothing scrolls sideways', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openCalc(page, { role: 'admin', marketSales: SUMMARY });

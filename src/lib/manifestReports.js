@@ -105,6 +105,61 @@ export function manifestReportProblem({ origin, store, lines = [], listed, got, 
 /** A tracking number as a key: letters and digits only, upper case. */
 export const trackKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+/** The store / supplier and the order # a report is about, wherever they came from. */
+export const reportStore = (r) => str(r?.manifest?.store || r?.online_store || r?.supplier, 120);
+export const reportOrderNo = (r) => str(r?.manifest?.orderNumber || r?.online_order_number, 80);
+const nameKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+
+/**
+ * One order, one card (owner, 2026-12-04: "some inbounds have the same order number, from
+ * the same supplier — consolidate them into one card"). An order that arrives as several
+ * parcels gets a case per parcel; on the page they read as ONE problem with one store to
+ * contact, so they are shown together.
+ *
+ * Reports go together only when BOTH the order # and the store / supplier are known and
+ * equal (letters and digits only, any case). A report with no order # stands alone: the
+ * same store alone says nothing about it being the same order. The cases themselves are
+ * untouched — each is still taken and resolved on its own.
+ *
+ * Order is kept: a group sits where its first report sat in the list.
+ *   -> [{ key, store, orderNumber, rows: [...] }]   (rows.length === 1 = an ordinary card)
+ */
+export function groupManifestReports(rows) {
+  const out = []; const at = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const order = trackKey(reportOrderNo(r)); const store = nameKey(reportStore(r));
+    const key = order && store ? `${store}|${order}` : `#${r?.id}`;
+    if (at.has(key)) { out[at.get(key)].rows.push(r); continue; }
+    at.set(key, out.length);
+    out.push({ key, store: reportStore(r), orderNumber: reportOrderNo(r), rows: [r] });
+  }
+  // Inside a card the parcels read in the order they were reported, whatever the tab's sort,
+  // and the card is named the way the first report typed it.
+  for (const g of out) {
+    if (g.rows.length < 2) continue;
+    g.rows.sort((x, y) => Number(x.id) - Number(y.id));
+    g.store = reportStore(g.rows[0]); g.orderNumber = reportOrderNo(g.rows[0]);
+  }
+  return out;
+}
+
+/**
+ * What a group adds up to. The pair totals are given only when every report in it is a
+ * hand report: each of those counts ITS OWN parcel's paper, so they add. A mismatch the app
+ * found is counted against the whole order, and adding two of those would count it twice.
+ */
+export function groupSummary(rows) {
+  const n = (f) => rows.filter(f).length;
+  const addable = rows.every((r) => r?.type === 'manifest' && r.expected_count != null && r.received_count != null);
+  return {
+    open: n((r) => r.status === 'open'),
+    working: n((r) => r.status === 'in_progress' || r.status === 'waiting'),
+    resolved: n((r) => r.status === 'resolved'),
+    listed: addable ? rows.reduce((t, r) => t + Number(r.expected_count), 0) : null,
+    got: addable ? rows.reduce((t, r) => t + Number(r.received_count), 0) : null,
+  };
+}
+
 /** The page's tabs → which case statuses each one holds. */
 export const VIEWS = [
   ['open', 'Not taken'],

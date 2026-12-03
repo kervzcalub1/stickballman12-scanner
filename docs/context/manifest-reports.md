@@ -60,6 +60,17 @@ search, `?id=` opens one report. A card shows manifest vs box with **SHORT by N*
 "same count, different pairs", store, order #, tracking (courier link), batch if received, the
 rows (the ones that differ in red), the two photo groups, who reported and who owns it.
 - Lists **both** `manifest` and `online_order` cases: the app's own finds are the same problem.
+- **One order, one card** (owner, 2026-12-04: *"some inbounds have the same order number, from the
+  same supplier — consolidate them into one card"*). Reports whose **order # AND store / supplier**
+  are both known and equal (letters and digits only, any case) are shown as one card
+  (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
+  order on top, how many reports and their states, then each parcel as its own block (tracking,
+  rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is
+  still taken and resolved on its own; **✋ Take all N** (2+ untaken) is the same `claim` once per
+  parcel. No order # → never grouped. Grouping is within the tab being read (a taken parcel and an
+  untaken one of the same order meet on **All**). The "all together" pair total shows only when
+  every report in the card is a hand report: those count their own parcel and add up, an app find
+  is counted against the whole order. Tab counts and the home badge still count **cases**, not cards.
 - PH / admin: **Take it** here (the normal `claim`); everything after that (waiting on the store,
   ask the warehouse, resolve with the refund) is on the case: **Open the case →** Inbound Issues.
 - Home: card badge + "Manifest discrepancies not taken" (admins), PH home "Manifest discrepancies
@@ -70,7 +81,8 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
 ## Tests
 `e2e/manifest-reports.spec.js`: both photos required, a real difference required, supplier role
 403, the case's fields, duplicate → 409 with the case id, no-tracking report, list + PH claim,
-badge count, the page and the form's messages, PH's copy of the page.
+badge count, the page and the form's messages, PH's copy of the page, one card per order (grouping
+rules + Take all).
 
 ## Not yet
 - The alert links the photos; it does not attach them as Telegram pictures.

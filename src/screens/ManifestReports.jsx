@@ -22,6 +22,7 @@ import { estDate, estTime } from '../lib/format.js';
 import { STATUSES, outcomeLabel, ago, typeLabel } from '../lib/inboundIssues.js';
 import {
   ORIGINS, VIEWS, originLabel, gapWords, manifestTotals, manifestReportProblem, cleanManifestLines, MAX_LINES,
+  groupManifestReports, groupSummary, reportStore, reportOrderNo,
 } from '../lib/manifestReports.js';
 
 const when = (t) => (t ? `${estDate(t)} ${estTime(t)} EST` : '');
@@ -52,17 +53,19 @@ function Photos({ label, urls, onOpen }) {
   );
 }
 
-function Report({ row, canWork, focused, onTake, busy, onOpenPhoto }) {
+// `nested`: one parcel inside an order's card (ReportGroup) — the store and order # are on
+// the card's own heading, so they are not repeated on every parcel.
+function Report({ row, canWork, focused, onTake, busy, onOpenPhoto, nested = false }) {
   const m = row.manifest || null;
   const lines = cleanManifestLines(m?.lines);
   const resolved = row.status === 'resolved';
   const gap = gapWords(row.expected_count, row.received_count);
-  const store = m?.store || row.online_store || row.supplier;
-  const orderNo = m?.orderNumber || row.online_order_number;
+  const store = reportStore(row);
+  const orderNo = reportOrderNo(row);
   // Photos not filed under "boxes" or "manifest": added to the case later, or an automatic find's.
   const other = (row.photos || []).filter((u) => !(m?.boxPhotos || []).includes(u) && !(m?.manifestPhotos || []).includes(u) && !(m?.labelPhotos || []).includes(u));
   return (
-    <div className={`ii-case ii-${row.status}${focused ? ' focused' : ''}`} id={`report-${row.id}`}>
+    <div className={`${nested ? 'mr-parcel' : 'ii-case'} ii-${row.status}${focused ? ' focused' : ''}`} id={`report-${row.id}`}>
       <div className="ii-head">
         <b>#{row.id}</b>
         <span className={`inbound-chip sm ${CHIP[row.status] || ''}`}>{row.status === 'open' ? 'Not taken' : STATUSES[row.status]}</span>
@@ -76,8 +79,8 @@ function Report({ row, canWork, focused, onTake, busy, onOpenPhoto }) {
       </div>
 
       <div className="ii-facts">
-        <Fact label={m?.origin === 'supplier' ? 'Supplier' : 'Store'}>{store}</Fact>
-        <Fact label="Order #">{orderNo}</Fact>
+        {!nested && <Fact label={m?.origin === 'supplier' ? 'Supplier' : 'Store'}>{store}</Fact>}
+        {!nested && <Fact label="Order #">{orderNo}</Fact>}
         <Fact label="Tracking #">{row.tracking_number ? <TrackingLink number={row.tracking_number} /> : <span className="muted">none given</span>}</Fact>
         <Fact label="Received as">{row.batch_code && <>{row.batch_code}{row.box_number != null ? ` · box ${row.box_number}` : ''}</>}</Fact>
         <Fact label="Reported">{row.reported_by || '—'} · {when(row.created_at)}</Fact>
@@ -125,6 +128,51 @@ function Report({ row, canWork, focused, onTake, busy, onOpenPhoto }) {
           {canWork ? 'Open the case to work it →' : 'Open the case →'}
         </a>
       </div>
+    </div>
+  );
+}
+
+// Several reports about ONE order from one store / supplier, as one card: the order on top,
+// what it adds up to, then each parcel with its own tracking number, photos and owner.
+// Each parcel is still its own case (taken and resolved separately); "Take all" is the
+// same claim, once per parcel nobody has yet.
+function ReportGroup({ group, canWork, taking, takingAll, onTake, onTakeAll, onOpenPhoto }) {
+  const { rows } = group;
+  const sum = groupSummary(rows);
+  const worst = sum.open ? 'open' : sum.working ? 'in_progress' : 'resolved';
+  const supplier = rows.every((r) => r.manifest?.origin === 'supplier');
+  const untaken = rows.filter((r) => r.status === 'open');
+  const gap = gapWords(sum.listed, sum.got);
+  return (
+    <div className={`ii-case mr-group ii-${worst}`} data-order-group={group.orderNumber}>
+      <div className="ii-head">
+        <b>Order #{group.orderNumber}</b>
+        <span className="inbound-chip sm muted">{rows.length} reports on this order</span>
+        {sum.open > 0 && <span className="inbound-chip sm bad">{sum.open} not taken · urgent</span>}
+        {sum.working > 0 && <span className="inbound-chip sm info">{sum.working} being worked</span>}
+        {sum.resolved > 0 && <span className="inbound-chip sm ok">{sum.resolved} resolved</span>}
+      </div>
+      <div className="ii-facts">
+        <Fact label={supplier ? 'Supplier' : 'Store'}>{group.store}</Fact>
+        <Fact label="Order #">{group.orderNumber}</Fact>
+        <Fact label="Reports">{rows.map((r) => `#${r.id}`).join(' · ')}</Fact>
+      </div>
+      {sum.listed != null && (
+        <div className="ii-title">
+          All {rows.length} together: manifests list <span className="mr-n">{sum.listed}</span> · in the boxes <span className="mr-n">{sum.got}</span>
+          {gap && <span className={`mr-gap ${sum.listed > sum.got ? 'short' : ''}`}>{gap}</span>}
+        </div>
+      )}
+      {canWork && untaken.length > 1 && (
+        <div className="ii-actions">
+          <button type="button" className="btn sm primary" disabled={takingAll || taking != null} onClick={() => onTakeAll(group)}>
+            {takingAll ? 'Taking…' : `✋ Take all ${untaken.length}`}
+          </button>
+        </div>
+      )}
+      {rows.map((r) => (
+        <Report key={r.id} row={r} nested canWork={canWork} busy={taking === r.id || takingAll} onTake={onTake} onOpenPhoto={onOpenPhoto} />
+      ))}
     </div>
   );
 }
@@ -294,6 +342,7 @@ export function ManifestReports({ onHome, onSignOut }) {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [taking, setTaking] = useState(null);
+  const [takingAll, setTakingAll] = useState('');
   const [big, setBig] = useState(null);
 
   async function load() {
@@ -313,6 +362,8 @@ export function ManifestReports({ onHome, onSignOut }) {
         r.batch_code, r.owner, r.reported_by, r.description, typeLabel(r.scope, r.type)]
         .some((v) => String(v || '').toUpperCase().includes(t)));
   }, [data, q, focus, focusRow]);
+  // One order from one store = one card, however many parcels were reported on it.
+  const groups = useMemo(() => groupManifestReports(rows), [rows]);
   const canWork = !!data?.canWork;
   const counts = data?.counts || {};
 
@@ -324,6 +375,22 @@ export function ManifestReports({ onHome, onSignOut }) {
       await load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
     setTaking(null);
+  }
+
+  // Every parcel of the order nobody has yet, one claim each. One that somebody else took
+  // in the meantime is said, and the rest are still taken.
+  async function takeAll(group) {
+    const todo = group.rows.filter((r) => r.status === 'open');
+    setTakingAll(group.key); setError(''); setNote('');
+    const done = []; const failed = [];
+    for (const r of todo) {
+      try { await api.inboundIssueAction(r.id, 'claim'); done.push(r.id); }
+      catch (e) { if (e.unauthorized) return onSignOut(); failed.push(`#${r.id}: ${e.message}`); }
+    }
+    if (done.length) setNote(`${done.map((id) => `#${id}`).join(', ')} ${done.length === 1 ? 'is' : 'are'} yours (order #${group.orderNumber}). Work each on its case, then resolve it with what came back.`);
+    if (failed.length) setError(`Not taken — ${failed.join(' · ')}`);
+    await load();
+    setTakingAll('');
   }
 
   return (
@@ -358,10 +425,13 @@ export function ManifestReports({ onHome, onSignOut }) {
           <div className="card"><p className="muted">{data.rows.length ? 'Nothing matches the search.'
             : view === 'open' ? 'Nothing waiting. Every reported discrepancy has an owner.'
               : view === 'working' ? 'Nothing being worked right now.' : 'Nothing here yet.'}</p></div>
-        ) : rows.map((r) => (
-          <Report key={r.id} row={r} canWork={canWork} focused={String(r.id) === String(focus)} busy={taking === r.id}
+        ) : groups.map((g) => (g.rows.length > 1 ? (
+          <ReportGroup key={g.key} group={g} canWork={canWork} taking={taking} takingAll={takingAll === g.key}
+            onTake={take} onTakeAll={takeAll} onOpenPhoto={setBig} />
+        ) : (
+          <Report key={g.rows[0].id} row={g.rows[0]} canWork={canWork} focused={String(g.rows[0].id) === String(focus)} busy={taking === g.rows[0].id}
             onTake={take} onOpenPhoto={setBig} />
-        ))}
+        )))}
       </div>
 
       {big && (

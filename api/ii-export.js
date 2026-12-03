@@ -1,4 +1,4 @@
-// GET /api/ii-export  ->  { ok, rows, capped, at }
+// GET /api/ii-export  ->  { ok, rows, at }
 //
 // Every pair we hold that could go up for sale, for the bulk upload to Intelligent
 // Inventory (docs/context/ii-export.md). Read-only: one query, nothing is marked,
@@ -19,8 +19,8 @@ export default async function handler(req, res) {
     return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   try {
-    const { rows, capped } = await listIiExportItems();
-    return send(res, 200, { ok: true, rows, capped, at: new Date().toISOString() });
+    const { rows } = await listIiExportItems();
+    return send(res, 200, { ok: true, rows, at: new Date().toISOString() });
   } catch (e) {
     console.error('[ii-export]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load the inventory for the II export.' });

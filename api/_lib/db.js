@@ -25,6 +25,7 @@ import { REJECT_CODES } from '../../src/lib/sheinRejected.js';
 import { photoKey, PHOTO_SKIP_MAX } from '../../src/lib/sheinPublish.js';
 import { styleIn } from '../../src/lib/cancellations.js';
 import { skuCodes } from '../../src/lib/sku.js';
+import { sizeMatchKey } from '../../src/lib/iiExport.js';
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
@@ -15345,18 +15346,22 @@ const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 //   box_swap (not sellable until boxed), returned, pre_sold (promised to a buyer — the
 //   STATUS, which Inventory can set by hand without touching the pre_sell flag);
 //   nor a pre_sell pair, nor one on the waitlist (kept off listing until its date),
-//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an empty shoe box
-//   (batches.kind = 'boxes': stock, but not a shoe).
+//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an in-store buy
+//   (kind = 'instore': listed to the stores BY HAND, never through II — in-store.md),
+//   nor an empty shoe box (kind = 'boxes': stock, but not a shoe).
+// Counted old stock (kind = 'existing') IS in: it was on II before, and comes back the same way.
 export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned', 'pre_sold'];
-export const II_EXPORT_MAX = 60000;
-const iiCostKey = (v) => String(v || '').trim().toUpperCase();
+export const II_EXPORT_EXCLUDED_KINDS = ['instore', 'boxes'];
+const iiCode = (v) => String(v || '').trim().toUpperCase().replace(/^-+|-+$/g, '');
 /**
- * `{ rows, capped }`. Each row also carries a cost to fall back on when the pair has none of
- * its own: `upc_cost` = the newest cost we hold for the same UPC, `size_cost` = the newest
- * for a pair sharing ANY style code with it (`skuCodes`: "A/B" and "B" are the same shoe)
- * in the same, KNOWN size. Both are read from SHOES only — an empty shoe box carries the
- * shoe's SKU, size and UPC and costs $3 — and from sold pairs too (a sold pair still tells
- * what that shoe cost).
+ * Every row, uncapped (the file must be able to hold all of it), each with a cost to fall
+ * back on when the pair has none of its own:
+ *   `upc_cost`  = the NEWEST cost we hold for the same UPC (leading zeros aside);
+ *   `size_cost` = the NEWEST cost among pairs sharing ANY style code with it (`skuCodes`:
+ *                 "A/B" and "B" are the same shoe) in the same shoe size (`sizeMatchKey`:
+ *                 "9" = "9.0" = "9 M"; a women's 9 is not a men's 9; an unknown size matches nothing).
+ * Both are read from SHOES only — an empty shoe box carries the shoe's SKU, size and UPC and
+ * costs $3 — and from sold pairs too (a sold pair still tells what that shoe cost).
  */
 export async function listIiExportItems() {
   const [rows, costs] = await Promise.all([
@@ -15370,39 +15375,40 @@ export async function listIiExportItems() {
          AND i.pre_sell = false
          AND i.goat_only = false
          AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
-         AND (b.kind IS NULL OR b.kind <> 'boxes')
-       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id
-       LIMIT $2`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_MAX + 1]),
-    // Newest first, so the first cost met for a key is the newest one.
+         AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
+       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_EXCLUDED_KINDS]),
+    // Newest first: a row's position IS its age, so "newest" below is "smallest position".
     rawQuery(`
-      SELECT i.sku, i.size, i.upc, i.cost
+      SELECT i.sku, i.size, i.upc, i.cost, i.gender, i.name
         FROM items i
         LEFT JOIN batches b ON b.id = i.batch_id
        WHERE i.cost IS NOT NULL AND (b.kind IS NULL OR b.kind <> 'boxes')
        ORDER BY i.created_at DESC, i.id DESC`),
   ]);
   const byUpc = new Map(); const bySize = new Map();
-  for (const c of costs) {
+  costs.forEach((c, at) => {
     const u = String(c.upc || '').replace(/^0+/, '');
     if (u && !byUpc.has(u)) byUpc.set(u, c.cost);
-    const z = iiCostKey(c.size);
-    if (!z) continue;                                   // an unknown size matches nothing
+    const z = sizeMatchKey(c.size, { gender: c.gender, name: c.name });
+    if (!z) return;
     for (const code of skuCodes(c.sku)) {
-      const k = `${iiCostKey(code).replace(/^-+|-+$/g, '')}|${z}`;
-      if (!bySize.has(k)) bySize.set(k, c.cost);
+      const k = `${iiCode(code)}|${z}`;
+      if (iiCode(code) && !bySize.has(k)) bySize.set(k, { cost: c.cost, at });
     }
-  }
-  const out = rows.slice(0, II_EXPORT_MAX).map((r) => {
-    const u = String(r.upc || '').replace(/^0+/, '');
-    const z = iiCostKey(r.size);
-    let sizeCost = null;
-    if (z) for (const code of skuCodes(r.sku)) {
-      const hit = bySize.get(`${iiCostKey(code).replace(/^-+|-+$/g, '')}|${z}`);
-      if (hit != null) { sizeCost = hit; break; }
-    }
-    return { ...r, upc_cost: u ? byUpc.get(u) ?? null : null, size_cost: sizeCost };
   });
-  return { rows: out, capped: rows.length > II_EXPORT_MAX };
+  return {
+    rows: rows.map((r) => {
+      const u = String(r.upc || '').replace(/^0+/, '');
+      const z = sizeMatchKey(r.size, { gender: r.gender, name: r.name });
+      // Across ALL of this pair's style codes, the newest — not the first code that has one.
+      let best = null;
+      if (z) for (const code of skuCodes(r.sku)) {
+        const hit = bySize.get(`${iiCode(code)}|${z}`);
+        if (hit && (best == null || hit.at < best.at)) best = hit;
+      }
+      return { ...r, upc_cost: u ? byUpc.get(u) ?? null : null, size_cost: best ? best.cost : null };
+    }),
+  };
 }
 
 /**

@@ -33,34 +33,43 @@ UTF-8 with a BOM and `\n` line ends, as II's sample. Rules in `src/lib/iiExport.
 Boxed pairs we hold and could sell through II: `with_box`; status not in sold / shipped / used /
 missing / issue / no_box / box_swap / returned / **pre_sold** (the status, which Inventory can set by
 hand without the `pre_sell` flag); not `pre_sell`; not on the waitlist (`waitlist_until` in the
-future); not **`goat_only`** (never goes on II — `ph-report.md`); not an empty shoe box
-(`batches.kind = 'boxes'`). In-store and counted "existing" stock ARE in.
-- One query returns everything (cap 60,000; when `capped`, the page offers **no** download — a file
-  called "everything" would not be).
+future); not **`goat_only`** (never goes on II — `ph-report.md`); not an **in-store buy**
+(`kind = 'instore'`: listed to the stores by hand, never through II — `in-store.md`); not an empty
+shoe box (`kind = 'boxes'`). Counted "existing" stock IS in (it was on II before).
+⚠️ **In-store left out is the standing rule applied, not an owner decision for the recount** — if
+the recount relist should carry them through II too, remove `'instore'` from `II_EXPORT_EXCLUDED_KINDS`.
+- One query returns everything, **uncapped** (the file must be able to hold all of it; ~15k pairs
+  ≈ 5 MB today).
 - **Cost fallbacks are worked out in JS from a second query of every costed SHOE** (empty shoe boxes
   excluded: a carton shares the shoe's SKU, size and UPC and costs $3), newest first, sold pairs
-  included: same UPC (leading zeros aside) → else a pair sharing **any style code** (`skuCodes`,
-  so `A/B` and `B` are the same shoe) in the same **known** size. A pair with no size borrows nothing.
-- **Not a shoe size** (`isShoeSize`: "M", "XL", "6-12", "OS" …) → the pair is counted and shown under
-  "Left out: not a shoe size" and is in **no** file (Category is Footwear on every row).
+  included: same UPC (leading zeros aside) → else the **newest** among pairs sharing **any style
+  code** (`skuCodes`: `A/B` and `B` are one shoe; newest across all the pair's codes, not the first
+  code that has one) in the **same shoe size** (`sizeMatchKey`: `9` = `9.0` = `US 9` = `9 M`; a
+  women's 9 — `9W` or a bare 9 on a women's shoe — is not a men's 9; an unknown size matches nothing).
+- **Not a shoe size** (`shoeSize` / `isShoeSize`: "M", "XL", "6-12", "OS", a waist "32", "0", "99") →
+  the pair is counted and shown under "Left out: not a shoe size" and is in **no** file (Category is
+  Footwear on every row). Adult / youth sizes 1–20, child (C / TD / PS) from 0.
 - **After the recount this becomes "what was counted"** — the list source changes, the file does not.
 
 ## The page
 Settings (all in the URL: `?markup=&size=&rows=&per=&page=&q=&show=`): markup %, size format,
-one-row-per-pair or combined, rows on a page (1–5000; 100 / 200 / 500 / 1000 offered). Counts:
+one-row-per-pair or combined, rows on a page (any whole number; 100 / 200 / 500 / 1000 offered). Counts:
 pairs, rows, **no price** and **no cost** (both go up as 0; each is a one-tap filter), costs taken
 from the same shoe. Search, tick rows (kept across pages; cleared when a setting changes the rows),
 and three downloads: **selected**, **this page**, **everything listed**. A fold-out shows the heading
 and the first rows of the page as they will be in the file.
 - **Read-only.** A download changes nothing: no pair is marked exported or listed.
-- **The list is read again at the moment of every download** (and by "Read again"): a page or a
-  selection is found again by key in the fresh list, anything no longer ours to sell is left out and
-  the message says how many. Not live-subscribed on purpose — the whole inventory is 5 MB.
+- **Live** (`useLive(['items','batches'])`, at most one re-read every 15 s, paused while a file is
+  being built) — and **the list is read again at the moment of every download**: a page or a
+  selection is the PAIRS that were on those rows (by pair id, so a combined row neither vanishes
+  when its first pair sells nor grows by a pair that arrived since); pairs no longer ours to sell
+  are left out and the message says how many.
 - Ticks are kept across searches and pages ("selected" = every ticked row, not only the ones the
-  search shows); a setting that changes the rows clears them. Combined rows show every shelf.
-- Rows on a page: any whole number 1–5000. Anything else → the list shows 100 and "this page" cannot
-  be downloaded. The route itself is admin-gated in `App.jsx` (others land on Home; the API is 403).
-- Cells a spreadsheet would run as a formula are prefixed with `'`.
+  search shows); a setting that changes the rows clears them. Combined rows show every shelf, and
+  never mix pairs whose cost came from different places.
+- Rows on a page: any whole number from 1 (a page larger than the list is the whole list). Anything
+  else → the list shows 100 and "this page" cannot be downloaded. The route itself is admin-gated in
+  `App.jsx` (others land on Home; the API is 403).
 
 ## Not confirmed with II (each is one setting or one rule)
 Product ID; the size spelling; one row per pair vs combined; whether a 0 price / 0 cost is accepted;

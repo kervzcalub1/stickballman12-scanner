@@ -11,6 +11,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
+import { useLive } from '../hooks.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
   II_HEADER, DEFAULT_MARKUP, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL,
@@ -47,6 +48,9 @@ export function IiExport({ onHome, onSignOut }) {
     catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The list follows the inventory (a pair sold, received or re-priced anywhere). It is the whole
+  // warehouse in one read, so it re-reads at most every 15 seconds, and not while a file is being built.
+  useLive(['items', 'batches'], load, { mount: false, minGap: 15_000, paused: !!busy });
 
   const markup = parseMarkup(markupRaw);
   const per = parsePageSize(sizeRaw);
@@ -75,7 +79,7 @@ export function IiExport({ onHome, onSignOut }) {
   const pageAllPicked = rows.length > 0 && rows.every((l) => picked.has(l.key));
   // A file that cannot be trusted to be what it says is not offered: the list was cut short, or
   // the page size on screen is not the one typed.
-  const blocked = !!data?.capped || markup == null || viewing || !!busy;
+  const blocked = markup == null || viewing || !!busy;
 
   // A different cut of the list is a different set of lines: what was ticked no longer means the same thing.
   useEffect(() => { setPicked(new Set()); }, [rowMode, fmt, markupRaw]);
@@ -97,13 +101,15 @@ export function IiExport({ onHome, onSignOut }) {
     try {
       const fresh = await api.iiExport();
       setData(fresh);
-      if (fresh.capped) { setError('The list is too long to be loaded whole, so no file was made. Tell an admin.'); return; }
-      const now = build(fresh).filter((l) => !l.notShoe);
-      // "Everything listed" is everything that matches NOW; a page or a selection is those rows, if still there.
-      const keys = new Set(want.map((l) => l.key));
-      const set = which === 'all' ? listed(now, []) : now.filter((l) => keys.has(l.key));
-      const gone = which === 'all' ? 0 : want.length - set.length;
-      if (!set.length) { setError('None of those rows is still in stock to sell, so no file was made.'); return; }
+      // "Everything listed" is everything that matches NOW. A page or a selection is the PAIRS that
+      // were on those rows (by pair, not by row: a combined row is found again whatever its first pair
+      // is now, and never grows by a pair that arrived since) — the ones still ours to sell.
+      const ids = new Set(want.flatMap((l) => l.ids));
+      const set = which === 'all'
+        ? listed(build(fresh).filter((l) => !l.notShoe), [])
+        : build({ rows: fresh.rows.filter((r) => ids.has(r.id)) }).filter((l) => !l.notShoe);
+      const gone = which === 'all' ? 0 : ids.size - pairs(set);
+      if (!set.length) { setError('None of those pairs is still in stock to sell, so no file was made.'); return; }
       const at = Date.now();
       const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -112,7 +118,7 @@ export function IiExport({ onHome, onSignOut }) {
       a.href = url; a.download = `ii-upload-${estDate(at)}-${tag}-${set.length}-rows.csv`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDone(`Downloaded ${set.length} row${set.length === 1 ? '' : 's'} (${pairs(set)} pair${pairs(set) === 1 ? '' : 's'}) at ${estTime(at)} EST, from the inventory as it was at that moment.`
-        + (gone > 0 ? ` ${gone} row${gone === 1 ? ' was' : 's were'} left out: no longer in stock to sell, or changed since this page was read.` : '')
+        + (gone > 0 ? ` ${gone} pair${gone === 1 ? ' was' : 's were'} left out: no longer in stock to sell.` : '')
         + ' Nothing in the app changed.');
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message || 'Could not build the file.'); }
     finally { setBusy(''); }
@@ -127,10 +133,9 @@ export function IiExport({ onHome, onSignOut }) {
       <div className="card">
         <p className="muted sm">
           Every pair we hold that can be sold, as a file in <b>Intelligent Inventory’s</b> own layout, for a bulk upload.
-          Sold, shipped, missing, held, no-box, pre-sold, waitlisted and GOAT-only pairs are left out. Downloading changes nothing here.
+          Sold, shipped, missing, held, no-box, pre-sold, waitlisted, GOAT-only and in-store pairs are left out. Downloading changes nothing here.
         </p>
         {error && <div className="error mt">{error} <button type="button" className="btn xs" onClick={load}>Try again</button></div>}
-        {data?.capped && <div className="error mt">More pairs than this page can load at once, so the list below is cut short and <b>no file can be downloaded</b> — a file called “everything” would not be. Tell an admin.</div>}
 
         <div className="iix-settings">
           <label className="iix-field"><span className="field-label">Markup on the Global Indicator (%)</span>
@@ -153,7 +158,7 @@ export function IiExport({ onHome, onSignOut }) {
           </label>
         </div>
         {markup == null && <div className="error mt">The markup must be a number from 0 to 200, like 12 or 12.5.</div>}
-        {per == null && <div className="error mt">Rows on a page must be a whole number from 1 to 5000. The list shows 100 until it is, and “this page” cannot be downloaded.</div>}
+        {per == null && <div className="error mt">Rows on a page must be a whole number, 1 or more. The list shows 100 until it is, and “this page” cannot be downloaded.</div>}
 
         {data && markup != null && (
           <p className="iix-counts" role="status">

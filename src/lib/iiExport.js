@@ -68,28 +68,62 @@ export function iiCost(row) {
 export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'from the same shoe + size', none: 'no cost on file' };
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
-const SHOE_SIZE_RE = /^\d{1,2}(?:\.5)?\s*(?:M|W|Y|GS|K|C|TD|PS|WIDE)?$/i;
-/** Is this a shoe size at all? ("9", "10.5W", "7Y", "10C", "10.5 Wide") — not "M", "XL", "6-12", "OS". */
-export const isShoeSize = (raw) => SHOE_SIZE_RE.test(String(raw ?? '').trim());
+/**
+ * A stored size read as a SHOE size: `{ n, mark }` (mark = the letter written on it: M, W, Y,
+ * GS, K, C, TD, PS, or WIDE) — or null when it is not one. Spellings the app already treats as
+ * the same size are accepted ("9", "9.0", "US 9", "9 M"); a number that is no shoe size is not
+ * ("0", "32" — a waist — "99", "9.25"), nor a clothing size ("M", "XL", "6-12", "OS").
+ * Adult / youth sizes run 1–20; child sizes (C / TD / PS) from 0.
+ */
+export function shoeSize(raw) {
+  const t = String(raw ?? '').trim().replace(/^US\s*/i, '');
+  const m = t.match(/^(\d{1,2}(?:\.[05])?)\s*(M|W|Y|GS|K|C|TD|PS|WIDE)?$/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const mark = (m[2] || '').toUpperCase();
+  const child = ['C', 'TD', 'PS'].includes(mark);
+  if (n > 20 || n < (child ? 0 : 1)) return null;
+  return { n, mark };
+}
+/** Is this a shoe size at all? */
+export const isShoeSize = (raw) => shoeSize(raw) != null;
+
+/**
+ * Whose size it is: 'W', 'Y', 'C', or '' (men's, unisex, unknown) — read by `sizeParts`, the
+ * same reading the box labels use: the size's own letter, then the pair's gender, then the name.
+ */
+export function sizeScale(raw, { gender, name } = {}) {
+  const z = shoeSize(raw);
+  if (!z) return null;
+  const { suffix } = sizeParts(`${half(z.n)}${z.mark === 'WIDE' ? '' : z.mark}`, gender, name);
+  return { n: z.n, scale: suffix === 'M' ? '' : suffix, wide: z.mark === 'WIDE' };
+}
+/**
+ * One spelling for "the same shoe size", for matching one pair's cost to another's: "9",
+ * "9.0", "US 9" and "9 M" are all `9`; a women's 9 is `9W` however it is stored ("9W", or a
+ * bare 9 on a women's shoe) and is NOT a men's 9. '' when the size is unknown or not a shoe size.
+ */
+export function sizeMatchKey(raw, who) {
+  const z = sizeScale(raw, who);
+  return z ? `${half(z.n)}${z.scale}${z.wide ? 'WIDE' : ''}` : '';
+}
 
 /**
  * Our size → II's. "plain": exactly as stored. "ii": the way II's sample file writes it —
- * a men's N is "NM/(N+1.5)W", a women's N is "(N-1.5)M/NW". Whose size it is comes from
- * `sizeParts` (the size's own suffix, then the pair's gender, then the product name), the
- * same reading the box labels use: a bare "8" on a women's shoe is a WOMEN'S 8 and goes up
- * as "6.5M/8W", never "8M/9.5W". Youth / child sizes have no men's–women's pair and go up
- * with their letter ("6Y", "10C"); a size we do not understand goes up as written.
+ * a men's N is "NM/(N+1.5)W", a women's N is "(N-1.5)M/NW". A bare "8" on a women's shoe is a
+ * WOMEN'S 8 and goes up as "6.5M/8W", never "8M/9.5W". Youth / child sizes have no
+ * men's–women's pair and go up with their letter ("6Y", "10C"); a wide size, or one we do not
+ * understand, goes up as written.
  */
-export function iiSize(raw, format = 'ii', { gender, name } = {}) {
+export function iiSize(raw, format = 'ii', who = {}) {
   const kept = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (format !== 'ii' || !kept) return kept;
-  if (!/^\d{1,2}(?:\.5)?\s*(?:M|W|Y|GS|K|C|TD|PS)?$/i.test(kept)) return kept;       // "10.5 Wide", "6-12", "OS"
-  const { num, suffix } = sizeParts(kept, gender, name);
-  const n = Number(num);
-  if (!Number.isFinite(n)) return kept;
-  if (suffix === 'Y' || suffix === 'C') return `${half(n)}${suffix}`;
-  if (suffix === 'W') return n - 1.5 >= 1 ? `${half(n - 1.5)}M/${half(n)}W` : `${half(n)}W`;
-  return `${half(n)}M/${half(n + 1.5)}W`;                                              // men's, unisex, unknown
+  const z = sizeScale(kept, who);
+  if (!z || z.wide) return kept;
+  const { n, scale } = z;
+  if (scale === 'Y' || scale === 'C') return `${half(n)}${scale}`;
+  if (scale === 'W') return n - 1.5 >= 1 ? `${half(n - 1.5)}M/${half(n)}W` : `${half(n)}W`;
+  return `${half(n)}M/${half(n + 1.5)}W`;
 }
 
 // Brand is not a column of ours: it is read off the name. Longest names first, so "New
@@ -176,10 +210,10 @@ export function iiLines(rows, opts = {}) {
   if (opts.mode !== 'combined') return lines;
   const out = new Map();
   for (const l of lines) {
-    // `costSource === 'none'` is part of the key: a pair with a recorded $0 and one with no cost
-    // at all both upload 0, but only one of them is missing a cost — combined, the warning for it
-    // would depend on which came first.
-    const k = [l.styleId, l.size, l.unitPrice, l.cost, l.costSource === 'none', l.name, l.brand, l.notShoe].join('|');
+    // Where the cost came from is part of the key: a pair with a recorded $0 and one with no cost
+    // at all both upload 0, but only one is missing a cost; a pair's own $50 and a borrowed $50 are
+    // counted differently on the page. Combined, either would depend on which pair came first.
+    const k = [l.styleId, l.size, l.unitPrice, l.cost, l.costSource, l.name, l.brand, l.notShoe].join('|');
     const g = out.get(k);
     if (!g) { out.set(k, { ...l, key: `c${l.ids[0]}`, ids: [...l.ids], vins: [...l.vins], locations: [...l.locations] }); continue; }
     g.ids.push(...l.ids); g.vins.push(...l.vins); g.quantity += 1;
@@ -217,11 +251,10 @@ export function pageOf(lines, page, size) {
   return { page: p, pages: n, rows: (lines || []).slice((p - 1) * size, p * size) };
 }
 
-export const MAX_PAGE_SIZE = 5000;
-/** A page size as typed: a whole number from 1 to 5000, or null. */
+/** A page size as typed: any whole number from 1 up, or null. (A page larger than the list is the whole list.) */
 export function parsePageSize(v) {
   const t = String(v ?? '').trim();
-  if (!/^\d{1,4}$/.test(t)) return null;
+  if (!/^\d{1,7}$/.test(t)) return null;
   const n = Number(t);
-  return n >= 1 && n <= MAX_PAGE_SIZE ? n : null;
+  return n >= 1 ? n : null;
 }

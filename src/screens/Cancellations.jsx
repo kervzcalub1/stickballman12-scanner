@@ -16,7 +16,7 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime, estToday } from '../lib/format.js';
 import {
-  PLATFORMS, platformLabel, cancellationsCsv, CX_PERIODS, periodDays, addDaysYmd, detailsFromLabel, orderKey, numberShown, refParts,
+  PLATFORMS, platformLabel, cancellationsCsv, CX_PERIODS, periodDays, addDaysYmd, detailsFromLabel, orderKey, numberShown, refParts, ocrLines, FLAGS,
 } from '../lib/cancellations.js';
 
 const SOURCE = { telegram: 'photo on Telegram', typed: 'typed to the bot', app: 'added in the app' };
@@ -134,6 +134,12 @@ function Row({ row, me, onChanged, onOpenPhoto, onError, setNote }) {
             </div>
             {row.reason && <div className="cx-line"><span className="muted xs">Reason </span>{row.reason}</div>}
             {row.note && <div className="cx-line muted xs">{row.note}</div>}
+            {/* Raw vs recorded (src/lib/ocrNormalize.js): what the reader saw on the photo beside
+                what was recorded, and why — so an auto-correction can be checked at a glance. */}
+            {(row.flags || []).includes('auto_corrected') && (
+              <div className="cx-line"><span className="inbound-chip sm warn" title={FLAGS.auto_corrected}>⚠ Auto-corrected — compare with the photo</span></div>
+            )}
+            {ocrLines(row).map((l) => <div key={l} className="cx-line muted xs" data-testid="cx-ocr">{l}</div>)}
           </div>
         )}
         <div className="muted xs cx-trail">

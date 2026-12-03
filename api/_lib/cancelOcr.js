@@ -196,6 +196,14 @@ export async function readCancellationLocally(buf, platform = null) {
   }
   // The style code / size from whichever read found them.
   const one = (k) => first.find((o) => o[k])?.[k] || second?.find((o) => o[k])?.[k] || third?.find((o) => o[k])?.[k] || null;
+  // The raw SKU / size belong with the read whose SKU / size is the one recorded.
+  const readOf = (o) => {
+    if (o.read) return o.read;
+    if (orders.length !== 1) return null;
+    const src = (k) => [first, second || [], third || []].flat().find((x) => x[k]);
+    const sku = o.sku ? null : src('sku')?.read?.sku; const size = o.size ? null : src('size')?.read?.size;
+    return sku || size ? { ...(sku ? { sku } : {}), ...(size ? { size } : {}) } : null;
+  };
   return {
     what: '',
     text: [a, b, c].filter(Boolean).join('\n----\n').slice(0, 4000),
@@ -209,6 +217,10 @@ export async function readCancellationLocally(buf, platform = null) {
       ...(o.byThird ? { byThird: true } : {}),
       // The second read's version of a one-character misread (the row says "Second read said …").
       ...(o.other ? { other: o.other } : {}),
+      // Raw vs normalized (src/lib/ocrNormalize.js): the characters as read, where they were
+      // put right — for the number, and for the SKU / size of the read that supplied them.
+      ...(o.raw ? { raw: o.raw } : {}),
+      ...(readOf(o) ? { read: readOf(o) } : {}),
     })),
   };
 }

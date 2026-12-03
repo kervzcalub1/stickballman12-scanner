@@ -14993,7 +14993,7 @@ export async function createCancellation(f) {
   }
 }
 
-const CX_COLS = 'c.id, c.status, c.platform, c.order_number, c.order_key, c.sku, c.size, c.product, c.reason, c.note, c.flags, c.ai_confidence::float AS ai_confidence, c.source, c.photo_id, c.sent_by_user_id, c.sent_by, c.details_from, c.order_match, c.rejected_reason, c.submitted_by, c.submitted_at, c.platform_ref, c.created_at, c.updated_at';
+const CX_COLS = 'c.id, c.status, c.platform, c.order_number, c.order_key, c.sku, c.size, c.product, c.reason, c.note, c.flags, c.ai_confidence::float AS ai_confidence, c.source, c.photo_id, c.sent_by_user_id, c.sent_by, c.details_from, c.order_match, c.rejected_reason, c.submitted_by, c.submitted_at, c.platform_ref, c.ai_raw->\'ocr\' AS ocr, c.created_at, c.updated_at';   // ocr = raw vs recorded per field (src/lib/ocrNormalize.js)
 const cxRow = (r) => ({ ...r, id: Number(r.id), photo_id: r.photo_id == null ? null : Number(r.photo_id), sent_by_user_id: r.sent_by_user_id == null ? null : Number(r.sent_by_user_id) });
 
 export async function getCancellation(id) {

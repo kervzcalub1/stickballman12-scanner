@@ -25,6 +25,7 @@ import { alertCancellationsLogged } from './alerts.js';
 import { readCancellationLocally, canOpenImage } from './cancelOcr.js';
 import { decodeSlipBarcode } from './cancelBarcode.js';
 import { shopifyIndexFresh } from './shopify-order-index.js';
+import { candidateKeys, pickUnique, auditEntry, RULES } from '../../src/lib/ocrNormalize.js';
 import { platformFromText, slipDetails, splitCommand, plainFromHtml, refText } from '../../src/lib/cancellations.js';
 import { cancelMessage, cancelMessageAll, dayCounts, cancellationsCsv, batchReplyText, batchReplyNeedsLook, typedDetails, pickerKeyboard } from '../../src/lib/cancellations.js';
 import {
@@ -220,6 +221,12 @@ async function storePhoto(photoId, jpeg) {
 //   2. what the label says (style code, size, the name line).
 //   3. a name for that style code from our own catalogue (products / items / pre-sell stock).
 // Never invented: a detail none of them has stays blank. No paid lookups.
+/** A style code's look-alike variants, in the code's own form ("DH3I62-100" → "DH3162-100", …). */
+export function skuVariants(sku, { maxSwaps = 2, cap = 150 } = {}) {
+  const s = String(sku || '').toUpperCase();
+  const dash = s.indexOf('-');
+  return candidateKeys(s, { maxSwaps, cap }).map((k) => (dash > 0 ? `${k.slice(0, dash)}-${k.slice(dash)}` : k));
+}
 async function lookupKnown({ keys, tracks, canon = [] }) {
   try { return await knownOrdersFor({ keys, tracks, canon }); } catch (e) {
     console.warn('[cancellations] order lookup failed:', e.message);
@@ -307,6 +314,20 @@ export async function fillDetails(orders, named, { text = '', typed = false, gue
       if (!f.platform && guess) { f.platform = guess; f.extra_flags.push('platform_guess'); }
       if (order_number && fresh && INDEXED.has(f.platform)) f.extra_flags.push('not_in_shopify');
     }
+    // Raw vs normalized (ocrNormalize): what the reader saw beside what is recorded, per field,
+    // with the rule that changed it. A number moved onto one of our orders is AUTO-CORRECTED
+    // (flagged, so it is looked at); a look-alike put right inside a number is only noted.
+    if (!typed) {
+      // The shoe's own trail only when the shoe IS the label's (not our order's).
+      const shoe = m ? detailsFromOrder(m.order, o) || {} : {};
+      const ocr = {
+        order_number: m?.corrected ? auditEntry(o.raw || order_number, f.order_number, [RULES.UNIQUE_ORDER_CANDIDATE_MATCH]) : auditEntry(o.raw, f.order_number),
+        sku: shoe.sku ? null : auditEntry(o.read?.sku, f.sku),
+        size: shoe.size ? null : auditEntry(o.read?.size, String(f.size || '').replace(/^US\s*[MW]?\s*/i, '').replace(/[A-Z]+$/i, ''), [RULES.SIZE_DECIMAL]),
+      };
+      f.ocr = Object.fromEntries(Object.entries(ocr).filter(([, v]) => v));
+      if (m?.corrected) f.extra_flags.push('auto_corrected');
+    }
     return f;
   });
   // 3. A name for a style code, from our own catalogue.
@@ -317,6 +338,26 @@ export async function fillDetails(orders, named, { text = '', typed = false, gue
     for (const o of out) {
       const n = !o.product && o.sku ? names.get(orderKey(o.sku)) : null;
       if (n) { o.product = n; o.from.push('catalogue'); }
+    }
+  }
+  // 4. A style code READ OFF THE LABEL that is no shoe of ours: a bounded set of look-alike
+  // variants (two characters at most) against the catalogue. Exactly ONE known shoe → that is
+  // the code, auto-corrected and flagged; none or several → the read stays, and a person looks.
+  if (!typed) {
+    const lost = out.filter((o) => o.sku && !o.product && !o.order_match && /^[A-Z0-9]+(-[A-Z0-9]+)?$/.test(o.sku));
+    const variants = new Map(lost.map((o) => [o, skuVariants(o.sku)]));
+    const all = [...new Set([...variants.values()].flat())];
+    if (all.length) {
+      let names = new Map();
+      try { names = await catalogueNamesBySku(all); } catch (e) { console.warn('[cancellations] catalogue candidates failed:', e.message); }
+      for (const o of lost) {
+        const pick = pickUnique(variants.get(o).filter((v) => names.has(orderKey(v))), RULES.UNIQUE_CATALOGUE_CANDIDATE_MATCH);
+        if (pick.corrected) {
+          o.ocr = { ...(o.ocr || {}), sku: auditEntry(o.read?.sku || o.sku, pick.value, [pick.rule]) };
+          o.sku = pick.value; o.product = names.get(orderKey(pick.value)); o.from.push('catalogue');
+          o.extra_flags.push('auto_corrected');
+        } else if (pick.hits.length > 1) o.extra_flags.push('sku_ambiguous');
+      }
     }
   }
   return out.map(({ from, ...o }) => ({ ...o, details_from: [...new Set(from)].join(',') || null }));
@@ -457,7 +498,8 @@ export async function fileCancellationPhoto(buf, { photoId = null, who, caption 
         : ai.other ? `Second read said ${ai.other}` : 'The second read did not find this number',
     o.by_tracking ? 'No order number on the photo — found by the tracking number on it.' : null].filter(Boolean).join(' ') || null;
     // What read it, and (no AI) the text it read — so a miss can be turned into a new rule.
-    const raw = { ...ai, by: read.by, ...(read.text ? { text: read.text } : {}) };
+    // `ocr` = raw vs normalized per field (ocrNormalize) — the page shows it beside the row.
+    const raw = { ...ai, by: read.by, ...(read.text ? { text: read.text } : {}), ...(o.ocr && Object.keys(o.ocr).length ? { ocr: o.ocr } : {}) };
     const out = await createCancellation({ ...base, ...row, order_key: key, flags, note, ai_confidence: ai.confidence ?? null, ai_raw: raw,
       details_from: o.details_from, order_match: o.order_match || null, platform_ref: o.platform_ref || null });
     if (out.duplicate) dupes.push({ order_number: o.order_number, existing: out.duplicate });

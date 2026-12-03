@@ -323,7 +323,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       setRows(unchecked(after)); say(after);
     } catch (ex) {
       if (ex.unauthorized) return onSignOut();
-      if (mine === readNo.current) setErr(`The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or Cancel and read it again.`);
+      // Said on the reading's own line: it is about THESE rows (why their style codes are blank and
+      // what to do), and must outlast any other message for as long as they are on screen.
+      if (mine === readNo.current) setReadSaid(`${said} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or Cancel and read it again.`.trim());
     } finally { if (mine === readNo.current) setLooking(false); }
   }
 

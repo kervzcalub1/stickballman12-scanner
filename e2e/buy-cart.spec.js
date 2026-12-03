@@ -1326,6 +1326,49 @@ test('an email with nothing on it leaves a pasted receipt and its UPC lookup exa
   }
 });
 
+test('a UPC lookup that fails says so on the reading\'s own line, and an email that then finds nothing does not take it away', async ({ page }) => {
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: the failed lookup','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  let emailAnswer = null;
+  await page.route('**/api/cart/receipt-upcs', (route) => route.fulfill({ status: 429, json: { ok: false, error: 'Rate limit exceeded — wait a minute before reading another.' } }));
+  await page.route('**/api/cart/receipt-email', (route) => new Promise((done) => {
+    emailAnswer = () => done(route.fulfill({ json: { ok: true, found: true, transactionId: 'W445566', store: 'E2E Store', email: { subject: 'Shipping update W445566' }, rows: [] } }));
+  }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'the failed lookup' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    await card.getByPlaceholder(/Order \/ transaction number/).fill('W445566');
+    await card.getByRole('button', { name: 'Find it in the email' }).click();
+    await expect.poll(() => typeof emailAnswer).toBe('function');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00\nITEM | Printed Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 15.00\nSUBTOTAL | 40.00\nTOTAL | 40.00\nNOTE | receipt is torn');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    const said = card.locator('.bc-read-said');
+    // The lookup failed: both lines are there with their prices, unlocked, and the reading says why
+    // the style code is blank and what to do — next to its own note.
+    await expect(said).toContainText('The UPCs could not be looked up (Rate limit exceeded');
+    await expect(said).toContainText('type each style code and size, or Cancel and read it again');
+    await expect(said).toContainText('The receipt’s own note: receipt is torn');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('');
+    await expect(rows.nth(0).locator('input').nth(4)).toHaveValue('25');
+    await expect(card.locator('fieldset.bc-review-lock')).toHaveJSProperty('disabled', false);
+    // The email search that was already out comes back with nothing: its message goes beside, not over.
+    emailAnswer();
+    await expect(card.locator('.error:not(.bc-read-said)')).toContainText('nothing on it read as a purchased item');
+    await expect(said).toContainText('The UPCs could not be looked up (Rate limit exceeded');
+    await expect(said).toContainText('The receipt’s own note: receipt is torn');
+    await expect(rows).toHaveCount(2);
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
 test('receipt-upcs: who may ask, a UPC that fails its check digit is said and never repaired, a printed style code is left alone', async ({ request }) => {
   const mine = Number((await pool.query(
     `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)

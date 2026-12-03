@@ -227,6 +227,13 @@ test('the paste format, round 2: one amount per field, a whole item count, a lin
   expect(isReceiptFormat(till)).toBe(false);
   expect(parseReceipt(till)).toMatchObject({ statedTotal: 390 });
   expect(parseReceipt(till).rows.map((r) => r.sku)).toEqual(['CT4838-004', 'DD1391-100']);
+  // The first field is the NAME as printed, even when it looks like a label; the labelled SKU after it is the SKU.
+  const styled = parseReceipt('ITEM | Style: Samba OG | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00').rows[0];
+  expect(styled).toMatchObject({ name: 'Style: Samba OG', sku: '', upc: '196478217290', totalPrice: 25 });
+  expect(parseReceipt('ITEM | Code: Red Retro | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Code: Red Retro', sku: 'DD1391-100' });
+  // …unless the name was left off and the line starts with one of the format's own labels.
+  expect(parseReceipt('ITEM | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: null, sku: 'DD1391-100', size: '9' });
+  expect(parseReceipt('ITEM | NAME: Dunk Low | SKU: DD1391-100 | SIZE: 9 | QTY: 1 | PRICE: 25.00').rows[0]).toMatchObject({ name: 'Dunk Low', sku: 'DD1391-100' });
   // An ITEM line with no labelled field, among real ones, is listed as left out.
   expect(parseReceipt([I('QTY: 1 | PRICE: 25.00'), 'ITEM | Shoe | 9 | 1 | 25.00'].join('\n')).unread).toEqual(['ITEM | Shoe | 9 | 1 | 25.00']);
 });

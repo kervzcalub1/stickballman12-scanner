@@ -185,6 +185,16 @@ test('grouping: same order # AND same store go together; anything less stands al
   expect(reportIdentity(filed(1, 'Kohls', 'Nike'))).toBeNull();
   expect(ids([filed(1, 'Kohls', 'Nike'), r(2, 'Kohls', 'A1'), r(3, 'Nike', 'A1')])).toEqual([[1], [2], [3]]);
   expect(ids([filed(1, 'kohl’s', 'KOHLS'), r(2, 'Kohls', 'A1')])).toEqual([[1, 2]]);
+  // Saved before the report kept where its number came from: the linked order of ANOTHER store has
+  // this very number, so it may have been taken from it. It stands alone; the real ones still group.
+  const legacy = { id: 1, type: 'manifest', status: 'open', expected_count: 2, received_count: 1, manifest: { store: 'Kohls', orderNumber: 'A1' }, online_store: 'Nike', online_order_number: 'a-1' };
+  expect(reportIdentity(legacy)).toBeNull();
+  const three = groupManifestReports([legacy, r(2, 'Kohls', 'A1'), r(3, 'Kohls', 'A1')]);
+  expect(three.map((g) => g.rows.map((x) => x.id))).toEqual([[1], [2, 3]]);
+  expect(groupSummary(three[1].rows)).toMatchObject({ open: 2, listed: 8, got: 4 });        // #1 adds no pairs and no claim
+  // …but a number the reporter READ OFF THE SLIP is the slip's, whatever the parcel is linked to.
+  expect(ids([{ ...legacy, manifest: { ...legacy.manifest, orderTyped: true } }, r(2, 'Kohls', 'A1')])).toEqual([[1, 2]]);
+  expect(ids([{ ...legacy, online_store: 'KOHLS' }, r(2, 'Kohls', 'A1')])).toEqual([[1, 2]]);   // linked to the same store: fine
   // Equal totals over several parcels is not "different pairs": one short and one over cancel out.
   expect(groupGapWords(4, 4)).toBe('same total — see each parcel');
   expect(groupGapWords(7, 4)).toBe('SHORT by 3 in total');
@@ -359,7 +369,8 @@ test('a report link that cannot be read: the page settles, says so, and the list
 // When the slip names another store, that parcel must not be filed under "slip store / that #".
 test('a Kohls slip in a parcel whose tracking number is on a Nike order does not join the Kohls order of the same number', async ({ request }) => {
   const NIKE = `E2E MR Nike ${stamp}`; const ORDER = `E2EMRX${stamp}`; const T = `1ZE2EMR${stamp}0009`;
-  const [oo] = await q(`INSERT INTO online_orders (store, order_number, tracking_number) VALUES ($1, $2, $3) RETURNING id`, [NIKE, ORDER, T]);
+  const T2 = `1ZE2EMR${stamp}0012`;
+  const [oo] = await q(`INSERT INTO online_orders (store, order_number, tracking_number) VALUES ($1, $2, $3) RETURNING id`, [NIKE, ORDER, `${T}, ${T2}`]);
   try {
     const photos = { labelPhotos: [LABEL], boxPhotos: [BOX], manifestPhotos: [SLIP] };
     let r = await report(request, { origin: 'online', tracking: T, store: STORE, listed: 2, got: 1, ...photos });           // no order # typed
@@ -369,13 +380,20 @@ test('a Kohls slip in a parcel whose tracking number is on a Nike order does not
     r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0010`, store: STORE, orderNumber: ORDER, listed: 2, got: 1, ...photos });
     const real = (await r.json()).row;
     expect(real.manifest.orderStore).toBeUndefined();
+    expect(real.manifest.orderTyped).toBe(true);
     r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0011`, store: STORE, orderNumber: ORDER.toLowerCase(), listed: 3, got: 1, ...photos });
     const real2 = (await r.json()).row;
+    // The same Nike-linked parcel situation, but the reporter READ the number off the Kohls slip and typed it.
+    r = await report(request, { origin: 'online', tracking: T2, store: STORE, orderNumber: ORDER, listed: 2, got: 1, ...photos });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    const typed = (await r.json()).row;
+    expect(typed.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderTyped: true });
+    expect(typed.manifest.orderStore).toBeUndefined();
     // As the page receives them: the two real reports are one card, the borrowed one stands alone.
     const list = await (await request.get('/api/inbound-issues/manifests?view=open', { headers: PH })).json();
-    const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id].includes(x.id));
-    expect(mine).toHaveLength(3);
-    expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id]]);
+    const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id, typed.id].includes(x.id));
+    expect(mine).toHaveLength(4);
+    expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id, typed.id]]);
   } finally {
     await q(`DELETE FROM online_orders WHERE id = $1`, [oo.id]);
   }
@@ -389,10 +407,10 @@ test('a link to one report shows nothing else while it is being read: no other c
   await page.route('**/api/inbound-issues/get?*', (route) => new Promise((done) => { answer = () => done(route.fulfill({ json: { ok: true, row: { ...row(4242), manifest: { ...row(4242).manifest, orderNumber: 'Z-9' }, events: [] } } })); }));
   await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
     [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
-  await page.goto('/ph/manifest-reports?view=open&id=4242');
+  await page.goto('/ph/manifest-reports?view=open&id=004242');                 // a zero-padded link is still #4242
   // The list is in (its counts are on the tabs) and the one report is not yet.
   await expect(page.getByRole('tab', { name: 'Not taken (2)' })).toBeVisible();
-  await expect(page.getByText('Opening report #4242…')).toBeVisible();
+  await expect(page.getByText('Opening report #004242…')).toBeVisible();
   await expect(page.locator('.mr-group, .ii-case')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Take/ })).toHaveCount(0);
   await expect.poll(() => typeof answer).toBe('function');

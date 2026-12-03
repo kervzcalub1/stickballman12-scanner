@@ -22,7 +22,7 @@ import { estDate, estTime } from '../lib/format.js';
 import { STATUSES, outcomeLabel, ago, typeLabel } from '../lib/inboundIssues.js';
 import {
   ORIGINS, VIEWS, originLabel, gapWords, manifestTotals, manifestReportProblem, cleanManifestLines, MAX_LINES,
-  groupManifestReports, groupSummary, groupGapWords, reportStore, reportOrderNo,
+  groupManifestReports, groupSummary, groupGapWords, reportStore, reportOrderNo, sameKey,
 } from '../lib/manifestReports.js';
 
 const when = (t) => (t ? `${estDate(t)} ${estTime(t)} EST` : '');
@@ -209,8 +209,11 @@ function ReportModal({ onClose, onDone, onSignOut }) {
       setOrder(r.order || null);
       if (r.order) {
         setOrigin('online');
+        // The order # is offered only with its own store: a slip from another store keeps its
+        // order # blank for the reporter to read off the paper.
+        const mine = !store.trim() || sameKey(store) === sameKey(r.order.store);
         setStore((s) => s || r.order.store || '');
-        setOrderNumber((s) => s || r.order.order_number || '');
+        if (mine) setOrderNumber((s) => s || r.order.order_number || '');
       }
     } catch (e) { if (e.unauthorized) onSignOut(); }
   }
@@ -377,7 +380,7 @@ export function ManifestReports({ onHome, onSignOut }) {
   const rows = useMemo(() => {
     // A link to ONE report shows that report or nothing: never the tab's other cards (and their
     // Take buttons) under "Showing report #N", not even while it is still being read.
-    if (focus) return focusRow && String(focusRow.id) === String(focus) ? [focusRow] : [];
+    if (focus) return focusRow && Number(focusRow.id) === Number(focus) ? [focusRow] : [];   // by number: ?id=004242 is #4242
     const t = q.trim().toUpperCase();
     return (data?.rows || []).filter((r) => !t
       || [`#${r.id}`, r.supplier, r.manifest?.store, r.manifest?.orderNumber, r.online_store, r.online_order_number, r.tracking_number,

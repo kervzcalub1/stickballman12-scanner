@@ -130,13 +130,19 @@ export const sameKey = (v) => String(v || '').toLowerCase().toUpperCase().normal
  */
 export function reportIdentity(r) {
   const typedStore = str(r?.manifest?.store, 120); const typedOrder = str(r?.manifest?.orderNumber, 80);
-  // `orderStore`: the saved number is the one of the order on file for the tracking number,
-  // and this is THAT order's store (api/inbound-issues/manifest-report.js). A different store
-  // typed off the paper = two sources that disagree = no pair.
-  const filedStore = str(r?.manifest?.orderStore, 120);
-  if (typedOrder && filedStore && typedStore && sameKey(filedStore) !== sameKey(typedStore)) return null;
-  if (typedOrder) return { store: typedStore || filedStore || str(r?.supplier, 120), orderNumber: typedOrder };
   const linkedOrder = str(r?.online_order_number, 80); const linkedStore = str(r?.online_store, 120);
+  if (typedOrder) {
+    // Whose number is it? (api/inbound-issues/manifest-report.js writes the first two.)
+    //   · `orderTyped`  — read off the slip: it goes with the slip's store, whatever is linked;
+    //   · `orderStore`  — taken from the order on file: it belongs to THAT store;
+    //   · neither (saved before 2026-12-04) — unknown. If the linked order has this very
+    //     number, it may have been taken from it, so it is treated as that order's.
+    const typed = r?.manifest?.orderTyped === true;
+    const owner = typed ? '' : str(r?.manifest?.orderStore, 120)
+      || (linkedStore && sameKey(linkedOrder) === sameKey(typedOrder) ? linkedStore : '');
+    if (owner && typedStore && sameKey(owner) !== sameKey(typedStore)) return null;   // two sources that disagree: no pair
+    return { store: typedStore || owner || str(r?.supplier, 120), orderNumber: typedOrder };
+  }
   if (!linkedOrder) return null;
   if (typedStore && linkedStore && sameKey(typedStore) !== sameKey(linkedStore)) return null;
   return { store: linkedStore || typedStore || str(r?.supplier, 120), orderNumber: linkedOrder };

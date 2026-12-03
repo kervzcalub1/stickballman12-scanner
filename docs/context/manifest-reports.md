@@ -66,10 +66,13 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   *Foot Locker* = *FootLocker*, *Nike™* = *Nike*; symbols are dropped, never spelled out; an accent is part of the letter and is
   kept — `sameKey`) are shown as one card. The store and the order # are taken as **one pair from one
   source** (`reportIdentity`): the report's own order # with its own store, else the linked online
-  order's store + number unless the report names a different store. A report whose order # was filled
-  from the order on file keeps that order's store in **`manifest.orderStore`** (written by
-  `manifest-report.js`, no schema change); if the slip's store is another one, the report stands alone.
-  Reports saved before 2026-12-04 have no `orderStore`, so that one case cannot be told apart on them. They are shown as one card
+  order's store + number unless the report names a different store. The report records where its order # came from
+  (`manifest-report.js`, JSON keys, no schema change): **`manifest.orderTyped`** = read off the slip
+  (it goes with the slip's store whatever the parcel is linked to); **`manifest.orderStore`** = taken
+  from the order on file for the tracking number, with that order's store (the slip names another
+  store → the report stands alone). Reports saved before 2026-12-04 have neither: if the linked
+  order of another store carries the same number, they stand alone. The form offers the on-file
+  order # only when the slip's store is that order's store. They are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is

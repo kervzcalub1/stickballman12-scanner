@@ -160,6 +160,194 @@ export function parseReceiptLine(raw, { source = 'paste' } = {}) {
   return { sku: found.sku, ...amt, name: readName(line, found.text), source };
 }
 
+// ── The paste FORMAT (2026-12-04) ─────────────────────────────────────────────────────
+//
+// The parser below reads a till's own print, and it needs a style code on the line. A
+// receipt that prints a UPC and a name and nothing else (Dick's Sporting Goods) has none,
+// so it read as nothing. Rather than teach it every till, there is ONE written format a
+// person (or ChatGPT, given RECEIPT_CHATGPT_PROMPT) turns any receipt into:
+//
+//   ITEM | <name> | SKU: <style code> | UPC: <digits> | SIZE: <size> | QTY: <n> | PRICE: <paid for one>
+//   SUBTOTAL | 918.49
+//   TAX | 75.78
+//   TOTAL | 994.27
+//   ITEMS | 18
+//   NOTE | <what could not be read>
+//
+// Every field after the name is LABELLED, so their order does not matter, and any of SKU /
+// UPC / SIZE may be left empty (`SKU:` or `SKU: -`). A line with a UPC and no style code is
+// not finished here: the server turns the UPC into the style code and size
+// (`api/cart/receipt-upcs.js`, the same checks the photo reader's UPCs go through).
+// Text with at least one ITEM line is read ONLY this way — mixing the two readers on one
+// paste would count a shoe twice.
+const FORMAT_ITEM_RE = /^[\s>*•\-–\d.)]*ITEM\s*\|/i;
+const FORMAT_SUM_RE = /^[\s>*•\-–]*(SUBTOTAL|SUB-TOTAL|TAX|SALES\s*TAX|TOTAL|ITEMS)\s*[|:]\s*(.+)$/i;
+const blankish = (v) => /^(?:|-+|–|—|n\/?a|none|null|unknown|not\s+(?:shown|printed|on\s+receipt)|blank)$/i.test(String(v ?? '').trim());
+const field = (v, n) => (blankish(v) ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, n));
+
+// An amount written in the format: the WHOLE value must be one number. Not MONEY_RE, which
+// looks for money inside a line of till text and reads "1300.00" as 300.00 (it only knows
+// comma-grouped thousands); here a figure that is not plainly one amount is no figure at all.
+const fmtMoney = (v) => {
+  // One currency mark at the front or the back is dropped; nothing INSIDE the value is, so two
+  // amounts in one field ("$25 $30.00") stay two amounts and are not a figure.
+  const t = String(v ?? '').trim().replace(/^(?:usd\s*|\$\s*)/i, '').replace(/\s*usd$/i, '');
+  if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(t)) return undefined;
+  const n = Number(t.replace(/,/g, ''));
+  return n < 1e7 ? Math.round(n * 100) / 100 : undefined;
+};
+// A quantity: a whole number ("2", "2.0"). Blank = 1. Anything else is not a quantity, and is
+// never turned into one by dropping characters ("1.0" is not 10, "-2" is not 2).
+const fmtQty = (v) => {
+  if (blankish(v)) return 1;
+  const m = String(v).trim().match(/^(\d{1,3})(?:\.0+)?$/);
+  return m && Number(m[1]) > 0 ? Number(m[1]) : null;
+};
+/**
+ * A UPC as written → `{ upc }` (digits), `{}` (none given) or `{ bad: 'why' }`. Spaces and
+ * dashes between digits are how people type one. ANYTHING else in it — the `?` the prompt
+ * asks for where a digit could not be read, a letter — means the number is incomplete, and
+ * an incomplete number must never be looked up: the digits that are left can be a different,
+ * valid UPC. Nor is a long one cut down to size.
+ */
+export function readUpcField(v) {
+  if (blankish(v)) return {};
+  const raw = String(v).trim();
+  const shown = raw.slice(0, 30);
+  if (!/^[0-9][0-9\s-]*$/.test(raw)) return { bad: `UPC written as “${shown}” has a digit that could not be read — it was not looked up. Type the style code and size off the box.` };
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (![12, 13, 14].includes(digits.length)) return { bad: `“${shown}” is ${digits.length} digits — a UPC has 12, 13 or 14, so a digit is missing or extra. It was not looked up. Type the style code and size.` };
+  return { upc: digits };
+}
+
+/** Is this text written in the paste format? (One ITEM line is enough.) */
+// An ITEM line of the format has at least one LABELLED field. A till's own column heading
+// ("Item | Size | Qty | Price") has none, and must not switch the reader.
+const FORMAT_LABEL_RE = /\|\s*(?:NAME|SKU|STYLE|UPC|CODE|SIZE|QTY|QUANTITY|PRICE|UNIT|EACH|TOTAL|LINE\s*TOTAL)\s*[:=]/i;
+const isFormatItem = (l) => FORMAT_ITEM_RE.test(l) && FORMAT_LABEL_RE.test(l);
+export const isReceiptFormat = (text) => String(text || '').split(/\r?\n/).some(isFormatItem);
+
+/**
+ * The paste format → `{ rows, total, statedTotal, subtotal, tax, itemsSold, skipped, format: true, unread, notes }`.
+ * `skipped` = ITEM lines past the 300-row cap; `notes` = the receipt's own NOTE lines.
+ * `unread` = ITEM lines that could not be used (no price, or nothing naming the shoe), so
+ * the screen can say how many rather than quietly showing fewer rows than were pasted.
+ */
+export function parseReceiptFormat(text, { source = 'paste' } = {}) {
+  const rows = []; const unread = []; const notes = [];
+  let skipped = 0; let subtotal = null; let tax = null; let statedTotal = null; let itemsSold = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const sum = !FORMAT_ITEM_RE.test(line) && line.match(FORMAT_SUM_RE);
+    if (sum) {
+      const what = sum[1].toUpperCase().replace(/[\s-]/g, '');
+      if (what === 'ITEMS') {
+        // A whole number or it is not a count: "2.0" is 2, never 20; "2?" is not 2.
+        const m = String(sum[2]).trim().match(/^(\d{1,4})(?:\.0+)?$/);
+        if (m && Number(m[1]) > 0) itemsSold = Number(m[1]); else unread.push(line.slice(0, 160));
+        continue;
+      }
+      const v = fmtMoney(sum[2]);
+      if (v == null) { unread.push(line.slice(0, 160)); continue; }      // "TOTAL | about 300" is said, not guessed at
+      if (what === 'SUBTOTAL') subtotal = v; else if (what === 'TAX' || what === 'SALESTAX') tax = v; else statedTotal = v;
+      continue;
+    }
+    // What the prompt asks ChatGPT to add when part of the receipt could not be read.
+    const remark = line.match(/^[\s>*•\-–]*NOTE\s*[|:]\s*(.+)$/i);
+    if (remark) { if (notes.length < 5) notes.push(remark[1].trim().slice(0, 200)); continue; }
+    if (!FORMAT_ITEM_RE.test(line)) continue;                 // a heading, a code fence, a remark
+    if (!isFormatItem(line)) { unread.push(line.slice(0, 160)); continue; }   // "ITEM | …" with no labelled field
+    if (rows.length >= MAX_ROWS) { skipped++; continue; }
+    const parts = line.replace(FORMAT_ITEM_RE, '').split('|').map((x) => x.trim());
+    const got = {};
+    let name = '';
+    // The FIRST field is the name as printed — always, whatever it looks like. A shoe printed as
+    // "Style: Samba OG", "SKU: Samba OG" or "Price: 80.00" is a NAME; reading it as a field would
+    // put a made-up style code or price on the row and skip the labelled field that follows.
+    // (Only a leading "NAME:" is dropped, since that is the name saying it is one.)
+    const first = parts[0] ?? '';
+    name = field(first.replace(/^NAME\s*[:=]\s*/i, ''), 120);
+    for (const part of parts.slice(1)) {
+      const m = part.match(/^(NAME|SKU|STYLE|UPC|CODE|SIZE|QTY|QUANTITY|PRICE|UNIT|EACH|TOTAL|LINE\s*TOTAL)\s*[:=]\s*(.*)$/i);
+      if (!m) continue;
+      const k = m[1].toUpperCase().replace(/\s+/g, '');
+      const key = { NAME: 'name', SKU: 'sku', STYLE: 'sku', UPC: 'upc', CODE: 'upc', SIZE: 'size', QTY: 'qty', QUANTITY: 'qty',
+        PRICE: 'price', UNIT: 'price', EACH: 'price', TOTAL: 'total', LINETOTAL: 'total' }[k];
+      if (got[key] === undefined) got[key] = m[2];
+    }
+    if (got.name !== undefined && field(got.name, 120)) name = field(got.name, 120);
+    const sku = field(got.sku, 40) ? normSku(field(got.sku, 40)) : '';
+    const code = readUpcField(got.upc);
+    const size = field(got.size, 12) ? normSize(field(got.size, 12).replace(/^(?:size|sz|us)\s*/i, '')) : null;
+    const qty = fmtQty(got.qty);
+    const one = blankish(got.price) ? undefined : fmtMoney(got.price);
+    const all = blankish(got.total) ? undefined : fmtMoney(got.total);
+    // A price or a quantity that is written but is not a number makes the line unusable: it is
+    // listed as left out rather than read as something else.
+    const garbled = qty == null || (!blankish(got.price) && one == null) || (!blankish(got.total) && all == null);
+    const totalPrice = garbled ? undefined : all ?? (one != null ? Math.round(one * qty * 100) / 100 : undefined);
+    const unitPrice = garbled ? undefined : one ?? (all != null ? Math.round((all / qty) * 100) / 100 : undefined);
+    if (totalPrice == null || !(name || sku || code.upc || code.bad)) { unread.push(line.slice(0, 160)); continue; }
+    rows.push({ sku, size, qty, unitPrice, totalPrice, name: name || null, source,
+      ...(code.upc ? { upc: code.upc } : {}), ...(code.bad && !sku ? { note: code.bad } : {}) });
+    continue;
+  }
+  const total = Math.round(rows.reduce((n, r) => n + (Number(r.totalPrice) || 0), 0) * 100) / 100;
+  return { rows, total, statedTotal, subtotal, tax, itemsSold, skipped, format: true, unread, notes };
+}
+
+/**
+ * The prompt that makes ChatGPT (or any assistant that can read a photo) write a receipt
+ * in the paste format. Shown on the Receipt section behind "Copy the ChatGPT prompt".
+ * It must never ask for a guess: a style code or a size that is not PRINTED stays empty,
+ * because the app looks the UPC up itself and a made-up code would be saved as a fact.
+ */
+export const RECEIPT_CHATGPT_PROMPT = `You are copying a shop receipt into a fixed text format for an inventory app. I will give you a photo (or the text) of the receipt. Copy only what is printed. Never guess, never fill a gap from your own knowledge.
+
+Reply with ONE code block and nothing else: no greeting, no explanation, no notes.
+
+One line for every item line on the receipt, top to bottom, in this exact shape:
+
+ITEM | <name as printed> | SKU: <style code> | UPC: <barcode digits> | SIZE: <size> | QTY: <number> | PRICE: <price paid for one>
+
+Then these lines at the end, each only if the receipt prints it:
+
+SUBTOTAL | <amount>
+TAX | <amount>
+TOTAL | <amount>
+ITEMS | <number of items sold>
+
+Rules:
+1. Every ITEM line has all five labels (SKU, UPC, SIZE, QTY, PRICE). When the receipt does not print one, leave it empty after the colon, like "SKU:" - do not write N/A, do not invent it, do not look it up. The one exception is in rule 6: TOTAL may take the place of PRICE.
+2. SKU is the brand's style code, such as DD1391-100, HQ4614-001 or IE7002. A long number of 12 to 14 digits is a UPC, not a SKU: put it under UPC. A short store item number is neither: leave it out.
+3. UPC: digits only, every digit exactly as printed, including leading zeros. If a digit is unreadable, write the digits you can read with ? in place of each one you cannot.
+4. SIZE only when the receipt prints a size for that item (9, 10.5, 7Y, 8W). Otherwise leave it empty.
+5. Do NOT merge lines. If the same shoe is printed on six lines, write six ITEM lines, QTY: 1 each. Use a QTY above 1 only when the receipt itself prints a quantity on that line (for example "2 @ 37.97").
+6. PRICE is what was paid for ONE of that item after its own discount: if the receipt prints an original price and then a lower sale, net or "you paid" price for the item, use the lower one. No $ sign, two decimals.
+   If a line is for several of an item and the receipt prints ONLY the amount for the whole line (no price for one), do not divide it yourself: write TOTAL: <amount for the line> in place of PRICE, for example "QTY: 3 | TOTAL: 100.00".
+7. Leave out everything that is not a purchased item: coupons and discounts printed on their own line, bags, gift cards, payments, change, loyalty points, survey text.
+8. Copy the name exactly as printed, even when it is cut off. Do not complete or correct it. If the name contains a | character, replace it with /.
+9. When you finish, check yourself. Add up the QTY of every ITEM line: if the receipt prints an item count, the two must match. Add up the amount of every ITEM line (QTY x PRICE, or the line's TOTAL where you wrote one): it should equal the printed subtotal. If either does not match, read the receipt again before answering.
+10. If part of the receipt is missing or unreadable, still write what you can read, and add one last line: NOTE | <what is missing>
+
+Example for a receipt that prints a name, a barcode number and a price, and no style code or size:
+
+ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97
+ITEM | Jordan Tatum 4 'Bred' Basket | SKU: | UPC: 198486376822 | SIZE: | QTY: 1 | PRICE: 64.97
+SUBTOTAL | 102.94
+TAX | 8.49
+TOTAL | 111.43
+ITEMS | 2
+
+Example for a receipt that prints the style code and the size:
+
+ITEM | AIR JORDAN 1 LOW | SKU: 553558-161 | UPC: | SIZE: 10.5 | QTY: 2 | PRICE: 84.99
+SUBTOTAL | 169.98
+TAX | 14.01
+TOTAL | 183.99
+ITEMS | 2`;
+
 /**
  * A whole receipt. Returns `{ rows, total, statedTotal, skipped }`.
  *
@@ -168,6 +356,8 @@ export function parseReceiptLine(raw, { source = 'paste' } = {}) {
  * it is the difference between "we read this receipt" and "we read most of it".
  */
 export function parseReceipt(text, { source = 'paste' } = {}) {
+  // Written in the paste format: read as that, and only as that.
+  if (isReceiptFormat(text)) return parseReceiptFormat(text, { source });
   const lines = String(text || '').split(/\r?\n/);
   const rows = [];
   let skipped = 0;

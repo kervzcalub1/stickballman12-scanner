@@ -19,13 +19,13 @@
 // The two totals are both shown and neither is silently chosen: what the rows add up to
 // and what the receipt SAYS. On a shop receipt they differ by the tax, and that gap is
 // the difference between "we read this receipt" and "we read most of it".
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api.js';
 import { lazyImport } from '../lib/chunkLoad.js';
 import { textFromPdf } from '../lib/pdfText.js';
-import { PriceInput } from './common.jsx';
-import { parseReceipt, compareReceiptToApproved } from '../lib/receiptParse.js';
-import { receiptCheckSentence } from '../lib/receiptCheck.js';
+import { PriceInput, copyToClipboard } from './common.jsx';
+import { parseReceipt, compareReceiptToApproved, RECEIPT_CHATGPT_PROMPT } from '../lib/receiptParse.js';
+import { receiptCheckSentence, checkReceiptRead } from '../lib/receiptCheck.js';
 import { receiptAfterRemoval } from '../lib/buycartRules.js';
 import { estDate, estClock } from '../lib/format.js';
 
@@ -42,13 +42,14 @@ const unchecked = (rows) => rows.map((r) => ({ ...r, ok: r.source === 'manual' }
 // A guess, deliberately generous: the email lookup is two mailbox searches and a
 // handful of catalogue calls on the Make side (measured 14–16 s), the vision read a
 // few seconds, a PDF's text is local.
-const EXPECTED_MS = { email: 18_000, ai: 9_000, ocr: 20_000, pdf: 3_000, upload: 4_000 };
+const EXPECTED_MS = { email: 18_000, ai: 9_000, ocr: 20_000, pdf: 3_000, upload: 4_000, upc: 12_000 };
 const BUSY_LABEL = {
   email: 'Searching the ordering mailboxes for that number',
   ai: 'Reading the receipt',
   ocr: 'Reading the photo',
   pdf: 'Reading the PDF',
   upload: 'Uploading the file',
+  upc: 'Looking up each UPC for its style code and size',
 };
 /** A bar that moves: real progress when the reader reports one, elapsed-time otherwise. */
 function ReadProgress({ stage, percent }) {
@@ -168,6 +169,11 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // or not, because "we checked and it adds up" is a much stronger thing to hand a
   // reviewer than silence.
   const [note, setNote] = useState('');
+  const [copied, setCopied] = useState(false);
+  async function copyPrompt() {
+    if (await copyToClipboard(RECEIPT_CHATGPT_PROMPT)) { setCopied(true); setTimeout(() => setCopied(false), 2500); }
+    else setErr('Could not copy from this browser. Open “A receipt with no style code on it” below: the whole prompt is there to select and copy.');
+  }
   // The order number off the shop's email. A string, never a number: a leading zero is
   // part of it, and adidas / Nike numbers carry letters and dashes.
   const [txn, setTxn] = useState('');
@@ -189,6 +195,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         : null;
   // The lines were checked when they were saved, so they open ticked.
   function startReread() {
+    newRead();
     setRows(committed.map((r) => ({
       sku: r.sku || '', size: r.size || '', qty: r.qty, name: r.name || '',
       unitPrice: r.unit_price, totalPrice: r.total_price, source: r.source || 'manual', ok: true,
@@ -229,6 +236,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const sumsUp = subN != null && taxN != null && totalN != null && Math.abs((subN + taxN) - totalN) <= 0.02;
 
   function read(t, source) {
+    if (saving) return;      // a save is on its way: what is on screen is what is being saved
+    newRead();
+    setEmailHit(null);          // this reading is not from an email, whatever the last one was
     // Clearing it matters: a note left over from a previous AI read would sit above a
     // hand-pasted table claiming its figures had been checked.
     setNote('');
@@ -240,6 +250,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     // The text parser reads the total but not the breakdown, so these are cleared rather
     // than left showing figures from a previous read of a different receipt.
     setSubtotal(''); setTax('');
+    // Written in the paste format (receiptParse.js): it states its own subtotal and tax, it
+    // can be checked against itself, and its UPC-only lines still need their style codes.
+    if (parsed.format) { readFormat(parsed); return; }
     if (!parsed.rows.length) {
       setErr(source === 'ocr'
         // Naming the cause, because the fix is in the photographer's hands and no amount
@@ -255,10 +268,77 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     } else setErr('');
   }
 
+  // Which read the review table belongs to. A UPC lookup answers seconds later; by then the
+  // person may have edited a row, removed one, cancelled, or read something else. Its answer is
+  // only ever MERGED into the rows of the read that asked, never laid over the table.
+  const readNo = useRef(0);
+  // A UPC lookup is out. Its OWN flag, not `busy` (which the next upload or save would take over):
+  // while it is true the review table is locked — no edits, no ticks, no rows added or removed, no
+  // save, no upload — so the answer always lands on exactly the rows that were asked about. It
+  // takes a few seconds; Cancel is the one thing left, and it drops the answer.
+  const [looking, setLooking] = useState(false);
+  // A save is on its way. Its own flag for the same reason: `busy` is one slot that the next
+  // action (an email search, an upload) overwrites, and nothing may be read in until the save is back.
+  const [saving, setSaving] = useState(false);
+  const held = looking || saving;       // the review on screen is spoken for: no other reader may start
+  // EVERY reader that fills the review table starts here: whatever was on its way for the previous
+  // read (a UPC answer above all) no longer has a table to land on. One receipt on screen at a time —
+  // its rows, its totals and its source always come from the same read.
+  const rowsNow = useRef(null); rowsNow.current = rows;
+  // What the reading on screen says about ITSELF — lines left out, lines past the cap, the receipt's
+  // own NOTE. Its own line, not `err`: any later message (an email that found nothing, a failed
+  // lookup) would overwrite it there, and it must stay for as long as these rows do.
+  const [readSaid, setReadSaid] = useState('');
+  const newRead = () => { readNo.current += 1; setLooking(false); setReadSaid(''); return readNo.current; };
+  async function readFormat(parsed) {
+    const mine = newRead();
+    const keyed = parsed.rows.map((r, i) => ({ ...r, fk: `${mine}:${i}` }));
+    setRows(unchecked(keyed));
+    setSubtotal(parsed.subtotal != null ? String(parsed.subtotal) : '');
+    setTax(parsed.tax != null ? String(parsed.tax) : '');
+    setStatedTotal(parsed.statedTotal != null ? String(parsed.statedTotal) : '');
+    // Everything that was pasted and is NOT in the table is said: lines that could not be used,
+    // lines past the cap, and what the receipt's own NOTE says is missing.
+    const said = [
+      parsed.unread.length ? `${parsed.unread.length} line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no usable price or quantity, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}` : '',
+      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. A receipt is saved with ${parsed.rows.length} lines at most, so this one cannot be saved complete from here: tell an admin before saving.` : '',
+      ...parsed.notes.map((n) => `The receipt’s own note: ${n}`),
+    ].filter(Boolean).join(' ');
+    if (!keyed.length) { setRows(null); setErr(`No ITEM line could be read. ${said}`.trim()); return; }
+    setReadSaid(said);
+    // Only the figures the receipt printed are checked: an absent tax is unknown, not $0.00.
+    const given = (v) => (v == null ? undefined : v);
+    const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: given(parsed.subtotal), tax: given(parsed.tax), statedTotal: given(parsed.statedTotal), itemsSold: given(parsed.itemsSold) })));
+    say(keyed);
+    setErr('');
+    if (!keyed.some((r) => r.upc && !r.sku)) return;
+    setLooking(true);
+    try {
+      const r = await api.cartReceiptUpcs(cart.id, keyed.map(({ fk, ok, ...row }) => row));
+      if (mine !== readNo.current || r.rows?.length !== keyed.length) return;      // cancelled, or another read, since
+      // The table was locked, so its rows are the rows that were sent. Each line that was looked up
+      // takes the whole answer for it: the style code, the size the UPC names (it was checked against
+      // a printed one, and carries the W / Y / C), and the note. Lines that were not looked up are
+      // not touched at all.
+      const after = keyed.map((row, i) => {
+        const hit = r.rows[i];
+        if (!(row.upc && !row.sku) || !hit) return row;
+        return { ...row, sku: hit.sku || '', size: hit.size || row.size || '', note: hit.note };
+      });
+      setRows(unchecked(after)); say(after);
+    } catch (ex) {
+      if (ex.unauthorized) return onSignOut();
+      // Said on the reading's own line: it is about THESE rows (why their style codes are blank and
+      // what to do), and must outlast any other message for as long as they are on screen.
+      if (mine === readNo.current) setReadSaid(`${said} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or Cancel and read it again.`.trim());
+    } finally { if (mine === readNo.current) setLooking(false); }
+  }
+
   async function upload(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (held) return;             // the review is locked (style codes on their way, or being saved)
     setBusy('upload'); setErr(''); setProgress(0);
     try {
       // Store the evidence FIRST. If the reading then fails — a scanned PDF with no text
@@ -324,6 +404,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     try {
       const r = await api.cartReceiptRead(cart.id, fileId);
       if (!r.rows?.length) return false;
+      newRead();
       setRows(unchecked(r.rows));
       // The receipt's OWN total, never a sum of what was read — that gap is the whole
       // point of showing both.
@@ -348,7 +429,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
    */
   async function findInEmail() {
     const id = txn.trim();
-    if (!id) return;
+    if (!id || held) return;
     setBusy('email'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmail(cart.id, id);
@@ -362,6 +443,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
 
   // The email already filed on the request: no number to type, no mailbox search.
   async function readFiled(f) {
+    if (held) return;
     setBusy('filed'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmailFile(cart.id, f.id);
@@ -373,12 +455,21 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   }
 
   function applyEmailReading(r, id) {
-      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
       if (!r.rows?.length) {
-        setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.`);
+        // An email with nothing on it replaces NOTHING. A reading already on screen (and a UPC
+        // lookup still out for it) is left exactly as it is: it keeps its lock, its rows and
+        // its source. Only the message is new.
+        const open = rowsNow.current != null;
+        if (!open) setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
+        setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.${open ? ' The lines on screen are unchanged.' : ''}`);
         if (r.file) onChanged();   // the evidence was still filed; the list should show it
         return;
       }
+      // It has lines: it becomes the receipt on screen, whole. Whatever the previous reading said
+      // about itself (lines left out, its own NOTE) goes with that reading.
+      newRead();
+      setErr('');
+      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
       setRows(unchecked(r.rows));
       setStatedTotal(r.statedTotal != null ? String(r.statedTotal) : '');
       setSubtotal(r.subtotal != null ? String(r.subtotal) : '');
@@ -398,7 +489,10 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const uncheckedCount = (rows || []).filter((r) => !r.ok).length;
 
   async function commit() {
-    setBusy('save'); setErr('');
+    // Not while style codes are still on their way: a line without one is not sent, and saving
+    // now would file the receipt short of the lines the lookup is about to complete.
+    if (held) return;
+    setSaving(true); setBusy('save'); setErr('');
     try {
       await api.cartSaveReceipt(
         cart.id, rows.filter((r) => String(r.sku || '').trim()), Number(statedTotal),
@@ -407,10 +501,13 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         String(subtotal).trim() === '' ? null : Number(subtotal),
         String(tax).trim() === '' ? null : Number(tax),
       );
+      // Saved: this reading is over. Nothing still on its way for it (or for anything read since)
+      // may reopen the table.
+      newRead();
       setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn('');
       onChanged();
     } catch (ex) { if (ex.unauthorized) return onSignOut(); setErr(ex.message); }
-    finally { setBusy(''); }
+    finally { setSaving(false); setBusy((b) => (b === 'save' ? '' : b)); }
   }
 
   async function remove(f) {
@@ -451,7 +548,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             {/* `capture` is deliberately absent: on a phone the file picker still offers
                 the camera, and forcing it would stop somebody attaching a PDF the shop
                 emailed them — which is the better evidence of the two. */}
-            <input type="file" accept="image/*,application/pdf" hidden onChange={upload} />
+            <input type="file" accept="image/*,application/pdf" hidden disabled={held} onChange={upload} />
           </label>
         )}
       </div>
@@ -579,7 +676,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 <b>{filedEmail.name || 'The email'}</b> is on file, but its lines have not been saved. The audit needs them.
               </p>
             )}
-          <button type="button" className="btn primary" disabled={busy === 'filed'} onClick={() => readFiled(filedEmail)}>
+          <button type="button" className="btn primary" disabled={busy === 'filed' || held} onClick={() => readFiled(filedEmail)}>
             {busy === 'filed' ? 'Reading…' : 'Read this email'}
           </button>
           {busy === 'filed' && <ReadProgress stage="ai" />}
@@ -594,7 +691,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             <input className="input" value={txn} onChange={(e) => setTxn(e.target.value)}
               placeholder="Order / transaction number from the shop’s email"
               autoComplete="off" inputMode="text" maxLength={80} />
-            <button type="submit" className="btn" disabled={busy === 'email' || txn.trim().length < 4}>
+            <button type="submit" className="btn" disabled={busy === 'email' || held || txn.trim().length < 4}>
               {busy === 'email' ? 'Searching…' : 'Find it in the email'}
             </button>
           </form>
@@ -602,7 +699,20 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
           <textarea className="input bc-paste-box" rows={6} value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="…or paste the receipt / order email text here" />
-          <button type="button" className="btn" disabled={!text.trim()} onClick={() => read(text, 'paste')}>Read it</button>
+          <div className="bc-paste-btns">
+            <button type="button" className="btn" disabled={!text.trim() || held} onClick={() => read(text, 'paste')}>Read it</button>
+            <button type="button" className="btn ghost" onClick={copyPrompt}>{copied ? 'Copied ✓' : 'Copy the ChatGPT prompt'}</button>
+          </div>
+          <details className="bc-paste-help">
+            <summary>A receipt with no style code on it (only a UPC, or no size)?</summary>
+            <p className="muted sm">
+              Copy the prompt, give it to ChatGPT with the photo of the receipt, and paste what it answers into the box above.
+              It writes one line per item in the shape below; leave empty whatever the receipt does not print. A UPC is looked up here for its style code and size.
+            </p>
+            <label className="field-label" htmlFor={`bc-prompt-${cart.id}`}>The prompt for ChatGPT (tap inside, select all, copy)</label>
+            <textarea id={`bc-prompt-${cart.id}`} className="input bc-paste-prompt" rows={6} readOnly value={RECEIPT_CHATGPT_PROMPT} onFocus={(e) => e.target.select()} />
+            <pre className="bc-paste-format">{'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97\nITEM | AIR JORDAN 1 LOW | SKU: 553558-161 | UPC: | SIZE: 10.5 | QTY: 2 | PRICE: 84.99\nSUBTOTAL | 207.95\nTAX | 17.16\nTOTAL | 225.11\nITEMS | 3'}</pre>
+          </details>
         </div>
       )}
 
@@ -626,6 +736,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             Check every row against the receipt and tick it — this is what the money gets reconciled against.
             {uncheckedCount > 0 && <> <b className="bc-pending-count">{uncheckedCount} of {rows.length} still to check.</b></>}
           </p>
+          {looking && <ReadProgress stage="upc" />}
+          <fieldset className="bc-review-lock" disabled={looking} aria-busy={looking}>
           <div className="bc-scroll">
           <table className="table bc-table bc-review-table">
             <thead><tr><th /><th>SKU</th><th>Size</th><th>Qty</th><th>Unit</th><th>Total</th><th /></tr></thead>
@@ -642,6 +754,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                     {/* Why a person must look at this row — a UPC that failed its check digit,
                         named a different size, or was repaired from the second reading. */}
                     {r.note && <div className="bc-row-note">{r.note}</div>}
+                    {/* What the receipt calls it: all a person has to go on when a line has no code yet. */}
+                    {r.fk && r.name && <div className="muted xs bc-row-name">{r.name}</div>}
                     {!r.note && r.upc && <div className="muted xs">UPC {r.upc}</div>}
                   </td>
                   <td><input className="input sm bc-w-sm" value={r.size || ''} onChange={(e) => editRow(i, { size: e.target.value })} /></td>
@@ -654,8 +768,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             </tbody>
           </table>
           </div>
+          </fieldset>
           <div className="bc-review-foot">
-            <button type="button" className="btn sm ghost" onClick={addRow}>Add a row</button>
+            <button type="button" className="btn sm ghost" disabled={looking} onClick={addRow}>Add a row</button>
             {/* The receipt's three figures, in the order it prints them. It used to ask
                 for the total alone and then GUESS at the difference — "usually the tax"
                 — beside whatever gap it found. A reader that returns the printed
@@ -693,11 +808,11 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 </span>
               )}
             </div>
-            <button type="button" className="btn primary" disabled={busy === 'save' || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
+            <button type="button" className="btn primary" disabled={saving || looking || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
               title={uncheckedCount > 0 ? `Tick the ${uncheckedCount} unchecked row${uncheckedCount === 1 ? '' : 's'} first` : undefined}>
-              {busy === 'save' ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
+              {saving ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
             </button>
-            <button type="button" className="btn ghost" onClick={() => { setRows(null); setRereading(false); setEmailHit(null); setErr(''); }}>Cancel</button>
+            <button type="button" className="btn ghost" onClick={() => { newRead(); setRows(null); setRereading(false); setEmailHit(null); setErr(''); setNote(''); }}>Cancel</button>
           </div>
         </div>
       )}
@@ -707,6 +822,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
           burying it in the same grey as everything else wastes the one sentence that
           tells a reviewer how hard to look. */}
       {note && <p className={`bc-read-note ${/does not|gap|but the receipt|missing/i.test(note) ? 'bad' : 'ok'}`}>{note}</p>}
+      {readSaid && rows && <div className="error mt bc-read-said" role="status">{readSaid}</div>}
       {err && <div className="error mt">{err}</div>}
     </section>
   );

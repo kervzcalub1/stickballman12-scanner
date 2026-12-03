@@ -5278,6 +5278,13 @@ button.bc-cost-chip { font-family: inherit; line-height: inherit; }
 /* --- receipt ---------------------------------------------------------------- */
 .bc-paste { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; align-items: flex-start; }
 .bc-paste-box { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.bc-paste-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.bc-paste-help { font-size: 13px; }
+.bc-review-lock { border: 0; padding: 0; margin: 0; min-width: 0; }
+.bc-review-lock:disabled { opacity: .6; }
+.bc-paste-help summary { cursor: pointer; color: var(--muted); }
+.bc-paste-prompt { width: 100%; margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: vertical; }
+.bc-paste-format { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: rgba(127,127,127,.06); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bc-email-find { display: flex; gap: 8px; width: 100%; flex-wrap: wrap; }
 .bc-email-find .input { flex: 1 1 220px; min-width: 0; }
 .bc-email-hit b { font-weight: 600; }

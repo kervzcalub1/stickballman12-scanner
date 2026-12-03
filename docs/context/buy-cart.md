@@ -1663,6 +1663,71 @@ to 1500 px, prompt asking for a style code "e.g. HJ5996-001") returned 26 invent
 - Tests: `e2e/receipt-upc.spec.js` (check digit, resolve/repair/flag with a stubbed lookup,
   crop + stand-up on a synthetic sideways strip).
 
+#### The paste FORMAT + the ChatGPT prompt (2026-12-04)
+Owner, on BC-33 (Dick's Sporting Goods: a name, a **UPC** and a price per line — no style code,
+no size): pasted text read as nothing, because the till parser needs a style code on the line. Now
+there is **one written format** any receipt can be turned into, and a prompt that makes ChatGPT
+write it from the photo:
+
+```
+ITEM | <name> | SKU: <style code> | UPC: <digits> | SIZE: <size> | QTY: <n> | PRICE: <paid for one>
+SUBTOTAL | 918.49
+TAX | 75.78
+TOTAL | 994.27
+ITEMS | 18
+NOTE | <what could not be read>
+```
+- `src/lib/receiptParse.js`: `isReceiptFormat`, `parseReceiptFormat`, **`RECEIPT_CHATGPT_PROMPT`**.
+  **The first field is always the name as printed** (a shoe printed as "Style: Samba OG" or
+  "SKU: Samba OG" is a name, never a field). Fields after it are **labelled** (any order; `TOTAL:` = line total instead of `PRICE:`); any
+  of SKU / UPC / SIZE may be empty (`SKU:`, `-`, `N/A`). One ITEM line switches the whole paste to
+  this reader — the till reader is not run on the same text (a shoe would count twice). A line with
+  no price, or with nothing naming the shoe, is listed as left out, never dropped silently.
+- **UPC-only lines** go to **`POST /api/cart/receipt-upcs`** `{cartId, rows}` → `resolveReceiptUpcs`
+  (check digit → StockX → Nike → our stock → Alias; name vs catalogue) → style code + size, or a
+  `note` on the row ("isn't in StockX, Nike or our stock", "fails its check digit"). A row that
+  already has a style code is not looked up. **A bad check digit is never repaired here** (the photo
+  reader repairs from its second reading; a paste has none, and with no size printed "the one other
+  line that fits" would be a guess at the size). Nothing is saved; rows land unticked as always.
+  Same access as `receipt-read`; 300 rows, 120 distinct UPCs, 12 calls a minute.
+- The paste carries its own subtotal / tax / total / item count, so `checkReceiptRead` runs on it —
+  on the figures it PRINTED only (an absent tax is unknown, not $0.00).
+- **Strict where a wrong read is money:** an amount must be one whole number (`1300.00`, `1,300.00`;
+  the till reader's `MONEY_RE` would read 300.00), a quantity a whole number (`1.0` = 1, never 10), and
+  a **UPC with anything but digits, spaces and dashes in it** (the `?` the prompt uses for an
+  unreadable digit) or not 12–14 digits is **never looked up and never cut down** — the row keeps its
+  price and says why (`readUpcField`, used by the parser and the endpoint).
+- Everything pasted and not in the table is said: unusable ITEM lines, lines past the 300 cap, and the
+  receipt's own `NOTE |` line. It has its own line on the screen (`readSaid`, `.bc-read-said`), kept for as
+  long as that reading's rows are — another message (an email that found nothing, a failed lookup)
+  goes beside it, never over it. A name-only line shows its printed name under the style-code box.
+- **The review is locked while a lookup is out** (`looking`, its own flag — not `busy`, which an
+  upload or save would take over): the rows are shown with their prices inside a disabled
+  `fieldset.bc-review-lock`; no edit, tick, add, remove, save or upload until the answer is in (a few
+  seconds). Cancel is the one thing left and drops the answer (`readNo`). So the answer always lands
+  on exactly the rows that were sent: each looked-up line takes the style code, the UPC's own size
+  (checked against a printed one; carries W / Y / C) and the note; other lines are not touched.
+  A style code with no size on a line that printed none says so, even beside another note (`sized`).
+  **Every reader starts with `newRead()`** (paste, photo, email, re-read): a lookup still out for the
+  previous reading has no table to land on, so rows, totals and source always come from one read.
+  The email readers cannot be started while the table is locked. A save ends the reading too (`newRead()`), and
+  nothing can be read in while a save is on its way (`saving`, its own flag; `held` = looking or saving
+  gates every reader and the upload). An email that comes back with NO lines
+  replaces nothing: a reading on screen keeps its rows, its lock and its lookup. Lines past the 300 cap
+  are counted, and the message says the receipt cannot be saved complete here (the save endpoint keeps
+  300 lines at most — as it always has).
+- The whole prompt is also in the fold-out (copy falls back through `copyToClipboard`). It tells
+  ChatGPT to write `TOTAL:` in place of `PRICE:` for a multi-pair line that prints no unit price.
+- A till's own heading such as `Item | Size | Qty | Price` is not the format (an ITEM line needs a
+  labelled field), so the till reader still reads what is under it.
+- Receipt section: **Copy the ChatGPT prompt** beside Read it, and a fold-out showing the format.
+  The prompt forbids guessing: a style code or size that is not PRINTED stays empty (the app looks
+  the UPC up; an invented code would be saved as a fact), one ITEM line per printed line (never
+  merged), price = what was paid after the line's own discount.
+- Measured on BC-33's receipt: all 8 distinct UPCs resolved (ID1481 ×4 sizes, HQ4614-001, IV2712-001 …), ~4 s.
+- Tests: `e2e/receipt-upc.spec.js` (format, the prompt's own examples parse, the BC-33 lines),
+  `e2e/buy-cart.spec.js` ("pasted in the ITEM format", "receipt-upcs: who may ask…").
+
 #### The closing checklist shows what is LEFT
 Outstanding conditions render at full strength and completed ones recede — it was the
 other way round, so the list drew the eye to the work already behind you. Within each

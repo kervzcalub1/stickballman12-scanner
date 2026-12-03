@@ -19,7 +19,7 @@
 // The two totals are both shown and neither is silently chosen: what the rows add up to
 // and what the receipt SAYS. On a shop receipt they differ by the tax, and that gap is
 // the difference between "we read this receipt" and "we read most of it".
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api.js';
 import { lazyImport } from '../lib/chunkLoad.js';
 import { textFromPdf } from '../lib/pdfText.js';
@@ -235,6 +235,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const sumsUp = subN != null && taxN != null && totalN != null && Math.abs((subN + taxN) - totalN) <= 0.02;
 
   function read(t, source) {
+    readNo.current += 1;       // a UPC lookup still out belongs to the previous read
     // Clearing it matters: a note left over from a previous AI read would sit above a
     // hand-pasted table claiming its figures had been checked.
     setNote('');
@@ -264,28 +265,51 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     } else setErr('');
   }
 
+  // Which read the review table belongs to. A UPC lookup answers seconds later; by then the
+  // person may have edited a row, removed one, cancelled, or read something else. Its answer is
+  // only ever MERGED into the rows of the read that asked, never laid over the table.
+  const readNo = useRef(0);
+  const rowsNow = useRef(rows); rowsNow.current = rows;
   async function readFormat(parsed) {
+    const mine = ++readNo.current;
+    const keyed = parsed.rows.map((r, i) => ({ ...r, fk: `${mine}:${i}` }));
+    setRows(unchecked(keyed));
     setSubtotal(parsed.subtotal != null ? String(parsed.subtotal) : '');
     setTax(parsed.tax != null ? String(parsed.tax) : '');
     setStatedTotal(parsed.statedTotal != null ? String(parsed.statedTotal) : '');
-    const left = parsed.unread.length
-      ? ` ${parsed.unread.length} ITEM line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no price, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}`
-      : '';
-    if (!parsed.rows.length) { setErr(`No ITEM line could be read.${left}`); return; }
-    const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: parsed.subtotal, tax: parsed.tax, statedTotal: parsed.statedTotal, itemsSold: parsed.itemsSold })));
-    say(parsed.rows);
-    setErr(left.trim());
-    const need = parsed.rows.filter((r) => r.upc && !r.sku).length;
-    if (!need) return;
-    // The lines are already on screen with their prices; the style codes arrive on top.
+    // Everything that was pasted and is NOT in the table is said: lines that could not be used,
+    // lines past the cap, and what the receipt's own NOTE says is missing.
+    const said = [
+      parsed.unread.length ? `${parsed.unread.length} line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no usable price or quantity, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}` : '',
+      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. Paste the receipt in two parts.` : '',
+      ...parsed.notes.map((n) => `The receipt’s own note: ${n}`),
+    ].filter(Boolean).join(' ');
+    if (!keyed.length) { setRows(null); setErr(`No ITEM line could be read. ${said}`.trim()); return; }
+    // Only the figures the receipt printed are checked: an absent tax is unknown, not $0.00.
+    const given = (v) => (v == null ? undefined : v);
+    const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: given(parsed.subtotal), tax: given(parsed.tax), statedTotal: given(parsed.statedTotal), itemsSold: given(parsed.itemsSold) })));
+    say(keyed);
+    setErr(said);
+    if (!keyed.some((r) => r.upc && !r.sku)) return;
     setBusy('upc');
     try {
-      const r = await api.cartReceiptUpcs(cart.id, parsed.rows);
-      setRows(unchecked(r.rows)); say(r.rows);
+      const r = await api.cartReceiptUpcs(cart.id, keyed.map(({ fk, ok, ...row }) => row));
+      if (mine !== readNo.current || r.rows?.length !== keyed.length) return;      // another read, or a cancel, since
+      const found = new Map(keyed.map((k, i) => [k.fk, r.rows[i]]));
+      const cur = rowsNow.current;
+      if (!cur) return;
+      // Only a row still as it was read (no style code typed, the same UPC) takes the answer;
+      // its tick, its price and every other row are left exactly as the person has them.
+      const after = cur.map((row) => {
+        const hit = row.fk && found.get(row.fk);
+        if (!hit || String(row.sku || '').trim() || row.upc !== hit.upc) return row;
+        return { ...row, sku: hit.sku || '', size: row.size || hit.size || '', note: hit.note };
+      });
+      setRows(after); say(after);
     } catch (ex) {
       if (ex.unauthorized) return onSignOut();
-      setErr(`${left} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or press Read it again.`.trim());
-    } finally { setBusy(''); }
+      if (mine === readNo.current) setErr(`${said} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or press Read it again.`.trim());
+    } finally { setBusy((b) => (b === 'upc' ? '' : b)); }
   }
 
   async function upload(e) {
@@ -687,6 +711,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                     {/* Why a person must look at this row — a UPC that failed its check digit,
                         named a different size, or was repaired from the second reading. */}
                     {r.note && <div className="bc-row-note">{r.note}</div>}
+                    {/* What the receipt calls it: all a person has to go on when a line has no code yet. */}
+                    {r.fk && r.name && <div className="muted xs bc-row-name">{r.name}</div>}
                     {!r.note && r.upc && <div className="muted xs">UPC {r.upc}</div>}
                   </td>
                   <td><input className="input sm bc-w-sm" value={r.size || ''} onChange={(e) => editRow(i, { size: e.target.value })} /></td>
@@ -742,7 +768,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               title={uncheckedCount > 0 ? `Tick the ${uncheckedCount} unchecked row${uncheckedCount === 1 ? '' : 's'} first` : undefined}>
               {busy === 'save' ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
             </button>
-            <button type="button" className="btn ghost" onClick={() => { setRows(null); setRereading(false); setEmailHit(null); setErr(''); }}>Cancel</button>
+            <button type="button" className="btn ghost" onClick={() => { readNo.current += 1; setRows(null); setRereading(false); setEmailHit(null); setErr(''); }}>Cancel</button>
           </div>
         </div>
       )}

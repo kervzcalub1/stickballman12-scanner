@@ -115,7 +115,7 @@ test('the paste format: labelled fields in any order, blanks left blank, and it 
   expect(fromPrompt.rows).toHaveLength(3);
   expect(fromPrompt.unread).toEqual([]);
   expect(fromPrompt.rows[0]).toMatchObject({ sku: '', upc: '196478217290', size: null, unitPrice: 37.97 });
-  expect(fromPrompt.rows[2]).toMatchObject({ sku: '553558-161', size: '10.5', qty: 2, totalPrice: 169.98 });
+  expect(fromPrompt.rows[2]).toMatchObject({ sku: '553558-161', size: '10.5', qty: 2, totalPrice: 169.98 });   // (two examples joined: only the row shapes are looked at here)
   for (const word of ['SKU:', 'UPC:', 'SIZE:', 'QTY:', 'PRICE:', 'Never guess']) expect(RECEIPT_CHATGPT_PROMPT).toContain(word);
 });
 
@@ -135,4 +135,64 @@ test('the BC-33 receipt (Dick\'s: name, UPC, price) in the format: 18 lines, eve
   expect(out.rows.every((r) => r.upc && gtinValid(r.upc) && r.sku === '' && r.qty === 1)).toBe(true);
   expect(out.total).toBe(835.46);
   expect(out.rows.filter((r) => r.name === 'adidas Samba OG Shoes')).toHaveLength(14);      // never merged into one line of 14
+});
+
+test('the paste format is strict where a wrong read is money: amounts, quantities, and a UPC that is not whole', async () => {
+  const { parseReceipt, readUpcField } = await import('../src/lib/receiptParse.js');
+  const { checkReceiptRead } = await import('../src/lib/receiptCheck.js');
+  const I = (rest) => `ITEM | Shoe | SKU: AB1234-100 | UPC: | SIZE: 9 | ${rest}`;
+  // Four-digit amounts, with and without the comma, are the same amount (the till reader's pattern read 300.00).
+  for (const [sub, tax, tot] of [['1300.00', '78.00', '1378.00'], ['1,300.00', '78', '$1,378.00']]) {
+    const out = parseReceipt([I('QTY: 2 | PRICE: 650.00'), `SUBTOTAL | ${sub}`, `TAX | ${tax}`, `TOTAL | ${tot}`].join('\n'));
+    expect(out).toMatchObject({ subtotal: 1300, tax: 78, statedTotal: 1378, total: 1300, unread: [] });
+    expect(out.rows[0]).toMatchObject({ qty: 2, unitPrice: 650, totalPrice: 1300 });
+  }
+  expect(parseReceipt([I('QTY: 1 | PRICE: 1,234.50'), 'TOTAL | about 300'].join('\n'))).toMatchObject({ statedTotal: null, unread: ['TOTAL | about 300'] });
+  // A quantity is a whole number or the line is left out — never a different number.
+  const q = (v) => parseReceipt(I(`QTY: ${v} | PRICE: 25.00`));
+  expect(q('').rows[0]).toMatchObject({ qty: 1, totalPrice: 25 });
+  expect(q('3').rows[0]).toMatchObject({ qty: 3, totalPrice: 75 });
+  expect(q('1.0').rows[0]).toMatchObject({ qty: 1, totalPrice: 25 });
+  for (const bad of ['1.5', '-2', '0', 'two', '1 pair']) { expect(q(bad).rows).toEqual([]); expect(q(bad).unread).toHaveLength(1); }
+  expect(parseReceipt(I('QTY: 1 | PRICE: 25.00 each')).unread).toHaveLength(1);
+  // A UPC: spaces and dashes are how it is typed; anything else, or the wrong length, is NOT a UPC to look up.
+  expect(readUpcField('196478217290')).toEqual({ upc: '196478217290' });
+  expect(readUpcField('0019 6154-520164')).toEqual({ upc: '00196154520164' });
+  expect(readUpcField(' - ')).toEqual({});
+  for (const bad of ['1?96478217290', '19647821729O', '19647821729', '196478217290123', '?']) {
+    const r = readUpcField(bad); expect(r.upc).toBeUndefined(); expect(r.bad).toMatch(/not looked up/);
+  }
+  const torn = parseReceipt(['ITEM | adidas Samba OG Shoes | SKU: | UPC: 1?96478217290 | SIZE: | QTY: 1 | PRICE: 37.97', 'NOTE | bottom of the receipt is torn off'].join('\n'));
+  expect(torn.rows).toHaveLength(1);
+  expect(torn.rows[0]).toMatchObject({ sku: '', totalPrice: 37.97, name: 'adidas Samba OG Shoes' });
+  expect(torn.rows[0].upc).toBeUndefined();
+  expect(torn.rows[0].note).toMatch(/has a digit that could not be read/);
+  expect(torn.notes).toEqual(['bottom of the receipt is torn off']);
+  // The cap is counted, not silent.
+  const many = parseReceipt(Array.from({ length: 301 }, (_, i) => I(`QTY: 1 | PRICE: ${i + 1}.00`)).join('\n'));
+  expect(many.rows).toHaveLength(300); expect(many.skipped).toBe(1);
+  expect(parseReceipt(Array.from({ length: 300 }, () => I('QTY: 1 | PRICE: 1.00')).join('\n')).skipped).toBe(0);
+  // A figure the receipt did not print is unknown, not zero (the screen passes undefined for it).
+  const rows = [{ sku: 'AB1234-100', qty: 2, totalPrice: 100 }];
+  expect(checkReceiptRead({ rows, subtotal: 100, tax: undefined, statedTotal: undefined }).problems).toEqual([]);
+  expect(checkReceiptRead({ rows, subtotal: 100, tax: 0, statedTotal: 100 }).checked).toContain('the subtotal plus tax matches the total charged');
+  expect(checkReceiptRead({ rows, subtotal: 100, tax: 8, statedTotal: undefined }).problems).toEqual([]);
+});
+
+test('the prompt: its self-check works for a line of two pairs, and its examples are whole receipts that agree with themselves', async () => {
+  const { parseReceipt, RECEIPT_CHATGPT_PROMPT: P } = await import('../src/lib/receiptParse.js');
+  const { checkReceiptRead } = await import('../src/lib/receiptCheck.js');
+  expect(P).toContain('Add up the QTY of every ITEM line');
+  expect(P).toContain('Add up QTY x PRICE of every ITEM line');
+  expect(P).not.toContain('count your ITEM lines');
+  // Each example, read on its own, satisfies the checks the prompt asks ChatGPT to make.
+  const blocks = P.split(/\nExample for a receipt[^\n]*\n\n/).slice(1).map((b) => b.split('\n').filter((l) => /^(ITEM|SUBTOTAL|TAX|TOTAL|ITEMS) \|/.test(l)).join('\n'));
+  expect(blocks).toHaveLength(2);
+  for (const b of blocks) {
+    const out = parseReceipt(b);
+    const c = checkReceiptRead({ rows: out.rows.map((r) => ({ ...r, sku: r.sku || 'X' })), subtotal: out.subtotal, tax: out.tax, statedTotal: out.statedTotal, itemsSold: out.itemsSold });
+    expect(c.problems).toEqual([]);
+    expect(c.checked).toHaveLength(3);
+  }
+  expect(parseReceipt(blocks[1]).rows[0]).toMatchObject({ qty: 2, unitPrice: 84.99, totalPrice: 169.98 });
 });

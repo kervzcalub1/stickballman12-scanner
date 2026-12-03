@@ -15,6 +15,7 @@ import { getBuyCart, dbConfigured } from '../_lib/db.js';
 import { cartVisibleTo, requireBuyerAccess } from '../_lib/buycart.js';
 import { resolveReceiptUpcs } from '../_lib/receipt-ai.js';
 import { gtinValid } from '../../src/lib/gtin.js';
+import { readUpcField } from '../../src/lib/receiptParse.js';
 
 const MAX_ROWS = 300;
 // Distinct UPCs looked up in one call. Each is up to four catalogue requests.
@@ -48,12 +49,17 @@ export default async function handler(req, res) {
     // Only what a row is made of is taken from the request; nothing else rides along.
     const rows = body.rows.map((r) => {
       const qty = Number.isInteger(Number(r?.qty)) && Number(r.qty) > 0 ? Math.min(Number(r.qty), 999) : 1;
-      const upc = str(r?.upc, 20).replace(/[^0-9]/g, '').slice(0, 14);
+      // The same reading of a UPC the paste parser does: incomplete (a `?`, a letter) or the wrong
+      // length is never looked up, and never cut down to a number that happens to be valid.
+      const code = r?.upc == null || r.upc === '' ? {} : readUpcField(String(r.upc).slice(0, 60));
+      const sku = str(r?.sku, 40).toUpperCase();
+      const note = str(r?.note, 240);
       return {
-        sku: str(r?.sku, 40).toUpperCase(), size: str(r?.size, 12) || null, qty, name: str(r?.name, 120) || null,
+        sku, size: str(r?.size, 12) || null, qty, name: str(r?.name, 120) || null,
         unitPrice: num(r?.unitPrice), totalPrice: num(r?.totalPrice),
         source: ['pdf', 'ocr', 'paste', 'manual', 'email'].includes(r?.source) ? r.source : 'paste',
-        ...(upc ? { upc } : {}),
+        ...(code.upc ? { upc: code.upc } : {}),
+        ...(code.bad && !sku ? { note: code.bad } : note ? { note } : {}),
       };
     });
     // A row that already has its style code keeps it: the UPC is looked up only where it is

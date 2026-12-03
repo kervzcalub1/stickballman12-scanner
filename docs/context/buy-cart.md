@@ -1671,7 +1671,11 @@ write it from the photo:
 
 ```
 ITEM | <name> | SKU: <style code> | UPC: <digits> | SIZE: <size> | QTY: <n> | PRICE: <paid for one>
-SUBTOTAL | 918.49      TAX | 75.78      TOTAL | 994.27      ITEMS | 18
+SUBTOTAL | 918.49
+TAX | 75.78
+TOTAL | 994.27
+ITEMS | 18
+NOTE | <what could not be read>
 ```
 - `src/lib/receiptParse.js`: `isReceiptFormat`, `parseReceiptFormat`, **`RECEIPT_CHATGPT_PROMPT`**.
   Fields after the name are **labelled** (any order; `TOTAL:` = line total instead of `PRICE:`); any
@@ -1685,7 +1689,17 @@ SUBTOTAL | 918.49      TAX | 75.78      TOTAL | 994.27      ITEMS | 18
   reader repairs from its second reading; a paste has none, and with no size printed "the one other
   line that fits" would be a guess at the size). Nothing is saved; rows land unticked as always.
   Same access as `receipt-read`; 300 rows, 120 distinct UPCs, 12 calls a minute.
-- The paste carries its own subtotal / tax / total / item count, so `checkReceiptRead` runs on it.
+- The paste carries its own subtotal / tax / total / item count, so `checkReceiptRead` runs on it —
+  on the figures it PRINTED only (an absent tax is unknown, not $0.00).
+- **Strict where a wrong read is money:** an amount must be one whole number (`1300.00`, `1,300.00`;
+  the till reader's `MONEY_RE` would read 300.00), a quantity a whole number (`1.0` = 1, never 10), and
+  a **UPC with anything but digits, spaces and dashes in it** (the `?` the prompt uses for an
+  unreadable digit) or not 12–14 digits is **never looked up and never cut down** — the row keeps its
+  price and says why (`readUpcField`, used by the parser and the endpoint).
+- Everything pasted and not in the table is said: unusable ITEM lines, lines past the 300 cap, and the
+  receipt's own `NOTE |` line. A name-only line shows its printed name under the style-code box.
+- **A late lookup never overwrites the table** (`readNo`, `fk`): its answer is merged only into rows
+  of the read that asked, only where no style code was typed since; Cancel or a new read drops it.
 - Receipt section: **Copy the ChatGPT prompt** beside Read it, and a fold-out showing the format.
   The prompt forbids guessing: a style code or size that is not PRINTED stays empty (the app looks
   the UPC up; an invented code would be saved as a fact), one ITEM line per printed line (never

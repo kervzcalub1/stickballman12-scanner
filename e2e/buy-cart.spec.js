@@ -1118,6 +1118,77 @@ test('a receipt pasted in the ITEM format: UPC-only lines get their style code a
   }
 });
 
+test('the ITEM format on the page: a late UPC answer never overwrites the table, and what was left out is said', async ({ page }) => {
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: the late UPC answer','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  let answer = null; let calls = 0;
+  await page.route('**/api/cart/receipt-upcs', (route) => new Promise((done) => {
+    calls += 1;
+    const body = route.request().postDataJSON();
+    answer = () => done(route.fulfill({ json: { ok: true, looked: 2, rows: body.rows.map((r) => (r.upc && !r.sku ? { ...r, sku: 'ID1481', size: '10' } : r)) } }));
+  }));
+  const PASTE = ['ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | adidas Gazelle Shoes | SKU: | UPC: 196478217306 | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | Torn Barcode Shoe | SKU: | UPC: 1?96478217290 | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | Nike Name Only A | SKU: | UPC: | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | Nike Name Only B | SKU: | UPC: | SIZE: | QTY: 1 | PRICE: 25.00',
+    'ITEM | Bad Quantity | SKU: | UPC: | SIZE: | QTY: 1.5 | PRICE: 25.00',
+    'SUBTOTAL | 1125.00', 'NOTE | bottom of the receipt is torn off'].join('\n');
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'the late UPC answer' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    const readIt = async () => { answer = null; await card.locator('.bc-paste-box').fill(PASTE); await card.getByRole('button', { name: 'Read it' }).click(); await expect.poll(() => typeof answer).toBe('function'); };
+
+    // 1. Cancel while the lookup is out: the answer does not bring the table back.
+    await readIt();
+    await expect(rows).toHaveCount(5);
+    await card.getByRole('button', { name: 'Cancel' }).click();
+    await expect(rows).toHaveCount(0);
+    answer();
+    await page.waitForTimeout(400);
+    await expect(rows).toHaveCount(0);
+
+    // 2. Edit, tick and remove while it is out: all of it survives the answer.
+    await readIt();
+    await expect(rows).toHaveCount(5);
+    // What was pasted and is not a row is said: the bad quantity, and the receipt's own note.
+    await expect(card.locator('.error')).toContainText('1 line was left out');
+    await expect(card.locator('.error')).toContainText('Bad Quantity');
+    await expect(card.locator('.error')).toContainText('The receipt’s own note: bottom of the receipt is torn off');
+    // Two name-only lines at the same price can be told apart; the torn barcode says why it was not looked up.
+    await expect(rows.nth(3)).toContainText('Nike Name Only A');
+    await expect(rows.nth(4)).toContainText('Nike Name Only B');
+    await expect(rows.nth(2)).toContainText('has a digit that could not be read');
+    // A subtotal that printed above $999.99 is that amount, and an absent tax / total is not called $0.00.
+    await expect(card.getByLabel('Goods (subtotal)')).toHaveValue('1125');
+    await expect(card).not.toContainText('tax $0.00');
+    await expect(card).not.toContainText('stated total of $0.00');
+
+    await rows.nth(0).locator('input').nth(4).fill('20');                 // the first Samba's total: 25 → 20
+    await rows.nth(0).locator('.bc-row-tick').click();
+    await rows.nth(1).locator('input').first().fill('TYPED-001');         // the Gazelle's style code typed by hand
+    await rows.nth(4).getByRole('button', { name: 'Remove row' }).click();
+    await expect(rows).toHaveCount(4);
+    answer();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('ID1481');          // the answer filled the blank code…
+    await expect(rows.nth(0).locator('input').nth(1)).toHaveValue('10');
+    await expect(rows.nth(0).locator('input').nth(4)).toHaveValue('20');                // …and left the edit,
+    await expect(rows.nth(0)).toHaveClass(/bc-row-ok/);                                 // the tick,
+    await expect(rows.nth(1).locator('input').first()).toHaveValue('TYPED-001');        // the typed code,
+    await expect(rows).toHaveCount(4);                                                  // and the removal.
+    await expect(card.locator('.error')).toContainText('The receipt’s own note');       // still said after the answer
+    expect(calls).toBe(2);
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
 test('receipt-upcs: who may ask, a UPC that fails its check digit is said and never repaired, a printed style code is left alone', async ({ request }) => {
   const mine = Number((await pool.query(
     `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
@@ -1139,6 +1210,18 @@ test('receipt-upcs: who may ask, a UPC that fails its check digit is said and ne
     expect(r.body.rows[1]).toMatchObject({ sku: '', upc: '196478217291', totalPrice: 37.97 });
     expect(r.body.rows[1].note).toMatch(/fails its check digit/);
     expect(r.body.rows[2]).toMatchObject({ sku: 'ID1481', size: '9' });
+    // A UPC that is not whole is never looked up and never cut down to one that is: `looked` stays 0.
+    const torn = await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [
+      { sku: '', upc: '1?96478217290', qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste' },
+      { sku: '', upc: '1964782172901234567', qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste' },
+      { sku: '', qty: 1, unitPrice: 20, totalPrice: 20, name: 'Name only', source: 'paste', note: 'kept as sent' },
+    ] });
+    expect(torn.status, JSON.stringify(torn.body)).toBe(200);
+    expect(torn.body.looked).toBe(0);
+    expect(torn.body.rows.map((x) => [x.sku, x.upc, x.totalPrice])).toEqual([['', undefined, 37.97], ['', undefined, 37.97], ['', undefined, 20]]);
+    expect(torn.body.rows[0].note).toMatch(/has a digit that could not be read/);
+    expect(torn.body.rows[1].note).toMatch(/19 digits/);
+    expect(torn.body.rows[2].note).toBe('kept as sent');
 
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [] })).status).toBe(400);
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: 999999999, rows })).status).toBe(404);

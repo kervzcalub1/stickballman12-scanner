@@ -41,7 +41,9 @@ export default async function handler(req, res) {
     // (store, order #) and the delivery it was received as, if it has been.
     let order = null;
     try { order = tracking ? await onlineOrderByTracking(tracking) : null; } catch { order = null; }
-    const store = text(b.store, 120) || order?.store || null;
+    // The same goes for the store (`storeFilled`): a store the form filled in and nobody edited is
+    // taken again from THIS parcel's order on file, never as the form held it.
+    const store = (b.storeFilled === true ? '' : text(b.store, 120)) || order?.store || null;
     // `orderNumberFilled`: the form put an on-file number in the field and the reporter never
     // touched it. Nobody read it off the slip, so what the form holds is NOT trusted (it may be
     // left over from a tracking number typed before this one): the number is taken again here,

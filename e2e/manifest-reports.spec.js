@@ -403,6 +403,16 @@ test('a Kohls slip in a parcel whose tracking number is on a Nike order does not
     const nobody = (await r.json()).row;
     expect(nobody.manifest.orderNumber).toBeNull();
     expect(groupManifestReports([nobody, real, real2]).map((g) => g.rows.map((x) => x.id))).toEqual([[nobody.id], [real.id, real2.id]]);
+    // A store the form filled in and nobody edited is not trusted either: whatever it held, the saved store is
+    // the one of THIS parcel's order on file — so a typed number is paired with the right store.
+    await q(`UPDATE online_orders SET tracking_number = tracking_number || $2 WHERE id = $1`, [oo.id, `, 1ZE2EMR${stamp}0015`]);
+    r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0015`, store: STORE, storeFilled: true, orderNumber: 'B2', listed: 2, got: 1, ...photos });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    const restored = (await r.json()).row;
+    expect(restored).toMatchObject({ supplier: NIKE });
+    expect(restored.manifest).toMatchObject({ store: NIKE, orderNumber: 'B2', orderTyped: true });
+    const twin = (store, id) => ({ id, type: 'manifest', status: 'open', expected_count: 2, received_count: 1, manifest: { store, orderNumber: 'B2', orderTyped: true } });
+    expect(groupManifestReports([restored, twin(NIKE, 900001), twin(STORE, 900002)]).map((g) => g.rows.map((x) => x.id))).toEqual([[restored.id, 900001], [900002]]);
     // As the page receives them: the two real reports are one card, the borrowed one stands alone.
     const list = await (await request.get('/api/inbound-issues/manifests?view=open', { headers: PH })).json();
     const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id, typed.id, filled.id].includes(x.id));
@@ -410,6 +420,8 @@ test('a Kohls slip in a parcel whose tracking number is on a Nike order does not
     expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id, typed.id], [filled.id]]);
   } finally {
     await q(`DELETE FROM online_orders WHERE id = $1`, [oo.id]);
+    await q(`DELETE FROM inbound_issue_events WHERE issue_id IN (SELECT id FROM inbound_issues WHERE supplier = $1)`, [NIKE]);
+    await q(`DELETE FROM inbound_issues WHERE supplier = $1`, [NIKE]);
   }
 });
 
@@ -512,5 +524,28 @@ test('the form: an order # it filled in by itself is sent as filled, and is not 
   release({ id: 2, store: 'Kohls', order_number: 'B2', lines: [] });
   await expect(form.locator('.mr-order')).toContainText('order #B2');
   await expect(orderNo).toHaveValue('A1');
-  expect(await send()).toMatchObject({ tracking: '1ZMOCKTRACK0004', store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false });
+  expect(await send()).toMatchObject({ tracking: '1ZMOCKTRACK0004', store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false, storeFilled: false });
+
+  // Nothing typed at all: the first tracking number fills Nike / A1, and it was the wrong number. Corrected,
+  // the parcel is on Kohls / B2. NEITHER leftover stays: not the number, not the store.
+  await store.fill(''); await orderNo.fill(''); release = null;
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0005');
+  await form.getByLabel('Note').click();
+  await expect.poll(() => typeof release).toBe('function');
+  release();
+  await expect(store).toHaveValue('Nike');
+  await expect(orderNo).toHaveValue('A1');
+  release = null;
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0006');
+  await form.getByLabel('Note').click();
+  await expect(store).toHaveValue('');
+  await expect(orderNo).toHaveValue('');
+  await expect.poll(() => typeof release).toBe('function');
+  release({ id: 2, store: 'Kohls', order_number: 'B2', lines: [] });
+  await expect(store).toHaveValue('Kohls');
+  await expect(orderNo).toHaveValue('B2');
+  expect(await send()).toMatchObject({ tracking: '1ZMOCKTRACK0006', store: 'Kohls', orderNumber: 'B2', storeFilled: true, orderNumberFilled: true });
+  // The reporter types B2 off the slip, the store still as the form filled it: Kohls / B2, the number typed.
+  await orderNo.fill(''); await orderNo.pressSequentially('B2');
+  expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'B2', storeFilled: true, orderNumberFilled: false });
 });

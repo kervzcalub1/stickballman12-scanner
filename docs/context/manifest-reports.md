@@ -76,7 +76,9 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   and sends **`orderNumberFilled: true`** while the number it filled stands unedited: that is saved as
   `orderStore`, not `orderTyped`, and the server ignores the filled value itself and takes the number
   again from the parcel's own order on file (a number left over from a tracking number typed earlier
-  is never saved; the form also clears it when the tracking number changes). They are shown as one card
+  is never saved; the form also clears it when the tracking number changes). The store is handled the
+  same way (**`storeFilled`**): an unedited filled store is cleared on a tracking change and re-derived
+  by the server. They are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is

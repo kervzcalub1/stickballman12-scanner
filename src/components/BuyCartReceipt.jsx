@@ -24,8 +24,8 @@ import { api } from '../api.js';
 import { lazyImport } from '../lib/chunkLoad.js';
 import { textFromPdf } from '../lib/pdfText.js';
 import { PriceInput } from './common.jsx';
-import { parseReceipt, compareReceiptToApproved } from '../lib/receiptParse.js';
-import { receiptCheckSentence } from '../lib/receiptCheck.js';
+import { parseReceipt, compareReceiptToApproved, RECEIPT_CHATGPT_PROMPT } from '../lib/receiptParse.js';
+import { receiptCheckSentence, checkReceiptRead } from '../lib/receiptCheck.js';
 import { receiptAfterRemoval } from '../lib/buycartRules.js';
 import { estDate, estClock } from '../lib/format.js';
 
@@ -42,13 +42,14 @@ const unchecked = (rows) => rows.map((r) => ({ ...r, ok: r.source === 'manual' }
 // A guess, deliberately generous: the email lookup is two mailbox searches and a
 // handful of catalogue calls on the Make side (measured 14–16 s), the vision read a
 // few seconds, a PDF's text is local.
-const EXPECTED_MS = { email: 18_000, ai: 9_000, ocr: 20_000, pdf: 3_000, upload: 4_000 };
+const EXPECTED_MS = { email: 18_000, ai: 9_000, ocr: 20_000, pdf: 3_000, upload: 4_000, upc: 12_000 };
 const BUSY_LABEL = {
   email: 'Searching the ordering mailboxes for that number',
   ai: 'Reading the receipt',
   ocr: 'Reading the photo',
   pdf: 'Reading the PDF',
   upload: 'Uploading the file',
+  upc: 'Looking up each UPC for its style code and size',
 };
 /** A bar that moves: real progress when the reader reports one, elapsed-time otherwise. */
 function ReadProgress({ stage, percent }) {
@@ -168,6 +169,11 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // or not, because "we checked and it adds up" is a much stronger thing to hand a
   // reviewer than silence.
   const [note, setNote] = useState('');
+  const [copied, setCopied] = useState(false);
+  async function copyPrompt() {
+    try { await navigator.clipboard.writeText(RECEIPT_CHATGPT_PROMPT); setCopied(true); setTimeout(() => setCopied(false), 2500); }
+    catch { setErr('Could not copy from this browser. Open “A receipt with no style code on it” below for the format.'); }
+  }
   // The order number off the shop's email. A string, never a number: a leading zero is
   // part of it, and adidas / Nike numbers carry letters and dashes.
   const [txn, setTxn] = useState('');
@@ -240,6 +246,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     // The text parser reads the total but not the breakdown, so these are cleared rather
     // than left showing figures from a previous read of a different receipt.
     setSubtotal(''); setTax('');
+    // Written in the paste format (receiptParse.js): it states its own subtotal and tax, it
+    // can be checked against itself, and its UPC-only lines still need their style codes.
+    if (parsed.format) { readFormat(parsed); return; }
     if (!parsed.rows.length) {
       setErr(source === 'ocr'
         // Naming the cause, because the fix is in the photographer's hands and no amount
@@ -253,6 +262,30 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       // person still has the paper in front of them.
       setErr(`Read ${parsed.rows.length} line${parsed.rows.length === 1 ? '' : 's'} but couldn’t find the receipt’s own total, which usually means the photo was only partly readable. Check every row against the paper before saving.`);
     } else setErr('');
+  }
+
+  async function readFormat(parsed) {
+    setSubtotal(parsed.subtotal != null ? String(parsed.subtotal) : '');
+    setTax(parsed.tax != null ? String(parsed.tax) : '');
+    setStatedTotal(parsed.statedTotal != null ? String(parsed.statedTotal) : '');
+    const left = parsed.unread.length
+      ? ` ${parsed.unread.length} ITEM line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no price, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}`
+      : '';
+    if (!parsed.rows.length) { setErr(`No ITEM line could be read.${left}`); return; }
+    const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: parsed.subtotal, tax: parsed.tax, statedTotal: parsed.statedTotal, itemsSold: parsed.itemsSold })));
+    say(parsed.rows);
+    setErr(left.trim());
+    const need = parsed.rows.filter((r) => r.upc && !r.sku).length;
+    if (!need) return;
+    // The lines are already on screen with their prices; the style codes arrive on top.
+    setBusy('upc');
+    try {
+      const r = await api.cartReceiptUpcs(cart.id, parsed.rows);
+      setRows(unchecked(r.rows)); say(r.rows);
+    } catch (ex) {
+      if (ex.unauthorized) return onSignOut();
+      setErr(`${left} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or press Read it again.`.trim());
+    } finally { setBusy(''); }
   }
 
   async function upload(e) {
@@ -602,7 +635,19 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
           <textarea className="input bc-paste-box" rows={6} value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="…or paste the receipt / order email text here" />
-          <button type="button" className="btn" disabled={!text.trim()} onClick={() => read(text, 'paste')}>Read it</button>
+          <div className="bc-paste-btns">
+            <button type="button" className="btn" disabled={!text.trim() || busy === 'upc'} onClick={() => read(text, 'paste')}>{busy === 'upc' ? 'Reading…' : 'Read it'}</button>
+            <button type="button" className="btn ghost" onClick={copyPrompt}>{copied ? 'Copied ✓' : 'Copy the ChatGPT prompt'}</button>
+          </div>
+          {busy === 'upc' && <ReadProgress stage="upc" />}
+          <details className="bc-paste-help">
+            <summary>A receipt with no style code on it (only a UPC, or no size)?</summary>
+            <p className="muted sm">
+              Copy the prompt, give it to ChatGPT with the photo of the receipt, and paste what it answers into the box above.
+              It writes one line per item in the shape below; leave empty whatever the receipt does not print. A UPC is looked up here for its style code and size.
+            </p>
+            <pre className="bc-paste-format">{'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97\nSUBTOTAL | 918.49\nTAX | 75.78\nTOTAL | 994.27\nITEMS | 18'}</pre>
+          </details>
         </div>
       )}
 

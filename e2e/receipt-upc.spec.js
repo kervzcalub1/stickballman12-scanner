@@ -79,3 +79,60 @@ test('a receipt lying on its side is cropped to the paper and stood upright', as
   const junk = await imageForModel(Buffer.from('not really a jpeg'));
   expect(Buffer.from(junk.b64, 'base64').toString()).toBe('not really a jpeg');
 });
+
+// The paste FORMAT (src/lib/receiptParse.js, 2026-12-04): one written shape for any receipt,
+// so one with no style code on it (Dick's: a name, a UPC, a price) can still be read.
+test('the paste format: labelled fields in any order, blanks left blank, and it is read ONLY as the format', async () => {
+  const { parseReceipt, isReceiptFormat, RECEIPT_CHATGPT_PROMPT } = await import('../src/lib/receiptParse.js');
+  const out = parseReceipt([
+    'Here is the receipt:', '```',
+    'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97',
+    '- ITEM | Jordan Tatum 4 | UPC: N/A | SKU: hq4614 001 | PRICE: $64.97 | QTY: 2 | SIZE: US 10.5',     // any order, a bullet, a $ sign
+    '3. ITEM | Kids Dunk | SKU: - | UPC: 0019 6154-520164 | SIZE: 5Y | QTY: 1 | TOTAL: 55.00',             // only a line total; UPC typed with spaces
+    'ITEM | NAME: Sabrina 3 | SKU: none | UPC: | SIZE: unknown | QTY: | PRICE: 59.97',                   // only a name: still a row to finish by hand
+    'ITEM | no price at all | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE:',
+    'ITEM | | SKU: | UPC: | SIZE: 9 | QTY: 1 | PRICE: 10.00',                                             // nothing names the shoe
+    'DD1391-100  10  1   195.00',                                                                         // a till row: NOT read in this mode
+    'SUBTOTAL | $282.91', 'Tax: 23.34', 'TOTAL | 306.25', 'ITEMS | 5', 'NOTE | bottom torn', '```',
+  ].join('\n'));
+  expect(out.format).toBe(true);
+  expect(out.rows).toEqual([
+    { sku: '', size: null, qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste', upc: '196478217290' },
+    { sku: 'HQ4614-001', size: '10.5', qty: 2, unitPrice: 64.97, totalPrice: 129.94, name: 'Jordan Tatum 4', source: 'paste' },
+    { sku: '', size: '5Y', qty: 1, unitPrice: 55, totalPrice: 55, name: 'Kids Dunk', source: 'paste', upc: '00196154520164' },
+    { sku: '', size: null, qty: 1, unitPrice: 59.97, totalPrice: 59.97, name: 'Sabrina 3', source: 'paste' },
+  ]);
+  expect(out).toMatchObject({ total: 282.88, subtotal: 282.91, tax: 23.34, statedTotal: 306.25, itemsSold: 5 });
+  expect(out.unread).toHaveLength(2);
+  // A till's own print is still read the old way, untouched.
+  expect(isReceiptFormat('CT4838-004  8   1   195.00\nTotal 195.00')).toBe(false);
+  const till = parseReceipt('CT4838-004  8   1   195.00\nDD1391-100  10  1   195.00\nTotal 422.18');
+  expect(till.format).toBeUndefined();
+  expect(till.rows.map((r) => `${r.sku}:${r.size}:${r.qty}`)).toEqual(['CT4838-004:8:1', 'DD1391-100:10:1']);
+  // The prompt asks for exactly the shape the parser reads: its own examples parse, with nothing left out.
+  const examples = RECEIPT_CHATGPT_PROMPT.split('\n').filter((l) => /^(ITEM|SUBTOTAL|TAX|TOTAL|ITEMS) \|/.test(l) && !l.includes('<'));
+  const fromPrompt = parseReceipt(examples.join('\n'));
+  expect(fromPrompt.rows).toHaveLength(3);
+  expect(fromPrompt.unread).toEqual([]);
+  expect(fromPrompt.rows[0]).toMatchObject({ sku: '', upc: '196478217290', size: null, unitPrice: 37.97 });
+  expect(fromPrompt.rows[2]).toMatchObject({ sku: '553558-161', size: '10.5', qty: 2, totalPrice: 169.98 });
+  for (const word of ['SKU:', 'UPC:', 'SIZE:', 'QTY:', 'PRICE:', 'Never guess']) expect(RECEIPT_CHATGPT_PROMPT).toContain(word);
+});
+
+test('the BC-33 receipt (Dick\'s: name, UPC, price) in the format: 18 lines, every UPC kept, the prices add up', async () => {
+  const { parseReceipt } = await import('../src/lib/receiptParse.js');
+  const { gtinValid } = await import('../src/lib/gtin.js');
+  const L = (name, upc, price) => `ITEM | ${name} | SKU: | UPC: ${upc} | SIZE: | QTY: 1 | PRICE: ${price}`;
+  const samba = (upc) => L('adidas Samba OG Shoes', upc, '37.97');
+  const text = [L('Nike Kobe 5 Protro x Caitlin Cl', '198958400857', '113.97'), L("Jordan Tatum 4 'Bred' Basket", '198486376822', '64.97'),
+    samba('196478217290'), samba('196478217306'), samba('196478217306'), L("Jordan Tatum 4 'Bred' Basket", '198486376853', '64.97'),
+    samba('196478217306'), samba('196478217290'), samba('196478217375'), samba('196478217382'), samba('196478217382'), samba('196478217290'),
+    samba('196478217306'), samba('196478217375'), samba('196478217375'), samba('196478217375'), samba('196478217290'),
+    L("Nike Sabrina 3 'Equity' Basket", '198487734423', '59.97')].join('\n');
+  const out = parseReceipt(text);
+  expect(out.rows).toHaveLength(18);
+  expect(out.unread).toEqual([]);
+  expect(out.rows.every((r) => r.upc && gtinValid(r.upc) && r.sku === '' && r.qty === 1)).toBe(true);
+  expect(out.total).toBe(835.46);
+  expect(out.rows.filter((r) => r.name === 'adidas Samba OG Shoes')).toHaveLength(14);      // never merged into one line of 14
+});

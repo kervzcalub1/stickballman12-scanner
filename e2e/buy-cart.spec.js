@@ -1048,6 +1048,109 @@ test('every row a reader produced has to be ticked by a person before the lines 
   await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
 });
 
+// The paste FORMAT (2026-12-04): a receipt with no style code on it (Dick's prints a name, a
+// UPC and a price) is written as ITEM lines — by hand or by ChatGPT from the copied prompt —
+// and its UPC-only lines get their style code and size from the server.
+test('a receipt pasted in the ITEM format: UPC-only lines get their style code and size, and it checks itself', async ({ page }) => {
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: the pasted ITEM format','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  let asked = null;
+  // The lookup itself is stubbed (no test calls StockX or Nike): what it is SENT, and what the page does with the answer.
+  await page.route('**/api/cart/receipt-upcs', async (route) => {
+    asked = route.request().postDataJSON();
+    const known = { 196478217290: ['ID1481', '10'], 198486376822: ['HQ4614-001', '11'] };
+    await new Promise((done) => setTimeout(done, 400));
+    return route.fulfill({ json: { ok: true, looked: 3, rows: asked.rows.map((r) => (!r.upc || r.sku ? r
+      : known[r.upc] ? { ...r, sku: known[r.upc][0], size: known[r.upc][1] }
+        : { ...r, sku: '', note: `UPC ${r.upc} isn't in StockX, Nike or our stock. Type the style code.` })) } });
+  });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'the pasted ITEM format' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await expect(card).toBeVisible();
+    // The prompt is one tap away, and the format is shown without leaving the page.
+    await expect(card.getByRole('button', { name: 'Copy the ChatGPT prompt' })).toBeVisible();
+    await card.getByText('A receipt with no style code on it').click();
+    await expect(card.locator('.bc-paste-format')).toContainText('ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290');
+
+    await card.locator('.bc-paste-box').fill([
+      '```',
+      'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97',
+      "ITEM | Jordan Tatum 4 'Bred' Basket | SKU: | UPC: 198486376822 | SIZE: | QTY: 1 | PRICE: 64.97",
+      'ITEM | AIR JORDAN 1 LOW | SKU: 553558-161 | UPC: | SIZE: 10.5 | QTY: 2 | PRICE: 84.99',
+      'ITEM | Mystery Shoe | SKU: | UPC: 196478217306 | SIZE: | QTY: 1 | PRICE: 20.00',
+      'SUBTOTAL | 292.92', 'TAX | 24.17', 'TOTAL | 317.09', 'ITEMS | 5', '```',
+    ].join('\n'));
+    await card.getByRole('button', { name: 'Read it' }).click();
+    const rows = card.locator('.bc-review-table tbody tr');
+    await expect(rows).toHaveCount(4);
+    // Every line went up with what it had; the one with a printed style code is not looked up again.
+    await expect.poll(() => asked?.rows?.length).toBe(4);
+    expect(Number(asked.cartId)).toBe(cartId);
+    expect(asked.rows.map((r) => `${r.sku}|${r.upc || ''}|${r.size || ''}|${r.qty}|${r.totalPrice}`)).toEqual([
+      '|196478217290||1|37.97', '|198486376822||1|64.97', '553558-161||10.5|2|169.98', '|196478217306||1|20']);
+    // The answer: style code and size filled in from the UPC, the unknown one says what to do.
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('ID1481');
+    await expect(rows.nth(0).locator('input').nth(1)).toHaveValue('10');
+    await expect(rows.nth(1).locator('input').first()).toHaveValue('HQ4614-001');
+    await expect(rows.nth(2).locator('input').first()).toHaveValue('553558-161');
+    await expect(rows.nth(3).locator('input').first()).toHaveValue('');
+    await expect(rows.nth(3)).toContainText("UPC 196478217306 isn't in StockX, Nike or our stock");
+    await expect(card).toContainText('1 line needs its style code typed in');
+    // Nothing is trusted because a machine wrote it: every row still waits for its tick.
+    await expect(card).toContainText('4 of 4 still to check');
+    // Its own subtotal, tax and total came with it.
+    await expect(card.getByLabel('Subtotal')).toHaveValue('292.92');
+    await expect(card.getByLabel('Tax')).toHaveValue('24.17');
+    await expect(card.getByLabel('Total charged')).toHaveValue('317.09');
+    // On a phone the help, the format sample and the notes fit: nothing in the section runs off the side.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const wide = await page.evaluate(() => [...document.querySelectorAll('.bc-receipt, .bc-receipt *')].filter((el) => !el.closest('.bc-review-scroll, .bc-table-wrap, table') && el.getBoundingClientRect().right > window.innerWidth + 1).slice(0, 6).map((el) => `${el.tagName}.${el.className}`));
+    expect(wide).toEqual([]);
+    if (process.env.SHOT) await card.screenshot({ path: process.env.SHOT });
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
+test('receipt-upcs: who may ask, a UPC that fails its check digit is said and never repaired, a printed style code is left alone', async ({ request }) => {
+  const mine = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: receipt-upcs access','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  try {
+    // No external lookup happens in this test: one row has its style code, the other's UPC is not a real one.
+    const rows = [
+      { sku: 'dd1391-100', upc: '196478217290', size: '10', qty: 2, unitPrice: 50, totalPrice: 100, name: 'Dunk', source: 'paste', ok: true, junk: 'x' },
+      { sku: '', upc: '196478217291', size: '', qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste' },
+      // The same shoe at the same price with a REAL UPC: it must not be handed to the bad line.
+      { sku: 'ID1481', upc: '196478217306', size: '9', qty: 1, unitPrice: 37.97, totalPrice: 37.97, name: 'adidas Samba OG Shoes', source: 'paste' },
+    ];
+    const r = await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.looked).toBe(1);
+    expect(r.body.rows).toHaveLength(3);
+    expect(r.body.rows[0]).toEqual({ sku: 'DD1391-100', upc: '196478217290', size: '10', qty: 2, unitPrice: 50, totalPrice: 100, name: 'Dunk', source: 'paste' });
+    expect(r.body.rows[1]).toMatchObject({ sku: '', upc: '196478217291', totalPrice: 37.97 });
+    expect(r.body.rows[1].note).toMatch(/fails its check digit/);
+    expect(r.body.rows[2]).toMatchObject({ sku: 'ID1481', size: '9' });
+
+    expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [] })).status).toBe(400);
+    expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: 999999999, rows })).status).toBe(404);
+    expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: Array.from({ length: 301 }, () => rows[0]) })).status).toBe(400);
+    const anon = await request.post('/api/cart/receipt-upcs', { data: { cartId: mine, rows } });
+    expect(anon.status()).toBe(401);
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [mine]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [mine]);
+  }
+});
+
 // Delete, as distinct from cancel (2026-09-16). Anyone who can reach a request may
 // delete it — until money is on it. From then the buyer who asked for the money cannot
 // erase the record; only an approver can. Both halves are the server's, not a button's.

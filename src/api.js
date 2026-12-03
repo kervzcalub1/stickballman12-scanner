@@ -678,6 +678,7 @@ export const api = {
   // Read an uploaded receipt with the vision model. Server-side: the key never reaches
   // the browser, and the image is pulled from our own bucket rather than posted twice.
   cartReceiptRead: (cartId, fileId) => post('/api/cart/receipt-read', { cartId, fileId }),
+  cartReceiptUpcs: (cartId, rows) => post('/api/cart/receipt-upcs', { cartId, rows }),
   // Read card numbers / PINs / balances off an uploaded card image or PDF (review first).
   cartGiftCardRead: (cartId, fileId) => post('/api/cart/gift-card-read', { cartId, fileId }),
   cartCardReads: (cartId, action) => post('/api/cart/gift-card-reads', { cartId, action }),

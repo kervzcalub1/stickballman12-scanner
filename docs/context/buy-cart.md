@@ -1663,6 +1663,37 @@ to 1500 px, prompt asking for a style code "e.g. HJ5996-001") returned 26 invent
 - Tests: `e2e/receipt-upc.spec.js` (check digit, resolve/repair/flag with a stubbed lookup,
   crop + stand-up on a synthetic sideways strip).
 
+#### The paste FORMAT + the ChatGPT prompt (2026-12-04)
+Owner, on BC-33 (Dick's Sporting Goods: a name, a **UPC** and a price per line — no style code,
+no size): pasted text read as nothing, because the till parser needs a style code on the line. Now
+there is **one written format** any receipt can be turned into, and a prompt that makes ChatGPT
+write it from the photo:
+
+```
+ITEM | <name> | SKU: <style code> | UPC: <digits> | SIZE: <size> | QTY: <n> | PRICE: <paid for one>
+SUBTOTAL | 918.49      TAX | 75.78      TOTAL | 994.27      ITEMS | 18
+```
+- `src/lib/receiptParse.js`: `isReceiptFormat`, `parseReceiptFormat`, **`RECEIPT_CHATGPT_PROMPT`**.
+  Fields after the name are **labelled** (any order; `TOTAL:` = line total instead of `PRICE:`); any
+  of SKU / UPC / SIZE may be empty (`SKU:`, `-`, `N/A`). One ITEM line switches the whole paste to
+  this reader — the till reader is not run on the same text (a shoe would count twice). A line with
+  no price, or with nothing naming the shoe, is listed as left out, never dropped silently.
+- **UPC-only lines** go to **`POST /api/cart/receipt-upcs`** `{cartId, rows}` → `resolveReceiptUpcs`
+  (check digit → StockX → Nike → our stock → Alias; name vs catalogue) → style code + size, or a
+  `note` on the row ("isn't in StockX, Nike or our stock", "fails its check digit"). A row that
+  already has a style code is not looked up. **A bad check digit is never repaired here** (the photo
+  reader repairs from its second reading; a paste has none, and with no size printed "the one other
+  line that fits" would be a guess at the size). Nothing is saved; rows land unticked as always.
+  Same access as `receipt-read`; 300 rows, 120 distinct UPCs, 12 calls a minute.
+- The paste carries its own subtotal / tax / total / item count, so `checkReceiptRead` runs on it.
+- Receipt section: **Copy the ChatGPT prompt** beside Read it, and a fold-out showing the format.
+  The prompt forbids guessing: a style code or size that is not PRINTED stays empty (the app looks
+  the UPC up; an invented code would be saved as a fact), one ITEM line per printed line (never
+  merged), price = what was paid after the line's own discount.
+- Measured on BC-33's receipt: all 8 distinct UPCs resolved (ID1481 ×4 sizes, HQ4614-001, IV2712-001 …), ~4 s.
+- Tests: `e2e/receipt-upc.spec.js` (format, the prompt's own examples parse, the BC-33 lines),
+  `e2e/buy-cart.spec.js` ("pasted in the ITEM format", "receipt-upcs: who may ask…").
+
 #### The closing checklist shows what is LEFT
 Outstanding conditions render at full strength and completed ones recede — it was the
 other way round, so the list drew the eye to the work already behind you. Within each

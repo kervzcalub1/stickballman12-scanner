@@ -74,7 +74,9 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   order of another store carries the same number, they stand alone. The form offers the on-file
   order # only when the slip's store (as typed when the lookup answers) is blank or that order's store,
   and sends **`orderNumberFilled: true`** while the number it filled stands unedited: that is saved as
-  `orderStore`, not `orderTyped`. They are shown as one card
+  `orderStore`, not `orderTyped`, and the server ignores the filled value itself and takes the number
+  again from the parcel's own order on file (a number left over from a tracking number typed earlier
+  is never saved; the form also clears it when the tracking number changes). They are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is

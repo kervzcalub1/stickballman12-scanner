@@ -42,7 +42,12 @@ export default async function handler(req, res) {
     let order = null;
     try { order = tracking ? await onlineOrderByTracking(tracking) : null; } catch { order = null; }
     const store = text(b.store, 120) || order?.store || null;
-    const orderNumber = text(b.orderNumber, 80) || order?.order_number || null;
+    // `orderNumberFilled`: the form put an on-file number in the field and the reporter never
+    // touched it. Nobody read it off the slip, so what the form holds is NOT trusted (it may be
+    // left over from a tracking number typed before this one): the number is taken again here,
+    // from THIS parcel's order on file, or there is none.
+    const typedOrder = b.orderNumberFilled === true ? '' : text(b.orderNumber, 80);
+    const orderNumber = typedOrder || order?.order_number || null;
     // Where the saved order # came from, kept beside it, because the page files reports of
     // one order together (reportIdentity, src/lib/manifestReports.js) and must know which
     // store that number belongs to:
@@ -51,9 +56,7 @@ export default async function handler(req, res) {
     //   · not typed, taken from the order ON FILE for this tracking number -> `orderStore` =
     //     THAT order's store. The slip's store can be another one (a Kohls slip in a parcel
     //     whose tracking number sits on a Nike order), and then the two do not make a pair.
-    // `orderNumberFilled`: the form put the on-file number in the field and the reporter never
-    // touched it. That is the order on file speaking, not the slip.
-    const orderTyped = !!text(b.orderNumber, 80) && b.orderNumberFilled !== true;
+    const orderTyped = !!typedOrder;
     const orderStore = !orderTyped && orderNumber ? (order?.store || null) : null;
     const form = { origin, store, orderNumber, lines, listed: b.listed, got: b.got, note, boxPhotos, manifestPhotos, labelPhotos, noLabel };
     const problem = manifestReportProblem(form);

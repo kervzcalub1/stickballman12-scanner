@@ -390,11 +390,19 @@ test('a Kohls slip in a parcel whose tracking number is on a Nike order does not
     expect(typed.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderTyped: true });
     expect(typed.manifest.orderStore).toBeUndefined();
     // The form filled the on-file number in by itself and the reporter never touched it: not typed.
-    r = await report(request, { origin: 'online', tracking: T3, store: STORE, orderNumber: ORDER, orderNumberFilled: true, listed: 2, got: 1, ...photos });
+    // Whatever number the form still held (here: one left over from another parcel), the saved one is THIS
+    // parcel's on-file number, with that order's store.
+    r = await report(request, { origin: 'online', tracking: T3, store: STORE, orderNumber: 'LEFTOVER-77', orderNumberFilled: true, listed: 2, got: 1, ...photos });
     expect(r.ok(), await r.text()).toBeTruthy();
     const filled = (await r.json()).row;
     expect(filled.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderStore: NIKE });
     expect(filled.manifest.orderTyped).toBeUndefined();
+    // A filled number on a parcel with NO order on file is nobody's: nothing is saved, it stands alone.
+    r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0014`, store: STORE, orderNumber: ORDER, orderNumberFilled: true, listed: 2, got: 1, ...photos });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    const nobody = (await r.json()).row;
+    expect(nobody.manifest.orderNumber).toBeNull();
+    expect(groupManifestReports([nobody, real, real2]).map((g) => g.rows.map((x) => x.id))).toEqual([[nobody.id], [real.id, real2.id]]);
     // As the page receives them: the two real reports are one card, the borrowed one stands alone.
     const list = await (await request.get('/api/inbound-issues/manifests?view=open', { headers: PH })).json();
     const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id, typed.id, filled.id].includes(x.id));
@@ -434,7 +442,7 @@ test('the form: an order # it filled in by itself is sent as filled, and is not 
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
   const sent = []; let release; let n = 0;
   await page.route('**/api/inbound-issues/manifests?*', (route) => route.fulfill({ json: { ok: true, rows: [], counts: { open: 0, working: 0 }, canWork: true, me: PH_USER.uid } }));
-  await page.route('**/api/online-orders/by-tracking?*', (route) => new Promise((done) => { release = () => done(route.fulfill({ json: { ok: true, order: { id: 1, store: 'Nike', order_number: 'A1', lines: [] } } })); }));
+  await page.route('**/api/online-orders/by-tracking?*', (route) => new Promise((done) => { release = (order = { id: 1, store: 'Nike', order_number: 'A1', lines: [] }) => done(route.fulfill({ json: { ok: true, order } })); }));
   await page.route('**/api/inbound-issues/photo-sign', (route) => { n += 1; return route.fulfill({ json: { ok: true, uploadUrl: `https://uploads.e2e.test/put-${n}`, publicUrl: `https://example.com/e2e-mr-form-${n}.jpg` } }); });
   await page.route('https://uploads.e2e.test/**', (route) => route.fulfill({ status: 200, body: '' }));
   await page.route('**/api/inbound-issues/manifest-report', (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ status: 400, json: { ok: false, error: 'Held by the test.' } }); });
@@ -484,7 +492,25 @@ test('the form: an order # it filled in by itself is sent as filled, and is not 
   // server files it under the on-file order's store and it will not join a Kohls card.
   await store.fill('Kohls');
   expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'A1', orderNumberFilled: true });
-  // The reporter checks the slip and types the number: now it is the slip's.
+  // The tracking number itself was wrong and is corrected: the parcel is on Kohls order B2. The A1 the form
+  // had filled for the first number does not stay behind — it is replaced by this parcel's own.
+  release = null;
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0003');
+  await form.getByLabel('Note').click();
+  await expect(orderNo).toHaveValue('');                                       // gone before the new lookup answers
+  await expect.poll(() => typeof release).toBe('function');
+  release({ id: 2, store: 'Kohls', order_number: 'B2', lines: [] });
+  await expect(orderNo).toHaveValue('B2');
+  expect(await send()).toMatchObject({ tracking: '1ZMOCKTRACK0003', store: 'Kohls', orderNumber: 'B2', orderNumberFilled: true });
+  // The reporter checks the slip and types the number: now it is the slip's, and a later tracking fix leaves it.
   await orderNo.fill(''); await orderNo.pressSequentially('A1');
   expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false });
+  release = null;
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0004');
+  await form.getByLabel('Note').click();
+  await expect.poll(() => typeof release).toBe('function');
+  release({ id: 2, store: 'Kohls', order_number: 'B2', lines: [] });
+  await expect(form.locator('.mr-order')).toContainText('order #B2');
+  await expect(orderNo).toHaveValue('A1');
+  expect(await send()).toMatchObject({ tracking: '1ZMOCKTRACK0004', store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false });
 });

@@ -209,6 +209,10 @@ function ReportModal({ onClose, onDone, onSignOut }) {
     const t = tracking.trim();
     if (t.replace(/\s+/g, '').length < 8 || asked.current === t) return;
     asked.current = t;
+    // A number the form filled in for the PREVIOUS tracking number, still untouched, is not this
+    // parcel's: it goes before the new lookup can answer.
+    if (filledOrder && orderNow.current === filledOrder) { setOrderNumber(''); orderNow.current = ''; }
+    setFilledOrder('');
     try {
       const r = await api.onlineOrderByTracking(t);
       setOrder(r.order || null);

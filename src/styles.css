@@ -4421,8 +4421,10 @@ button.box-existing-size:hover { border-color: var(--primary); }
 /* Purchasing criteria (T-1427): the market-sales strip and the per-criterion checks. */
 .pc-mkt { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: rgba(79,124,255,0.07); border: 1px solid rgba(79,124,255,0.22); }
 .pc-mkt-h { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-.pc-mkt-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
-.pc-mkt-rows > div { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; }
+/* Each figure sits right under its own label. Label left / value right across a wide
+   column left a gap so big the value read as belonging to the NEXT label. */
+.pc-mkt-rows { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+.pc-mkt-rows > div { display: flex; flex-direction: column; gap: 1px; font-size: 13.5px; }
 .pc-mkt-foot { margin: 6px 0 0; }
 .pc-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .pc-checks li { display: flex; gap: 8px; align-items: baseline; }

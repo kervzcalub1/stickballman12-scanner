@@ -1705,6 +1705,9 @@ NOTE | <what could not be read>
   on exactly the rows that were sent: each looked-up line takes the style code, the UPC's own size
   (checked against a printed one; carries W / Y / C) and the note; other lines are not touched.
   A style code with no size on a line that printed none says so, even beside another note (`sized`).
+  **Every reader starts with `newRead()`** (paste, photo, email, re-read): a lookup still out for the
+  previous reading has no table to land on, so rows, totals and source always come from one read.
+  The email readers cannot be started while the table is locked.
 - The whole prompt is also in the fold-out (copy falls back through `copyToClipboard`). It tells
   ChatGPT to write `TOTAL:` in place of `PRICE:` for a multi-pair line that prints no unit price.
 - A till's own heading such as `Item | Size | Qty | Price` is not the format (an ITEM line needs a

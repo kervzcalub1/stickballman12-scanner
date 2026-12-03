@@ -195,6 +195,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         : null;
   // The lines were checked when they were saved, so they open ticked.
   function startReread() {
+    newRead();
     setRows(committed.map((r) => ({
       sku: r.sku || '', size: r.size || '', qty: r.qty, name: r.name || '',
       unitPrice: r.unit_price, totalPrice: r.total_price, source: r.source || 'manual', ok: true,
@@ -235,7 +236,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const sumsUp = subN != null && taxN != null && totalN != null && Math.abs((subN + taxN) - totalN) <= 0.02;
 
   function read(t, source) {
-    readNo.current += 1; setLooking(false);       // a UPC lookup still out belongs to the previous read
+    newRead();
+    setEmailHit(null);          // this reading is not from an email, whatever the last one was
     // Clearing it matters: a note left over from a previous AI read would sit above a
     // hand-pasted table claiming its figures had been checked.
     setNote('');
@@ -274,8 +276,12 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // save, no upload — so the answer always lands on exactly the rows that were asked about. It
   // takes a few seconds; Cancel is the one thing left, and it drops the answer.
   const [looking, setLooking] = useState(false);
+  // EVERY reader that fills the review table starts here: whatever was on its way for the previous
+  // read (a UPC answer above all) no longer has a table to land on. One receipt on screen at a time —
+  // its rows, its totals and its source always come from the same read.
+  const newRead = () => { readNo.current += 1; setLooking(false); return readNo.current; };
   async function readFormat(parsed) {
-    const mine = ++readNo.current;
+    const mine = newRead();
     const keyed = parsed.rows.map((r, i) => ({ ...r, fk: `${mine}:${i}` }));
     setRows(unchecked(keyed));
     setSubtotal(parsed.subtotal != null ? String(parsed.subtotal) : '');
@@ -285,7 +291,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     // lines past the cap, and what the receipt's own NOTE says is missing.
     const said = [
       parsed.unread.length ? `${parsed.unread.length} line${parsed.unread.length === 1 ? ' was' : 's were'} left out (no usable price or quantity, or nothing naming the shoe): ${parsed.unread[0]}${parsed.unread.length > 1 ? ' …' : ''}` : '',
-      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. Paste the receipt in two parts.` : '',
+      parsed.skipped ? `Only the first ${parsed.rows.length} ITEM lines were read — ${parsed.skipped} more ${parsed.skipped === 1 ? 'was' : 'were'} left out. Add them by hand with “Add a row”.` : '',
       ...parsed.notes.map((n) => `The receipt’s own note: ${n}`),
     ].filter(Boolean).join(' ');
     if (!keyed.length) { setRows(null); setErr(`No ITEM line could be read. ${said}`.trim()); return; }
@@ -385,6 +391,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     try {
       const r = await api.cartReceiptRead(cart.id, fileId);
       if (!r.rows?.length) return false;
+      newRead();
       setRows(unchecked(r.rows));
       // The receipt's OWN total, never a sum of what was read — that gap is the whole
       // point of showing both.
@@ -409,7 +416,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
    */
   async function findInEmail() {
     const id = txn.trim();
-    if (!id) return;
+    if (!id || looking) return;
     setBusy('email'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmail(cart.id, id);
@@ -423,6 +430,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
 
   // The email already filed on the request: no number to type, no mailbox search.
   async function readFiled(f) {
+    if (looking) return;
     setBusy('filed'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmailFile(cart.id, f.id);
@@ -434,6 +442,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   }
 
   function applyEmailReading(r, id) {
+      newRead();
       setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
       if (!r.rows?.length) {
         setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.`);
@@ -643,7 +652,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 <b>{filedEmail.name || 'The email'}</b> is on file, but its lines have not been saved. The audit needs them.
               </p>
             )}
-          <button type="button" className="btn primary" disabled={busy === 'filed'} onClick={() => readFiled(filedEmail)}>
+          <button type="button" className="btn primary" disabled={busy === 'filed' || looking} onClick={() => readFiled(filedEmail)}>
             {busy === 'filed' ? 'Reading…' : 'Read this email'}
           </button>
           {busy === 'filed' && <ReadProgress stage="ai" />}
@@ -658,7 +667,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             <input className="input" value={txn} onChange={(e) => setTxn(e.target.value)}
               placeholder="Order / transaction number from the shop’s email"
               autoComplete="off" inputMode="text" maxLength={80} />
-            <button type="submit" className="btn" disabled={busy === 'email' || txn.trim().length < 4}>
+            <button type="submit" className="btn" disabled={busy === 'email' || looking || txn.trim().length < 4}>
               {busy === 'email' ? 'Searching…' : 'Find it in the email'}
             </button>
           </form>
@@ -678,7 +687,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             </p>
             <label className="field-label" htmlFor={`bc-prompt-${cart.id}`}>The prompt for ChatGPT (tap inside, select all, copy)</label>
             <textarea id={`bc-prompt-${cart.id}`} className="input bc-paste-prompt" rows={6} readOnly value={RECEIPT_CHATGPT_PROMPT} onFocus={(e) => e.target.select()} />
-            <pre className="bc-paste-format">{'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97\nSUBTOTAL | 918.49\nTAX | 75.78\nTOTAL | 994.27\nITEMS | 18'}</pre>
+            <pre className="bc-paste-format">{'ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 37.97\nITEM | AIR JORDAN 1 LOW | SKU: 553558-161 | UPC: | SIZE: 10.5 | QTY: 2 | PRICE: 84.99\nSUBTOTAL | 207.95\nTAX | 17.16\nTOTAL | 225.11\nITEMS | 3'}</pre>
           </details>
         </div>
       )}

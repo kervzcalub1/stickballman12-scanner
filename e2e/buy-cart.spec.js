@@ -1076,6 +1076,13 @@ test('a receipt pasted in the ITEM format: UPC-only lines get their style code a
     await expect(card.getByRole('button', { name: 'Copy the ChatGPT prompt' })).toBeVisible();
     await card.getByText('A receipt with no style code on it').click();
     await expect(card.locator('.bc-paste-format')).toContainText('ITEM | adidas Samba OG Shoes | SKU: | UPC: 196478217290');
+    // The sample on the page is a receipt that agrees with itself.
+    {
+      const { parseReceipt } = await import('../src/lib/receiptParse.js');
+      const sample = parseReceipt(await card.locator('.bc-paste-format').innerText());
+      expect(sample).toMatchObject({ total: 207.95, subtotal: 207.95, tax: 17.16, statedTotal: 225.11, itemsSold: 3, unread: [] });
+      expect(sample.rows.reduce((n, r) => n + r.qty, 0)).toBe(3);
+    }
     // The whole prompt is on the page too, for a browser that cannot copy for you.
     expect(await card.getByLabel(/The prompt for ChatGPT/).inputValue()).toContain('Reply with ONE code block and nothing else');
 
@@ -1212,6 +1219,56 @@ test('the ITEM format on the page: the review is locked while UPCs are looked up
   }
 });
 
+test('one receipt on screen at a time: an email that answers while pasted UPCs are being looked up replaces the paste whole', async ({ page }) => {
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: two readers at once','funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  let upcAnswer = null; let emailAnswer = null;
+  await page.route('**/api/cart/receipt-upcs', (route) => new Promise((done) => {
+    const body = route.request().postDataJSON();
+    upcAnswer = () => done(route.fulfill({ json: { ok: true, looked: 1, rows: body.rows.map((r) => ({ ...r, sku: 'PASTE-SHOE', size: '10' })) } }));
+  }));
+  await page.route('**/api/cart/receipt-email', (route) => new Promise((done) => {
+    emailAnswer = () => done(route.fulfill({ json: { ok: true, found: true, transactionId: 'W998877', store: 'E2E Store', email: { subject: 'Your E2E order W998877' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: ['the 1 lines add up to the printed subtotal of $80.00'] } } }));
+  }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'two readers at once' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    // The email search goes out first and is still out…
+    await card.getByPlaceholder(/Order \/ transaction number/).fill('W998877');
+    await card.getByRole('button', { name: 'Find it in the email' }).click();
+    await expect.poll(() => typeof emailAnswer).toBe('function');
+    // …when a receipt is pasted, and its UPC lookup goes out too.
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: | UPC: 196478217290 | SIZE: | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect.poll(() => typeof upcAnswer).toBe('function');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    // The email answers: the table is now the EMAIL's receipt — rows, totals and source.
+    emailAnswer();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await expect(card.getByLabel('Total charged')).toHaveValue('80');
+    await expect(card).toContainText('Read from the email Your E2E order W998877');
+    await expect(card.locator('fieldset.bc-review-lock')).toHaveJSProperty('disabled', false);     // the paste's lock went with the paste
+    // The UPC answer for the paste arrives late and has no table to land on.
+    upcAnswer();
+    await page.waitForTimeout(400);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await expect(rows.nth(0).locator('input').nth(4)).toHaveValue('80');
+    await expect(card.getByLabel('Total charged')).toHaveValue('80');
+    await expect(card).not.toContainText('PASTE-SHOE');
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
 test('receipt-upcs: who may ask, a UPC that fails its check digit is said and never repaired, a printed style code is left alone', async ({ request }) => {
   const mine = Number((await pool.query(
     `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
@@ -1251,6 +1308,11 @@ test('receipt-upcs: who may ask, a UPC that fails its check digit is said and ne
     expect(padded.body.looked).toBe(0);
     expect(padded.body.rows[0].upc).toBeUndefined();
     expect(padded.body.rows[0].note).toMatch(/has a digit that could not be read/);
+    // A price that was not given comes back not given, never as $0.00.
+    const blank = await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [
+      { sku: 'DD1391-100', qty: 2, unitPrice: null, totalPrice: 50, source: 'paste' }, { sku: 'DD1391-100', qty: 2, unitPrice: '', totalPrice: 50, source: 'paste' },
+      { sku: 'DD1391-100', qty: 2, unitPrice: 0, totalPrice: 50, source: 'paste' }] });
+    expect(blank.body.rows.map((x) => x.unitPrice)).toEqual([null, null, 0]);
 
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: mine, rows: [] })).status).toBe(400);
     expect((await call(request, 'issuer', 'cart/receipt-upcs', { cartId: 999999999, rows })).status).toBe(404);

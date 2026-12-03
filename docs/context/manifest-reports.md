@@ -62,7 +62,8 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
 - Lists **both** `manifest` and `online_order` cases: the app's own finds are the same problem.
 - **One order, one card** (owner, 2026-12-04: *"some inbounds have the same order number, from the
   same supplier — consolidate them into one card"*). Reports whose **order # AND store / supplier**
-  are both known and equal (letters and digits only, any case) are shown as one card
+  are both known and equal (letters and digits only, of any alphabet, any case: *Macy's* = *Macys*,
+  *Foot Locker* = *FootLocker*) are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is
@@ -70,7 +71,13 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   parcel. No order # → never grouped. Grouping is within the tab being read (a taken parcel and an
   untaken one of the same order meet on **All**). The "all together" pair total shows only when
   every report in the card is a hand report: those count their own parcel and add up, an app find
-  is counted against the whole order. Tab counts and the home badge still count **cases**, not cards.
+  is counted against the whole order. Equal totals read "same total — see each parcel"
+  (`groupGapWords`), never "different pairs": one parcel short and one over cancel out. Tab counts
+  and the home badge still count **cases**, not cards.
+- **Taking, on this page**: one claim run at a time (single or Take all): while it is in flight
+  every Take button is off. What could not be taken is named by number with the server's reason on
+  its own line (`claimErr`, `role="alert"`), which a list refresh does not clear; what was taken is
+  said beside it.
 - PH / admin: **Take it** here (the normal `claim`); everything after that (waiting on the store,
   ask the warehouse, resolve with the refund) is on the case: **Open the case →** Inbound Issues.
 - Home: card badge + "Manifest discrepancies not taken" (admins), PH home "Manifest discrepancies

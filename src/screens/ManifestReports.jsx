@@ -22,7 +22,7 @@ import { estDate, estTime } from '../lib/format.js';
 import { STATUSES, outcomeLabel, ago, typeLabel } from '../lib/inboundIssues.js';
 import {
   ORIGINS, VIEWS, originLabel, gapWords, manifestTotals, manifestReportProblem, cleanManifestLines, MAX_LINES,
-  groupManifestReports, groupSummary, reportStore, reportOrderNo,
+  groupManifestReports, groupSummary, groupGapWords, reportStore, reportOrderNo,
 } from '../lib/manifestReports.js';
 
 const when = (t) => (t ? `${estDate(t)} ${estTime(t)} EST` : '');
@@ -55,7 +55,7 @@ function Photos({ label, urls, onOpen }) {
 
 // `nested`: one parcel inside an order's card (ReportGroup) — the store and order # are on
 // the card's own heading, so they are not repeated on every parcel.
-function Report({ row, canWork, focused, onTake, busy, onOpenPhoto, nested = false }) {
+function Report({ row, canWork, focused, onTake, busy, locked = false, onOpenPhoto, nested = false }) {
   const m = row.manifest || null;
   const lines = cleanManifestLines(m?.lines);
   const resolved = row.status === 'resolved';
@@ -122,7 +122,7 @@ function Report({ row, canWork, focused, onTake, busy, onOpenPhoto, nested = fal
 
       <div className="ii-actions">
         {canWork && row.status === 'open' && (
-          <button type="button" className="btn sm primary" disabled={busy} onClick={() => onTake(row)}>{busy ? 'Taking…' : '✋ Take it'}</button>
+          <button type="button" className="btn sm primary" disabled={busy || locked} onClick={() => onTake(row)}>{busy ? 'Taking…' : '✋ Take it'}</button>
         )}
         <a className="btn sm" href={caseHref(row.id)}>
           {canWork ? 'Open the case to work it →' : 'Open the case →'}
@@ -136,13 +136,13 @@ function Report({ row, canWork, focused, onTake, busy, onOpenPhoto, nested = fal
 // what it adds up to, then each parcel with its own tracking number, photos and owner.
 // Each parcel is still its own case (taken and resolved separately); "Take all" is the
 // same claim, once per parcel nobody has yet.
-function ReportGroup({ group, canWork, taking, takingAll, onTake, onTakeAll, onOpenPhoto }) {
+function ReportGroup({ group, canWork, taking, takingAll, locked, onTake, onTakeAll, onOpenPhoto }) {
   const { rows } = group;
   const sum = groupSummary(rows);
   const worst = sum.open ? 'open' : sum.working ? 'in_progress' : 'resolved';
   const supplier = rows.every((r) => r.manifest?.origin === 'supplier');
   const untaken = rows.filter((r) => r.status === 'open');
-  const gap = gapWords(sum.listed, sum.got);
+  const gap = groupGapWords(sum.listed, sum.got);
   return (
     <div className={`ii-case mr-group ii-${worst}`} data-order-group={group.orderNumber}>
       <div className="ii-head">
@@ -165,13 +165,13 @@ function ReportGroup({ group, canWork, taking, takingAll, onTake, onTakeAll, onO
       )}
       {canWork && untaken.length > 1 && (
         <div className="ii-actions">
-          <button type="button" className="btn sm primary" disabled={takingAll || taking != null} onClick={() => onTakeAll(group)}>
+          <button type="button" className="btn sm primary" disabled={locked} onClick={() => onTakeAll(group)}>
             {takingAll ? 'Taking…' : `✋ Take all ${untaken.length}`}
           </button>
         </div>
       )}
       {rows.map((r) => (
-        <Report key={r.id} row={r} nested canWork={canWork} busy={taking === r.id || takingAll} onTake={onTake} onOpenPhoto={onOpenPhoto} />
+        <Report key={r.id} row={r} nested canWork={canWork} busy={taking === r.id} locked={locked} onTake={onTake} onOpenPhoto={onOpenPhoto} />
       ))}
     </div>
   );
@@ -343,6 +343,9 @@ export function ManifestReports({ onHome, onSignOut }) {
   const [note, setNote] = useState('');
   const [taking, setTaking] = useState(null);
   const [takingAll, setTakingAll] = useState('');
+  // What a Take could not do. Its own line, not `error`: every list refresh (and a claim
+  // causes a live one) clears `error`, and "#12 was not taken, and why" must stay readable.
+  const [claimErr, setClaimErr] = useState('');
   const [big, setBig] = useState(null);
 
   async function load() {
@@ -367,30 +370,42 @@ export function ManifestReports({ onHome, onSignOut }) {
   const canWork = !!data?.canWork;
   const counts = data?.counts || {};
 
+  // ONE claim run at a time on this page, single or "Take all": while it is in flight every
+  // Take button is off, so a parcel can never be sent twice from here. (A ref, not only
+  // state: two clicks in the same tick both see the old state.)
+  const claiming = useRef(false);
+  const locked = taking != null || takingAll !== '';
+
   async function take(row) {
-    setTaking(row.id); setError('');
+    if (claiming.current) return;
+    claiming.current = true;
+    setTaking(row.id); setError(''); setClaimErr(''); setNote('');
+    let ok = ''; let bad = '';
     try {
       await api.inboundIssueAction(row.id, 'claim');
-      setNote(`#${row.id} is yours. Work it on its case: contact the ${row.manifest?.origin === 'supplier' ? 'supplier' : 'store'}, then resolve it with what came back.`);
-      await load();
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
-    setTaking(null);
+      ok = `#${row.id} is yours. Work it on its case: contact the ${row.manifest?.origin === 'supplier' ? 'supplier' : 'store'}, then resolve it with what came back.`;
+    } catch (e) { if (e.unauthorized) { claiming.current = false; return onSignOut(); } bad = e.message; }
+    setNote(ok); setClaimErr(bad ? `Not taken — #${row.id}: ${bad}` : '');
+    await load();
+    setTaking(null); claiming.current = false;
   }
 
   // Every parcel of the order nobody has yet, one claim each. One that somebody else took
-  // in the meantime is said, and the rest are still taken.
+  // in the meantime is said by number, with the reason, and the rest are still taken.
   async function takeAll(group) {
+    if (claiming.current) return;
+    claiming.current = true;
     const todo = group.rows.filter((r) => r.status === 'open');
-    setTakingAll(group.key); setError(''); setNote('');
+    setTakingAll(group.key); setError(''); setClaimErr(''); setNote('');
     const done = []; const failed = [];
     for (const r of todo) {
       try { await api.inboundIssueAction(r.id, 'claim'); done.push(r.id); }
-      catch (e) { if (e.unauthorized) return onSignOut(); failed.push(`#${r.id}: ${e.message}`); }
+      catch (e) { if (e.unauthorized) { claiming.current = false; return onSignOut(); } failed.push(`#${r.id}: ${e.message}`); }
     }
-    if (done.length) setNote(`${done.map((id) => `#${id}`).join(', ')} ${done.length === 1 ? 'is' : 'are'} yours (order #${group.orderNumber}). Work each on its case, then resolve it with what came back.`);
-    if (failed.length) setError(`Not taken — ${failed.join(' · ')}`);
+    setNote(done.length ? `${done.map((id) => `#${id}`).join(', ')} ${done.length === 1 ? 'is' : 'are'} yours (order #${group.orderNumber}). Work each on its case, then resolve it with what came back.` : '');
+    setClaimErr(failed.length ? `Not taken — ${failed.join(' · ')}` : '');
     await load();
-    setTakingAll('');
+    setTakingAll(''); claiming.current = false;
   }
 
   return (
@@ -408,7 +423,7 @@ export function ManifestReports({ onHome, onSignOut }) {
           <div className="seg sm" role="tablist" aria-label="Status">
             {VIEWS.map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={view === k && !focus} className={`seg-btn ${view === k && !focus ? 'on' : ''}`}
-                onClick={() => { setFocus(''); setFocusRow(null); setView(k); }}>
+                onClick={() => { setFocus(''); setFocusRow(null); setClaimErr(''); setView(k); }}>
                 {l}{counts[k] ? ` (${counts[k]})` : ''}
               </button>
             ))}
@@ -417,6 +432,7 @@ export function ManifestReports({ onHome, onSignOut }) {
         </div>
         {focus && <div className="ii-focus muted sm">Showing report #{focus}. <button type="button" className="btn xs ghost" onClick={() => { setFocus(''); setFocusRow(null); }}>Show all</button></div>}
         {error && <div className="error mt">{error}</div>}
+        {claimErr && <div className="error mt" role="alert">{claimErr}</div>}
         {note && <div className="ok mt" role="status">{note}</div>}
       </div>
 
@@ -426,10 +442,10 @@ export function ManifestReports({ onHome, onSignOut }) {
             : view === 'open' ? 'Nothing waiting. Every reported discrepancy has an owner.'
               : view === 'working' ? 'Nothing being worked right now.' : 'Nothing here yet.'}</p></div>
         ) : groups.map((g) => (g.rows.length > 1 ? (
-          <ReportGroup key={g.key} group={g} canWork={canWork} taking={taking} takingAll={takingAll === g.key}
+          <ReportGroup key={g.key} group={g} canWork={canWork} taking={taking} takingAll={takingAll === g.key} locked={locked}
             onTake={take} onTakeAll={takeAll} onOpenPhoto={setBig} />
         ) : (
-          <Report key={g.rows[0].id} row={g.rows[0]} canWork={canWork} focused={String(g.rows[0].id) === String(focus)} busy={taking === g.rows[0].id}
+          <Report key={g.rows[0].id} row={g.rows[0]} canWork={canWork} focused={String(g.rows[0].id) === String(focus)} busy={taking === g.rows[0].id} locked={locked}
             onTake={take} onOpenPhoto={setBig} />
         )))}
       </div>

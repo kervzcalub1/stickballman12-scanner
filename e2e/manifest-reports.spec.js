@@ -11,7 +11,7 @@ import { test, expect } from '@playwright/test';
 import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
-import { groupManifestReports, groupSummary } from '../src/lib/manifestReports.js';
+import { groupManifestReports, groupSummary, groupGapWords } from '../src/lib/manifestReports.js';
 
 loadEnv();
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -154,6 +154,16 @@ test('grouping: same order # AND same store go together; anything less stands al
   ]);
   expect(groups.map((g) => g.rows.map((x) => x.id))).toEqual([[1, 3, 6], [2], [4], [5]]);   // typed differently, still one order; oldest first inside
   expect(groups[0]).toMatchObject({ store: 'Foot Locker', orderNumber: 'W-777 001' });
+  // The same store however it was typed; never two different stores (any alphabet).
+  const ids = (list) => groupManifestReports(list).map((g) => g.rows.map((x) => x.id));
+  expect(ids([r(1, 'Macy’s', 'A1'), r(2, 'Macys', 'A1'), r(3, 'MACY\'S ', 'a-1')])).toEqual([[1, 2, 3]]);
+  expect(ids([r(1, 'Foot Locker', 'W-123'), r(2, 'FootLocker', 'w123'), r(3, 'Finish Line', 'W123')])).toEqual([[1, 2], [3]]);
+  expect(ids([r(1, 'Nike 東京', 'A1'), r(2, 'Nike 大阪', 'A1')])).toEqual([[1], [2]]);
+  expect(ids([r(1, '東京', 'A1'), r(2, '大阪', 'A1'), r(3, '!!', 'A1'), r(4, '??', 'A1')])).toEqual([[1], [2], [3], [4]]);   // no letters left = no key
+  // Equal totals over several parcels is not "different pairs": one short and one over cancel out.
+  expect(groupGapWords(4, 4)).toBe('same total — see each parcel');
+  expect(groupGapWords(7, 4)).toBe('SHORT by 3 in total');
+  expect(groupGapWords(4, 6)).toBe('2 EXTRA in total');
   // Hand reports each count their own parcel, so they add up.
   expect(groupSummary(groups[0].rows.slice(0, 2))).toMatchObject({ open: 2, working: 0, listed: 8, got: 4 });
   // A find of the app is counted against the whole order: adding it would count twice.
@@ -182,7 +192,7 @@ test('two parcels of one order are ONE card, and PH takes both at once', async (
   await expect(group.locator('.ii-head b').first()).toHaveText('Order #W-777 001');     // as the first report typed it
   await expect(group).toContainText('2 not taken');
   await expect(group.locator('.ii-title').first()).toContainText('manifests list 7 · in the boxes 4');
-  await expect(group.locator('.ii-title').first()).toContainText('SHORT by 3');
+  await expect(group.locator('.ii-title').first()).toContainText('SHORT by 3 in total');
   // Each parcel keeps its own tracking number and its own way into its case.
   await expect(group.locator(`#report-${a}`)).toContainText(`1ZE2EMR${stamp}0002`);
   await expect(group.locator(`#report-${b}`)).toContainText(`1ZE2EMR${stamp}0003`);
@@ -206,4 +216,61 @@ test('two parcels of one order are ONE card, and PH takes both at once', async (
   const worked = page.locator('.mr-group').filter({ has: page.locator(`#report-${a}`) });
   await expect(worked.locator(`#report-${b}`)).toHaveCount(1);
   await expect(worked).toContainText('2 being worked');
+});
+
+// The page against a list of its own (no database): what a Take all that half-fails says,
+// that only one claim run is in flight at a time, and a long order # on a phone.
+test('Take all: a parcel someone else took is named and stays named; one run at a time; a long order # fits a phone', async ({ page }) => {
+  const LONG = 'W'.repeat(80);
+  const row = (id, store, orderNumber, listed, got) => ({ id, type: 'manifest', scope: 'shipment', status: 'open', expected_count: listed, received_count: got,
+    supplier: store, tracking_number: `1ZMOCK${id}`, created_at: new Date().toISOString(), reported_by: 'E2E MR Brent', photos: [],
+    manifest: { origin: 'online', store, orderNumber, lines: [{ shoe: 'DH8010-100', size: '9', listed, got }], boxPhotos: [], manifestPhotos: [], labelPhotos: [] } });
+  const rows = [row(9001, 'Macy’s', 'A-1', 2, 1), row(9002, 'Macys', 'a1', 2, 3), row(9003, 'Kohls', LONG, 2, 1), row(9004, 'Kohls', LONG, 2, 1)];
+  const claims = []; let lists = 0;
+  await page.route('**/api/inbound-issues/manifests?*', (route) => { lists += 1; return route.fulfill({ json: { ok: true, rows, counts: { open: 4, working: 0 }, canWork: true, me: PH_USER.uid } }); });
+  await page.route('**/api/inbound-issues/action', async (route) => {
+    const { id } = route.request().postDataJSON(); claims.push(id);
+    await new Promise((done) => setTimeout(done, 600));
+    if (id !== 9002) return route.fulfill({ status: 409, json: { ok: false, error: `E2E Ruby already took #${id}.` } });
+    return route.fulfill({ json: { ok: true, row: { id } } });
+  });
+  await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
+    [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/ph/manifest-reports?view=open');
+  const A = page.locator('.mr-group').filter({ has: page.locator('#report-9001') });
+  const B = page.locator('.mr-group').filter({ has: page.locator('#report-9003') });
+  await expect(A.locator('#report-9002')).toHaveCount(1);                     // Macy’s = Macys, A-1 = a1
+  await expect(B.locator('.ii-head b').first()).toHaveText(`Order #${LONG}`);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // One parcel short, the other over, the same shoe: equal in total, and NOT "different pairs".
+  await expect(A.locator('.ii-title').first()).toContainText('manifests list 4 · in the boxes 4');
+  await expect(A.locator('.ii-title').first()).toContainText('same total — see each parcel');
+  await expect(A.locator('.ii-title').first()).not.toContainText('different pairs');
+  await expect(A.locator('#report-9001')).toContainText('SHORT by 1');
+  await expect(A.locator('#report-9002')).toContainText('1 EXTRA');
+
+  // While order A's claims are in flight, nothing else on the page can start a claim.
+  await A.getByRole('button', { name: '✋ Take all 2' }).click();
+  await expect(B.getByRole('button', { name: '✋ Take all 2' })).toBeDisabled();
+  await expect(A.getByRole('button', { name: 'Taking…' })).toBeDisabled();
+  for (const b of await page.getByRole('button', { name: '✋ Take it' }).all()) await expect(b).toBeDisabled();
+  await B.getByRole('button', { name: '✋ Take all 2' }).click({ force: true }).catch(() => {});
+  // Half of it failed: both halves are said, by number, with the reason.
+  await expect(page.getByRole('alert')).toHaveText('Not taken — #9001: E2E Ruby already took #9001.');
+  await expect(page.getByRole('status')).toContainText('#9002 is yours (order #A-1)');
+  expect(claims).toEqual([9001, 9002]);
+  // The list has been read again since (lists counted), and the failure is still on screen.
+  await expect(B.getByRole('button', { name: '✋ Take all 2' })).toBeEnabled();
+  expect(lists).toBeGreaterThanOrEqual(2);
+  await expect(page.getByRole('alert')).toHaveText('Not taken — #9001: E2E Ruby already took #9001.');
+
+  // Every claim of a run fails: no "yours" line, each failure named.
+  await B.getByRole('button', { name: '✋ Take all 2' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Not taken — #9003: E2E Ruby already took #9003. · #9004: E2E Ruby already took #9004.');
+  await expect(B.getByRole('button', { name: '✋ Take all 2' })).toBeEnabled();
+  await expect(page.getByRole('status')).toHaveCount(0);
+  expect(claims).toEqual([9001, 9002, 9003, 9004]);                          // each parcel asked for exactly once
 });

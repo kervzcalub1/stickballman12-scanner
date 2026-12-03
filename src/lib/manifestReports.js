@@ -108,7 +108,9 @@ export const trackKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/
 /** The store / supplier and the order # a report is about, wherever they came from. */
 export const reportStore = (r) => str(r?.manifest?.store || r?.online_store || r?.supplier, 120);
 export const reportOrderNo = (r) => str(r?.manifest?.orderNumber || r?.online_order_number, 80);
-const nameKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+// Letters and digits only, of any alphabet: "Macy's" = "Macys", "Foot Locker" = "FootLocker",
+// and two stores that differ only in non-Latin letters stay two stores.
+const sameKey = (v) => String(v || '').normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /**
  * One order, one card (owner, 2026-12-04: "some inbounds have the same order number, from
@@ -127,7 +129,7 @@ const nameKey = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ')
 export function groupManifestReports(rows) {
   const out = []; const at = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {
-    const order = trackKey(reportOrderNo(r)); const store = nameKey(reportStore(r));
+    const order = sameKey(reportOrderNo(r)); const store = sameKey(reportStore(r));
     const key = order && store ? `${store}|${order}` : `#${r?.id}`;
     if (at.has(key)) { out[at.get(key)].rows.push(r); continue; }
     at.set(key, out.length);
@@ -158,6 +160,19 @@ export function groupSummary(rows) {
     listed: addable ? rows.reduce((t, r) => t + Number(r.expected_count), 0) : null,
     got: addable ? rows.reduce((t, r) => t + Number(r.received_count), 0) : null,
   };
+}
+
+/**
+ * The words beside a card's combined total. Not `gapWords`: equal totals across several
+ * parcels do NOT mean "different pairs" — one parcel short and another over cancel out, and
+ * each parcel still says its own gap right below.
+ */
+export function groupGapWords(listed, got) {
+  if (listed == null || got == null) return '';
+  const gap = Number(listed) - Number(got);
+  if (gap > 0) return `SHORT by ${gap} in total`;
+  if (gap < 0) return `${-gap} EXTRA in total`;
+  return 'same total — see each parcel';
 }
 
 /** The page's tabs → which case statuses each one holds. */

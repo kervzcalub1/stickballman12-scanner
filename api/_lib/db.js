@@ -24,6 +24,7 @@ import { BLOCKERS as SHEIN_BLOCKERS, STATUS_CODES, searchTerms } from '../../src
 import { REJECT_CODES } from '../../src/lib/sheinRejected.js';
 import { photoKey, PHOTO_SKIP_MAX } from '../../src/lib/sheinPublish.js';
 import { styleIn } from '../../src/lib/cancellations.js';
+import { skuCodes } from '../../src/lib/sku.js';
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
@@ -15338,42 +15339,70 @@ export async function listManifestReports({ view = 'open', days = 90 } = {}) {
 const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 
 // ── II Export (docs/context/ii-export.md) ────────────────────────────────────────────
-// Every pair we HOLD and could put up for sale, for the bulk upload to Intelligent
-// Inventory. "Hold" = boxed, and not in a state that means gone or set aside:
+// Every pair we HOLD and could put up for sale through Intelligent Inventory. "Hold" =
+// boxed, and not in a state that means gone, spoken for, or set aside:
 //   sold / shipped / used (terminal), missing, issue (held for a claim), no_box and
-//   box_swap (not sellable until boxed), returned; nor a pre-sold pair (already someone's)
-//   or one on the waitlist (deliberately kept off listing until its date). Empty shoe
-//   boxes (batches.kind = 'boxes') are stock, but not shoes: never in this file.
-// Each row also carries the newest cost we hold for the same UPC and for the same style
-// code + size, so a pair with no cost of its own can still go up with one.
-export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned'];
+//   box_swap (not sellable until boxed), returned, pre_sold (promised to a buyer — the
+//   STATUS, which Inventory can set by hand without touching the pre_sell flag);
+//   nor a pre_sell pair, nor one on the waitlist (kept off listing until its date),
+//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an empty shoe box
+//   (batches.kind = 'boxes': stock, but not a shoe).
+export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned', 'pre_sold'];
 export const II_EXPORT_MAX = 60000;
+const iiCostKey = (v) => String(v || '').trim().toUpperCase();
+/**
+ * `{ rows, capped }`. Each row also carries a cost to fall back on when the pair has none of
+ * its own: `upc_cost` = the newest cost we hold for the same UPC, `size_cost` = the newest
+ * for a pair sharing ANY style code with it (`skuCodes`: "A/B" and "B" are the same shoe)
+ * in the same, KNOWN size. Both are read from SHOES only — an empty shoe box carries the
+ * shoe's SKU, size and UPC and costs $3 — and from sold pairs too (a sold pair still tells
+ * what that shoe cost).
+ */
 export async function listIiExportItems() {
-  const rows = await rawQuery(`
-    WITH by_upc AS (
-      SELECT DISTINCT ON (ltrim(upc, '0')) ltrim(upc, '0') AS k, cost
-        FROM items WHERE cost IS NOT NULL AND upc IS NOT NULL AND ltrim(upc, '0') <> ''
-       ORDER BY ltrim(upc, '0'), created_at DESC, id DESC),
-    by_size AS (
-      SELECT DISTINCT ON (upper(btrim(sku)), upper(btrim(coalesce(size, ''))))
-             upper(btrim(sku)) AS s, upper(btrim(coalesce(size, ''))) AS z, cost
-        FROM items WHERE cost IS NOT NULL AND sku IS NOT NULL AND btrim(sku) <> ''
-       ORDER BY upper(btrim(sku)), upper(btrim(coalesce(size, ''))), created_at DESC, id DESC)
-    SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost,
-           u.cost AS upc_cost, z.cost AS size_cost, i.created_at, i.location_code,
-           b.date_received, b.kind
-      FROM items i
-      LEFT JOIN batches b ON b.id = i.batch_id
-      LEFT JOIN by_upc u ON i.upc IS NOT NULL AND u.k = ltrim(i.upc, '0')
-      LEFT JOIN by_size z ON z.s = upper(btrim(i.sku)) AND z.z = upper(btrim(coalesce(i.size, '')))
-     WHERE i.with_box = true
-       AND i.status <> ALL($1::text[])
-       AND i.pre_sell = false
-       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
-       AND (b.kind IS NULL OR b.kind <> 'boxes')
-     ORDER BY upper(coalesce(i.sku, '')), i.size, i.id
-     LIMIT $2`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_MAX + 1]);
-  return { rows: rows.slice(0, II_EXPORT_MAX), capped: rows.length > II_EXPORT_MAX };
+  const [rows, costs] = await Promise.all([
+    rawQuery(`
+      SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
+             i.created_at, i.location_code, b.date_received, b.kind
+        FROM items i
+        LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.with_box = true
+         AND i.status <> ALL($1::text[])
+         AND i.pre_sell = false
+         AND i.goat_only = false
+         AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+         AND (b.kind IS NULL OR b.kind <> 'boxes')
+       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id
+       LIMIT $2`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_MAX + 1]),
+    // Newest first, so the first cost met for a key is the newest one.
+    rawQuery(`
+      SELECT i.sku, i.size, i.upc, i.cost
+        FROM items i
+        LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.cost IS NOT NULL AND (b.kind IS NULL OR b.kind <> 'boxes')
+       ORDER BY i.created_at DESC, i.id DESC`),
+  ]);
+  const byUpc = new Map(); const bySize = new Map();
+  for (const c of costs) {
+    const u = String(c.upc || '').replace(/^0+/, '');
+    if (u && !byUpc.has(u)) byUpc.set(u, c.cost);
+    const z = iiCostKey(c.size);
+    if (!z) continue;                                   // an unknown size matches nothing
+    for (const code of skuCodes(c.sku)) {
+      const k = `${iiCostKey(code).replace(/^-+|-+$/g, '')}|${z}`;
+      if (!bySize.has(k)) bySize.set(k, c.cost);
+    }
+  }
+  const out = rows.slice(0, II_EXPORT_MAX).map((r) => {
+    const u = String(r.upc || '').replace(/^0+/, '');
+    const z = iiCostKey(r.size);
+    let sizeCost = null;
+    if (z) for (const code of skuCodes(r.sku)) {
+      const hit = bySize.get(`${iiCostKey(code).replace(/^-+|-+$/g, '')}|${z}`);
+      if (hit != null) { sizeCost = hit; break; }
+    }
+    return { ...r, upc_cost: u ? byUpc.get(u) ?? null : null, size_cost: sizeCost };
+  });
+  return { rows: out, capped: rows.length > II_EXPORT_MAX };
 }
 
 /**

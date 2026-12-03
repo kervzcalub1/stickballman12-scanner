@@ -247,7 +247,10 @@ export default function App() {
   if (view === 'online-orders') return withAdvisor(<OnlineOrders user={user} onHome={() => go('home')} onSignOut={signOut} />);
   // The duplicate tracking number log — warehouse reads, admin closes entries.
   if (view === 'undelivered') return withAdvisor(<Undelivered onHome={() => go('home')} onSignOut={signOut} />);
-  if (view === 'ii-export') return withAdvisor(<IiExport user={user} onHome={() => go('home')} onSignOut={signOut} />);
+  // II Export — admins only (the file carries every pair's cost); the API refuses anyone else too.
+  if (view === 'ii-export') return isAdminRole(user.role)
+    ? withAdvisor(<IiExport user={user} onHome={() => go('home')} onSignOut={signOut} />)
+    : <Home user={user} onPick={go} onSignOut={signOut} />;
   // Lost Package Tracker Tool — admins here (ph_team has it at /ph/lost-packages); the API refuses anyone else.
   if (view === 'lost-packages') return isAdminRole(user.role)
     ? withAdvisor(<LostPackages onHome={() => go('home')} onSignOut={signOut} />)

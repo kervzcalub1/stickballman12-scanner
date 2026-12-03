@@ -23,28 +23,43 @@ UTF-8 with a BOM and `\n` line ends, as II's sample. Rules in `src/lib/iiExport.
 | Style ID | the style code; a shoe carried under two (`A/B`, `A-/-B`) goes up under the **first** |
 | Category / Condition | `Footwear` / `New` on every row |
 | Unit Price | **Global Indicator + the markup (12 % default, editable), to the whole dollar** (`iiUnitPrice`). No GI → `0` |
-| Size | II's sample style by default: men's `9` → `9M/10.5W`, women's `8W` → `6.5M/8W`; youth / child / anything else as written. Or "as we store it" |
+| Size | II's sample style by default: men's `9` → `9M/10.5W`, women's → `6.5M/8W`. **Whose size it is** comes from `sizeParts` (the size's own letter, then `items.gender`, then the name) — a bare `8` on a women's shoe is a women's 8. Youth / child go up with their letter (`6Y`, `10C`); anything else as written. Or "as we store it" |
 | Acquisition Date | ISO timestamp: the batch's `date_received` at noon UTC, else `items.created_at` |
 | Acquisition Cost | the pair's own cost → else the newest cost for the **same UPC** → else for the **same style code + size** → else `0` (owner's rule). A recorded `$0` is a cost |
 | Quantity | `1` per pair; or pairs that would upload identically combined into one row |
 | Description | empty |
 
 ## Which pairs (`listIiExportItems`, `GET /api/ii-export`)
-Boxed pairs we hold and could sell: `with_box`, status not in sold / shipped / used / missing / issue
-/ no_box / box_swap / returned, not `pre_sell`, not on the waitlist (`waitlist_until` in the future),
-and not an empty shoe box (`batches.kind = 'boxes'`). In-store and counted "existing" stock ARE in.
-One query returns everything (cap 60,000, `capped` said on the page); the two cost fallbacks are
-`DISTINCT ON` CTEs over all items, sold ones included (a sold pair still tells what that shoe cost).
-**After the recount this becomes "what was counted"** — the list source changes, the file does not.
+Boxed pairs we hold and could sell through II: `with_box`; status not in sold / shipped / used /
+missing / issue / no_box / box_swap / returned / **pre_sold** (the status, which Inventory can set by
+hand without the `pre_sell` flag); not `pre_sell`; not on the waitlist (`waitlist_until` in the
+future); not **`goat_only`** (never goes on II — `ph-report.md`); not an empty shoe box
+(`batches.kind = 'boxes'`). In-store and counted "existing" stock ARE in.
+- One query returns everything (cap 60,000; when `capped`, the page offers **no** download — a file
+  called "everything" would not be).
+- **Cost fallbacks are worked out in JS from a second query of every costed SHOE** (empty shoe boxes
+  excluded: a carton shares the shoe's SKU, size and UPC and costs $3), newest first, sold pairs
+  included: same UPC (leading zeros aside) → else a pair sharing **any style code** (`skuCodes`,
+  so `A/B` and `B` are the same shoe) in the same **known** size. A pair with no size borrows nothing.
+- **Not a shoe size** (`isShoeSize`: "M", "XL", "6-12", "OS" …) → the pair is counted and shown under
+  "Left out: not a shoe size" and is in **no** file (Category is Footwear on every row).
+- **After the recount this becomes "what was counted"** — the list source changes, the file does not.
 
 ## The page
 Settings (all in the URL: `?markup=&size=&rows=&per=&page=&q=&show=`): markup %, size format,
-one-row-per-pair or combined, rows on a page (10–5000; 100 / 200 / 500 / 1000 offered). Counts:
+one-row-per-pair or combined, rows on a page (1–5000; 100 / 200 / 500 / 1000 offered). Counts:
 pairs, rows, **no price** and **no cost** (both go up as 0; each is a one-tap filter), costs taken
 from the same shoe. Search, tick rows (kept across pages; cleared when a setting changes the rows),
 and three downloads: **selected**, **this page**, **everything listed**. A fold-out shows the heading
 and the first rows of the page as they will be in the file.
 - **Read-only.** A download changes nothing: no pair is marked exported or listed.
+- **The list is read again at the moment of every download** (and by "Read again"): a page or a
+  selection is found again by key in the fresh list, anything no longer ours to sell is left out and
+  the message says how many. Not live-subscribed on purpose — the whole inventory is 5 MB.
+- Ticks are kept across searches and pages ("selected" = every ticked row, not only the ones the
+  search shows); a setting that changes the rows clears them. Combined rows show every shelf.
+- Rows on a page: any whole number 1–5000. Anything else → the list shows 100 and "this page" cannot
+  be downloaded. The route itself is admin-gated in `App.jsx` (others land on Home; the API is 403).
 - Cells a spreadsheet would run as a formula are prefixed with `'`.
 
 ## Not confirmed with II (each is one setting or one rule)

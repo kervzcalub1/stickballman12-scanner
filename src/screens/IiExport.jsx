@@ -18,13 +18,13 @@ import {
 } from '../lib/iiExport.js';
 
 const money = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
-const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code']];
+const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code'], ['notshoe', 'Left out: not a shoe size']];
 const shows = (l, show) => {
   const p = lineProblems(l);
   if (show === 'noprice') return p.includes('no price');
   if (show === 'nocost') return p.includes('no cost');
   if (show === 'other') return p.some((x) => !['no price', 'no cost'].includes(x));
-  return true;
+  return true;                       // (the 'notshoe' view is a different list altogether — see `lines` below)
 };
 
 export function IiExport({ onHome, onSignOut }) {
@@ -39,6 +39,7 @@ export function IiExport({ onHome, onSignOut }) {
   const [show, setShow] = useQueryParam('show', 'all');
   const [picked, setPicked] = useState(() => new Set());
   const [done, setDone] = useState('');
+  const [busy, setBusy] = useState('');
 
   async function load() {
     setError('');
@@ -52,19 +53,29 @@ export function IiExport({ onHome, onSignOut }) {
   const fmt = SIZE_FORMATS.some(([k]) => k === sizeFormat) ? sizeFormat : 'ii';
   const rowMode = ROW_MODES.some(([k]) => k === mode) ? mode : 'pair';
 
-  // Every line that would be uploaded, with the settings above applied.
-  const all = useMemo(() => (data && markup != null ? iiLines(data.rows, { markup, sizeFormat: fmt, mode: rowMode }) : []),
-    [data, markup, fmt, rowMode]);
-  const lines = useMemo(() => {
+  // Every line, with the settings above applied — then split: what the file is FOR (shoes), and
+  // what is left out of it because its size is not a shoe size (a hoodie in "M", socks in "6-12").
+  const build = (d) => (d && markup != null ? iiLines(d.rows, { markup, sizeFormat: fmt, mode: rowMode }) : []);
+  const every = useMemo(() => build(data), [data, markup, fmt, rowMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const all = useMemo(() => every.filter((l) => !l.notShoe), [every]);
+  const leftOut = useMemo(() => every.filter((l) => l.notShoe), [every]);
+  const matches = (l) => {
     const t = q.trim().toUpperCase();
-    return all.filter((l) => shows(l, show) && (!t
-      || [l.name, l.styleId, l.brand, l.ourSize, l.size, l.location, ...l.vins].some((v) => String(v || '').toUpperCase().includes(t))));
-  }, [all, q, show]);
+    return !t || [l.name, l.styleId, l.brand, l.ourSize, l.size, ...l.locations, ...l.vins].some((v) => String(v || '').toUpperCase().includes(t));
+  };
+  const viewing = show === 'notshoe';                 // looking at what is left out: nothing here can be downloaded
+  const listed = (ls, lo) => (viewing ? lo : ls.filter((l) => shows(l, show))).filter(matches);
+  const lines = useMemo(() => listed(all, leftOut), [all, leftOut, q, show]); // eslint-disable-line react-hooks/exhaustive-deps
   const { page, pages, rows } = pageOf(lines, pageRaw, per || 100);
   const count = (f) => all.filter(f).length;
   const pairs = (ls) => ls.reduce((n, l) => n + l.quantity, 0);
-  const pickedLines = lines.filter((l) => picked.has(l.key));
+  // What is ticked is ticked, whatever the search box says now: a row ticked under one search and
+  // a row ticked under another are BOTH in "selected".
+  const pickedLines = all.filter((l) => picked.has(l.key));
   const pageAllPicked = rows.length > 0 && rows.every((l) => picked.has(l.key));
+  // A file that cannot be trusted to be what it says is not offered: the list was cut short, or
+  // the page size on screen is not the one typed.
+  const blocked = !!data?.capped || markup == null || viewing || !!busy;
 
   // A different cut of the list is a different set of lines: what was ticked no longer means the same thing.
   useEffect(() => { setPicked(new Set()); }, [rowMode, fmt, markupRaw]);
@@ -76,17 +87,35 @@ export function IiExport({ onHome, onSignOut }) {
     return n;
   });
 
-  function download(which) {
-    const set = which === 'picked' ? pickedLines : which === 'page' ? rows : lines;
-    if (!set.length || markup == null) return;
-    const at = Date.now();
-    const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const tag = which === 'page' ? `page-${page}-of-${pages}` : which === 'picked' ? 'selected' : 'all';
-    a.href = url; a.download = `ii-upload-${estDate(at)}-${tag}-${set.length}-rows.csv`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setDone(`Downloaded ${set.length} row${set.length === 1 ? '' : 's'} (${pairs(set)} pair${pairs(set) === 1 ? '' : 's'}) at ${estTime(at)} EST. Nothing in the app changed.`);
+  // The list is read again at the moment of the download, so a pair sold (or received) since this
+  // page was opened is not in (or is in) the file. The rows asked for are found again BY KEY in
+  // the fresh list; any that are no longer ours to sell are left out, and that is said.
+  async function download(which) {
+    const want = which === 'picked' ? pickedLines : which === 'page' ? rows : lines;
+    if (!want.length || blocked || (which === 'page' && per == null)) return;
+    setBusy(which); setError(''); setDone('');
+    try {
+      const fresh = await api.iiExport();
+      setData(fresh);
+      if (fresh.capped) { setError('The list is too long to be loaded whole, so no file was made. Tell an admin.'); return; }
+      const now = build(fresh).filter((l) => !l.notShoe);
+      // "Everything listed" is everything that matches NOW; a page or a selection is those rows, if still there.
+      const keys = new Set(want.map((l) => l.key));
+      const set = which === 'all' ? listed(now, []) : now.filter((l) => keys.has(l.key));
+      const gone = which === 'all' ? 0 : want.length - set.length;
+      if (!set.length) { setError('None of those rows is still in stock to sell, so no file was made.'); return; }
+      const at = Date.now();
+      const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const tag = which === 'page' ? `page-${page}-of-${pages}` : which === 'picked' ? 'selected' : 'all';
+      a.href = url; a.download = `ii-upload-${estDate(at)}-${tag}-${set.length}-rows.csv`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setDone(`Downloaded ${set.length} row${set.length === 1 ? '' : 's'} (${pairs(set)} pair${pairs(set) === 1 ? '' : 's'}) at ${estTime(at)} EST, from the inventory as it was at that moment.`
+        + (gone > 0 ? ` ${gone} row${gone === 1 ? ' was' : 's were'} left out: no longer in stock to sell, or changed since this page was read.` : '')
+        + ' Nothing in the app changed.');
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message || 'Could not build the file.'); }
+    finally { setBusy(''); }
   }
 
   const setPage = (p) => { setPageRaw(String(Math.min(Math.max(1, p), pages))); };
@@ -98,10 +127,10 @@ export function IiExport({ onHome, onSignOut }) {
       <div className="card">
         <p className="muted sm">
           Every pair we hold that can be sold, as a file in <b>Intelligent Inventory’s</b> own layout, for a bulk upload.
-          Sold, shipped, missing, held, no-box, pre-sold and waitlisted pairs are left out. Downloading changes nothing here.
+          Sold, shipped, missing, held, no-box, pre-sold, waitlisted and GOAT-only pairs are left out. Downloading changes nothing here.
         </p>
         {error && <div className="error mt">{error} <button type="button" className="btn xs" onClick={load}>Try again</button></div>}
-        {data?.capped && <div className="error mt">More pairs than this page can load at once. The list below is cut short: tell an admin before uploading.</div>}
+        {data?.capped && <div className="error mt">More pairs than this page can load at once, so the list below is cut short and <b>no file can be downloaded</b> — a file called “everything” would not be. Tell an admin.</div>}
 
         <div className="iix-settings">
           <label className="iix-field"><span className="field-label">Markup on the Global Indicator (%)</span>
@@ -124,7 +153,7 @@ export function IiExport({ onHome, onSignOut }) {
           </label>
         </div>
         {markup == null && <div className="error mt">The markup must be a number from 0 to 200, like 12 or 12.5.</div>}
-        {per == null && <div className="error mt">Rows on a page must be a whole number from 10 to 5000. Showing 100 until it is.</div>}
+        {per == null && <div className="error mt">Rows on a page must be a whole number from 1 to 5000. The list shows 100 until it is, and “this page” cannot be downloaded.</div>}
 
         {data && markup != null && (
           <p className="iix-counts" role="status">
@@ -132,7 +161,9 @@ export function IiExport({ onHome, onSignOut }) {
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('noprice'); setPageRaw('1'); }}><b>{count((l) => !(l.unitPrice > 0))}</b> with no price (goes up as 0)</button>
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('nocost'); setPageRaw('1'); }}><b>{count((l) => l.costSource === 'none')}</b> with no cost (goes up as 0)</button>
             {' · '}<b>{count((l) => l.costSource === 'upc' || l.costSource === 'size')}</b> with a cost taken from the same shoe
+            {leftOut.length > 0 && <>{' · '}<button type="button" className="iix-link" onClick={() => { setShow('notshoe'); setPageRaw('1'); }}><b>{pairs(leftOut)}</b> left out: not a shoe size</button></>}
             {data.at ? <span className="muted"> · read {estDate(data.at)} {estTime(data.at)} EST</span> : null}
+            {' '}<button type="button" className="btn xs ghost" disabled={!!busy} onClick={load}>Read again</button>
           </p>
         )}
 
@@ -145,12 +176,13 @@ export function IiExport({ onHome, onSignOut }) {
         </div>
 
         <div className="iix-actions">
-          <button type="button" className="btn primary" disabled={!pickedLines.length} onClick={() => download('picked')}>⬇ CSV — selected ({pickedLines.length})</button>
-          <button type="button" className="btn" disabled={!rows.length} onClick={() => download('page')}>⬇ CSV — this page ({rows.length})</button>
-          <button type="button" className="btn" disabled={!lines.length} onClick={() => download('all')}>⬇ CSV — {q.trim() || show !== 'all' ? 'everything listed' : 'everything'} ({lines.length})</button>
+          <button type="button" className="btn primary" disabled={!pickedLines.length || blocked} onClick={() => download('picked')}>{busy === 'picked' ? 'Building…' : `⬇ CSV — selected (${pickedLines.length})`}</button>
+          <button type="button" className="btn" disabled={!rows.length || blocked || per == null} onClick={() => download('page')}>{busy === 'page' ? 'Building…' : `⬇ CSV — this page (${viewing ? 0 : rows.length})`}</button>
+          <button type="button" className="btn" disabled={!lines.length || blocked} onClick={() => download('all')}>{busy === 'all' ? 'Building…' : `⬇ CSV — ${q.trim() || show !== 'all' ? 'everything listed' : 'everything'} (${viewing ? 0 : lines.length})`}</button>
           {picked.size > 0 && <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>Clear the selection</button>}
         </div>
         {done && <div className="ok mt" role="status">{done}</div>}
+        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
 
         <details className="iix-preview">
           <summary>What the file looks like (the heading and the first rows of this page)</summary>
@@ -161,7 +193,7 @@ export function IiExport({ onHome, onSignOut }) {
 
       <div className="card">
         {!data ? <p className="muted">{error ? 'Not loaded.' : 'Loading every pair…'}</p> : !lines.length ? (
-          <p className="muted">{all.length ? 'Nothing matches.' : 'No pairs to upload.'}</p>
+          <p className="muted">{every.length ? 'Nothing matches.' : 'No pairs to upload.'}</p>
         ) : (
           <>
             <div className="iix-pager">
@@ -172,14 +204,14 @@ export function IiExport({ onHome, onSignOut }) {
             <div className="bc-scroll">
               <table className="table iix-table">
                 <thead><tr>
-                  <th><input type="checkbox" checked={pageAllPicked} onChange={togglePage} aria-label="Select every row on this page" /></th>
+                  <th><input type="checkbox" checked={pageAllPicked} disabled={viewing} onChange={togglePage} aria-label="Select every row on this page" /></th>
                   <th>Product name</th><th>Brand</th><th>Style ID</th><th>Size</th><th>Qty</th>
                   <th>Global Indicator</th><th>Unit price</th><th>Acquisition cost</th><th>Acquired</th><th>Shelf</th>
                 </tr></thead>
                 <tbody>
                   {rows.map((l) => (
                     <tr key={l.key} className={picked.has(l.key) ? 'picked' : ''}>
-                      <td><input type="checkbox" checked={picked.has(l.key)} onChange={() => toggle(l.key)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
+                      <td><input type="checkbox" checked={picked.has(l.key)} disabled={viewing} onChange={() => toggle(l.key)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
                       <td>{l.name || <span className="iix-bad">no name</span>}<div className="muted xs">{l.quantity === 1 ? l.vins[0] : `${l.quantity} pairs`}</div></td>
                       <td>{l.brand || <span className="iix-bad">not in the name</span>}</td>
                       <td>{l.styleId || <span className="iix-bad">none</span>}</td>
@@ -189,7 +221,7 @@ export function IiExport({ onHome, onSignOut }) {
                       <td>{l.unitPrice > 0 ? `$${l.unitPrice}` : <span className="iix-bad">0</span>}</td>
                       <td>{l.costSource === 'none' ? <span className="iix-bad">0</span> : money(l.cost)}{COST_SOURCE_LABEL[l.costSource] && l.costSource !== 'none' ? <div className="muted xs">{COST_SOURCE_LABEL[l.costSource]}</div> : null}</td>
                       <td>{l.acquiredAt ? estDate(l.acquiredAt) : '—'}</td>
-                      <td>{l.location || <span className="muted">—</span>}</td>
+                      <td>{l.locations.length ? l.locations.join(', ') : <span className="muted">—</span>}</td>
                     </tr>
                   ))}
                 </tbody>

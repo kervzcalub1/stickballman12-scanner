@@ -13,7 +13,7 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  II_HEADER, iiUnitPrice, iiCost, iiSize, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, pageOf, parseMarkup, parsePageSize, lineProblems,
+  II_HEADER, iiUnitPrice, iiCost, iiSize, isShoeSize, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, pageOf, parseMarkup, parsePageSize, lineProblems,
 } from '../src/lib/iiExport.js';
 
 loadEnv();
@@ -53,6 +53,20 @@ test('the file is in II’s layout: its heading, and what each column carries', 
   for (const asIs of ['7Y', '10C', '10.5 Wide', '6-12', 'OS', '']) expect(iiSize(asIs)).toBe(asIs);
   expect(iiSize('2W')).toBe('2W');                                                  // no men's size below 1
   expect(iiSize('9', 'plain')).toBe('9'); expect(iiSize('8W', 'plain')).toBe('8W');
+  // WHOSE size it is comes from the pair, not only from a letter on the size: a bare 8 on a women's shoe is a
+  // women's 8, and a youth 6 has no men's–women's pair at all.
+  expect(iiSize('8', 'ii', { gender: 'Women' })).toBe('6.5M/8W');
+  expect(iiSize('8', 'ii', { name: 'Wmns Air Max 90' })).toBe('6.5M/8W');
+  expect(iiSize('6', 'ii', { gender: 'Youth' })).toBe('6Y');
+  expect(iiSize('5.5', 'ii', { name: 'Nike Dunk Low (GS)' })).toBe('5.5Y');
+  expect(iiSize('10', 'ii', { gender: 'Toddler' })).toBe('10C');
+  expect(iiSize('9', 'ii', { gender: 'Men' })).toBe('9M/10.5W');
+  expect(iiSize('9', 'ii', { gender: 'Unisex' })).toBe('9M/10.5W');
+  expect(iiSize('8W', 'ii', { gender: 'Men' })).toBe('6.5M/8W');                      // the size's own letter came off the pair: it wins
+  expect(iiSize('8', 'plain', { gender: 'Women' })).toBe('8');
+  // What is a shoe size at all.
+  for (const yes of ['9', '10.5', '8W', '7Y', '10C', '12 M', '10.5 Wide', '5.5GS']) expect(isShoeSize(yes)).toBe(true);
+  for (const no of ['M', 'XL', '2XL', '6-12', 'OS', '', '11191526415918', '9.25']) expect(isShoeSize(no)).toBe(false);
 
   // Brand: read off the name, never invented.
   expect(iiBrand('Jordan 4 Retro Lakers')).toBe('Jordan'); expect(iiBrand('Air Jordan 1 Low')).toBe('Jordan');
@@ -87,6 +101,16 @@ test('rows: one per pair or combined, and the CSV is safe to open', () => {
   expect(combined[0].acquiredAt).toBe('2026-01-05T12:00:00.000Z');
   expect(combined[0].vins).toEqual(['SBM-T-1', 'SBM-T-2', 'SBM-T-5']);
   expect(combined.reduce((n, l) => n + l.quantity, 0)).toBe(rows.length);         // no pair lost or doubled by combining
+  // Combined rows speak for EVERY pair in them: all their shelves, and a pair with no cost is never
+  // hidden behind one with a recorded $0 (both upload 0; only one is missing a cost) — whatever the order.
+  const two = [pair(8, { cost: 0, location_code: 'A1-01' }), pair(9, { cost: null, location_code: 'B2-02' }), pair(10, { cost: 0, location_code: 'C3-03' })];
+  for (const order of [two, [...two].reverse()]) {
+    const c = iiLines(order, { mode: 'combined' }).sort((x, y) => x.quantity - y.quantity);
+    expect(c.map((l) => [l.quantity, l.costSource, [...l.locations].sort().join(' ')])).toEqual([[1, 'none', 'B2-02'], [2, 'pair', 'A1-01 C3-03']]);
+  }
+  // A hoodie in M is not a shoe: marked, so the page keeps it out of the file.
+  expect(iiLine(pair(11, { size: 'M', name: 'Nike x Stussy Hoodie' })).notShoe).toBe(true);
+  expect(iiLine(pair(12)).notShoe).toBe(false);
 
   const csv = iiCsv([iiLine(pair(1)), iiLine(pair(6, { name: 'Shoe, "Special" Edition', global_indicator: null, cost: null })), iiLine(pair(7, { name: '=HYPERLINK("x")' }))]);
   expect(csv.charCodeAt(0)).toBe(0xFEFF);                                           // a BOM, like II's own sample
@@ -102,7 +126,11 @@ test('rows: one per pair or combined, and the CSV is safe to open', () => {
   expect(pageOf([], 5, 100)).toEqual({ page: 1, pages: 1, rows: [] });
   expect(pageOf([1, 2, 3], 99, 2).page).toBe(2);
   expect(parsePageSize('200')).toBe(200); expect(parsePageSize('37')).toBe(37);
-  for (const bad of ['', '5', '5001', '10.5', 'abc']) expect(parsePageSize(bad)).toBeNull();
+  expect(parsePageSize('5')).toBe(5); expect(parsePageSize('1')).toBe(1); expect(parsePageSize('5000')).toBe(5000);
+  for (const bad of ['', '0', '5001', '10.5', 'abc', '-5', '1e2']) expect(parsePageSize(bad)).toBeNull();
+  // A page number is a whole number: a fraction cannot make an overlapping slice.
+  expect(pageOf(Array.from({ length: 250 }, (_, i) => i), '1.5', 100)).toMatchObject({ page: 1 });
+  expect(pageOf(Array.from({ length: 250 }, (_, i) => i), '1.5', 100).rows[0]).toBe(0);
 });
 
 test('the endpoint: admin only, and only pairs we hold and can sell', async ({ request }) => {
@@ -129,6 +157,24 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
       add('emptybox', { batch: boxes.id }),
     ]);
     const back = await add('waitover', { size: '13', wait: new Date(Date.now() - 86_400_000).toISOString() });   // its waitlist date has passed
+    // Spoken for or never II's: the pre_sold STATUS (set by hand in Inventory, no pre_sell flag), and a GOAT-only pair.
+    gone.push(await add('presold-status', { status: 'pre_sold' }));
+    const goat = await add('goatonly', { size: '14' });
+    await q(`UPDATE items SET goat_only = true WHERE id = $1`, [goat]);
+    gone.push(goat);
+    // An EMPTY SHOE BOX carries the shoe's SKU, size and UPC and costs $3. Newer than the real pair's cost: it must not be the fallback.
+    await add('carton', { batch: boxes.id, size: '10', upc: `99${stamp}001`, cost: 3 });
+    await add('carton2', { batch: boxes.id, size: '11', cost: 3 });
+    // A shoe stored under two style codes shares its cost with a pair stored under one of them, same size…
+    const TWO = `${SKU}/E2E-IIX2-${stamp}`;
+    const twin = await q(`INSERT INTO items (vin, batch_id, name, sku, size, cost, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX two-code',$3,'8',44,100,'sold') RETURNING id`,
+      [`E2E-IIX-${stamp}-twocode`, batch.id, TWO]);
+    const viaCode = await add('viacode', { size: '8' });
+    // …and a pair with NO size borrows nothing from another pair with no size.
+    await q(`INSERT INTO items (vin, batch_id, name, sku, size, cost, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX nosize',$3,NULL,99,100,'sold')`, [`E2E-IIX-${stamp}-nosize-sold`, batch.id, SKU]);
+    const noSize = await add('nosize', { size: null });
+    const women = await add('women', { size: '7' });
+    await q(`UPDATE items SET gender = 'Women' WHERE id = $1`, [women]);
 
     expect((await request.get('/api/ii-export')).status()).toBe(401);
     expect((await request.get('/api/ii-export', { headers: WH })).status()).toBe(403);
@@ -139,15 +185,19 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
     const body = await res.json();
     expect(body.capped).toBe(false);
     const mine = body.rows.filter((r) => r.sku === SKU);
-    expect(mine.map((r) => Number(r.id)).sort()).toEqual([own, byUpc, bySize, none, back].sort());
+    expect(mine.map((r) => Number(r.id)).sort()).toEqual([own, byUpc, bySize, none, back, viaCode, noSize, women].sort());
     for (const id of gone) expect(body.rows.some((r) => Number(r.id) === id)).toBe(false);
     const line = (id) => iiLine(mine.find((r) => Number(r.id) === id));
     expect(line(own)).toMatchObject({ cost: 75, costSource: 'pair', unitPrice: 112, acquiredAt: '2026-11-10T12:00:00.000Z', brand: 'Nike', styleId: SKU });
     expect(line(byUpc)).toMatchObject({ cost: 75, costSource: 'upc' });
     expect(line(bySize)).toMatchObject({ cost: 61, costSource: 'size' });
     expect(line(none)).toMatchObject({ cost: 0, costSource: 'none', unitPrice: 0 });
+    expect(line(viaCode)).toMatchObject({ cost: 44, costSource: 'size' });             // through the shared style code
+    expect(line(noSize)).toMatchObject({ cost: 0, costSource: 'none' });                 // two unknown sizes are not "the same size"
+    expect(line(women)).toMatchObject({ size: '5.5M/7W' });                              // the pair's gender reached the size
+    expect(twin).toHaveLength(1);
   } finally {
-    await q(`DELETE FROM items WHERE sku = $1`, [SKU]);
+    await q(`DELETE FROM items WHERE sku = $1 OR sku LIKE $2`, [SKU, `${SKU}/%`]);
     await q(`DELETE FROM batches WHERE id = ANY($1::bigint[])`, [[batch.id, boxes.id]]);
   }
 });
@@ -157,7 +207,8 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
     size: '9', upc: null, status: 'in_stock', global_indicator: 100, cost: i % 2 ? 50 : null, upc_cost: null, size_cost: null,
     created_at: '2026-11-01T10:00:00.000Z', date_received: '2026-11-01', location_code: 'A1-01', kind: 'receiving' }));
   rows[0].global_indicator = null;
-  await page.route('**/api/ii-export', (route) => route.fulfill({ json: { ok: true, rows, capped: false, at: '2026-12-04T15:00:00.000Z' } }));
+  let serve = rows; let capped = false; let reads = 0;
+  await page.route('**/api/ii-export', (route) => { reads += 1; return route.fulfill({ json: { ok: true, rows: serve, capped, at: '2026-12-04T15:00:00.000Z' } }); });
   await loginAs(page, 'admin');
   await page.goto('/ii-export');
   await expect(page.getByRole('status').first()).toContainText('250 pairs · 250 rows');
@@ -217,6 +268,56 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
   await page.getByRole('button', { name: /with no price/ }).click();
   await expect(trs).toHaveCount(1);
   await expect(trs.first()).toContainText('Nike Test Shoe 1');
+  await page.getByLabel('Show').selectOption('all');
+
+  // Ticked under one search, then under another: both are in "selected", and both are in the file.
+  await page.getByLabel('Search').fill('SBM-T-1010');
+  await trs.first().getByRole('checkbox').check();
+  await page.getByLabel('Search').fill('SBM-T-1020');
+  await trs.first().getByRole('checkbox').check();
+  await expect(page.getByRole('button', { name: /CSV — selected \(2\)/ })).toBeEnabled();
+  // The list is read again at the moment of the download: a pair sold since the page was opened is not in the file.
+  const before = reads;
+  serve = rows.filter((r) => r.vin !== 'SBM-T-1010');
+  got = await save(/CSV — selected \(2\)/);
+  expect(reads).toBe(before + 1);
+  expect(got.lines.slice(1).map((l) => l.split(',')[0])).toEqual(['Nike Test Shoe 21']);
+  await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('1 row was left out: no longer in stock to sell');
+  await page.getByLabel('Search').fill('');
+  await expect(page.getByRole('status').first()).toContainText('249 pairs');
+
+  // A page size that is not a number: the list still shows, but "this page" is not a file you can trust.
+  await page.getByLabel('Rows on a page').fill('0');
+  await expect(page.locator('.error')).toContainText('Rows on a page must be a whole number from 1 to 5000');
+  await expect(page.getByRole('button', { name: /CSV — this page/ })).toBeDisabled();
+  await page.getByLabel('Rows on a page').fill('7');                             // any whole number is a page size
+  await expect(trs).toHaveCount(7);
+  got = await save(/CSV — this page \(7\)/);
+  expect(got.lines).toHaveLength(8);
+  await page.getByLabel('Rows on a page').fill('100');
+
+  // Not a shoe size: counted, shown on its own, in no file.
+  serve = [...rows, { ...rows[5], id: 9001, vin: 'SBM-T-9001', name: 'Nike x Stussy Hoodie', size: 'M' }];
+  await page.getByRole('button', { name: 'Read again' }).click();
+  await expect(page.getByRole('status').first()).toContainText('250 pairs · 250 rows');
+  await page.getByRole('button', { name: /1 left out: not a shoe size/ }).click();
+  await expect(trs).toHaveCount(1);
+  await expect(trs.first()).toContainText('Nike x Stussy Hoodie');
+  for (const name of [/CSV — selected/, /CSV — this page/, /CSV — everything/]) await expect(page.getByRole('button', { name })).toBeDisabled();
+  await page.getByLabel('Show').selectOption('all');
+  got = await save(/CSV — everything \(250\)/);
+  expect(got.lines.some((l) => l.includes('Hoodie'))).toBe(false);
+
+  // A list too long to load whole is not offered as a file at all.
+  capped = true;
+  await page.getByRole('button', { name: 'Read again' }).click();
+  await expect(page.locator('.error')).toContainText('no file can be downloaded');
+  for (const name of [/CSV — selected/, /CSV — this page/, /CSV — everything/]) await expect(page.getByRole('button', { name })).toBeDisabled();
+  capped = false;
+  await page.getByRole('button', { name: 'Read again' }).click();
+  await expect(page.getByRole('button', { name: /CSV — everything \(250\)/ })).toBeEnabled();
+  await page.getByRole('button', { name: /with no price/ }).click();
+
   // On a phone nothing outside the table's own scroller runs off the side.
   await page.setViewportSize({ width: 390, height: 844 });
   const wide = await page.evaluate(() => [...document.querySelectorAll('.iix-page *')].filter((el) => !el.closest('.bc-scroll, pre') && el.getBoundingClientRect().right > window.innerWidth + 1).slice(0, 6).map((el) => `${el.tagName}.${el.className}`));
@@ -224,9 +325,15 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
   if (process.env.SHOT) { await page.setViewportSize({ width: 1440, height: 900 }); await page.getByLabel('Show').selectOption('all'); await page.screenshot({ path: process.env.SHOT }); }
 });
 
-test('the warehouse and the PH team have no II Export', async ({ page }) => {
+test('the warehouse has no II Export: no card, and the address itself opens Home', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/ii-export', (route) => { asked += 1; return route.continue(); });
   await loginAs(page, 'warehouse');
   await page.goto('/');
   await expect(page.getByText('Inventory', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('II Export')).toHaveCount(0);
+  await page.goto('/ii-export');
+  await expect(page.getByText('Receive New')).toBeVisible();                       // Home, not the export page
+  await expect(page.locator('.iix-page')).toHaveCount(0);
+  expect(asked).toBe(0);
 });

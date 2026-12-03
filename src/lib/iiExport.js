@@ -18,6 +18,7 @@
 //
 // Pure: nothing here reads the clock or the network.
 import { skuCodes } from './sku.js';
+import { sizeParts } from './codes.js';
 
 export const II_COLS = [
   ['name', 'Product Name'], ['productId', 'Product ID'], ['brand', 'Brand'], ['styleId', 'Style ID'],
@@ -67,20 +68,28 @@ export function iiCost(row) {
 export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'from the same shoe + size', none: 'no cost on file' };
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+const SHOE_SIZE_RE = /^\d{1,2}(?:\.5)?\s*(?:M|W|Y|GS|K|C|TD|PS|WIDE)?$/i;
+/** Is this a shoe size at all? ("9", "10.5W", "7Y", "10C", "10.5 Wide") — not "M", "XL", "6-12", "OS". */
+export const isShoeSize = (raw) => SHOE_SIZE_RE.test(String(raw ?? '').trim());
+
 /**
- * Our size → II's. "ii": a men's size N is written "NM/(N+1.5)W" and a women's "8W" as
- * "6.5M/8W", the way II's sample file writes them. Youth / child / anything else ("7Y",
- * "10C", "OS") has no men's–women's pair and is written as it is. "plain": exactly as stored.
+ * Our size → II's. "plain": exactly as stored. "ii": the way II's sample file writes it —
+ * a men's N is "NM/(N+1.5)W", a women's N is "(N-1.5)M/NW". Whose size it is comes from
+ * `sizeParts` (the size's own suffix, then the pair's gender, then the product name), the
+ * same reading the box labels use: a bare "8" on a women's shoe is a WOMEN'S 8 and goes up
+ * as "6.5M/8W", never "8M/9.5W". Youth / child sizes have no men's–women's pair and go up
+ * with their letter ("6Y", "10C"); a size we do not understand goes up as written.
  */
-export function iiSize(raw, format = 'ii') {
-  const kept = String(raw ?? '').replace(/\s+/g, ' ').trim();          // anything we do not understand goes up as written
-  const s = kept.toUpperCase().replace(/\s+/g, '');
-  if (format !== 'ii' || !s) return kept;
-  const m = s.match(/^(\d{1,2}(?:\.5)?)(M|W)?$/);
-  if (!m) return kept;
-  const n = Number(m[1]);
-  if (m[2] === 'W') return n - 1.5 >= 1 ? `${half(n - 1.5)}M/${half(n)}W` : kept;
-  return `${half(n)}M/${half(n + 1.5)}W`;
+export function iiSize(raw, format = 'ii', { gender, name } = {}) {
+  const kept = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (format !== 'ii' || !kept) return kept;
+  if (!/^\d{1,2}(?:\.5)?\s*(?:M|W|Y|GS|K|C|TD|PS)?$/i.test(kept)) return kept;       // "10.5 Wide", "6-12", "OS"
+  const { num, suffix } = sizeParts(kept, gender, name);
+  const n = Number(num);
+  if (!Number.isFinite(n)) return kept;
+  if (suffix === 'Y' || suffix === 'C') return `${half(n)}${suffix}`;
+  if (suffix === 'W') return n - 1.5 >= 1 ? `${half(n - 1.5)}M/${half(n)}W` : `${half(n)}W`;
+  return `${half(n)}M/${half(n + 1.5)}W`;                                              // men's, unisex, unknown
 }
 
 // Brand is not a column of ours: it is read off the name. Longest names first, so "New
@@ -146,12 +155,14 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ii' } = {})
     category: 'Footwear',
     condition: 'New',
     unitPrice: iiUnitPrice(row?.global_indicator, markup),
-    size: iiSize(row?.size, sizeFormat),
+    size: iiSize(row?.size, sizeFormat, { gender: row?.gender, name: row?.name }),
     acquiredAt: iiAcquiredAt(row),
     cost, quantity: 1, description: '',
     // Not in the file: for the screen.
     ourSize: String(row?.size || ''), gi: row?.global_indicator == null ? null : Number(row.global_indicator),
-    costSource: source, location: row?.location_code || '', status: row?.status || '',
+    costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
+    // Not a shoe (a hoodie in "M", socks in "6-12"): the file is for shoes, and II's Category on every row is Footwear.
+    notShoe: !isShoeSize(row?.size),
   };
 }
 
@@ -165,10 +176,15 @@ export function iiLines(rows, opts = {}) {
   if (opts.mode !== 'combined') return lines;
   const out = new Map();
   for (const l of lines) {
-    const k = [l.styleId, l.size, l.unitPrice, l.cost, l.name, l.brand].join('|');
+    // `costSource === 'none'` is part of the key: a pair with a recorded $0 and one with no cost
+    // at all both upload 0, but only one of them is missing a cost — combined, the warning for it
+    // would depend on which came first.
+    const k = [l.styleId, l.size, l.unitPrice, l.cost, l.costSource === 'none', l.name, l.brand, l.notShoe].join('|');
     const g = out.get(k);
-    if (!g) { out.set(k, { ...l, key: `c${l.ids[0]}`, ids: [...l.ids], vins: [...l.vins] }); continue; }
+    if (!g) { out.set(k, { ...l, key: `c${l.ids[0]}`, ids: [...l.ids], vins: [...l.vins], locations: [...l.locations] }); continue; }
     g.ids.push(...l.ids); g.vins.push(...l.vins); g.quantity += 1;
+    for (const loc of l.locations) if (!g.locations.includes(loc)) g.locations.push(loc);
+    g.location = g.locations.join(', ');
     if (l.acquiredAt && (!g.acquiredAt || l.acquiredAt < g.acquiredAt)) g.acquiredAt = l.acquiredAt;
   }
   return [...out.values()];
@@ -193,15 +209,19 @@ export function iiCsv(lines) {
   return `﻿${[II_HEADER, ...body].join('\n')}\n`;
 }
 
-/** Page `page` (1-based) of `size` lines, and how many pages there are. */
+/** Page `page` (1-based, a whole number) of `size` lines, and how many pages there are. */
 export function pageOf(lines, page, size) {
   const n = Math.max(1, Math.ceil((lines?.length || 0) / size));
-  const p = Math.min(Math.max(1, Number(page) || 1), n);
+  const asked = Math.floor(Number(page));
+  const p = Math.min(Math.max(1, Number.isFinite(asked) ? asked : 1), n);
   return { page: p, pages: n, rows: (lines || []).slice((p - 1) * size, p * size) };
 }
 
-/** A page size as typed: a whole number 10–5000, or null. */
+export const MAX_PAGE_SIZE = 5000;
+/** A page size as typed: a whole number from 1 to 5000, or null. */
 export function parsePageSize(v) {
-  const n = Number(String(v ?? '').trim());
-  return Number.isInteger(n) && n >= 10 && n <= 5000 ? n : null;
+  const t = String(v ?? '').trim();
+  if (!/^\d{1,4}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= MAX_PAGE_SIZE ? n : null;
 }

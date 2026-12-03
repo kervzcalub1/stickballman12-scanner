@@ -47,10 +47,13 @@ export default async function handler(req, res) {
     // one order together (reportIdentity, src/lib/manifestReports.js) and must know which
     // store that number belongs to:
     //   · read off the slip and typed  -> `orderTyped`: it goes with the slip's store;
+    //     (a number the form filled in by itself and nobody edited is NOT typed)
     //   · not typed, taken from the order ON FILE for this tracking number -> `orderStore` =
     //     THAT order's store. The slip's store can be another one (a Kohls slip in a parcel
     //     whose tracking number sits on a Nike order), and then the two do not make a pair.
-    const orderTyped = !!text(b.orderNumber, 80);
+    // `orderNumberFilled`: the form put the on-file number in the field and the reporter never
+    // touched it. That is the order on file speaking, not the slip.
+    const orderTyped = !!text(b.orderNumber, 80) && b.orderNumberFilled !== true;
     const orderStore = !orderTyped && orderNumber ? (order?.store || null) : null;
     const form = { origin, store, orderNumber, lines, listed: b.listed, got: b.got, note, boxPhotos, manifestPhotos, labelPhotos, noLabel };
     const problem = manifestReportProblem(form);

@@ -369,8 +369,8 @@ test('a report link that cannot be read: the page settles, says so, and the list
 // When the slip names another store, that parcel must not be filed under "slip store / that #".
 test('a Kohls slip in a parcel whose tracking number is on a Nike order does not join the Kohls order of the same number', async ({ request }) => {
   const NIKE = `E2E MR Nike ${stamp}`; const ORDER = `E2EMRX${stamp}`; const T = `1ZE2EMR${stamp}0009`;
-  const T2 = `1ZE2EMR${stamp}0012`;
-  const [oo] = await q(`INSERT INTO online_orders (store, order_number, tracking_number) VALUES ($1, $2, $3) RETURNING id`, [NIKE, ORDER, `${T}, ${T2}`]);
+  const T2 = `1ZE2EMR${stamp}0012`; const T3 = `1ZE2EMR${stamp}0013`;
+  const [oo] = await q(`INSERT INTO online_orders (store, order_number, tracking_number) VALUES ($1, $2, $3) RETURNING id`, [NIKE, ORDER, `${T}, ${T2}, ${T3}`]);
   try {
     const photos = { labelPhotos: [LABEL], boxPhotos: [BOX], manifestPhotos: [SLIP] };
     let r = await report(request, { origin: 'online', tracking: T, store: STORE, listed: 2, got: 1, ...photos });           // no order # typed
@@ -389,11 +389,17 @@ test('a Kohls slip in a parcel whose tracking number is on a Nike order does not
     const typed = (await r.json()).row;
     expect(typed.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderTyped: true });
     expect(typed.manifest.orderStore).toBeUndefined();
+    // The form filled the on-file number in by itself and the reporter never touched it: not typed.
+    r = await report(request, { origin: 'online', tracking: T3, store: STORE, orderNumber: ORDER, orderNumberFilled: true, listed: 2, got: 1, ...photos });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    const filled = (await r.json()).row;
+    expect(filled.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderStore: NIKE });
+    expect(filled.manifest.orderTyped).toBeUndefined();
     // As the page receives them: the two real reports are one card, the borrowed one stands alone.
     const list = await (await request.get('/api/inbound-issues/manifests?view=open', { headers: PH })).json();
-    const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id, typed.id].includes(x.id));
-    expect(mine).toHaveLength(4);
-    expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id, typed.id]]);
+    const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id, typed.id, filled.id].includes(x.id));
+    expect(mine).toHaveLength(5);
+    expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id, typed.id], [filled.id]]);
   } finally {
     await q(`DELETE FROM online_orders WHERE id = $1`, [oo.id]);
   }
@@ -420,4 +426,65 @@ test('a link to one report shows nothing else while it is being read: no other c
   await expect(page.locator('#report-9300, #report-9301')).toHaveCount(0);
   await page.getByRole('button', { name: 'Show all' }).click();
   await expect(page.locator('.mr-group').filter({ has: page.locator('#report-9300') }).locator('#report-9301')).toHaveCount(1);
+});
+
+// The form looks the tracking number up and can fill the order # by itself. What it SENDS must
+// say whether the reporter read that number off the slip or the form put it there.
+test('the form: an order # it filled in by itself is sent as filled, and is not offered at all to a slip from another store', async ({ page }) => {
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const sent = []; let release; let n = 0;
+  await page.route('**/api/inbound-issues/manifests?*', (route) => route.fulfill({ json: { ok: true, rows: [], counts: { open: 0, working: 0 }, canWork: true, me: PH_USER.uid } }));
+  await page.route('**/api/online-orders/by-tracking?*', (route) => new Promise((done) => { release = () => done(route.fulfill({ json: { ok: true, order: { id: 1, store: 'Nike', order_number: 'A1', lines: [] } } })); }));
+  await page.route('**/api/inbound-issues/photo-sign', (route) => { n += 1; return route.fulfill({ json: { ok: true, uploadUrl: `https://uploads.e2e.test/put-${n}`, publicUrl: `https://example.com/e2e-mr-form-${n}.jpg` } }); });
+  await page.route('https://uploads.e2e.test/**', (route) => route.fulfill({ status: 200, body: '' }));
+  await page.route('**/api/inbound-issues/manifest-report', (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ status: 400, json: { ok: false, error: 'Held by the test.' } }); });
+  await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
+    [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
+  await page.goto('/ph/manifest-reports?new=1');
+  const form = page.getByRole('dialog', { name: 'Report a manifest discrepancy' });
+  const orderNo = form.getByLabel(/Order #/);
+  const store = form.getByPlaceholder(/Foot Locker/);
+
+  // The lookup is still out when the reporter types the store off the slip: Kohls.
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0001');
+  await store.click();                                                         // leaves the tracking field: the lookup starts
+  await expect.poll(() => typeof release).toBe('function');
+  await store.fill('Kohls');
+  release();
+  await expect(form.locator('.mr-order')).toContainText('On file: Nike');
+  await expect(store).toHaveValue('Kohls');
+  await expect(orderNo).toHaveValue('');                                       // Nike's number is not offered to a Kohls slip
+
+  await form.getByLabel('Pairs the manifest lists').fill('2');
+  await form.getByLabel('Pairs in the box').fill('1');
+  await form.getByLabel(/carton is already thrown away/).check();
+  const files = form.locator('input[type=file]:not([capture])');
+  await expect(files).toHaveCount(2);
+  await files.nth(0).setInputFiles({ name: 'boxes.png', mimeType: 'image/png', buffer: PNG });
+  await expect(form.locator('img')).toHaveCount(1);
+  await files.nth(1).setInputFiles({ name: 'slip.png', mimeType: 'image/png', buffer: PNG });
+  await expect(form.locator('img')).toHaveCount(2);
+  const send = async () => { const before = sent.length; await form.getByRole('button', { name: 'Send to the PH team' }).click(); await expect.poll(() => sent.length).toBe(before + 1); return sent.at(-1); };
+
+  expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: '', orderNumberFilled: false });
+  // The reporter reads A1 off the Kohls slip and types it: typed.
+  await orderNo.fill('A1');
+  expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false });
+
+  // Another parcel, nothing typed yet when the lookup answers: the form fills the store AND the number…
+  await store.fill(''); await orderNo.fill(''); release = null;
+  await form.getByPlaceholder(/Scan or type it/).fill('1ZMOCKTRACK0002');
+  await form.getByLabel('Note').click();
+  await expect.poll(() => typeof release).toBe('function');
+  release();
+  await expect(store).toHaveValue('Nike');
+  await expect(orderNo).toHaveValue('A1');
+  expect(await send()).toMatchObject({ store: 'Nike', orderNumber: 'A1', orderNumberFilled: true });
+  // …the slip turns out to be Kohls: the store is corrected, the number left alone. Still "filled", so the
+  // server files it under the on-file order's store and it will not join a Kohls card.
+  await store.fill('Kohls');
+  expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'A1', orderNumberFilled: true });
+  // The reporter checks the slip and types the number: now it is the slip's.
+  await orderNo.fill(''); await orderNo.pressSequentially('A1');
+  expect(await send()).toMatchObject({ store: 'Kohls', orderNumber: 'A1', orderNumberFilled: false });
 });

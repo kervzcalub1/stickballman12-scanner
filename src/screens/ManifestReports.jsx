@@ -197,6 +197,11 @@ function ReportModal({ onClose, onDone, onSignOut }) {
   const [err, setErr] = useState('');
   const [dupe, setDupe] = useState(null);
   const asked = useRef('');
+  // The store as it is NOW (the lookup below answers later, after more typing), and the order #
+  // the form filled in by itself: sent as "filled, not typed" unless the reporter edits the field.
+  const storeNow = useRef(store); storeNow.current = store;
+  const orderNow = useRef(orderNumber); orderNow.current = orderNumber;
+  const [filledOrder, setFilledOrder] = useState('');
 
   // Is this parcel an online order we have on file? Then the store and order # are known,
   // and what it should hold can be filled in with one tap.
@@ -211,9 +216,9 @@ function ReportModal({ onClose, onDone, onSignOut }) {
         setOrigin('online');
         // The order # is offered only with its own store: a slip from another store keeps its
         // order # blank for the reporter to read off the paper.
-        const mine = !store.trim() || sameKey(store) === sameKey(r.order.store);
+        const mine = !storeNow.current.trim() || sameKey(storeNow.current) === sameKey(r.order.store);
         setStore((s) => s || r.order.store || '');
-        if (mine) setOrderNumber((s) => s || r.order.order_number || '');
+        if (mine && !orderNow.current && r.order.order_number) { setOrderNumber(r.order.order_number); setFilledOrder(r.order.order_number); }
       }
     } catch (e) { if (e.unauthorized) onSignOut(); }
   }
@@ -233,7 +238,7 @@ function ReportModal({ onClose, onDone, onSignOut }) {
     if (problem) return setErr(problem);
     setBusy(true); setErr(''); setDupe(null);
     try {
-      const r = await api.reportManifestDiscrepancy({ ...form, tracking: tracking.trim() });
+      const r = await api.reportManifestDiscrepancy({ ...form, tracking: tracking.trim(), orderNumberFilled: !!filledOrder && filledOrder === orderNumber });
       onDone(r.row);
     } catch (e2) {
       if (e2.unauthorized) return onSignOut();
@@ -270,7 +275,7 @@ function ReportModal({ onClose, onDone, onSignOut }) {
           </label>
           {origin === 'online' && (
             <label className="form-modal-label"><span>Order # (if the slip shows one)</span>
-              <input className="input" value={orderNumber} onChange={(e) => setOrderNumber(e.target.value)} maxLength={80} disabled={busy} autoCapitalize="characters" autoCorrect="off" />
+              <input className="input" value={orderNumber} onChange={(e) => { setOrderNumber(e.target.value); setFilledOrder(''); }} maxLength={80} disabled={busy} autoCapitalize="characters" autoCorrect="off" />
             </label>
           )}
 

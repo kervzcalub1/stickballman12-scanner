@@ -72,7 +72,9 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   from the order on file for the tracking number, with that order's store (the slip names another
   store → the report stands alone). Reports saved before 2026-12-04 have neither: if the linked
   order of another store carries the same number, they stand alone. The form offers the on-file
-  order # only when the slip's store is that order's store. They are shown as one card
+  order # only when the slip's store (as typed when the lookup answers) is blank or that order's store,
+  and sends **`orderNumberFilled: true`** while the number it filled stands unedited: that is saved as
+  `orderStore`, not `orderTyped`. They are shown as one card
   (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
   order on top, how many reports and their states, then each parcel as its own block (tracking,
   rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is

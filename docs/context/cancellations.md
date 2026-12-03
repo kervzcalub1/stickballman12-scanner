@@ -297,6 +297,50 @@ dropped. **Production only** by default (`SHOPIFY_ORDER_INDEX=on|off`); state in
 so an order we hold first-hand (eBay, SHEIN, pre-sell) is the one a number matches; a database
 without the table yet answers "no match", not an error.
 
+### Look-alike characters by FIELD, and the raw-vs-recorded trail (2026-12-03)
+tesseract reads `I l |` for 1, `O Q D` for 0, `S` for 5, `B` for 8, `Z` for 2 (and back). All
+of that now lives in ONE pure module, **`src/lib/ocrNormalize.js`** (tests:
+`e2e/ocr-normalize.spec.js`, runnable with no database:
+`npx playwright test -c playwright.pure.config.js`):
+
+| What the field is | Function | Rule name |
+|---|---|---|
+| digits only (a UPC, a quantity, a price with `decimal`) | `numericField` — value `null` if a non-look-alike letter is left | `NUMERIC_COERCE` |
+| a known shape (`AA9999-999`, `99-99999-99999`, `GS…`) | `coerceToMask` — a character is changed only where the position wants the OTHER kind | `POS_DIGIT_COERCE` / `POS_LETTER_COERCE` |
+| a style code | `styleCode` — fits exactly one of `STYLE_MASKS` → put right; fits two ("1O2463 102") → **no value**, `candidates` | same |
+| a shoe size | `shoeSize` — `1O`→10, `7,5`→7.5, `95`→9.5; whole/half, 1–22 (C ≤ 13.5, Y ≤ 7), else `null` | `SIZE_DECIMAL` |
+| UPC / EAN | `gtinField` / `gtinOk` — mod-10 check digit decides | — |
+| not found as read | `candidateKeys(key, { maxSwaps, cap })` + `pickUnique(hits, rule)` — exactly ONE known record, or no guess | `UNIQUE_ORDER_CANDIDATE_MATCH` / `UNIQUE_CATALOGUE_CANDIDATE_MATCH` |
+
+**Who calls it.** `src/lib/cancellations.js`: `fixDigits` uses its table (so **Q / D → 0 and
+Z → 2 are new** inside a token that is already mostly digits — a word still never becomes a
+number), `confusableKeys` is `candidateKeys` at one swap, `slipDetails` puts a LABELLED SKU right
+by position. `api/_lib/cancellations.js` `fillDetails`: the order match as before (one swap, then
+the look-alike fold `canonKey` — never digit for digit), and **new: a style code read off the
+label that is no shoe of ours** is tried in ≤ 2 look-alike swaps (`skuVariants`, cap 150) against
+the catalogue (`catalogueNamesBySku`) — one hit → that code + its name; several → flag
+`sku_ambiguous`, the read stays.
+
+**The trail.** The reader keeps the characters as read where they were changed (`raw` on an
+order, `read.sku` / `read.size` from `slipDetails`); `fillDetails` turns them into
+`ocr = { order_number | sku | size: { raw, value, rules } }`, stored in **`cancellations.ai_raw.ocr`**
+(existing JSONB column — **no migration**) and returned with each row as `ocr`. The page shows one
+line per field under the shoe — *Order number: read “GS0N…” → recorded “GSON…” (look-alike
+characters off; exactly one of our orders fits)* — only while the row still holds that value
+(`ocrLines`; a later edit retires the line). A number or SKU moved onto one of our records gets
+the flag **`auto_corrected`** and an amber chip; a look-alike put right inside a number is noted,
+not flagged.
+
+**Deliberately NOT done** (each was asked for, and each would be wrong here):
+- no blanket `O → 0` on letters-and-digits numbers — SHEIN / StockX / style codes have real O's and I's;
+- no "two swaps" guess for order numbers beyond what `canonKey` already does with ONE match — and
+  never digit for digit (see "Stadium Goods … nearest number was measured and left out");
+- no tesseract digit whitelist — every pass reads the whole label; there is no numeric-only crop;
+- nothing in `receiptParse.js` / the email receipts: that text is typed by the store, not OCR.
+  The gift-card reader (`api/cart/gift-card-read.js`) keeps its own rule (two reads must agree) —
+  a card code has no record to check a candidate against.
+`gtinField` is ready but nothing here OCRs a barcode number yet (boxes are scanned).
+
 ### Kicks Crew: the KS ID is the order number (owner, 2026-11-29)
 A Kicks Crew slip prints **"KS ID: KS2713444"** — that is the order number, and the name of the
 Shopify order (all 74 on file: `KS` + seven digits). Live, three photos of one slip were

@@ -1,0 +1,167 @@
+// OCR look-alike characters, handled by field (src/lib/ocrNormalize.js) — pure, no server.
+//   digits-only fields · positional shapes · shoe sizes · bounded candidates · check digits ·
+//   the raw-vs-recorded trail · and the cancellations reader + matcher that call them.
+import { test, expect } from '@playwright/test';
+import {
+  RULES, numericField, coerceToMask, styleCode, shoeSize, candidateKeys, pickUnique, gtinOk, gtinField,
+  diffRules, auditEntry, auditLine, digitLookalikes,
+} from '../src/lib/ocrNormalize.js';
+import { ordersFromText, slipDetails, confusableKeys, matchOurOrder, ocrLines } from '../src/lib/cancellations.js';
+
+test('a digits-only field: I l | → 1, O Q D → 0, S → 5, B → 8, Z → 2 — and nothing else', () => {
+  expect(numericField('1O6557O37')).toMatchObject({ raw: '1O6557O37', value: '106557037', rules: [RULES.NUMERIC_COERCE], changed: true });
+  expect(numericField('Il|').value).toBe('111');
+  expect(numericField('OQD').value).toBe('000');
+  expect(numericField('SBZ').value).toBe('582');
+  expect(numericField('206557037')).toMatchObject({ value: '206557037', rules: [], changed: false });   // a clean read is left alone
+  expect(numericField('20 655 7037').value).toBe('206557037');
+  // A letter that is no look-alike is NOT a digit: no value, never a partial guess.
+  expect(numericField('2O65X7037').value).toBe(null);
+  expect(numericField('').value).toBe(null);
+  // A price: one point (or a comma for it), look-alikes on either side.
+  expect(numericField('1O9,5O', { decimal: true }).value).toBe('109.50');
+  expect(numericField('109.5.0', { decimal: true }).value).toBe(null);
+  expect(digitLookalikes('PO')).toBe('P0');   // the raw table — callers decide where it applies
+});
+
+test('a known shape: a character is coerced only where the position wants the other kind', () => {
+  // Nike / Jordan "AA9999-999": letters first, then digits.
+  expect(coerceToMask('DH3I62 1OO', 'AA9999-999')).toMatchObject({ value: 'DH3162-100', coerced: 3, rules: [RULES.POS_DIGIT_COERCE] });
+  expect(coerceToMask('1O2463-102', 'AA9999-999')).toMatchObject({ value: 'IO2463-102', coerced: 1, rules: [RULES.POS_LETTER_COERCE] });   // the O already is a letter
+  // I and O in LETTER positions stay letters — a blanket "O → 0" would have wrecked this code.
+  expect(coerceToMask('IO2463-102', 'AA9999-999')).toMatchObject({ value: 'IO2463-102', coerced: 0, rules: [] });
+  expect(coerceToMask('DH3162 100', 'AA9999-999')).toMatchObject({ value: 'DH3162-100', rules: [RULES.RESHAPED] });
+  // Not this shape at all: wrong length, or a character that is no look-alike of the kind wanted.
+  expect(coerceToMask('DH316-100', 'AA9999-999').value).toBe(null);
+  expect(coerceToMask('DHX162-100', 'AA9999-999').value).toBe(null);
+  expect(coerceToMask('7H3162-100', 'AA9999-999').value).toBe(null);      // 7 is nobody's letter
+  // A fixed prefix: eBay 12-34567-89012 is digits, SHEIN's GS is letters.
+  expect(coerceToMask('I2-34567-89O12', '99-99999-99999').value).toBe('12-34567-89012');
+  expect(coerceToMask('G5ON8F44T00000N', 'AAXXXXXXXXXXXXX').value).toBe('GSON8F44T00000N');
+});
+
+test('a style code: put right when it can be ONE shape, never guessed when it can be two', () => {
+  expect(styleCode('DH3I62-100')).toMatchObject({ value: 'DH3162-100', rules: [RULES.POS_DIGIT_COERCE] });
+  expect(styleCode('151186 003')).toMatchObject({ value: '151186-003' });           // older Nike: all digits
+  expect(styleCode('IF6562')).toMatchObject({ value: 'IF6562', rules: [] });        // adidas, no colour part
+  expect(styleCode('IO2463-102').value).toBe('IO2463-102');                         // already a shape: untouched
+  // "1O2463 102" is IO2463-102 OR 102463-102 — both are real shapes. No value; the catalogue decides.
+  const two = styleCode('1O2463 102');
+  expect(two.value).toBe(null);
+  expect(two.ambiguous).toBe(true);
+  expect(two.candidates.sort()).toEqual(['102463-102', 'IO2463-102']);
+  expect(styleCode('IR0O088-001').value).toBe(null);                                // ten characters: no shape of ours
+  expect(styleCode('').value).toBe(null);
+});
+
+test('a shoe size: 1O → 10, 7,5 → 7.5, 95 → 9.5 — and only a size that exists', () => {
+  expect(shoeSize('1O')).toMatchObject({ value: '10', rules: [RULES.POS_DIGIT_COERCE] });
+  expect(shoeSize('7,5')).toMatchObject({ value: '7.5' });
+  expect(shoeSize('95')).toMatchObject({ value: '9.5', rules: [RULES.SIZE_DECIMAL] });
+  expect(shoeSize('1O5').value).toBe('10.5');
+  expect(shoeSize('US 9.5').value).toBe('9.5');
+  expect(shoeSize('13c').value).toBe('13C');
+  expect(shoeSize('7Y').value).toBe('7Y');
+  expect(shoeSize('l2').value).toBe('12');
+  // Out of bounds or not a size: null, never the nearest real one.
+  expect(shoeSize('8Y').value).toBe(null);      // youth sizes stop at 7
+  expect(shoeSize('14C').value).toBe(null);
+  expect(shoeSize('23').value).toBe(null);
+  expect(shoeSize('0').value).toBe(null);
+  expect(shoeSize('9.3').value).toBe(null);
+  expect(shoeSize('9X').value).toBe(null);
+  expect(shoeSize('size').value).toBe(null);
+});
+
+test('bounded candidates: look-alikes only, nearest first, capped', () => {
+  const one = candidateKeys('1O2', { maxSwaps: 1 });
+  expect(one.sort()).toEqual(['102', '1OZ', 'IO2', 'LO2'].sort());
+  expect(one).not.toContain('1O2');                               // never the read itself
+  expect(candidateKeys('37947', { maxSwaps: 2 })).toEqual([]);    // no look-alike in it: nothing to try (never 1 ↔ 7, 3 ↔ 8)
+  const two = candidateKeys('1O2', { maxSwaps: 2 });
+  expect(two).toEqual(expect.arrayContaining(['IO2', '10Z', 'I02', 'L02']));
+  expect(two).not.toContain('L0Z');                               // three characters off is past the bound
+  expect(two.slice(0, one.length).sort()).toEqual(one.sort());    // one swap comes before two
+  expect(new Set(two).size).toBe(two.length);
+  // A long number with two swaps is thousands of strings: the cap holds.
+  expect(candidateKeys('1058201582015820158201', { maxSwaps: 2, cap: 50 }).length).toBe(50);
+  expect(candidateKeys('', { maxSwaps: 2 })).toEqual([]);
+  // The cancellations matcher's "one character off" list is this, at one swap.
+  expect(confusableKeys('1O2').sort()).toEqual(one.sort());
+});
+
+test('the strict rule: exactly ONE known record is taken — none or several is never a guess', () => {
+  expect(pickUnique(['IO2463-102'], RULES.UNIQUE_CATALOGUE_CANDIDATE_MATCH))
+    .toMatchObject({ value: 'IO2463-102', rule: RULES.UNIQUE_CATALOGUE_CANDIDATE_MATCH, corrected: true, review: false });
+  expect(pickUnique(['A', 'A'], 'R')).toMatchObject({ value: 'A', corrected: true });               // the same record twice is one record
+  expect(pickUnique([], 'R')).toMatchObject({ value: null, corrected: false, review: true, hits: [] });
+  expect(pickUnique(['IO2463-102', '102463-102'], 'R')).toMatchObject({ value: null, corrected: false, review: true });
+
+  // …and the order matcher follows it. Exact beats near; near only with ONE order that close.
+  const known = (...ids) => ids.map((id) => ({ key: id, order_id: id, platform: 'shein', source: 'shein' }));
+  expect(matchOurOrder('GSON8F44T00000N', null, known('GSON8F44T00000N'))).toMatchObject({ corrected: false });
+  expect(matchOurOrder('GS0N8F44T00000N', null, known('GSON8F44T00000N'))).toMatchObject({ corrected: true, order: { order_id: 'GSON8F44T00000N' } });
+  expect(matchOurOrder('GS0N8F44T00000N', null, known('GSON8F44T00000N', 'GS0N8F44TO0000N'))).toBe(null);   // two candidates fit: no guess
+  expect(matchOurOrder('GS0N8F44T00000N', null, known('GSXX8F44T00000N'))).toBe(null);                      // nothing fits
+  // Digit for digit is never a candidate: 206557037 is not "corrected" onto 206557031.
+  expect(matchOurOrder('206557037', null, [{ key: '206557031', order_id: '206557031', platform: 'alias', source: 'presell' }])).toBe(null);
+});
+
+test('check digits: a UPC / EAN is accepted only when the mod-10 digit agrees', () => {
+  expect(gtinOk('036000291452')).toBe(true);        // UPC-A
+  expect(gtinOk('4006381333931')).toBe(true);       // EAN-13
+  expect(gtinOk('96385074')).toBe(true);            // EAN-8
+  expect(gtinOk('036000291453')).toBe(false);
+  expect(gtinOk('03600029145')).toBe(false);        // eleven digits is no barcode
+  expect(gtinField('O36OOO29I452')).toMatchObject({ value: '036000291452', rules: [RULES.NUMERIC_COERCE], review: false });
+  expect(gtinField('036000291453')).toMatchObject({ value: null, review: true });       // one digit off is another product
+  expect(gtinField('03600X291452')).toMatchObject({ value: null, review: true });
+});
+
+test('raw vs recorded: the trail says what was read, what was kept, and which rule', () => {
+  expect(diffRules('1O6557037', '106557037')).toEqual([RULES.POS_DIGIT_COERCE]);
+  expect(diffRules('G5ON8F44', 'GSON8F44')).toEqual([RULES.POS_LETTER_COERCE]);
+  expect(diffRules('12345678 - 12345678', '12345678-12345678')).toEqual([]);             // spacing only
+  expect(diffRules('95', '9.5')).toEqual([RULES.RESHAPED]);
+  expect(diffRules('ABC', 'ABC')).toEqual([]);
+  expect(auditEntry('206557037', '206557037')).toBe(null);                               // nothing changed: nothing to audit
+  expect(auditEntry(' 2065 57037 ', '206557037')).toBe(null);                            // spacing is not a misread
+  expect(auditEntry('GS0N8F44T00000N', 'GSON8F44T00000N', [RULES.UNIQUE_ORDER_CANDIDATE_MATCH]))
+    .toEqual({ raw: 'GS0N8F44T00000N', value: 'GSON8F44T00000N', rules: [RULES.UNIQUE_ORDER_CANDIDATE_MATCH] });
+  expect(auditLine('Order number', auditEntry('1O6557037', '106557037')))
+    .toBe('Order number: read “1O6557037” → recorded “106557037” (a letter where this number has a digit)');
+});
+
+test('the cancellations reader keeps the raw characters beside the number it records', () => {
+  // An Alias label: the big line read with look-alikes in it (O, l and now D / Z too).
+  const [a] = ordersFromText('alias\nORDER #\n2O655703Z\nDD1391 100\nUS 9.5', 'alias');
+  expect(a).toMatchObject({ order_number: '206557032', raw: '2O655703Z' });
+  // …but only inside a token that is already mostly digits: a word never turns into a number.
+  expect(ordersFromText('alias\nORDER #\nSOLDBOOZE', 'alias')).toEqual([]);
+  // A clean read carries no raw (nothing to audit), and a number in pieces is not a misread.
+  expect(ordersFromText('alias\n206557037', 'alias')[0].raw).toBeUndefined();
+  expect(ordersFromText('Order 12345678 - 12345678')[0].raw).toBeUndefined();
+  // SHEIN "G5…" for "GS…", Kicks Crew "K5 …" for "KS…": the prefix is letters by position.
+  expect(ordersFromText('G5ON8F44T00000N')[0]).toMatchObject({ order_number: 'GSON8F44T00000N', raw: 'G5ON8F44T00000N' });
+  expect(ordersFromText('KS ID: K5 2713444')[0]).toMatchObject({ order_number: 'KS2713444', raw: 'K5 2713444' });
+
+  // The shoe: a LABELLED code is put right by position, and says what it read.
+  expect(slipDetails('SKU: DH3I62 100\nSIZE: 95')).toMatchObject({ sku: 'DH3162-100', size: '9.5', read: { sku: 'DH3I62-100', size: '95' } });
+  expect(slipDetails('SKU: DH3162-100\nSIZE: 9W').read).toBeUndefined();
+  // Two shapes fit: the read is kept as it is (the catalogue settles it on the server).
+  expect(slipDetails('SKU: 1O2463 102').sku).toBe('1O2463-102');
+});
+
+test('the page line appears only while the row still holds the value it explains', () => {
+  const ocr = { order_number: { raw: 'GS0N8F44T00000N', value: 'GSON8F44T00000N', rules: [RULES.UNIQUE_ORDER_CANDIDATE_MATCH] },
+    sku: { raw: 'DH3I62-100', value: 'DH3162-100', rules: [RULES.POS_DIGIT_COERCE] }, size: { raw: '95', value: '9.5', rules: [RULES.SIZE_DECIMAL] } };
+  const row = { order_number: 'GSON8F44T00000N', sku: 'DH3162-100', size: 'US 9.5', ocr };
+  expect(ocrLines(row)).toEqual([
+    'Order number: read “GS0N8F44T00000N” → recorded “GSON8F44T00000N” (look-alike characters off; exactly one of our orders fits)',
+    'SKU: read “DH3I62-100” → recorded “DH3162-100” (a letter where this number has a digit)',
+    'Size: read “95” → recorded “9.5” (the size’s decimal point put back)',
+  ]);
+  // A person typed the number over: that line is retired, the others stay.
+  expect(ocrLines({ ...row, order_number: 'GSXX8F44T00000N' }).length).toBe(2);
+  expect(ocrLines({ order_number: '1', ocr: null })).toEqual([]);
+});

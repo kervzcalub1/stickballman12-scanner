@@ -10,6 +10,7 @@
 // that order (matchOurOrder, detailsFromOrder).
 import { toCsv } from './manifestCsv.js';
 import { estDate, estTime } from './format.js';
+import { digitLookalikes, fixSizeNumber, candidateKeys, styleCode, auditEntry, auditLine } from './ocrNormalize.js';
 
 // `pattern` only where we KNOW the platform's order-number shape — a wrong pattern would
 // flag every real number, so an unknown shape is simply not checked.
@@ -97,6 +98,8 @@ export const FLAGS = {
   platform_guess: 'The platform was read off the slip, not named by the sender — check it',
   tie_break: 'The first two reads disagreed and a third decided — check every digit',
   unclear: 'The order number was hard to read on the photo',
+  auto_corrected: 'Auto-corrected: look-alike characters were off and exactly one of our records fits — compare with the photo',
+  sku_ambiguous: 'The SKU as read is not in our catalogue and more than one look-alike is — check it',
   submit_failed: 'Cancelling on the platform failed — see the note',
 };
 // Hard flags block Verify; the rest are "look closely", and verifying is that look.
@@ -174,7 +177,8 @@ function fixDigits(tok) {
   if (digits < Math.max(4, t.replace(/-/g, '').length - 2)) return t;
   // A letter prefix ("PO-211-…", "GSH…") is part of the number: only what follows is fixed.
   const pre = /^[A-Za-z]+-?/.exec(t)?.[0] || '';
-  return pre + t.slice(pre.length).replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
+  // The look-alike table is ocrNormalize's (2026-12-03: Q / D → 0 and Z → 2 joined O, I, l, |, S, B).
+  return pre + digitLookalikes(t.slice(pre.length));
 }
 const STYLE_CODE = /\b([A-Z]{1,3}\d{3,5})[\s-]?(\d{3})\b/;
 // A Stadium Goods ORDER number is three letters and eight digits (FAR02077818, AMA00386134) —
@@ -188,10 +192,7 @@ const KC_NO = /\bK[S5]\s?(\d{7})\b/g;
 const styleCodeIn = (upper) => STYLE_CODE.exec(String(upper || '').replace(SG_ORDER_RUN, ' ').replace(KC_NO, ' '));
 const SIZE_RE = /\bUS\s*([MW])?\s*(\d{1,3}(?:[.,]5)?)\s*([MWY])?\b/i;
 // OCR drops the point in "9.5" often; no shoe is a size 95, so 95 → 9.5 and 105 → 10.5.
-const fixSize = (v) => {
-  const t = String(v).replace(',', '.');
-  return !t.includes('.') && Number(t) > 22 && t.endsWith('5') ? `${t.slice(0, -1)}.5` : t;
-};
+const fixSize = fixSizeNumber;
 // Every token that is mostly digits, fixed (fixDigits) — the words around it left alone.
 const fixLine = (line) => line.split(' ').map(fixDigits).join(' ');
 // A SHEIN order number: "GS" + 11-15 letters and digits (GSON8F44T00000N, GSHNMD35M00HHAC).
@@ -238,12 +239,19 @@ export function slipDetails(text) {
   // labelled value beats a style code spotted elsewhere (the slip's Stock ID "S001213…" is one).
   const one = labelled ? null : SKU_ONE.exec(up);
   const s = labelled || (one ? null : styleCodeIn(up));
-  const sku = s ? cleanSku(`${s[1]}-${s[2]}`) : one ? cleanSku(one[1]) : null;
+  // A LABELLED code is put right by position (letters where a style code has letters, digits
+  // where it has digits: "SKU: DH3I62 100" → DH3162-100) — only when it can be ONE shape.
+  const rawSku = s ? `${s[1]}-${s[2]}` : one ? one[1] : null;
+  const shaped = labelled ? styleCode(rawSku).value : null;
+  const sku = shaped || (rawSku ? cleanSku(rawSku) : null);
   const z = SIZE_RE.exec(all);
   const zl = z ? null : SIZE_LINE.exec(up);
   const size = z ? `US ${z[1] ? `${z[1].toUpperCase()} ` : ''}${fixSize(z[2])}${z[3] ? z[3].toUpperCase() : ''}`
     : zl ? `${fixSize(zl[1])}${zl[2] || ''}` : null;
-  return { sku, size, product: labelProduct(lines) };
+  // What was printed, kept only where the recorded value is not the same characters.
+  const rawSize = z ? z[2] : zl ? zl[1] : null;
+  const read = { ...(auditEntry(rawSku, sku) ? { sku: rawSku } : {}), ...(rawSize && fixSize(rawSize) !== rawSize ? { size: rawSize } : {}) };
+  return { sku, size, product: labelProduct(lines), ...(Object.keys(read).length ? { read } : {}) };
 }
 
 // The shoe's NAME on an Alias packing label is the line under the small "ITEM" caption
@@ -293,19 +301,24 @@ export function ordersFromText(text, hint = null) {
   const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const all = lines.join('\n');
   const found = new Map();   // key → { order_number, platform, why }
-  const add = (num, platform, why) => {
+  // `raw` = the characters as the reader gave them, kept beside the number when they differ
+  // (ocrNormalize: raw vs normalized — what shows a label's recurring misreads).
+  const add = (num, platform, why, raw = null) => {
     const n = cleanOrderNo(num);
     const k = orderKey(n);
     // Mostly digits (6 or more) — except a number taken by its platform's own SHAPE, which may
     // be mostly letters (StockX "06-LZQ93WHGEL" has four digits).
     if (!k || (k.match(/\d/g) || []).length < (why === 'shape' ? 2 : 6) || looksLikeTracking(k)) return;
-    if (!found.has(k)) found.set(k, { order_number: n, platform, why });
+    // Punctuation and spacing around a number are not a misread: only other CHARACTERS count.
+    const rawText = raw == null ? '' : String(raw).trim().toUpperCase();
+    const differs = rawText && rawText.replace(/[^A-Z0-9|/]/g, '') !== k;
+    if (!found.has(k)) found.set(k, { order_number: n, platform, why, ...(differs ? { raw: rawText.slice(0, 80) } : {}) });
   };
   for (const line of lines) {
     if (TRACKING_LINE.test(line)) continue;
     for (const m of line.toUpperCase().matchAll(SHEIN_NO)) {
       const n = `GS${m[0].slice(2)}`;
-      if (sheinLike(n)) add(n, 'shein', 'shape');
+      if (sheinLike(n)) add(n, 'shein', 'shape', m[0]);
     }
   }
   // Temu: "PO-211-" and 15-19 digits. OCR splits the long run ("…394872 563") and reads the O
@@ -315,13 +328,13 @@ export function ordersFromText(text, hint = null) {
     for (const m of line.toUpperCase().matchAll(TEMU_NO)) {
       // A word after the number ("… 370 ORDER") is not part of it: letters count only inside.
       const digits = fixDigits(m[2].replace(/\s/g, '').replace(/[^0-9]+$/, '')).replace(/\D/g, '');
-      if (digits.length >= 15 && digits.length <= 19) add(`PO-${m[1]}-${digits}`, 'temu', 'shape');
+      if (digits.length >= 15 && digits.length <= 19) add(`PO-${m[1]}-${digits}`, 'temu', 'shape', m[0].trim());
     }
   }
   // Kicks Crew: "KS ID: KS2713444" (and again in "Trx Ref No.: S001213951 / KS2713444").
   for (const line of lines) {
     if (TRACKING_LINE.test(line)) continue;
-    for (const m of line.toUpperCase().matchAll(KC_NO)) add(`KS${m[1]}`, 'kc', 'shape');
+    for (const m of line.toUpperCase().matchAll(KC_NO)) add(`KS${m[1]}`, 'kc', 'shape', m[0]);
   }
   for (const p of PLATFORMS.filter((x) => x.pattern)) {
     // A dash on the label may have a space either side — but not the dash inside "[A-Z0-9]".
@@ -331,7 +344,7 @@ export function ordersFromText(text, hint = null) {
       for (const m of fixLine(line).toUpperCase().matchAll(loose)) {
         const n = m[0].replace(/\s/g, '');
         // Already taken whole as a Temu "PO-211-…": its "211-…" tail is not a second order.
-        if (![...found.keys()].some((f) => f !== orderKey(n) && f.endsWith(orderKey(n)))) add(n, p.key, 'shape');
+        if (![...found.keys()].some((f) => f !== orderKey(n) && f.endsWith(orderKey(n)))) add(n, p.key, 'shape', line.toUpperCase().slice(m.index, m.index + m[0].length));   // fixLine keeps every position
       }
     }
   }
@@ -346,7 +359,7 @@ export function ordersFromText(text, hint = null) {
     // A Temu "PO-211-…" after "Purchase Order ID:" was taken by its own rule above, O-for-zero
     // misreads put right ("P00-211-…") — the raw token here is not a second order.
     if (/^P[O0]{1,2}-?\d{3}-?\d{12,}/i.test(n)) return;
-    if (k && ![...found.keys()].some((f) => f.includes(k))) add(n, null, 'order #');
+    if (k && ![...found.keys()].some((f) => f.includes(k))) add(n, null, 'order #', tok);
   });
   // …and ONLY there. Live 2026-11-25 this rule fired on Stadium Goods slips (they carry a style
   // code too) and recorded four numbers that were no order's: a misread of the slip's small SKU
@@ -362,13 +375,13 @@ export function ordersFromText(text, hint = null) {
     for (const line of lines) {
       let t = fixDigits(line.replace(/[|.,;:'"`]+$/g, '').replace(/^[|.,;:'"`]+/g, '').trim()).replace(/\s/g, '');
       if (/^\d+\/\d+$/.test(t) && t.length >= 9 && t.length <= 10) t = t.replace('/', '7');
-      if (/^\d{9,10}$/.test(t)) add(t, null, 'label');
+      if (/^\d{9,10}$/.test(t)) add(t, null, 'label', line);
     }
   }
   const orders = [...found.values()].map((o) => ({ ...o, platform: hint || o.platform || null }));
   // A style code, size and name belong to the order only when the picture shows ONE order.
-  const { sku, size, product } = orders.length === 1 ? slipDetails(all) : { sku: null, size: null, product: null };
-  return orders.map((o) => ({ ...o, sku, size, product }));
+  const { sku, size, product, read } = orders.length === 1 ? slipDetails(all) : { sku: null, size: null, product: null };
+  return orders.map((o) => ({ ...o, sku, size, product, ...(read ? { read } : {}) }));
 }
 
 /** Guess the platform from the number's shape alone — for a number typed to the bot. */
@@ -389,17 +402,11 @@ export function platformFromNumber(v) {
 // Never digit for digit (1/7, 3/8): most Alias orders are not in our records, so a CORRECT
 // read of one of those could otherwise be "corrected" onto a neighbouring real order — and
 // the wrong order cancelled.
-const CONFUSABLE = [['0', 'O'], ['1', 'I'], ['1', 'L'], ['5', 'S'], ['8', 'B'], ['2', 'Z'], ['6', 'G']];
-const SWAP = new Map();
-for (const [a, b] of CONFUSABLE) { SWAP.set(a, [...(SWAP.get(a) || []), b]); SWAP.set(b, [...(SWAP.get(b) || []), a]); }
+// The pairs and the bounded generator live in ocrNormalize.js (`CONFUSABLE`, `candidateKeys`).
 /** Every key one confusable character away from this one (the key itself not included). */
 export function confusableKeys(v) {
   const k = orderKey(v);
-  if (!k) return [];
-  const out = new Set();
-  for (let i = 0; i < k.length; i++) for (const c of SWAP.get(k[i]) || []) out.add(k.slice(0, i) + c + k.slice(i + 1));
-  out.delete(k);
-  return [...out];
+  return k ? candidateKeys(k, { maxSwaps: 1, cap: 400 }) : [];
 }
 
 // A LONG LETTERS-AND-DIGITS number (SHEIN "GSU19K45B000Q2R", StockX "06-B1P9GP5N4H") read off a
@@ -539,6 +546,22 @@ export function rowStatus(r) {
   const flags = Array.isArray(r.flags) ? r.flags : [];
   const hit = CHECK_WHY.find(([k]) => flags.includes(k));
   return hit ? { tag: 'CHECK', why: hit[1] } : { tag: 'OK', why: null };
+}
+/**
+ * Raw vs recorded, for the page: one line per field the reader's characters were changed on —
+ * "Order number: read “1O6557037” → recorded “106557037” (…)". An entry is shown only while
+ * the row still holds the value it explains (a person's later edit retires it).
+ */
+export function ocrLines(row) {
+  const o = row?.ocr;
+  if (!o || typeof o !== 'object') return [];
+  const same = (a, b) => orderKey(a) === orderKey(b);
+  const size = String(row.size || '').replace(/^US\s*[MW]?\s*/i, '').replace(/[A-Z]+$/i, '');
+  return [
+    o.order_number && same(o.order_number.value, row.order_number) ? auditLine('Order number', o.order_number) : '',
+    o.sku && same(o.sku.value, row.sku) ? auditLine('SKU', o.sku) : '',
+    o.size && same(o.size.value, size) ? auditLine('Size', o.size) : '',
+  ].filter(Boolean);
 }
 /** The same message with its tags taken out — what is sent if Telegram ever refuses the HTML. */
 export const plainFromHtml = (html) => String(html ?? '').replace(/<\/?(?:b|code)>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');

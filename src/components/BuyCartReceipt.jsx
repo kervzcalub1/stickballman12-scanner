@@ -236,7 +236,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   const sumsUp = subN != null && taxN != null && totalN != null && Math.abs((subN + taxN) - totalN) <= 0.02;
 
   function read(t, source) {
-    if (busy === 'save') return;      // a save is on its way: what is on screen is what is being saved
+    if (saving) return;      // a save is on its way: what is on screen is what is being saved
     newRead();
     setEmailHit(null);          // this reading is not from an email, whatever the last one was
     // Clearing it matters: a note left over from a previous AI read would sit above a
@@ -277,6 +277,10 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // save, no upload — so the answer always lands on exactly the rows that were asked about. It
   // takes a few seconds; Cancel is the one thing left, and it drops the answer.
   const [looking, setLooking] = useState(false);
+  // A save is on its way. Its own flag for the same reason: `busy` is one slot that the next
+  // action (an email search, an upload) overwrites, and nothing may be read in until the save is back.
+  const [saving, setSaving] = useState(false);
+  const held = looking || saving;       // the review on screen is spoken for: no other reader may start
   // EVERY reader that fills the review table starts here: whatever was on its way for the previous
   // read (a UPC answer above all) no longer has a table to land on. One receipt on screen at a time —
   // its rows, its totals and its source always come from the same read.
@@ -334,7 +338,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (looking) return;          // the review is locked until its style codes are in
+    if (held) return;             // the review is locked (style codes on their way, or being saved)
     setBusy('upload'); setErr(''); setProgress(0);
     try {
       // Store the evidence FIRST. If the reading then fails — a scanned PDF with no text
@@ -425,7 +429,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
    */
   async function findInEmail() {
     const id = txn.trim();
-    if (!id || looking) return;
+    if (!id || held) return;
     setBusy('email'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmail(cart.id, id);
@@ -439,7 +443,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
 
   // The email already filed on the request: no number to type, no mailbox search.
   async function readFiled(f) {
-    if (looking) return;
+    if (held) return;
     setBusy('filed'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmailFile(cart.id, f.id);
@@ -487,8 +491,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   async function commit() {
     // Not while style codes are still on their way: a line without one is not sent, and saving
     // now would file the receipt short of the lines the lookup is about to complete.
-    if (looking) return;
-    setBusy('save'); setErr('');
+    if (held) return;
+    setSaving(true); setBusy('save'); setErr('');
     try {
       await api.cartSaveReceipt(
         cart.id, rows.filter((r) => String(r.sku || '').trim()), Number(statedTotal),
@@ -503,7 +507,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       setRows(null); setRereading(false); setText(''); setSubtotal(''); setTax(''); setEmailHit(null); setTxn('');
       onChanged();
     } catch (ex) { if (ex.unauthorized) return onSignOut(); setErr(ex.message); }
-    finally { setBusy(''); }
+    finally { setSaving(false); setBusy((b) => (b === 'save' ? '' : b)); }
   }
 
   async function remove(f) {
@@ -544,7 +548,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             {/* `capture` is deliberately absent: on a phone the file picker still offers
                 the camera, and forcing it would stop somebody attaching a PDF the shop
                 emailed them — which is the better evidence of the two. */}
-            <input type="file" accept="image/*,application/pdf" hidden disabled={looking} onChange={upload} />
+            <input type="file" accept="image/*,application/pdf" hidden disabled={held} onChange={upload} />
           </label>
         )}
       </div>
@@ -672,7 +676,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 <b>{filedEmail.name || 'The email'}</b> is on file, but its lines have not been saved. The audit needs them.
               </p>
             )}
-          <button type="button" className="btn primary" disabled={busy === 'filed' || looking} onClick={() => readFiled(filedEmail)}>
+          <button type="button" className="btn primary" disabled={busy === 'filed' || held} onClick={() => readFiled(filedEmail)}>
             {busy === 'filed' ? 'Reading…' : 'Read this email'}
           </button>
           {busy === 'filed' && <ReadProgress stage="ai" />}
@@ -687,7 +691,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             <input className="input" value={txn} onChange={(e) => setTxn(e.target.value)}
               placeholder="Order / transaction number from the shop’s email"
               autoComplete="off" inputMode="text" maxLength={80} />
-            <button type="submit" className="btn" disabled={busy === 'email' || looking || txn.trim().length < 4}>
+            <button type="submit" className="btn" disabled={busy === 'email' || held || txn.trim().length < 4}>
               {busy === 'email' ? 'Searching…' : 'Find it in the email'}
             </button>
           </form>
@@ -696,7 +700,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
             onChange={(e) => setText(e.target.value)}
             placeholder="…or paste the receipt / order email text here" />
           <div className="bc-paste-btns">
-            <button type="button" className="btn" disabled={!text.trim() || busy === 'save' || looking} onClick={() => read(text, 'paste')}>Read it</button>
+            <button type="button" className="btn" disabled={!text.trim() || held} onClick={() => read(text, 'paste')}>Read it</button>
             <button type="button" className="btn ghost" onClick={copyPrompt}>{copied ? 'Copied ✓' : 'Copy the ChatGPT prompt'}</button>
           </div>
           <details className="bc-paste-help">
@@ -804,9 +808,9 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
                 </span>
               )}
             </div>
-            <button type="button" className="btn primary" disabled={busy === 'save' || looking || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
+            <button type="button" className="btn primary" disabled={saving || looking || !rows.length || !(Number(statedTotal) > 0) || uncheckedCount > 0} onClick={commit}
               title={uncheckedCount > 0 ? `Tick the ${uncheckedCount} unchecked row${uncheckedCount === 1 ? '' : 's'} first` : undefined}>
-              {busy === 'save' ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
+              {saving ? 'Saving…' : uncheckedCount > 0 ? `Check ${uncheckedCount} more row${uncheckedCount === 1 ? '' : 's'} to save` : 'Save these lines'}
             </button>
             <button type="button" className="btn ghost" onClick={() => { newRead(); setRows(null); setRereading(false); setEmailHit(null); setErr(''); setNote(''); }}>Cancel</button>
           </div>

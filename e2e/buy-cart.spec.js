@@ -1395,6 +1395,12 @@ test('while a re-read is being saved nothing new can be read in, so a late looku
     await card.getByRole('button', { name: 'Save these lines' }).click();
     await expect.poll(() => typeof release).toBe('function');
     await expect(card.getByRole('button', { name: 'Read it' })).toBeDisabled();
+    // No other reader can be started either — an email search would otherwise take over the page's
+    // single "busy" slot and let the paste in behind the save.
+    await card.getByPlaceholder(/Order \/ transaction number/).fill('W123456');
+    await expect(card.getByRole('button', { name: 'Find it in the email' })).toBeDisabled();
+    await expect(card.locator('.bc-upload input[type=file]')).toBeDisabled();
+    await expect(card.getByRole('button', { name: 'Read it' })).toBeDisabled();
     release();
     // Saved: the review is closed and stays closed; the paste was never read, so no lookup went out.
     await expect(card.getByRole('button', { name: 'Re-read the receipt' })).toBeVisible();

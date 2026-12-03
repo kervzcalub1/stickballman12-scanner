@@ -1711,7 +1711,8 @@ NOTE | <what could not be read>
   **Every reader starts with `newRead()`** (paste, photo, email, re-read): a lookup still out for the
   previous reading has no table to land on, so rows, totals and source always come from one read.
   The email readers cannot be started while the table is locked. A save ends the reading too (`newRead()`), and
-  nothing can be read in while a save is on its way. An email that comes back with NO lines
+  nothing can be read in while a save is on its way (`saving`, its own flag; `held` = looking or saving
+  gates every reader and the upload). An email that comes back with NO lines
   replaces nothing: a reading on screen keeps its rows, its lock and its lookup. Lines past the 300 cap
   are counted, and the message says the receipt cannot be saved complete here (the save endpoint keeps
   300 lines at most — as it always has).

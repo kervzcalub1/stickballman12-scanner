@@ -177,6 +177,14 @@ test('grouping: same order # AND same store go together; anything less stands al
   // …while a linked order of the SAME store still supplies the missing number, and an app find groups on its own pair.
   expect(ids([linked(1, 'kohl’s', { online_store: 'Kohls', online_order_number: 'A-1' }), r(2, 'Kohls', 'A1'),
     { id: 3, type: 'online_order', status: 'open', supplier: 'Some Supplier', online_store: 'KOHLS', online_order_number: 'a1' }])).toEqual([[1, 2, 3]]);
+  // An emoji is a symbol with a mark riding on it (U+FE0F): both go, on either field.
+  expect(ids([r(1, 'Nike™️', 'A1'), r(2, 'Nike', 'A1'), r(3, 'Nike❤️', 'A❤️1')])).toEqual([[1, 2, 3]]);
+  expect(ids([r(1, 'Nike', '❤️'), r(2, 'Nike', '⭐️'), r(3, '❤️', 'A1'), r(4, '☀️', 'A1')])).toEqual([[1], [2], [3], [4]]);
+  // The saved number came from the order on file, whose store is another one: no pair.
+  const filed = (id, store, orderStore) => ({ id, type: 'manifest', status: 'open', expected_count: 2, received_count: 1, manifest: { store, orderNumber: 'A1', orderStore } });
+  expect(reportIdentity(filed(1, 'Kohls', 'Nike'))).toBeNull();
+  expect(ids([filed(1, 'Kohls', 'Nike'), r(2, 'Kohls', 'A1'), r(3, 'Nike', 'A1')])).toEqual([[1], [2], [3]]);
+  expect(ids([filed(1, 'kohl’s', 'KOHLS'), r(2, 'Kohls', 'A1')])).toEqual([[1, 2]]);
   // Equal totals over several parcels is not "different pairs": one short and one over cancel out.
   expect(groupGapWords(4, 4)).toBe('same total — see each parcel');
   expect(groupGapWords(7, 4)).toBe('SHORT by 3 in total');
@@ -345,4 +353,53 @@ test('a report link that cannot be read: the page settles, says so, and the list
   await expect(page.locator('#report-9200')).toHaveCount(0);                             // another case is not shown as #4242
   await page.getByRole('button', { name: 'Show all' }).click();
   await expect(page.locator('#report-9200')).toBeVisible();
+});
+
+// The report handler fills a missing order # from the order on file for the tracking number.
+// When the slip names another store, that parcel must not be filed under "slip store / that #".
+test('a Kohls slip in a parcel whose tracking number is on a Nike order does not join the Kohls order of the same number', async ({ request }) => {
+  const NIKE = `E2E MR Nike ${stamp}`; const ORDER = `E2EMRX${stamp}`; const T = `1ZE2EMR${stamp}0009`;
+  const [oo] = await q(`INSERT INTO online_orders (store, order_number, tracking_number) VALUES ($1, $2, $3) RETURNING id`, [NIKE, ORDER, T]);
+  try {
+    const photos = { labelPhotos: [LABEL], boxPhotos: [BOX], manifestPhotos: [SLIP] };
+    let r = await report(request, { origin: 'online', tracking: T, store: STORE, listed: 2, got: 1, ...photos });           // no order # typed
+    expect(r.ok(), await r.text()).toBeTruthy();
+    const borrowed = (await r.json()).row;
+    expect(borrowed.manifest).toMatchObject({ store: STORE, orderNumber: ORDER, orderStore: NIKE });
+    r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0010`, store: STORE, orderNumber: ORDER, listed: 2, got: 1, ...photos });
+    const real = (await r.json()).row;
+    expect(real.manifest.orderStore).toBeUndefined();
+    r = await report(request, { origin: 'online', tracking: `1ZE2EMR${stamp}0011`, store: STORE, orderNumber: ORDER.toLowerCase(), listed: 3, got: 1, ...photos });
+    const real2 = (await r.json()).row;
+    // As the page receives them: the two real reports are one card, the borrowed one stands alone.
+    const list = await (await request.get('/api/inbound-issues/manifests?view=open', { headers: PH })).json();
+    const mine = list.rows.filter((x) => [borrowed.id, real.id, real2.id].includes(x.id));
+    expect(mine).toHaveLength(3);
+    expect(groupManifestReports(mine).map((g) => g.rows.map((x) => x.id)).sort((a, b) => a[0] - b[0])).toEqual([[borrowed.id], [real.id, real2.id]]);
+  } finally {
+    await q(`DELETE FROM online_orders WHERE id = $1`, [oo.id]);
+  }
+});
+
+test('a link to one report shows nothing else while it is being read: no other card, no Take button', async ({ page }) => {
+  const row = (id) => ({ id, type: 'manifest', scope: 'shipment', status: 'open', expected_count: 2, received_count: 1, supplier: 'Kohls', tracking_number: `1ZMOCK${id}`,
+    created_at: new Date().toISOString(), reported_by: 'E2E MR Brent', photos: [], manifest: { origin: 'online', store: 'Kohls', orderNumber: 'D-4', lines: [], boxPhotos: [], manifestPhotos: [], labelPhotos: [] } });
+  let answer;                                                                  // the detail read is held until the test lets it go
+  await page.route('**/api/inbound-issues/manifests?*', (route) => route.fulfill({ json: { ok: true, rows: [row(9300), row(9301)], counts: { open: 2, working: 0 }, canWork: true, me: PH_USER.uid } }));
+  await page.route('**/api/inbound-issues/get?*', (route) => new Promise((done) => { answer = () => done(route.fulfill({ json: { ok: true, row: { ...row(4242), manifest: { ...row(4242).manifest, orderNumber: 'Z-9' }, events: [] } } })); }));
+  await page.addInitScript(([t, u]) => { sessionStorage.setItem('sb_session_token', t); sessionStorage.setItem('sb_user', u); },
+    [signToken(PH_USER), JSON.stringify({ username: PH_USER.username, name: PH_USER.name, role: PH_USER.role })]);
+  await page.goto('/ph/manifest-reports?view=open&id=4242');
+  // The list is in (its counts are on the tabs) and the one report is not yet.
+  await expect(page.getByRole('tab', { name: 'Not taken (2)' })).toBeVisible();
+  await expect(page.getByText('Opening report #4242…')).toBeVisible();
+  await expect(page.locator('.mr-group, .ii-case')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Take/ })).toHaveCount(0);
+  await expect.poll(() => typeof answer).toBe('function');
+  answer();
+  await expect(page.locator('#report-4242')).toBeVisible();
+  await expect(page.locator('.mr-group')).toHaveCount(0);
+  await expect(page.locator('#report-9300, #report-9301')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show all' }).click();
+  await expect(page.locator('.mr-group').filter({ has: page.locator('#report-9300') }).locator('#report-9301')).toHaveCount(1);
 });

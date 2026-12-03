@@ -375,8 +375,9 @@ export function ManifestReports({ onHome, onSignOut }) {
   useLive(['inbound_issues'], load, { mount: false });
 
   const rows = useMemo(() => {
-    if (focus && focusRow) return [focusRow];
-    if (focus && focusMissing === String(focus)) return [];     // never another case shown as the one asked for
+    // A link to ONE report shows that report or nothing: never the tab's other cards (and their
+    // Take buttons) under "Showing report #N", not even while it is still being read.
+    if (focus) return focusRow && String(focusRow.id) === String(focus) ? [focusRow] : [];
     const t = q.trim().toUpperCase();
     return (data?.rows || []).filter((r) => !t
       || [`#${r.id}`, r.supplier, r.manifest?.store, r.manifest?.orderNumber, r.online_store, r.online_order_number, r.tracking_number,
@@ -457,6 +458,7 @@ export function ManifestReports({ onHome, onSignOut }) {
       <div className="ii-list">
         {!data ? <div className="card"><p className="muted">Loading…</p></div> : !rows.length ? (
           <div className="card"><p className="muted">{focus && focusMissing === String(focus) ? `Report #${focus} is not shown. Use “Show all” above for the list.`
+            : focus ? `Opening report #${focus}…`
             : data.rows.length ? 'Nothing matches the search.'
             : view === 'open' ? 'Nothing waiting. Every reported discrepancy has an owner.'
               : view === 'working' ? 'Nothing being worked right now.' : 'Nothing here yet.'}</p></div>

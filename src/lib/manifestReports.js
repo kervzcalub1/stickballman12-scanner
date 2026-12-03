@@ -114,20 +114,28 @@ export const reportOrderNo = (r) => str(r?.manifest?.orderNumber || r?.online_or
 // symbols has no key and stands alone. Accents are part of the letter and are KEPT (\p{M}):
 // upper-casing can split an accented letter into letter + mark, and dropping the mark would
 // make "ǰ" the same as "j".
-export const sameKey = (v) => String(v || '').toLowerCase().toUpperCase().normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]/gu, '');
+export const sameKey = (v) => String(v || '').toLowerCase().toUpperCase().normalize('NFC')
+  .replace(/[^\p{L}\p{N}\p{M}]\p{M}*/gu, '')   // a symbol goes WITH the marks riding on it (an emoji's U+FE0F)
+  .replace(/^\p{M}+/u, '');
 
 /**
  * The store + order # a report is ABOUT, as one pair from one source — for grouping. The
  * two display helpers above each fall back on their own, which is fine for showing a fact
  * but could pair a hand report's store with the order # of a DIFFERENT store's linked order.
- *   · the report typed an order #          -> its own store (or the supplier) + that number;
+ *   · the report typed an order #          -> its own store (or the supplier) + that number,
+ *     unless that number was taken from the order on file and ITS store is another one;
  *   · it did not, an online order is linked -> the linked order's store + number, unless the
  *     report names another store (then there is no pair: it stands alone);
  *   · neither                               -> no pair.
  */
 export function reportIdentity(r) {
   const typedStore = str(r?.manifest?.store, 120); const typedOrder = str(r?.manifest?.orderNumber, 80);
-  if (typedOrder) return { store: typedStore || str(r?.supplier, 120), orderNumber: typedOrder };
+  // `orderStore`: the saved number is the one of the order on file for the tracking number,
+  // and this is THAT order's store (api/inbound-issues/manifest-report.js). A different store
+  // typed off the paper = two sources that disagree = no pair.
+  const filedStore = str(r?.manifest?.orderStore, 120);
+  if (typedOrder && filedStore && typedStore && sameKey(filedStore) !== sameKey(typedStore)) return null;
+  if (typedOrder) return { store: typedStore || filedStore || str(r?.supplier, 120), orderNumber: typedOrder };
   const linkedOrder = str(r?.online_order_number, 80); const linkedStore = str(r?.online_store, 120);
   if (!linkedOrder) return null;
   if (typedStore && linkedStore && sameKey(typedStore) !== sameKey(linkedStore)) return null;

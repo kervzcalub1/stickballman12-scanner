@@ -14,7 +14,7 @@ import {
 } from '../_lib/db.js';
 import { alertManifestDiscrepancy } from '../_lib/alerts.js';
 import { normalizeTrackingNumber } from '../_lib/tracking.js';
-import { cleanManifestLines, manifestTotals, manifestDescription, manifestReportProblem } from '../../src/lib/manifestReports.js';
+import { cleanManifestLines, manifestTotals, manifestDescription, manifestReportProblem, sameKey } from '../../src/lib/manifestReports.js';
 import { VIEW_ROLES, actorOf, uidOf, text } from './_shared.js';
 
 export default async function handler(req, res) {
@@ -43,6 +43,12 @@ export default async function handler(req, res) {
     try { order = tracking ? await onlineOrderByTracking(tracking) : null; } catch { order = null; }
     const store = text(b.store, 120) || order?.store || null;
     const orderNumber = text(b.orderNumber, 80) || order?.order_number || null;
+    // When the saved order # is the one of the order ON FILE for this tracking number, the
+    // store of that order is kept beside it. The store above is what the reporter read off
+    // the paper, and the two can disagree (a Kohls slip in a parcel whose tracking number sits
+    // on a Nike order): the page must be able to tell, so it never files this parcel under
+    // "Kohls / that number" with other reports (reportIdentity, src/lib/manifestReports.js).
+    const orderStore = order?.order_number && orderNumber && sameKey(orderNumber) === sameKey(order.order_number) ? (order.store || null) : null;
     const form = { origin, store, orderNumber, lines, listed: b.listed, got: b.got, note, boxPhotos, manifestPhotos, labelPhotos, noLabel };
     const problem = manifestReportProblem(form);
     if (problem) return send(res, 400, { ok: false, error: problem });
@@ -65,7 +71,7 @@ export default async function handler(req, res) {
         expectedCount: t.listed, receivedCount: t.got,
         photos: [...labelPhotos, ...boxPhotos, ...manifestPhotos],
         supplier: store, trackingNumber: tracking,
-        manifest: { origin, store, orderNumber, lines, labelPhotos, noLabel, boxPhotos, manifestPhotos, note },
+        manifest: { origin, store, orderNumber, ...(orderStore ? { orderStore } : {}), lines, labelPhotos, noLabel, boxPhotos, manifestPhotos, note },
       }],
     });
     alertManifestDiscrepancy(rows[0], { id: byUid, name: by });

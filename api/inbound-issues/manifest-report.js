@@ -41,8 +41,25 @@ export default async function handler(req, res) {
     // (store, order #) and the delivery it was received as, if it has been.
     let order = null;
     try { order = tracking ? await onlineOrderByTracking(tracking) : null; } catch { order = null; }
-    const store = text(b.store, 120) || order?.store || null;
-    const orderNumber = text(b.orderNumber, 80) || order?.order_number || null;
+    // The same goes for the store (`storeFilled`): a store the form filled in and nobody edited is
+    // taken again from THIS parcel's order on file, never as the form held it.
+    const store = (b.storeFilled === true ? '' : text(b.store, 120)) || order?.store || null;
+    // `orderNumberFilled`: the form put an on-file number in the field and the reporter never
+    // touched it. Nobody read it off the slip, so what the form holds is NOT trusted (it may be
+    // left over from a tracking number typed before this one): the number is taken again here,
+    // from THIS parcel's order on file, or there is none.
+    const typedOrder = b.orderNumberFilled === true ? '' : text(b.orderNumber, 80);
+    const orderNumber = typedOrder || order?.order_number || null;
+    // Where the saved order # came from, kept beside it, because the page files reports of
+    // one order together (reportIdentity, src/lib/manifestReports.js) and must know which
+    // store that number belongs to:
+    //   · read off the slip and typed  -> `orderTyped`: it goes with the slip's store;
+    //     (a number the form filled in by itself and nobody edited is NOT typed)
+    //   · not typed, taken from the order ON FILE for this tracking number -> `orderStore` =
+    //     THAT order's store. The slip's store can be another one (a Kohls slip in a parcel
+    //     whose tracking number sits on a Nike order), and then the two do not make a pair.
+    const orderTyped = !!typedOrder;
+    const orderStore = !orderTyped && orderNumber ? (order?.store || null) : null;
     const form = { origin, store, orderNumber, lines, listed: b.listed, got: b.got, note, boxPhotos, manifestPhotos, labelPhotos, noLabel };
     const problem = manifestReportProblem(form);
     if (problem) return send(res, 400, { ok: false, error: problem });
@@ -65,7 +82,7 @@ export default async function handler(req, res) {
         expectedCount: t.listed, receivedCount: t.got,
         photos: [...labelPhotos, ...boxPhotos, ...manifestPhotos],
         supplier: store, trackingNumber: tracking,
-        manifest: { origin, store, orderNumber, lines, labelPhotos, noLabel, boxPhotos, manifestPhotos, note },
+        manifest: { origin, store, orderNumber, ...(orderTyped ? { orderTyped: true } : {}), ...(orderStore ? { orderStore } : {}), lines, labelPhotos, noLabel, boxPhotos, manifestPhotos, note },
       }],
     });
     alertManifestDiscrepancy(rows[0], { id: byUid, name: by });

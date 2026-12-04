@@ -60,6 +60,42 @@ search, `?id=` opens one report. A card shows manifest vs box with **SHORT by N*
 "same count, different pairs", store, order #, tracking (courier link), batch if received, the
 rows (the ones that differ in red), the two photo groups, who reported and who owns it.
 - Lists **both** `manifest` and `online_order` cases: the app's own finds are the same problem.
+- **One order, one card** (owner, 2026-12-04: *"some inbounds have the same order number, from the
+  same supplier — consolidate them into one card"*). Reports whose **order # AND store / supplier**
+  are both known and equal (letters and digits only, of any alphabet, any case: *Macy's* = *Macys*,
+  *Foot Locker* = *FootLocker*, *Nike™* = *Nike*; symbols are dropped, never spelled out; an accent is part of the letter and is
+  kept — `sameKey`) are shown as one card. The store and the order # are taken as **one pair from one
+  source** (`reportIdentity`): the report's own order # with its own store, else the linked online
+  order's store + number unless the report names a different store. The report records where its order # came from
+  (`manifest-report.js`, JSON keys, no schema change): **`manifest.orderTyped`** = read off the slip
+  (it goes with the slip's store whatever the parcel is linked to); **`manifest.orderStore`** = taken
+  from the order on file for the tracking number, with that order's store (the slip names another
+  store → the report stands alone). Reports saved before 2026-12-04 have neither: if the linked
+  order of another store carries the same number, they stand alone. The form offers the on-file
+  order # only when the slip's store (as typed when the lookup answers) is blank or that order's store,
+  and sends **`orderNumberFilled: true`** while the number it filled stands unedited: that is saved as
+  `orderStore`, not `orderTyped`, and the server ignores the filled value itself and takes the number
+  again from the parcel's own order on file (a number left over from a tracking number typed earlier
+  is never saved; the form also clears it when the tracking number changes). The store is handled the
+  same way (**`storeFilled`**): an unedited filled store is cleared on a tracking change and re-derived
+  by the server. They are shown as one card
+  (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
+  order on top, how many reports and their states, then each parcel as its own block (tracking,
+  rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is
+  still taken and resolved on its own; **✋ Take all N** (2+ untaken) is the same `claim` once per
+  parcel. No order # → never grouped. Grouping is within the tab being read (a taken parcel and an
+  untaken one of the same order meet on **All**). The "all together" pair total shows only when
+  every report in the card is a hand report: those count their own parcel and add up, an app find
+  is counted against the whole order. Equal totals read "same total — see each parcel"
+  (`groupGapWords`), never "different pairs": one parcel short and one over cancel out. Tab counts
+  and the home badge still count **cases**, not cards.
+- **Taking, on this page**: one claim run at a time (single or Take all): while it is in flight
+  every Take button is off. What could not be taken is named by number with the server's reason on
+  its own line (`claimErr`, `role="alert"`), which a list refresh does not clear; what was taken is
+  said beside it. The refresh after a Take reads the tab **on screen** (`viewRef`), and a late answer
+  never replaces a newer one (`reads`), so changing tab mid-run is safe. The list is saved as soon as it
+  arrives; a `?id=` that cannot be read says so (`Report #N could not be opened`) and shows no other
+  case in its place; while it is still being read the page shows "Opening report #N…" and no other card.
 - PH / admin: **Take it** here (the normal `claim`); everything after that (waiting on the store,
   ask the warehouse, resolve with the refund) is on the case: **Open the case →** Inbound Issues.
 - Home: card badge + "Manifest discrepancies not taken" (admins), PH home "Manifest discrepancies
@@ -70,7 +106,8 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
 ## Tests
 `e2e/manifest-reports.spec.js`: both photos required, a real difference required, supplier role
 403, the case's fields, duplicate → 409 with the case id, no-tracking report, list + PH claim,
-badge count, the page and the form's messages, PH's copy of the page.
+badge count, the page and the form's messages, PH's copy of the page, one card per order (grouping
+rules + Take all).
 
 ## Not yet
 - The alert links the photos; it does not attach them as Telegram pictures.

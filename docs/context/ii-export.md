@@ -47,18 +47,21 @@ the recount relist should carry them through II too, remove `'instore'` from `II
   code that has one) in the **same shoe size** (`sizeMatchKey`: `9` = `9.0` = `US 9` = `9 M`; a
   women's 9 — `9W` or a bare 9 on a women's shoe — is not a men's 9; an unknown size matches nothing).
 - **Not a shoe** → the pair is counted and shown under "Left out: not a shoe size" and is in **no**
-  file (Category is Footwear on every row). Two tests: the size is not a shoe size (`sizeScale`, read
-  through the app's own `normalizeSize` so "9" = "9.0" = "US-9" = "Size 9" = "9-M"; "M", "XL", "6-12",
-  a waist "32", "0", "99" are not; adult / youth 1–20, a toddler's from 0.5), **or the name says it is
-  clothing or an accessory** (`namedNotFootwear`: pants, hoodie, shorts, socks, hat, bag …) — pants
-  come in size 8 too.
+  file (Category is Footwear on every row). Two tests: the size is not a shoe size (`shoeSize` /
+  `sizeScale`: "9" = "9.0" = "US-9" = "Size 9" = "9-M"; "M", "XL", "6-12", "1-2", "-9", a waist "32",
+  "0", "99" are not; adult / youth 1–20, a child's from 0), **or the name says it is clothing or an
+  accessory** (`namedNotFootwear`: pants, shorts, hoodie, socks, backpack … — a short list on purpose;
+  words that also name shoes are not on it: *Sock* Dart, *Cap* and Gown). **A letter written on the
+  size wins over the catalogue gender** (`9 M` on a pair filed as Women is a men's 9), which is why
+  the export has its own size parser and does not use `normalizeSize` (it drops the M and removes
+  every hyphen).
 - **After the recount this becomes "what was counted"** — the list source changes, the file does not.
 
 ## The page
 Settings (all in the URL: `?markup=&size=&rows=&per=&page=&q=&show=`): markup %, size format,
 one-row-per-pair or combined, rows on a page (any whole number; 100 / 200 / 500 / 1000 offered). Counts:
 pairs, rows, **no price** and **no cost** (both go up as 0; each is a one-tap filter), costs taken
-from the same shoe. Search, tick rows (kept across pages; cleared when a setting changes the rows),
+from the same shoe. Search, tick rows (ticks are pairs: kept across pages, searches, setting changes and refreshes),
 and three downloads: **selected**, **this page**, **everything listed**. A fold-out shows the heading
 and the first rows of the page as they will be in the file.
 - **Read-only.** A download changes nothing: no pair is marked exported or listed.

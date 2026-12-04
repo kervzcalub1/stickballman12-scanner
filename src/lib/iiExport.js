@@ -18,7 +18,7 @@
 //
 // Pure: nothing here reads the clock or the network.
 import { skuCodes } from './sku.js';
-import { sizeParts, normalizeSize } from './codes.js';
+import { sizeParts } from './codes.js';
 
 export const II_COLS = [
   ['name', 'Product Name'], ['productId', 'Product ID'], ['brand', 'Brand'], ['styleId', 'Style ID'],
@@ -69,22 +69,23 @@ export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'fr
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 /**
- * A stored size read as a SHOE size: `{ n, mark }` (mark = the letter written on it: W, Y, C,
- * or WIDE; a men's "M" is dropped) — or null when it is not one. It is read the way the rest
- * of the app reads a size (`normalizeSize`: "9", "9.0", "US 9", "US-9", "Size 9", "9 M", "9-M"
- * are all 9), plus the kids' letters and "Wide" that normalizeSize does not carry. A clothing
- * size ("M", "XL", "OS", "6-12") is not one. The RANGE is not judged here — `sizeScale` does,
- * once it knows whose size it is.
+ * A stored size read as a SHOE size: `{ n, mark }` — mark is the letter written ON it (M, W, Y,
+ * C, or WIDE; GS / K read as Y, TD / PS as C), '' when there is none — or null when it is not
+ * one. The spellings the app treats as one size are all read: "9", "9.0", "US 9", "US-9",
+ * "Size 9", "9 M", "9-M", "9M". Its own parser on purpose, not `normalizeSize`:
+ *   · that one DROPS the "M" (fine for grouping stock, wrong here — an "M" written on the pair
+ *     says men's, and must outrank a catalogue gender that says otherwise);
+ *   · and it removes every hyphen first, which turns the range "1-2" into 12 and "-9" into 9.
+ * Here one separator is allowed in exactly two places: after US / Size, and before the letter.
+ * A clothing size ("M", "XL", "OS", "6-12") is not a shoe size. The RANGE is not judged here —
+ * `sizeScale` does, once it knows whose size it is.
  */
+const MARKS = { M: 'M', W: 'W', Y: 'Y', GS: 'Y', K: 'Y', C: 'C', TD: 'C', PS: 'C', WIDE: 'WIDE' };
 export function shoeSize(raw) {
-  const t = String(raw ?? '').trim();
-  const wide = t.match(/^(.*?)[\s-]*WIDE$/i);
-  const kids = t.toUpperCase().replace(/[\s-]+/g, '').replace(/^(?:US|SIZE)/, '').match(/^(\d{1,2}(?:\.[05])?)(GS|K|TD|PS)$/);
-  if (kids) return { n: Number(kids[1]), mark: ['GS', 'K'].includes(kids[2]) ? 'Y' : 'C' };
-  const norm = normalizeSize(wide ? wide[1] : t);
-  const m = norm && norm.match(/^(\d{1,2}(?:\.5)?)([WYC])?$/);
+  const t = String(raw ?? '').trim().toUpperCase().replace(/^(?:US|SIZE)[\s-]*/, '');
+  const m = t.match(/^(\d{1,2}(?:\.[05])?)(?:[\s-]?(WIDE|GS|TD|PS|M|W|Y|K|C))?$/);
   if (!m) return null;
-  return { n: Number(m[1]), mark: wide ? 'WIDE' : (m[2] || '') };
+  return { n: Number(m[1]), mark: MARKS[m[2]] || '' };
 }
 
 /**
@@ -107,8 +108,10 @@ export const isShoeSize = (raw, who) => sizeScale(raw, who) != null;
 
 // Clothing and accessories carry numeric sizes too (pants in 8, socks in 9–11). The file is for
 // shoes and II's Category is Footwear on every row, so a product whose NAME says it is something
-// else is set aside whatever its size.
-const NOT_FOOTWEAR_RE = /\b(?:pants?|shorts?|hoodie|hooded|sweatshirt|sweatpants|joggers?|jacket|coat|vest|tee|t-?shirt|shirt|jersey|crewneck|fleece|leggings|tights|bra|socks?|beanie|hat|cap|bag|backpack|duffel|belt|gloves?|scarf|wallet|sunglasses|keychain|towel|ball)\b/i;
+// else is set aside whatever its size. The list is deliberately SHORT and unambiguous: a word that
+// also names shoes or colourways is not on it ("Sock" Dart, "Cap" and Gown, Varsity "Jacket",
+// "Jersey" pack), because setting a real shoe aside is worse than letting a rare garment through.
+const NOT_FOOTWEAR_RE = /\b(?:pants|shorts|hoodie|sweatshirt|sweatpants|joggers|t-?shirt|crewneck|leggings|tights|socks|beanie|backpack|duffel|gloves|scarf|wallet|sunglasses|keychain|towel)\b/i;
 /** Does the name say this is not a shoe? */
 export const namedNotFootwear = (name) => NOT_FOOTWEAR_RE.test(String(name || ''));
 

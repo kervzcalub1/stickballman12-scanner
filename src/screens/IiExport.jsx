@@ -113,7 +113,9 @@ export function IiExport({ onHome, onSignOut }) {
       const set = which === 'all'
         ? listed(build(fresh).filter((l) => !l.notShoe), [])
         : build({ rows: fresh.rows.filter((r) => ids.has(r.id)) }).filter((l) => !l.notShoe);
-      const gone = which === 'all' ? 0 : want.reduce((n, l) => n + l.quantity, 0) - pairs(set);
+      // How many of the pairs ASKED FOR are not in the file. For a selection that is every ticked pair,
+      // including one that left stock before this click (the list on screen no longer shows it).
+      const gone = which === 'all' ? 0 : ids.size - pairs(set);
       if (!set.length) { setError('None of those pairs is still in stock to sell, so no file was made.'); return; }
       const at = Date.now();
       const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });

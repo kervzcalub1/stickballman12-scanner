@@ -15,7 +15,7 @@
 // stack a given supplier buys at (tip fee, shipping, sales tax, gift-card discount).
 // Those live in the DATABASE, not in prefs, because a supplier's tip fee is a fact
 // about the supplier rather than about the phone it was typed on.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
@@ -27,6 +27,15 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { useAdvisorContext } from '../lib/advisorContext.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { estDate } from '../lib/format.js';
+
+// The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
+const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
+// A barcode off the box: all digits — 12–14 of them (UPC-A, EAN-13, GTIN-14).
+// 8 digits is the short form the camera also reads (EAN-8, UPC-E). Only digits (a scanner or a person
+// may put spaces between them): anything with a dash or a letter is a STYLE CODE — Puma's "408719-02"
+// and Nike's "315121-115" are all digits and a dash, and must go to the style-code search.
+const upcOf = (raw) => { const d = String(raw || '').trim().replace(/\s+/g, ''); return /^(?:\d{8}|\d{12,14})$/.test(d) ? d : ''; };
+const sizeSame = (a, b) => String(a ?? '').replace(/\s+/g, '').toUpperCase() === String(b ?? '').replace(/\s+/g, '').toUpperCase();
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
   CRITERIA_LIMITS, cleanCriteria, criteriaSentence,
@@ -354,6 +363,10 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   const [sx, setSx] = useState(null);            // { configured, row, error } for `size`
   const [pricing, setPricing] = useState(false);
   const [looking, setLooking] = useState(false);
+  const [showCam, setShowCam] = useState(false);
+  // What the last scan was and what it named — said under the box, so "did it read the right box?" has an answer.
+  const [scanned, setScanned] = useState(null);     // { upc, size } | null
+  const skuRef = useRef(null);
   const [notConfigured, setNotConfigured] = useState(false);
   const [error, setError] = useState('');
 
@@ -388,7 +401,12 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // is what stops a measured value from stomping a deliberate choice — someone who
   // knows this shoe is about to drop can say "daily" and keep it.
   const [liquidity, setLiquidity] = useState('');
-  const [liquidityTouched, setLiquidityTouched] = useState(false);
+  const [liquidityTouched, setLiquidityTouchedState] = useState(false);
+  // Also as a ref, read by the quote when it lands: "did the person pick the liquidity themselves?"
+  // has to be answered as of THAT moment — not as of the render that started the quote, which is
+  // wrong both ways on a scan (it still sees the previous shoe's pick, and misses one made since).
+  const liquidityTouchedRef = useRef(false);
+  const setLiquidityTouched = (v) => { liquidityTouchedRef.current = v; setLiquidityTouchedState(v); };
   const [velocity, setVelocity] = useState(null);   // { sold_30d, per_week, liquidity, … }
   // MARKET sales of the size on screen (Alias/GOAT recent sales, T-1427): undefined = not asked
   // yet (no size picked), null = asked and unreadable, else the summary. Distinct from `velocity`
@@ -540,40 +558,75 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // profit, and a note that fires every time is a note nobody reads.
   const markupMovedCall = !!(anyMarkup && verdict && marketVerdict && verdict.call !== marketVerdict.call);
 
-  async function lookUp(e) {
+  // What is in the box is either a STYLE CODE (typed, or scanned off the label) or a UPC — the
+  // barcode on the shoe box, from a handheld scanner (it types the digits and presses Enter) or
+  // the camera. A UPC names one shoe AND one size, so it fills both and prices the pair straight
+  // away (Alex, 2026-12-04: "if we scan the UPC, we get the SKU and the size also").
+  async function lookUp(e, override, { fromCamera = false } = {}) {
     e?.preventDefault();
-    const sku = String(skuInput || '').trim();
-    if (!sku) return;
+    const typed = String(override ?? skuInput ?? '').trim();
+    if (!typed) return;
+    const upc = upcOf(typed);
     setLooking(true); setError(''); setNotConfigured(false); setProduct(null); setMarket(null);
     quoteSeq.current++; setPricing(false);
-    setVelocity(null); setLiquidityTouched(false); setMktSales(undefined);
+    setVelocity(null); setLiquidityTouched(false); setMktSales(undefined); setScanned(null);
     // Drop the selected size too. It belonged to the previous shoe: leaving it set left a
     // chip highlighted with no market behind it, and tapping that chip DESELECTED it
     // instead of pricing it — the one action a highlighted size invites.
     setSize(''); setSx(null);
+    const mine = quoteSeq.current;
     try {
-      const { product: p } = await api.searchSku(sku);
+      if (upc) {
+        const { product: p0 } = await api.searchUpc(upc);
+        if (mine !== quoteSeq.current) return;           // another scan or a Clear came first
+        if (!p0?.sku) { setError(`No shoe found for UPC ${upc}. Type the style code off the box label instead.`); return; }
+        // The size the UPC names (`scannedSize` — the resolver's field), as the catalogue's own chip
+        // spells it; a size the catalogue does not list is still the size on this box, so it gets a
+        // chip of its own.
+        const list = (p0.sizes || []).map((x) => String(typeof x === 'string' ? x : (x?.size ?? x?.label ?? '')));
+        const read = p0.scannedSize ?? p0.size ?? '';
+        const named = read ? (list.find((l) => sizeSame(l, read)) || String(read)) : '';
+        const p = named && !list.some((l) => sizeSame(l, named)) ? { ...p0, sizes: [named, ...(p0.sizes || [])] } : p0;
+        setProduct(p); setSkuInput(p.sku); setScanned({ upc, size: named });
+        if (named) await tapSize(named, undefined, { product: p, force: true });
+        return;
+      }
+      const { product: p } = await api.searchSku(typed);
+      if (mine !== quoteSeq.current) return;
       setProduct(p);
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      setError(err.message);
-    } finally { setLooking(false); }
+      if (mine === quoteSeq.current) setError(upc && /not found|no product|404/i.test(err.message || '')
+        ? `No shoe found for UPC ${upc}. Type the style code off the box label instead.` : err.message);
+    } finally {
+      setLooking(false);
+      // Ready for the next box: a handheld scanner types over what is selected.
+      // (Not after a CAMERA scan: on a phone, focusing the box throws the keyboard up over the result.)
+      // And only when the person is still AT the box: if they have moved on to the shelf price while
+      // the quote was out, the next keys they press belong there.
+      if (upc && !fromCamera) setTimeout(() => {
+        const at = document.activeElement;
+        if (!at || at === document.body || at === skuRef.current) { skuRef.current?.focus(); skuRef.current?.select(); }
+      }, 0);
+    }
   }
 
   // Tap a size → live Alias prices for that size. Tapping the priced size again drops
   // it, so a mis-tap costs nothing but the call already made.
   // `basisOverride` lets the basis toggle re-price the size already on screen without
   // waiting for the state update to land.
-  async function tapSize(sz, basisOverride, { salesOnly = false } = {}) {
+  // `product` / `force`: a UPC scan prices its size in the same breath as it sets the shoe, before
+  // the new product is in state — and a second scan of the same box must price it again, not untick it.
+  async function tapSize(sz, basisOverride, { salesOnly = false, product: shoe = product, force = false } = {}) {
     const nextBasis = basisOverride || basis;
     const seq = ++quoteSeq.current;
     if (salesOnly) return readAgain(sz, nextBasis, seq);
-    if (!basisOverride && String(sz) === String(size)) { setSize(''); setMarket(null); setSx(null); setMktSales(undefined); return; }
+    if (!basisOverride && !force && String(sz) === String(size)) { setSize(''); setMarket(null); setSx(null); setMktSales(undefined); return; }
     setSize(String(sz)); setMarket(null); setSx(null); setMktSales(undefined); setError(''); setNotConfigured(false);
-    if (!product?.sku) return;
+    if (!shoe?.sku) return;
     setPricing(true);
     try {
-      const res = await api.payoutQuote(product.sku, [String(sz)], nextBasis === 'consigned');
+      const res = await api.payoutQuote(shoe.sku, [String(sz)], nextBasis === 'consigned');
       if (seq !== quoteSeq.current) return;      // a newer tap / lookup / clear owns the screen now
       // StockX is read first and independently: Alias being unconfigured must not
       // hide a StockX quote we did get, and vice versa.
@@ -588,7 +641,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       if (res.criteria && !criteriaReadyRef.current) setCriteriaNow(res.criteria);
       // "Try again" on unreadable sales re-reads the DEMAND only: the prices on screen — typed,
       // or picked from the strip — are what the person is evaluating and are left alone.
-      if (res.velocity?.liquidity && res.velocity.sold > 0 && !liquidityTouched) {
+      if (res.velocity?.liquidity && res.velocity.sold > 0 && !liquidityTouchedRef.current) {
         setLiquidity(res.velocity.liquidity);
       }
       const sxHit = res.stockx?.results?.[0] || null;
@@ -648,7 +701,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     setMarkup({ alias: '', stockx: '' }); setMarkupOn(false);
     quoteSeq.current++; setPricing(false);
     setLiquidity(''); setLiquidityTouched(false); setVelocity(null); setMktSales(undefined);
-    setMarket(null); setSx(null); setSize(''); setProduct(null); setSkuInput('');
+    setMarket(null); setSx(null); setSize(''); setProduct(null); setSkuInput(''); setScanned(null); setShowCam(false);
     setError(''); setNotConfigured(false);
     // The rates survive Clear (they're the store trip), but tip and shipping don't — so
     // the stack no longer IS the supplier's, and the chip must stop saying it is.
@@ -730,15 +783,31 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
 
         {/* 1 — the shoe (optional: the maths works with a typed sale price alone) */}
         <h3 className="pc-h">Shoe <span className="muted sm">optional — fills the sale prices for you</span></h3>
-        <form className="pi-lookup" onSubmit={lookUp}>
+        <form className="pi-lookup pc-lookup" onSubmit={lookUp}>
           <input
-            className="pi-sku-input" type="text" inputMode="text" autoCapitalize="characters"
-            placeholder="Enter a SKU (e.g. DZ5485-612)" value={skuInput}
+            ref={skuRef} className="pi-sku-input" type="text" inputMode="text" autoCapitalize="characters" autoCorrect="off" spellCheck={false}
+            placeholder="Scan the box UPC, or enter a SKU (e.g. DZ5485-612)" value={skuInput} aria-label="UPC or SKU"
             onChange={(e) => setSkuInput(e.target.value)} disabled={looking} />
           <button type="submit" className="btn" disabled={looking || !String(skuInput || '').trim()}>
             <Icon name="eye" /> {looking ? 'Looking…' : 'Look up'}
           </button>
+          <button type="button" className="btn ghost" aria-pressed={showCam} disabled={looking} onClick={() => setShowCam((v) => !v)}>
+            <Icon name="camera" /> {showCam ? 'Close camera' : 'Scan'}
+          </button>
         </form>
+        <p className="muted xs pc-scan-hint">Scanning the barcode on the box fills the shoe <b>and its size</b>, and prices it. A handheld scanner works in the box above; <b>Scan</b> uses the camera.</p>
+        {showCam && (
+          <Suspense fallback={<p className="muted sm">Loading camera…</p>}>
+            <CameraScanner mode="product" onClose={() => setShowCam(false)}
+              onDetected={(code) => { setShowCam(false); setSkuInput(String(code || '').trim()); lookUp(null, code, { fromCamera: true }); }} />
+          </Suspense>
+        )}
+        {scanned && product && (
+          <p className="pc-scanned" role="status">
+            Scanned UPC <b>{scanned.upc}</b> → <b>{product.sku}</b>{scanned.size ? <> · size <b>{scanned.size}</b></>
+              : <> · <span className="pc-scanned-warn">{sizes.length ? 'the barcode did not say the size — tap it below' : 'the barcode did not say the size and no sizes are listed for this shoe — type the sale price below'}</span></>}
+          </p>
+        )}
 
         {error && <div className="error mt">{error}</div>}
         {notConfigured && <div className="notice mt">Alias pricing isn’t configured on the server, so live prices can’t be fetched. Type the sale price instead.</div>}

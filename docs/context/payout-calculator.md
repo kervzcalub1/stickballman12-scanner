@@ -587,3 +587,30 @@ catalogue for 12 h and market data for 10 min.
   whoever asked comes back to the same pair. The money is deliberately **not** in the
   URL: a shared link that carries someone's cost basis around is a leak, not a
   convenience.
+
+
+## Scanning the box UPC (2026-12-04)
+Alex: *"scan the UPC via a scanner or also via camera … if we scan the UPC, we get the SKU and the
+size also."* The Shoe box on the calculator takes a **UPC as well as a style code**
+(`src/screens/PayoutCalculator.jsx`, `lookUp`):
+- **Only digits — 12–14 of them, or 8** (EAN-8 / UPC-E; spaces between them ignored) = a barcode →
+  `api.searchUpc` (`POST /api/upc-search`, the receiving resolver: StockX → Nike → our stock → Alias).
+  **Anything with a dash or a letter is a style code** (Puma `408719-02` and Nike `315121-115` are
+  digits and a dash) → `api.searchSku`, as before. A UPC is never sent to the style-code search.
+- A UPC names one shoe **and one size** (the resolver's `product.scannedSize` — NOT `size`): the shoe is set, the style code replaces the digits in the
+  box, and that size is **priced straight away** (`tapSize(size, …, { product, force })` — `product`
+  because the new shoe is not in state yet, `force` so scanning the same box twice prices it again
+  instead of unticking the size). The "picked the liquidity by hand" flag is read through a ref when
+  the quote lands: a new shoe takes its OWN measured liquidity, and a pick made while the scan was
+  still out wins. A size the catalogue does not list still gets its own chip. A UPC
+  that names no size says so and waits for a tap.
+- **Handheld scanner**: it types the digits and presses Enter, i.e. submits the form. After a scan
+  the box is focused with its text selected, so the next scan types over it — unless the person has
+  already moved to another field (the shelf price), which keeps the focus. **Camera**: the **Scan**
+  button opens `CameraScanner` (`mode="product"`: UPC-A / UPC-E / EAN-13 / EAN-8 / Code 128); the
+  box is not refocused after a camera scan (on a phone that would raise the keyboard).
+- Under the box: `Scanned UPC … → STYLE · size N`, so "did it read the right box?" has an answer.
+  Unknown UPC → "No shoe found for UPC … Type the style code off the box label instead."
+- Nothing is saved, as everywhere on this page (no `scan_failures` row: that table is the warehouse
+  floor's sticker scans). Camera needs HTTPS or localhost.
+- Tests: `e2e/payout-calculator.spec.js` → "Payout Calculator — scanning a box UPC".

@@ -124,6 +124,14 @@ test('rows: one per style code + size with its Quantity, the pricing rule’s pr
   expect(iiLines([pair(1, { cost: null }), pair(2, { cost: null })])[0]).toMatchObject({ quantity: 2, cost: 0, costSource: 'none', costKnown: 0 });
   // The order the pairs come in changes nothing.
   expect(iiLines([...rows].reverse()).map((l) => [l.size, l.quantity, l.unitPrice, l.cost]).sort()).toEqual(lines.map((l) => [l.size, l.quantity, l.unitPrice, l.cost]).sort());
+  // What makes a row: the style code as letters and digits, and the size AS A SIZE.
+  const same = iiLines([pair(21, { sku: 'KI4559', size: '9' }), pair(22, { sku: 'KI-4559', size: '9.0' }), pair(23, { sku: 'ki4559', size: 'US 9' })]);
+  expect(same.map((l) => l.quantity)).toEqual([3]);
+  // No style code = nothing says two pairs are the same shoe: each is its own row. The same for an unreadable size.
+  expect(iiLines([pair(24, { sku: null, name: 'Nike Dunk Low' }), pair(25, { sku: '', name: 'Brooks Ghost 15' })]).map((l) => [l.name, l.quantity])).toEqual([['Nike Dunk Low', 1], ['Brooks Ghost 15', 1]]);
+  expect(iiLines([pair(26, { size: '6-12' }), pair(27, { size: '6-12' })]).map((l) => l.quantity)).toEqual([1, 1]);
+  // A men's 7 and a women's 8.5 are two sizes, even where II's sample spelling writes both "7M/8.5W".
+  expect(iiLines([pair(28, { size: '7' }), pair(29, { size: '8.5W' })], { sizeFormat: 'ii' }).map((l) => [l.size, l.quantity])).toEqual([['7M/8.5W', 1], ['7M/8.5W', 1]]);
   // One row per pair is the other setting.
   expect(iiLines(rows, { mode: 'pair' }).map((l) => l.quantity)).toEqual([1, 1, 1, 1, 1, 1, 1]);
   // Not a shoe size → set aside (and never combined with a shoe of the same style code).
@@ -233,6 +241,10 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
     expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: [] } })).status()).toBe(400);
     expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: [{ sku: '', sizes: ['9'] }, { sku: 'X', sizes: [] }] } })).status()).toBe(400);
     expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: Array.from({ length: 11 }, (_, i) => ({ sku: `X${i}`, sizes: ['9'] })) } })).status()).toBe(400);
+    // Nothing is cut down to fit: too many sizes, or a size / style code too long to be one, is refused whole.
+    expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: [{ sku: 'X', sizes: Array.from({ length: 41 }, (_, i) => `${i}`) }] } })).status()).toBe(400);
+    expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: [{ sku: 'X', sizes: ['9'.repeat(31)] }] } })).status()).toBe(400);
+    expect((await request.post('/api/ii-export/price', { headers: ADMIN, data: { skus: [{ sku: 'X'.repeat(61), sizes: ['9'] }] } })).status()).toBe(400);
     const res = await request.get('/api/ii-export', { headers: ADMIN });
     expect(res.ok(), await res.text()).toBeTruthy();
     const body = await res.json();
@@ -292,7 +304,10 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
   };
 
   // No Global Indicator on file → the pricing rule is asked (one style code + size here), and its price goes in the file.
+  // Until it has been, NO file can be downloaded: the pair would go up at $0 only because nobody asked.
   await expect(page.locator('.iix-rule')).toContainText('1 style code');
+  await expect(page.getByText('No file can be downloaded yet')).toBeVisible();
+  for (const name of [/CSV — this page/, /CSV — everything/, /Every page as its own file/]) await expect(page.getByRole('button', { name })).toBeDisabled();
   await page.getByRole('button', { name: 'Price them by the rule' }).click();
   await expect(page.locator('.iix-rule')).toHaveCount(0);
   expect(asked).toEqual([[{ sku: 'TS10000-100', sizes: ['9'] }]]);
@@ -309,6 +324,25 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
   expect(got.lines[1]).toBe('Nike Test Shoe 1,,Nike,TS10000-100,Footwear,New,224,9,2026-11-01T12:00:00.000Z,70,2,');
   expect(got.lines[2]).toBe('Nike Test Shoe 2,,Nike,TS10001-100,Footwear,New,112,9,2026-11-01T12:00:00.000Z,50,1,');
   await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('Downloaded 1000 rows (1100 pairs)');
+  // EVERY page as its own file, all cut from ONE reading: 3 files of 1000 + 1000 + 300, every row in exactly one —
+  // which a page-by-page download cannot promise once a pair sells in between.
+  {
+    const got3 = []; const onDl = (d) => got3.push(d);
+    page.on('download', onDl);
+    const before3 = reads;
+    await page.getByRole('button', { name: /Every page as its own file \(3 files\)/ }).click();
+    await expect.poll(() => got3.length, { timeout: 15_000 }).toBe(3);
+    page.off('download', onDl);
+    expect(reads).toBe(before3 + 1);                                               // one reading for all three
+    const files = await Promise.all(got3.map(async (d) => ({ name: d.suggestedFilename(), lines: fs.readFileSync(await d.path(), 'utf8').replace(/^\uFEFF/, '').trimEnd().split('\n') })));
+    files.sort((a, b) => a.name.localeCompare(b.name));
+    expect(files.map((f) => f.name.replace(/^ii-upload-\d{4}-\d{2}-\d{2}-\d+[AP]M-/, ''))).toEqual(['part-01-of-03.csv', 'part-02-of-03.csv', 'part-03-of-03.csv']);
+    expect(files.map((f) => f.lines.length - 1)).toEqual([1000, 1000, 300]);
+    for (const f of files) expect(f.lines[0]).toBe(II_HEADER);
+    const styles = files.flatMap((f) => f.lines.slice(1).map((l) => l.split(',')[3]));
+    expect(new Set(styles).size).toBe(2300);                                       // every style code once, none twice, none missing
+    await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('Downloaded 3 files — 2300 rows (2530 pairs), 1000 a file');
+  }
   // The last page is what is left.
   await page.getByRole('button', { name: 'Next →' }).click();
   await page.getByRole('button', { name: 'Next →' }).click();

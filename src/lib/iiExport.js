@@ -219,6 +219,15 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ours' } = {
     // 'lowest_consigned' …) when it was worked out for the file, or '' when there is none.
     priceBasis: hasGi(row?.global_indicator) ? 'gi' : hasGi(row?.rule_price) ? (row.rule_basis || 'rule') : '',
     priceKey: `${(codes[0] || '').toUpperCase()}|${String(row?.size ?? '').trim()}`,
+    // What makes two pairs "the same style code and size" for one row: the style code as letters and
+    // digits ("KI4559" = "KI-4559") and the size as a SIZE (whose it is included: a 7 and a 7W are two).
+    // A pair with no style code, or a size we cannot read, is its own row — nothing says it is the
+    // same shoe as another one.
+    groupKey: (() => {
+      const code = (codes[0] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const z = sizeMatchKey(row?.size, { gender: row?.gender, name: row?.name });
+      return code && z ? `${code}|${z}` : `#${row.id}`;
+    })(),
     costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
     // Shoes only (owner, 2026-12-04). There is no category column, so the test is the SIZE: a pair
     // whose size is not a shoe size ("M", "XL", "6-12") is set aside and shown, in no file.
@@ -234,8 +243,9 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ours' } = {
  * and a line has one of each:
  *   · Unit Price — the HIGHEST among its pairs (the rule prices a style + size, so they normally
  *     agree; when a stale one is lower, the row is not under-priced because of it);
- *   · Acquisition Cost — the AVERAGE of the pairs that have a cost (so Quantity × cost is what
- *     those pairs cost in total), 0 when none has one; `costKnown` says how many did;
+ *   · Acquisition Cost — the AVERAGE of the pairs that have a cost, 0 when none has one. II holds
+ *     one cost per row; `costKnown` says how many pairs it is the average OF (with some unknown,
+ *     Quantity × cost is an estimate for the row, not a recorded total);
  *   · Acquisition Date — the earliest.
  * "pair": one line each, Quantity 1.
  */
@@ -244,7 +254,7 @@ export function iiLines(rows, opts = {}) {
   if (opts.mode === 'pair') return lines;
   const out = new Map();
   for (const l of lines) {
-    const k = `${l.styleId}|${l.size}|${l.notShoe ? 1 : 0}`;
+    const k = l.groupKey;
     let g = out.get(k);
     if (!g) {
       g = { ...l, key: `c${l.ids[0]}`, ids: [], vins: [], locations: [], quantity: 0, costs: [], unitPrice: 0, gi: null, priceBasis: '' };

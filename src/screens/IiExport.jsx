@@ -14,6 +14,7 @@ import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
+  isShoeSize,
   II_HEADER, DEFAULT_MARKUP, DEFAULT_PAGE_SIZE, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL, PRICE_BASIS_LABEL,
   parseMarkup, parsePageSize, iiLines, iiCsv, pageOf, lineProblems,
 } from '../lib/iiExport.js';
@@ -74,18 +75,23 @@ export function IiExport({ onHome, onSignOut }) {
   });
   const build = (d) => (d && markup != null ? iiLines(withRule(d.rows), { markup, sizeFormat: fmt, mode: rowMode }) : []);
   const every = useMemo(() => build(data), [data, markup, fmt, rowMode, rule]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Style code + size of every SHOE pair with no Global Indicator on file that the rule has not been asked about yet.
-  const unpriced = useMemo(() => {
+  // Style code + size of every SHOE pair with no Global Indicator on file that the rule has not
+  // answered for yet — as the calls to make: at most 40 sizes of a style code in one entry.
+  const unpricedOf = (rows, known) => {
     const m = new Map();
-    for (const r of data?.rows || []) {
+    for (const r of rows || []) {
       if (r.global_indicator != null && Number(r.global_indicator) > 0) continue;
-      const k = ruleKey(r); const [sku, size] = k.split('|');
-      if (!sku || !size || rule.has(k)) continue;
+      if (!isShoeSize(r.size, { gender: r.gender, name: r.name })) continue;       // not in any file: nothing to price
+      const k = ruleKey(r); const at = k.indexOf('|'); const sku = k.slice(0, at); const size = k.slice(at + 1);
+      if (!sku || !size || known.has(k)) continue;
       if (!m.has(sku)) m.set(sku, new Set());
       m.get(sku).add(size);
     }
-    return [...m.entries()].map(([sku, sizes]) => ({ sku, sizes: [...sizes] }));
-  }, [data, rule]);
+    const out = [];
+    for (const [sku, sizes] of m) { const all = [...sizes]; for (let i = 0; i < all.length; i += 40) out.push({ sku, sizes: all.slice(i, i + 40) }); }
+    return out;
+  };
+  const unpriced = useMemo(() => unpricedOf(data?.rows, rule), [data, rule]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ask the pricing rule, ten style codes at a time, until every one has an answer or Stop is pressed.
   async function priceByRule() {
@@ -101,7 +107,9 @@ export function IiExport({ onHome, onSignOut }) {
         for (const p of r.prices) got.set(`${p.sku}|${p.size}`, { value: p.value, basis: p.basis });
         done += part.length;
         setRule(new Map(got)); setPricing({ done, total: todo.length });
-        try { sessionStorage.setItem('iix_rule_prices', JSON.stringify([...got])); } catch { /* a full store only costs the cache */ }
+        // Only real prices are kept for the session. "The rule has no price" is remembered for this visit
+        // only (so the run can finish), and asked again after a refresh: the market may have one by then.
+        try { sessionStorage.setItem('iix_rule_prices', JSON.stringify([...got].filter(([, v]) => v.value > 0))); } catch { /* a full store only costs the cache */ }
       }
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(`${e.message} ${done} of ${todo.length} style codes were priced; press the button again for the rest.`); }
     finally { setPricing(null); }
@@ -128,7 +136,10 @@ export function IiExport({ onHome, onSignOut }) {
   const pageAllPicked = rows.length > 0 && rows.every(isPicked);
   // A file that cannot be trusted to be what it says is not offered: the list was cut short, or
   // the page size on screen is not the one typed.
-  const blocked = markup == null || viewing || !!busy || !!pricing;
+  // No file while pairs are waiting for the pricing rule: they would go up at $0 only because nobody
+  // asked. (Once asked, a size the rule has no price for goes up at 0 and is counted as such.)
+  const waiting = unpriced.length > 0;
+  const blocked = markup == null || viewing || !!busy || !!pricing || waiting;
 
   const toggle = (l) => setPicked((s) => {
     const n = new Set(s); const on = l.ids.every((id) => n.has(id));
@@ -146,29 +157,44 @@ export function IiExport({ onHome, onSignOut }) {
   // the fresh list; any that are no longer ours to sell are left out, and that is said.
   async function download(which) {
     const want = which === 'picked' ? pickedLines : which === 'page' ? rows : lines;
-    if (!want.length || blocked || (which === 'page' && per == null)) return;
+    if (!want.length || blocked || ((which === 'page' || which === 'chunks') && per == null)) return;
     setBusy(which); setError(''); setDone('');
     try {
       const fresh = await api.iiExport();
       setData(fresh);
+      // A pair received since the page was read may have no Global Indicator: it is priced first, like the rest.
+      if (unpricedOf(fresh.rows, rule).length) { setError('Pairs with no Global Indicator have come in since this list was read. Press “Price them by the rule”, then download.'); return; }
       // "Everything listed" is everything that matches NOW. A page or a selection is the PAIRS that
       // were on those rows (by pair, not by row: a combined row is found again whatever its first pair
       // is now, and never grows by a pair that arrived since) — the ones still ours to sell.
       const ids = which === 'picked' ? new Set(picked) : new Set(want.flatMap((l) => l.ids));
-      const set = which === 'all'
+      const set = which === 'all' || which === 'chunks'
         ? listed(build(fresh).filter((l) => !l.notShoe), [])
         : build({ rows: fresh.rows.filter((r) => ids.has(r.id)) }).filter((l) => !l.notShoe);
       // How many of the pairs ASKED FOR are not in the file. For a selection that is every ticked pair,
       // including one that left stock before this click (the list on screen no longer shows it).
-      const gone = which === 'all' ? 0 : ids.size - pairs(set);
+      const gone = which === 'all' || which === 'chunks' ? 0 : ids.size - pairs(set);
       if (!set.length) { setError('None of those pairs is still in stock to sell, so no file was made.'); return; }
       const at = Date.now();
-      const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
+      const save = (rowsOf, name) => {
+        const url = URL.createObjectURL(new Blob([iiCsv(rowsOf)], { type: 'text/csv;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url; a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      if (which === 'chunks') {
+        // EVERY page, cut from this ONE reading: file 1 is rows 1–N, file 2 the next N … Each row is in
+        // exactly one file, whatever sells while the files are being uploaded one by one.
+        const n = Math.ceil(set.length / per);
+        for (let i = 0; i < n; i += 1) {
+          save(set.slice(i * per, (i + 1) * per), `ii-upload-${estDate(at)}-${estTime(at).replace(/[^0-9APM]/g, '')}-part-${String(i + 1).padStart(2, '0')}-of-${String(n).padStart(2, '0')}.csv`);
+          await new Promise((r) => setTimeout(r, 350));          // browsers drop downloads fired in one burst
+        }
+        setDone(`Downloaded ${n} file${n === 1 ? '' : 's'} — ${set.length} rows (${pairs(set)} pairs), ${per} a file — all cut from the inventory as it was at ${estTime(at)} EST. Upload them in order; each row is in exactly one of them. Nothing in the app changed.`);
+        return;
+      }
       const tag = which === 'page' ? `page-${page}-of-${pages}` : which === 'picked' ? 'selected' : 'all';
-      a.href = url; a.download = `ii-upload-${estDate(at)}-${tag}-${set.length}-rows.csv`; a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      save(set, `ii-upload-${estDate(at)}-${tag}-${set.length}-rows.csv`);
       setDone(`Downloaded ${set.length} row${set.length === 1 ? '' : 's'} (${pairs(set)} pair${pairs(set) === 1 ? '' : 's'}) at ${estTime(at)} EST, from the inventory as it was at that moment.`
         + (gone > 0 ? ` ${gone} pair${gone === 1 ? ' was' : 's were'} left out: no longer in stock to sell.` : '')
         + ' Nothing in the app changed.');
@@ -244,11 +270,16 @@ export function IiExport({ onHome, onSignOut }) {
         </div>
 
         <div className="iix-actions">
-          <button type="button" className="btn primary" disabled={!pickedLines.length || blocked} onClick={() => download('picked')}>{busy === 'picked' ? 'Building…' : `⬇ CSV — selected (${pickedLines.length})`}</button>
+          <button type="button" className="btn" disabled={!pickedLines.length || blocked} onClick={() => download('picked')}>{busy === 'picked' ? 'Building…' : `⬇ CSV — selected (${pickedLines.length})`}</button>
           <button type="button" className="btn" disabled={!rows.length || blocked || per == null} onClick={() => download('page')}>{busy === 'page' ? 'Building…' : `⬇ CSV — this page (${viewing ? 0 : rows.length})`}</button>
           <button type="button" className="btn" disabled={!lines.length || blocked} onClick={() => download('all')}>{busy === 'all' ? 'Building…' : `⬇ CSV — ${q.trim() || show !== 'all' ? 'everything listed' : 'everything'} (${viewing ? 0 : lines.length})`}</button>
+          <button type="button" className="btn primary" disabled={!lines.length || blocked || per == null} onClick={() => download('chunks')}
+            title="Every page, cut from one reading of the inventory, so each row is in exactly one file">
+            {busy === 'chunks' ? 'Building…' : `⬇ Every page as its own file (${per ? Math.ceil(lines.length / per) : 0} files)`}</button>
           {picked.size > 0 && <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>Clear the selection</button>}
         </div>
+        {waiting && !pricing && <p className="muted sm mt"><b>No file can be downloaded yet:</b> pairs with no Global Indicator have to be priced by the rule first (the button above).</p>}
+        <p className="muted sm mt">Uploading in parts? Use <b>Every page as its own file</b>: the pages are cut from one reading, so a pair that sells while you upload cannot push a row from one page into another. “This page” reads the inventory again each time.</p>
         {done && <div className="ok mt" role="status">{done}</div>}
         {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
 

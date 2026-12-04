@@ -59,7 +59,7 @@ the inbound-issues `photo-sign` (R2 `inbound-issues/<EST day>/…`).
 Because a case already joins its batch and box, **every case about that delivery shows them**
 (`INBOUND_ISSUE_COLS`: `coalesce(bx.evidence, b.evidence) AS evidence`) — the ones opened at
 that submit AND one opened days later:
-- **Inbound Issues** case and **Manifest Discrepancies** card: "Photos taken at receiving",
+- **Inbound Issues** case (manifest cases included): "Photos taken at receiving",
   grouped Shipping label / Boxes that arrived / Packing slip, who and when, why they were
   asked for. **Copy for supplier** lists each link under its kind.
 - **Batch page**: the same block, per batch and per box.

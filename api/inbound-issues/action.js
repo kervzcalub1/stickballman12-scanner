@@ -11,7 +11,8 @@
 //   Anyone who can see it (warehouse too):
 //     note     { text, supplierRef? }         on the trail
 //     photos   { photos:[url] }               more pictures
-//     warehouse_done { note? }                the floor did the job it was asked
+//     warehouse_done { note?, taskAt? }       the floor did the job it was asked (taskAt = the job's
+//                                             warehouse_task_at as shown: a replaced job is refused)
 // Every move is a compare-and-set, so two people can't both take one case.
 import { send, applySecurity, rateLimit, requireRole, getJsonBody } from '../_lib/util.js';
 import {
@@ -112,7 +113,10 @@ export default async function handler(req, res) {
     } else if (action === 'photos') {
       row = await addInboundIssuePhotos(id, { actor, photos: b.photos });
     } else if (action === 'warehouse_done') {
-      row = await doneInboundWarehouseTask(id, { actor, note: text(b.note, 500) });
+      const taskAt = b.taskAt == null || b.taskAt === '' ? null : new Date(b.taskAt);
+      if (taskAt && Number.isNaN(taskAt.getTime())) return send(res, 400, { ok: false, error: 'Bad job time.' });
+      row = await doneInboundWarehouseTask(id, { actor, note: text(b.note, 500), taskAt: taskAt ? taskAt.toISOString() : null });
+      if (!row) return send(res, 409, { ok: false, error: 'The job on this case changed, is already done, or the case was resolved — nothing was marked. Close this and look at the case again.' });
     }
     if (!row) return send(res, 409, { ok: false, error: 'Someone changed this case first — refresh and look again.' });
     return send(res, 200, { ok: true, row, pair });

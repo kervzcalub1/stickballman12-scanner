@@ -19,7 +19,7 @@ import {
 } from '../lib/iiExport.js';
 
 const money = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
-const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code'], ['notshoe', 'Left out: not a shoe size']];
+const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code'], ['notshoe', 'Left out: not a shoe']];
 const shows = (l, show) => {
   const p = lineProblems(l);
   if (show === 'noprice') return p.includes('no price');
@@ -173,7 +173,7 @@ export function IiExport({ onHome, onSignOut }) {
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('noprice'); setPageRaw('1'); }}><b>{count((l) => !(l.unitPrice > 0))}</b> with no price (goes up as 0)</button>
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('nocost'); setPageRaw('1'); }}><b>{count((l) => l.costSource === 'none')}</b> with no cost (goes up as 0)</button>
             {' · '}<b>{count((l) => l.costSource === 'upc' || l.costSource === 'size')}</b> with a cost taken from the same shoe
-            {leftOut.length > 0 && <>{' · '}<button type="button" className="iix-link" onClick={() => { setShow('notshoe'); setPageRaw('1'); }}><b>{pairs(leftOut)}</b> left out: not a shoe size</button></>}
+            {leftOut.length > 0 && <>{' · '}<button type="button" className="iix-link" onClick={() => { setShow('notshoe'); setPageRaw('1'); }}><b>{pairs(leftOut)}</b> left out: not a shoe</button></>}
             {data.at ? <span className="muted"> · read {estDate(data.at)} {estTime(data.at)} EST</span> : null}
             {' '}<button type="button" className="btn xs ghost" disabled={!!busy} onClick={load}>Read again</button>
           </p>
@@ -194,7 +194,7 @@ export function IiExport({ onHome, onSignOut }) {
           {picked.size > 0 && <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>Clear the selection</button>}
         </div>
         {done && <div className="ok mt" role="status">{done}</div>}
-        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
+        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>. Each row says why: its <b>size</b> is not a shoe size (clothing, socks, or a size typed wrong — fix the size in Inventory and it joins the list), or its <b>name</b> reads as clothing or an accessory. If a real shoe is here because of its name, tell an admin: that is read off the name and can be wrong.</p>}
 
         <details className="iix-preview">
           <summary>What the file looks like (the heading and the first rows of this page)</summary>
@@ -224,7 +224,8 @@ export function IiExport({ onHome, onSignOut }) {
                   {rows.map((l) => (
                     <tr key={l.key} className={isPicked(l) ? 'picked' : ''}>
                       <td><input type="checkbox" checked={isPicked(l)} disabled={viewing} onChange={() => toggle(l)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
-                      <td>{l.name || <span className="iix-bad">no name</span>}<div className="muted xs">{l.quantity === 1 ? l.vins[0] : `${l.quantity} pairs`}</div></td>
+                      <td>{l.name || <span className="iix-bad">no name</span>}<div className="muted xs">{l.quantity === 1 ? l.vins[0] : `${l.quantity} pairs`}</div>
+                        {l.notShoe && <div className="iix-bad xs">Left out: {l.notShoeWhy === 'size' ? `“${l.ourSize}” is not a shoe size` : 'the name reads as clothing or an accessory'}</div>}</td>
                       <td>{l.brand || <span className="iix-bad">not in the name</span>}</td>
                       <td>{l.styleId || <span className="iix-bad">none</span>}</td>
                       <td>{l.size || <span className="iix-bad">none</span>}{l.size !== l.ourSize && l.ourSize ? <div className="muted xs">ours: {l.ourSize}</div> : null}</td>

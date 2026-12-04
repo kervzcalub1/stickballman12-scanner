@@ -219,6 +219,8 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ii' } = {})
     costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
     // Not a shoe (a hoodie in "M", socks in "6-12"): the file is for shoes, and II's Category on every row is Footwear.
     notShoe: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }) || namedNotFootwear(row?.name),
+    // Why, for the "Left out" view: the size is not a shoe size, or the name reads as clothing / an accessory.
+    notShoeWhy: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }) ? 'size' : namedNotFootwear(row?.name) ? 'name' : '',
   };
 }
 

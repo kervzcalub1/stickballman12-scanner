@@ -235,6 +235,9 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
     await donor('spelled', A, '10  M', 61, 5);                                          // two spaces, as intake keeps what was typed
     const [spelt] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX spelt',$3,'10.0',100,'in_stock') RETURNING id`, [`E2E-IIX-${stamp}-spelt`, batch.id, A]);
     await donor('mens8', A, '8', 100, 2, 'Men'); await donor('womens8', A, '8W', 60, 9);
+    // "KI4559" and "KI-4559" are one style code.
+    const HY = `KX-${stamp}`; await donor('hyphen', HY, '9', 75, 3);
+    const [plain] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX plain',$3,'9',100,'in_stock') RETURNING id`, [`E2E-IIX-${stamp}-plain`, batch.id, HY.replace('-', '')]);
     const [m8] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status, gender) VALUES ($1,$2,'Nike E2E IIX m8',$3,'8 M',100,'in_stock','Women') RETURNING id`, [`E2E-IIX-${stamp}-m8`, batch.id, A]);
     const [w8] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status, gender) VALUES ($1,$2,'Nike E2E IIX w8',$3,'8',100,'in_stock','Women') RETURNING id`, [`E2E-IIX-${stamp}-w8`, batch.id, A]);
     const women = await add('women', { size: '7' });
@@ -262,6 +265,7 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
     const any = (id) => iiLine(body.rows.find((r) => Number(r.id) === Number(id)));
     expect(any(m8.id)).toMatchObject({ cost: 100, costSource: 'size', size: '8M/9.5W' }); // "8 M" written on it: the MEN'S 8's cost, whatever the gender says
     expect(any(ab.id)).toMatchObject({ cost: 80, costSource: 'size' });                  // the newer one, on the SECOND code
+    expect(any(plain.id)).toMatchObject({ cost: 75, costSource: 'size' });               // through the hyphen-less spelling
     expect(any(spelt.id)).toMatchObject({ cost: 61, costSource: 'size' });               // "10.0" and "10 M" are the same size
     expect(any(w8.id)).toMatchObject({ cost: 60, costSource: 'size', size: '6.5M/8W' }); // the women's 8, not the newer men's 8
   } finally {
@@ -373,9 +377,10 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
   serve = [...rows, { ...rows[5], id: 9001, vin: 'SBM-T-9001', name: 'Nike x Stussy Hoodie', size: 'M' }];
   await page.getByRole('button', { name: 'Read again' }).click();
   await expect(page.getByRole('status').first()).toContainText('250 pairs · 250 rows');
-  await page.getByRole('button', { name: /1 left out: not a shoe size/ }).click();
+  await page.getByRole('button', { name: /1 left out: not a shoe/ }).click();
   await expect(trs).toHaveCount(1);
   await expect(trs.first()).toContainText('Nike x Stussy Hoodie');
+  await expect(trs.first()).toContainText('Left out: “M” is not a shoe size');
   for (const name of [/CSV — selected/, /CSV — this page/, /CSV — everything/]) await expect(page.getByRole('button', { name })).toBeDisabled();
   await page.getByLabel('Show').selectOption('all');
   got = await save(/CSV — everything \(250\)/);

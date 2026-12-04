@@ -43,8 +43,8 @@ the recount relist should carry them through II too, remove `'instore'` from `II
 - **Cost fallbacks are worked out in JS from a second query of every costed SHOE** (empty shoe boxes
   excluded: a carton shares the shoe's SKU, size and UPC and costs $3), newest first, sold pairs
   included: same UPC (leading zeros aside) → else the **newest** among pairs sharing **any style
-  code** (`skuCodes`: `A/B` and `B` are one shoe; newest across all the pair's codes, not the first
-  code that has one) in the **same shoe size** (`sizeMatchKey`: `9` = `9.0` = `US 9` = `9 M`; a
+  code** (`skuCodes`: `A/B` and `B` are one shoe, and `KI4559` = `KI-4559`; newest across all the pair's
+  codes, not the first code that has one) in the **same shoe size** (`sizeMatchKey`: `9` = `9.0` = `US 9` = `9 M`; a
   women's 9 — `9W` or a bare 9 on a women's shoe — is not a men's 9; an unknown size matches nothing).
 - **Not a shoe** → the pair is counted and shown under "Left out: not a shoe size" and is in **no**
   file (Category is Footwear on every row). Two tests: the size is not a shoe size (`shoeSize` /

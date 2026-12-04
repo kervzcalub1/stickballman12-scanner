@@ -15352,7 +15352,8 @@ const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 // Counted old stock (kind = 'existing') IS in: it was on II before, and comes back the same way.
 export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned', 'pre_sold'];
 export const II_EXPORT_EXCLUDED_KINDS = ['instore', 'boxes'];
-const iiCode = (v) => String(v || '').trim().toUpperCase().replace(/^-+|-+$/g, '');
+// A style code as a key: letters and digits only, so "KI4559" and "KI-4559" are one code (as `sameSku` reads them).
+const iiCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 /**
  * Every row, uncapped (the file must be able to hold all of it), each with a cost to fall
  * back on when the pair has none of its own:

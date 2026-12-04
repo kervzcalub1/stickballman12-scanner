@@ -54,6 +54,7 @@ import { Expected } from './screens/Expected.jsx';
 import { TrackingDuplicates } from './screens/TrackingDuplicates.jsx';
 import { Undelivered } from './screens/Undelivered.jsx';
 import { IiExport } from './screens/IiExport.jsx';
+import { Restock } from './screens/Restock.jsx';
 import { LostPackages } from './screens/LostPackages.jsx';
 import { Cancellations } from './screens/Cancellations.jsx';
 import { InboundIssues } from './screens/InboundIssues.jsx';
@@ -220,6 +221,7 @@ export default function App() {
   if (view === 'receiving') return withAdvisor(<Receiving user={user} navBack={navBack} batchContext={batchContext} onBatchDone={() => { setBatchContext(null); go('batches'); }} onOpenItem={openItem} onOpenReconcile={openReconcile} onHome={() => { setBatchContext(null); go('home'); }} onSignOut={signOut} />);
   // Pre-sell lives with the warehouse, not PH: the team holding the shipment is the one
   // that knows which pairs an order covers. PH's part comes after freeing, on New Inventory.
+  if (view === 'restock') return withAdvisor(<Restock onHome={() => go('home')} onSignOut={signOut} buyingPath="/buy-carts" />);
   if (view === 'expected') return withAdvisor(<Expected onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'inbound') return withAdvisor(<Inbound onHome={() => go('home')} onSignOut={signOut}
     onOpenPo={openReconcile} />);

@@ -209,6 +209,12 @@ import('./api/_lib/waitlist-worker.js')
   .then((m) => m.startWaitlistWorker())
   .catch((e) => console.error('[waitlist-worker] failed to start:', e.message));
 
+// Restock — which good sellers are low or sold out, and the Telegram group that is told
+// (docs/context/restock.md). Production only by default.
+import('./api/_lib/restock.js')
+  .then((m) => m.startRestockWorker())
+  .catch((e) => console.error('[restock-worker] failed to start:', e.message));
+
 // Inbound issues — the daily oversight summary (docs/context/inbound-issues.md).
 // Production only by default: dev and prod share one Telegram bot.
 // Online tracking registration + the morning "these haven't moved in a week" alert.

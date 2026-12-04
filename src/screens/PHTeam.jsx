@@ -37,6 +37,7 @@ import { platformChipSummary } from '../lib/payout.js';
 import { PlatformProfit } from './PlatformProfit.jsx';
 import { OnlineOrders } from './OnlineOrders.jsx';
 import { Undelivered } from './Undelivered.jsx';
+import { Restock } from './Restock.jsx';
 import { LostPackages } from './LostPackages.jsx';
 import { Expected } from './Expected.jsx';
 import { TrackingDuplicates } from './TrackingDuplicates.jsx';
@@ -107,6 +108,7 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     if (page === 'profit') return <PlatformProfit onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'online') return <OnlineOrders user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'expected') return <Expected onHome={() => goPage(null)} onSignOut={onSignOut} />;
+    if (page === 'restock') return <Restock onHome={() => goPage(null)} onSignOut={onSignOut} buyingPath={phPathForPage('buycarts')} />;
     if (page === 'undelivered') return <Undelivered onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'lostpackages') return <LostPackages onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'duptracking') return <TrackingDuplicates user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;

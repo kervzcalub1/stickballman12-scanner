@@ -8270,6 +8270,61 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .iix-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(224,163,63,.5); background: rgba(224,163,63,.08); font-size: 14px; }
 .iix-rule > span:first-child { flex: 1 1 320px; min-width: 0; }
 
+/* ── Restock (src/screens/Restock.jsx, docs/context/restock.md) ───────────────────── */
+.rs-head-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rs-rule { margin: 0; flex: 1 1 320px; max-width: 760px; line-height: 1.5; }
+.rs-run { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rs-err { margin: 10px 0 0; }
+.rs-note { margin: 8px 0 0; }
+.rs-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 14px; }
+.rs-filters .seg { flex-wrap: wrap; }
+.rs-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; min-height: 32px; }
+.rs-count { margin: 0 0 8px; }
+.rs-list { display: grid; gap: 10px; }
+.rs-shoe { margin: 0; padding: 0; overflow: hidden; border-left: 3px solid var(--border); }
+.rs-shoe.rs-sold_out { border-left-color: #e06c6c; }
+.rs-shoe.rs-low { border-left-color: #e0a458; }
+.rs-shoe.rs-sizes_out { border-left-color: #8aa6ff; }
+.rs-shoe-head { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 14px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.rs-shoe-head:hover { background: rgba(255, 255, 255, 0.025); }
+.rs-shoe-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.rs-img { width: 64px; height: 64px; flex: 0 0 64px; object-fit: contain; background: #fff; border-radius: 10px; }
+.rs-main { display: grid; gap: 5px; min-width: 0; flex: 1 1 auto; }
+.rs-name { font-weight: 600; overflow-wrap: anywhere; }
+.rs-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.rs-fact { color: var(--text); font-variant-numeric: tabular-nums; }
+.rs-out { color: #e0a458; }
+.rs-cover { color: #7bc99a; font-variant-numeric: tabular-nums; }
+.rs-chev { color: var(--muted); flex: 0 0 auto; }
+.badge.rs-b-sold_out { background: rgba(224, 108, 108, 0.16); color: #f08f8f; border: 1px solid rgba(224, 108, 108, 0.5); }
+.badge.rs-b-low { background: rgba(224, 164, 88, 0.15); color: #e0a458; border: 1px solid rgba(224, 164, 88, 0.45); }
+.badge.rs-b-sizes_out { background: rgba(79, 124, 255, 0.18); color: #8aa6ff; border: 1px solid rgba(79, 124, 255, 0.5); }
+.badge.rs-b-unknown { background: rgba(154, 160, 170, 0.14); color: var(--muted); border: 1px solid rgba(154, 160, 170, 0.4); }
+.badge.rs-b-ok { background: rgba(46, 204, 113, 0.15); color: var(--ok); border: 1px solid rgba(46, 204, 113, 0.4); }
+.rs-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+.rs-table-wrap { overflow-x: auto; margin: 10px 0 8px; }
+.rs-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.rs-table th, .rs-table td { padding: 7px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.rs-table th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.rs-table th:first-child, .rs-table td:first-child { text-align: left; }
+.rs-size { font-weight: 600; }
+.rs-zero { color: #f08f8f; font-weight: 600; }
+.rs-row-out td { background: rgba(224, 108, 108, 0.06); }
+.rs-row-scan td { background: rgba(79, 124, 255, 0.16); }
+.rs-buy { font-weight: 600; color: var(--text); }
+.rs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
+.rs-actions a.btn { text-decoration: none; }
+.rs-paste { flex: 1 1 100%; margin: 4px 0 0; padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; max-height: 180px; overflow: auto; }
+.rs-more { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; margin: 14px 0 4px; }
+.rs-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: end; margin-top: 10px; }
+.rs-field { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.rs-settings .btn { justify-self: start; }
+@media (max-width: 768px) {
+  .rs-img { width: 52px; height: 52px; flex-basis: 52px; }
+  .rs-shoe-head { align-items: flex-start; gap: 10px; padding: 12px; }
+  .rs-run { width: 100%; justify-content: space-between; }
+}
+
 /* Inbound Issues, one page (2026-12-05): the two report buttons, the Supplier / Online
    piles, and a full case nested in an order's card. */
 .ii-report { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

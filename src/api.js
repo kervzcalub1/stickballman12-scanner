@@ -240,6 +240,11 @@ export const api = {
   expected: () => get('/api/expected'),
   // PO labels + online orders not delivered and not received (Undelivered Tracking).
   undelivered: (days = '90') => get(`/api/undelivered?days=${encodeURIComponent(days)}`),
+  // Restock (docs/context/restock.md): the list is worked out on the server; the page reads it.
+  restock: ({ q = '', state = '', covered = false, limit = 200 } = {}) => get(`/api/restock?q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}&limit=${limit}${covered ? '&covered=1' : ''}`),
+  restockRun: () => post('/api/restock/run', {}),
+  restockSettings: () => get('/api/restock/settings'),
+  restockSettingsSave: (body) => post('/api/restock/settings', body),
   iiExport: () => get('/api/ii-export'),
   iiExportPrice: (skus) => post('/api/ii-export/price', { skus }),
   markDelivered: (number, on, note) => post('/api/undelivered/mark', { number, on, note }),

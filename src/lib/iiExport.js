@@ -69,23 +69,25 @@ export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'fr
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 /**
- * A stored size read as a SHOE size: `{ n, mark }` — mark is the letter written ON it (M, W, Y,
- * C, or WIDE; GS / K read as Y, TD / PS as C), '' when there is none — or null when it is not
- * one. The spellings the app treats as one size are all read: "9", "9.0", "US 9", "US-9",
+ * A stored size read as a SHOE size: `{ n, mark, wide }` — mark is the letter written ON it (M,
+ * W, Y, C; GS / K read as Y, TD / PS as C), '' when there is none; wide = "Wide" follows — or
+ * null when it is not one. The spellings the app treats as one size are all read: "9", "9.0", "US 9", "US-9",
  * "Size 9", "9 M", "9-M", "9M". Its own parser on purpose, not `normalizeSize`:
  *   · that one DROPS the "M" (fine for grouping stock, wrong here — an "M" written on the pair
  *     says men's, and must outrank a catalogue gender that says otherwise);
  *   · and it removes every hyphen first, which turns the range "1-2" into 12 and "-9" into 9.
- * Here one separator is allowed in exactly two places: after US / Size, and before the letter.
+ * Here ONE separator (a space or a hyphen) is allowed in exactly three places: after US / Size,
+ * before the letter, and before "Wide". "US--9" is not a size.
  * A clothing size ("M", "XL", "OS", "6-12") is not a shoe size. The RANGE is not judged here —
  * `sizeScale` does, once it knows whose size it is.
  */
-const MARKS = { M: 'M', W: 'W', Y: 'Y', GS: 'Y', K: 'Y', C: 'C', TD: 'C', PS: 'C', WIDE: 'WIDE' };
+const MARKS = { M: 'M', W: 'W', Y: 'Y', GS: 'Y', K: 'Y', C: 'C', TD: 'C', PS: 'C' };
 export function shoeSize(raw) {
-  const t = String(raw ?? '').trim().toUpperCase().replace(/^(?:US|SIZE)[\s-]*/, '');
-  const m = t.match(/^(\d{1,2}(?:\.[05])?)(?:[\s-]?(WIDE|GS|TD|PS|M|W|Y|K|C))?$/);
+  // Runs of spaces are one space (intake keeps what was typed: "9  M"); hyphens are NOT touched.
+  const t = String(raw ?? '').replace(/\s+/g, ' ').trim().toUpperCase().replace(/^(?:US|SIZE)[ -]?/, '');
+  const m = t.match(/^(\d{1,2}(?:\.[05])?)(?:[ -]?(GS|TD|PS|M|W|Y|K|C))?(?:[ -]?(WIDE))?$/);
   if (!m) return null;
-  return { n: Number(m[1]), mark: MARKS[m[2]] || '' };
+  return { n: Number(m[1]), mark: MARKS[m[2]] || '', wide: !!m[3] };
 }
 
 /**
@@ -98,22 +100,26 @@ export function shoeSize(raw) {
 export function sizeScale(raw, { gender, name } = {}) {
   const z = shoeSize(raw);
   if (!z) return null;
-  const { suffix } = sizeParts(`${half(z.n)}${z.mark === 'WIDE' ? '' : z.mark}`, gender, name);
+  const { suffix } = sizeParts(`${half(z.n)}${z.mark}`, gender, name);
   const scale = suffix === 'M' ? '' : suffix;
   if (z.n > 20 || z.n < (scale === 'C' ? 0 : 1)) return null;
-  return { n: z.n, scale, wide: z.mark === 'WIDE' };
+  return { n: z.n, scale, wide: z.wide };
 }
 /** Is this a shoe size at all (for this pair)? */
 export const isShoeSize = (raw, who) => sizeScale(raw, who) != null;
 
-// Clothing and accessories carry numeric sizes too (pants in 8, socks in 9–11). The file is for
-// shoes and II's Category is Footwear on every row, so a product whose NAME says it is something
-// else is set aside whatever its size. The list is deliberately SHORT and unambiguous: a word that
-// also names shoes or colourways is not on it ("Sock" Dart, "Cap" and Gown, Varsity "Jacket",
-// "Jersey" pack), because setting a real shoe aside is worse than letting a rare garment through.
-const NOT_FOOTWEAR_RE = /\b(?:pants|shorts|hoodie|sweatshirt|sweatpants|joggers|t-?shirt|crewneck|leggings|tights|socks|beanie|backpack|duffel|gloves|scarf|wallet|sunglasses|keychain|towel)\b/i;
+// Clothing and accessories carry numeric sizes too (a pant in 8, a fitted cap in 7). The file is
+// for shoes and II's Category is Footwear on every row, so a product whose NAME says it is
+// something else is set aside whatever its size. There is no category column, so this is read off
+// the name, in two halves:
+//   · it names a garment or an accessory ("Golf Pant", "Fitted Cap", "Crew Socks", "Hoodie") …
+//   · … and it does NOT also name a shoe. Shoes borrow those words for models and colourways —
+//     Sock Dart, Air Jordan 11 "Cap and Gown", Dunk Low "Varsity Jacket", SB Dunk "90s Backpack" —
+//     and a shoe set aside is worse than a garment let through.
+const GARMENT_RE = /\b(?:pants?|shorts?|hoodie|sweatshirt|sweatpants?|joggers?|t-?shirt|tee|shirt|jersey|jacket|coat|vest|crewneck|leggings|tights|socks?|beanie|hat|cap|backpack|bag|duffel|belt|gloves?|scarf|wallet|sunglasses|keychain|towel)\b/i;
+const SHOE_RE = /\b(?:shoes?|sneakers?|boots?|sandals?|slides?|clogs?|trainers?|runners?|cleats?|loafers?|mules?|dunk|air\s+jordan|jordan\s+\d+|air\s+force|af1|air\s+max|retro|yeezy|samba|gazelle|campus|superstar|dart|foamposite|kobe|lebron|kd|sabrina|blazer|cortez|pegasus|vapormax|huarache|\d{3,4}(?:v\d)?|low|mid|high|og|sb)\b/i;
 /** Does the name say this is not a shoe? */
-export const namedNotFootwear = (name) => NOT_FOOTWEAR_RE.test(String(name || ''));
+export const namedNotFootwear = (name) => { const n = String(name || ''); return GARMENT_RE.test(n) && !SHOE_RE.test(n); };
 
 /**
  * One spelling for "the same shoe size", for matching one pair's cost to another's: "9",

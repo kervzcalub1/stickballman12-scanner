@@ -50,8 +50,10 @@ the recount relist should carry them through II too, remove `'instore'` from `II
   file (Category is Footwear on every row). Two tests: the size is not a shoe size (`shoeSize` /
   `sizeScale`: "9" = "9.0" = "US-9" = "Size 9" = "9-M"; "M", "XL", "6-12", "1-2", "-9", a waist "32",
   "0", "99" are not; adult / youth 1–20, a child's from 0), **or the name says it is clothing or an
-  accessory** (`namedNotFootwear`: pants, shorts, hoodie, socks, backpack … — a short list on purpose;
-  words that also name shoes are not on it: *Sock* Dart, *Cap* and Gown). **A letter written on the
+  accessory and does not also name a shoe** (`namedNotFootwear`: a garment word — pant, cap, socks,
+  hoodie … — with no shoe word beside it; so "Golf Pant" and "Fitted Cap" are out, while *Sock* Dart,
+  Air Jordan 11 *Cap* and Gown and SB Dunk *Backpack* stay). It is a reading of the name because there
+  is no category column: it will be wrong sometimes, and the "Left out" view is where to look. **A letter written on the
   size wins over the catalogue gender** (`9 M` on a pair filed as Women is a men's 9), which is why
   the export has its own size parser and does not use `normalizeSize` (it drops the M and removes
   every hyphen).

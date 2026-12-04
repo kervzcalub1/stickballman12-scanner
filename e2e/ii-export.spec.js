@@ -65,10 +65,12 @@ test('the file is in II’s layout: its heading, and what each column carries', 
   expect(iiSize('8W', 'ii', { gender: 'Men' })).toBe('6.5M/8W');                      // the size's own letter came off the pair: it wins
   expect(iiSize('8', 'plain', { gender: 'Women' })).toBe('8');
   // What is a shoe size at all: the spellings the app already treats as one size are, a waist or a clothing size is not.
-  for (const yes of ['9', '10.5', '8W', '7Y', '10C', '12 M', '10.5 Wide', '5.5GS', '9.0', 'US 9', 'US 9.5', 'US-9', 'Size 9', 'SIZE 9', '9-M', '20', '0C', '0TD'])
+  for (const yes of ['9', '10.5', '8W', '7Y', '10C', '12 M', '10.5 Wide', '5.5GS', '9.0', 'US 9', 'US 9.5', 'US-9', 'Size 9', 'SIZE 9', '9-M', '20', '0C', '0TD', '9  M', '9 W Wide', ' 9 '])
     expect(isShoeSize(yes), yes).toBe(true);
   // A range or a negative is not one size: "1-2" is not 12, "-9" is not 9.
-  for (const no of ['M', 'XL', '2XL', '6-12', '1-2', '-9', '9-', '9--M', 'OS', '', '11191526415918', '9.25', '0', '0.5', '32', '99', '21']) expect(isShoeSize(no), no).toBe(false);
+  for (const no of ['M', 'XL', '2XL', '6-12', '1-2', '-9', '9-', '9--M', 'US--9', 'US - 9', 'OS', '', '11191526415918', '9.25', '0', '0.5', '32', '99', '21']) expect(isShoeSize(no), no).toBe(false);
+  // What the size column shows and whether the pair is in the file are read from the same parse.
+  expect(iiSize('9  M')).toBe('9M/10.5W'); expect(sizeMatchKey('9  M')).toBe('9'); expect(sizeMatchKey('9 W Wide')).toBe('9WWIDE');
   expect(iiSize('1-2')).toBe('1-2'); expect(sizeMatchKey('1-2')).toBe(''); expect(sizeMatchKey('-9')).toBe('');
   expect(iiSize('0C')).toBe('0C'); expect(iiSize('0TD')).toBe('0C');
   // A letter written ON the size wins over the catalogue's gender: "9 M" on a pair filed as Women is a MEN'S 9.
@@ -80,10 +82,11 @@ test('the file is in II’s layout: its heading, and what each column carries', 
   expect(isShoeSize('0.5', { gender: 'Toddler' })).toBe(true); expect(isShoeSize('0.5', { gender: 'Men' })).toBe(false);
   expect(iiSize('0.5', 'ii', { gender: 'Toddler' })).toBe('0.5C');
   // Clothing carries numeric sizes too: the NAME says it is not a shoe.
-  for (const yes of ["Nike Women's Golf Pants", 'Nike x Stussy Hoodie', 'Jordan Flight Shorts', 'Supreme socks', 'Nike Everyday Crew Socks']) expect(namedNotFootwear(yes), yes).toBe(true);
-  // …and a word that also names a shoe or a colourway is NOT taken as clothing.
+  for (const yes of ["Nike Women's Golf Pants", "Nike Women's Golf Pant", 'New Era 59FIFTY Fitted Cap', 'Nike x Stussy Hoodie', 'Jordan Flight Shorts', 'Supreme socks', 'Nike Everyday Crew Socks'])
+    expect(namedNotFootwear(yes), yes).toBe(true);
+  // …and a name that ALSO names a shoe is a shoe: models and colourways borrow those words.
   for (const no of ['Nike Air Force 1 Low', 'Jordan 4 Retro Bred', 'adidas Samba OG Shoes', 'Nike SB Dunk Low', 'New Balance 9060',
-    'Nike Sock Dart', 'Air Jordan 11 Retro Cap and Gown', 'Nike Dunk Low Varsity Jacket', 'Air Jordan 1 Low Jersey']) expect(namedNotFootwear(no), no).toBe(false);
+    'Nike Sock Dart', 'Air Jordan 11 Retro Cap and Gown', 'Nike Dunk Low Varsity Jacket', 'Air Jordan 1 Low Jersey', 'Nike SB Dunk Low Pro 90s Backpack']) expect(namedNotFootwear(no), no).toBe(false);
   expect(iiSize('9.0')).toBe('9M/10.5W'); expect(iiSize('US 9.5')).toBe('9.5M/11W');
   expect(iiSize('32')).toBe('32');                                                  // not a shoe size: as written (and the pair is set aside)
   // One spelling for "the same shoe size" when one pair's cost is matched to another's.
@@ -146,6 +149,7 @@ test('rows: one per pair or combined, and the CSV is safe to open', () => {
   expect(iiLine(pair(12)).notShoe).toBe(false);
   expect(iiLine(pair(17, { size: '9', name: 'Nike Sock Dart' })).notShoe).toBe(false);
   expect(iiLine(pair(18, { size: '1-2' })).notShoe).toBe(true);
+  expect(iiLine(pair(19, { size: '9  M' }))).toMatchObject({ notShoe: false, size: '9M/10.5W' });
 
   const csv = iiCsv([iiLine(pair(1)), iiLine(pair(6, { name: 'Shoe, "Special" Edition', global_indicator: null, cost: null })), iiLine(pair(7, { name: '=HYPERLINK("x")' }))]);
   expect(csv.charCodeAt(0)).toBe(0xFEFF);                                           // a BOM, like II's own sample
@@ -228,7 +232,7 @@ test('the endpoint: admin only, and only pairs we hold and can sell', async ({ r
     await donor('oldA', A, '9', 40, 30); await donor('newB', B, '9', 80, 1);
     const [ab] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX ab',$3,'9',100,'in_stock') RETURNING id`, [`E2E-IIX-${stamp}-ab`, batch.id, `${A}/${B}`]);
     // The same shoe size however it is spelled ("9 M" = "9"), and a women's 8 never takes a men's 8.
-    await donor('spelled', A, '10 M', 61, 5);
+    await donor('spelled', A, '10  M', 61, 5);                                          // two spaces, as intake keeps what was typed
     const [spelt] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status) VALUES ($1,$2,'Nike E2E IIX spelt',$3,'10.0',100,'in_stock') RETURNING id`, [`E2E-IIX-${stamp}-spelt`, batch.id, A]);
     await donor('mens8', A, '8', 100, 2, 'Men'); await donor('womens8', A, '8W', 60, 9);
     const [m8] = await q(`INSERT INTO items (vin, batch_id, name, sku, size, global_indicator, status, gender) VALUES ($1,$2,'Nike E2E IIX m8',$3,'8 M',100,'in_stock','Women') RETURNING id`, [`E2E-IIX-${stamp}-m8`, batch.id, A]);

@@ -593,11 +593,27 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await page.keyboard.press('Enter');
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
     await expect.poll(() => quotes.length).toBe(3);
-    // Spaces or dashes in the digits are still a UPC.
-    await box(page).fill('1964 7821-7290');
+    // Spaces between the digits are still a UPC.
+    await box(page).fill('1964 7821 7290');
     await box(page).press('Enter');
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');
     expect(asked.upc.at(-1)).toBe('196478217290');
+  });
+
+  test('a scanned shoe takes ITS OWN measured liquidity, not the one chosen by hand for the shoe before it', async ({ page }) => {
+    await page.route('**/api/upc-search', (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: '10' } } }));
+    await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: SHOE } }));
+    await page.route('**/api/payout/quote', (r) => r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
+      velocity: { sold: 16, days: 30, per_week: 4, liquidity: 'weekly', channels: {} },
+      results: [{ size: '10', lowest_listing: 120, highest_offer: 100, last_sold: 110, global_indicator: 115 }] } }));
+    await openCalc(page);
+    const liq = (name) => page.locator('.pc-liq').getByRole('button', { name, exact: true });
+    await liq('Monthly').click();                                                   // chosen by hand, for whatever was on screen
+    await expect(liq('Monthly')).toHaveAttribute('aria-pressed', 'true');
+    await box(page).fill('196478217290');
+    await box(page).press('Enter');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');
+    await expect(liq('Weekly')).toHaveAttribute('aria-pressed', 'true');            // the new shoe's own measurement
   });
 
   test('a UPC that names a size the catalogue does not list still gets its size; one that names none asks for a tap', async ({ page }) => {
@@ -631,13 +647,14 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await box(page).press('Enter');
     await expect(page.locator('.error')).toHaveText('No shoe found for UPC 96385074. Type the style code off the box label instead.');
     // A style code — a letter or a dash in it, or a length no barcode has — is never taken for a UPC.
-    for (const code of ['DZ5485-612', '553558-161', '12345678901']) {
+    // All digits and a dash is a style code too (Puma 408719-02, Nike 315121-115) — even though its digits alone count 8 or 9.
+    for (const code of ['DZ5485-612', '553558-161', '12345678901', '408719-02', '315121-115']) {
       await box(page).fill(code);
       await box(page).press('Enter');
       await expect(page.locator('.pi-product-sku')).toHaveText('ID1481');
     }
     expect(asked.upc).toEqual(['196478217299', '96385074']);
-    expect(asked.sku.map((b) => b.sku)).toEqual(['DZ5485-612', '553558-161', '12345678901']);
+    expect(asked.sku.map((b) => b.sku)).toEqual(['DZ5485-612', '553558-161', '12345678901', '408719-02', '315121-115']);
   });
 
   test('the Scan button opens the camera and closes it again; on a phone the row fits', async ({ page, context }) => {

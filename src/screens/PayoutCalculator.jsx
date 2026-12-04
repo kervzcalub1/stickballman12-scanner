@@ -31,8 +31,10 @@ import { estDate } from '../lib/format.js';
 // The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 // A barcode off the box: all digits — 12–14 of them (UPC-A, EAN-13, GTIN-14).
-// 8 digits is the short form the camera also reads (EAN-8, UPC-E). A style code always has a letter or a dash.
-const upcOf = (raw) => { const t = String(raw || '').trim(); const d = t.replace(/[\s-]/g, ''); return /^(?:\d{8}|\d{12,14})$/.test(d) && !/^\d{6}-\d{3}$/.test(t) ? d : ''; };
+// 8 digits is the short form the camera also reads (EAN-8, UPC-E). Only digits (a scanner or a person
+// may put spaces between them): anything with a dash or a letter is a STYLE CODE — Puma's "408719-02"
+// and Nike's "315121-115" are all digits and a dash, and must go to the style-code search.
+const upcOf = (raw) => { const d = String(raw || '').trim().replace(/\s+/g, ''); return /^(?:\d{8}|\d{12,14})$/.test(d) ? d : ''; };
 const sizeSame = (a, b) => String(a ?? '').replace(/\s+/g, '').toUpperCase() === String(b ?? '').replace(/\s+/g, '').toUpperCase();
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
@@ -581,7 +583,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         const named = read ? (list.find((l) => sizeSame(l, read)) || String(read)) : '';
         const p = named && !list.some((l) => sizeSame(l, named)) ? { ...p0, sizes: [named, ...(p0.sizes || [])] } : p0;
         setProduct(p); setSkuInput(p.sku); setScanned({ upc, size: named });
-        if (named) await tapSize(named, undefined, { product: p, force: true });
+        if (named) await tapSize(named, undefined, { product: p, force: true, fresh: true });
         return;
       }
       const { product: p } = await api.searchSku(typed);
@@ -605,7 +607,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // waiting for the state update to land.
   // `product` / `force`: a UPC scan prices its size in the same breath as it sets the shoe, before
   // the new product is in state — and a second scan of the same box must price it again, not untick it.
-  async function tapSize(sz, basisOverride, { salesOnly = false, product: shoe = product, force = false } = {}) {
+  // `fresh`: this is a NEW shoe being priced in the same breath as it was set (a scan). The "you chose the
+  // liquidity yourself" flag was just cleared for it, but this call still sees the old value — so it is told.
+  async function tapSize(sz, basisOverride, { salesOnly = false, product: shoe = product, force = false, fresh = false } = {}) {
     const nextBasis = basisOverride || basis;
     const seq = ++quoteSeq.current;
     if (salesOnly) return readAgain(sz, nextBasis, seq);
@@ -629,7 +633,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       if (res.criteria && !criteriaReadyRef.current) setCriteriaNow(res.criteria);
       // "Try again" on unreadable sales re-reads the DEMAND only: the prices on screen — typed,
       // or picked from the strip — are what the person is evaluating and are left alone.
-      if (res.velocity?.liquidity && res.velocity.sold > 0 && !liquidityTouched) {
+      if (res.velocity?.liquidity && res.velocity.sold > 0 && (fresh || !liquidityTouched)) {
         setLiquidity(res.velocity.liquidity);
       }
       const sxHit = res.stockx?.results?.[0] || null;

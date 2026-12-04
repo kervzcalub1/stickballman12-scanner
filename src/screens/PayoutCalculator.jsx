@@ -30,8 +30,9 @@ import { estDate } from '../lib/format.js';
 
 // The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
-// A barcode off the box: all digits, 12–14 of them (UPC-A, EAN-13, GTIN-14). A style code is never that.
-const upcOf = (raw) => { const t = String(raw || '').trim(); const d = t.replace(/[\s-]/g, ''); return /^\d{12,14}$/.test(d) ? d : ''; };
+// A barcode off the box: all digits — 12–14 of them (UPC-A, EAN-13, GTIN-14).
+// 8 digits is the short form the camera also reads (EAN-8, UPC-E). A style code always has a letter or a dash.
+const upcOf = (raw) => { const t = String(raw || '').trim(); const d = t.replace(/[\s-]/g, ''); return /^(?:\d{8}|\d{12,14})$/.test(d) && !/^\d{6}-\d{3}$/.test(t) ? d : ''; };
 const sizeSame = (a, b) => String(a ?? '').replace(/\s+/g, '').toUpperCase() === String(b ?? '').replace(/\s+/g, '').toUpperCase();
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
@@ -572,10 +573,12 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         const { product: p0 } = await api.searchUpc(upc);
         if (mine !== quoteSeq.current) return;           // another scan or a Clear came first
         if (!p0?.sku) { setError(`No shoe found for UPC ${upc}. Type the style code off the box label instead.`); return; }
-        // The size the UPC names, as the catalogue's own chip spells it; a size the catalogue
-        // does not list is still the size on this box, so it gets a chip of its own.
+        // The size the UPC names (`scannedSize` — the resolver's field), as the catalogue's own chip
+        // spells it; a size the catalogue does not list is still the size on this box, so it gets a
+        // chip of its own.
         const list = (p0.sizes || []).map((x) => String(typeof x === 'string' ? x : (x?.size ?? x?.label ?? '')));
-        const named = p0.size ? (list.find((l) => sizeSame(l, p0.size)) || String(p0.size)) : '';
+        const read = p0.scannedSize ?? p0.size ?? '';
+        const named = read ? (list.find((l) => sizeSame(l, read)) || String(read)) : '';
         const p = named && !list.some((l) => sizeSame(l, named)) ? { ...p0, sizes: [named, ...(p0.sizes || [])] } : p0;
         setProduct(p); setSkuInput(p.sku); setScanned({ upc, size: named });
         if (named) await tapSize(named, undefined, { product: p, force: true });
@@ -789,7 +792,8 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         )}
         {scanned && product && (
           <p className="pc-scanned" role="status">
-            Scanned UPC <b>{scanned.upc}</b> → <b>{product.sku}</b>{scanned.size ? <> · size <b>{scanned.size}</b></> : <> · <span className="pc-scanned-warn">the barcode did not say the size — tap it below</span></>}
+            Scanned UPC <b>{scanned.upc}</b> → <b>{product.sku}</b>{scanned.size ? <> · size <b>{scanned.size}</b></>
+              : <> · <span className="pc-scanned-warn">{sizes.length ? 'the barcode did not say the size — tap it below' : 'the barcode did not say the size and no sizes are listed for this shoe — type the sale price below'}</span></>}
           </p>
         )}
 

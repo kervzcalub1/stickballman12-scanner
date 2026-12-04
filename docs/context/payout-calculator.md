@@ -593,10 +593,10 @@ catalogue for 12 h and market data for 10 min.
 Alex: *"scan the UPC via a scanner or also via camera … if we scan the UPC, we get the SKU and the
 size also."* The Shoe box on the calculator takes a **UPC as well as a style code**
 (`src/screens/PayoutCalculator.jsx`, `lookUp`):
-- **12–14 digits** (spaces / dashes ignored) = a barcode → `api.searchUpc` (`POST /api/upc-search`,
+- **12–14 digits, or 8** (EAN-8 / UPC-E; spaces / dashes ignored) = a barcode → `api.searchUpc` (`POST /api/upc-search`,
   the receiving resolver: StockX → Nike → our stock → Alias). Anything else = a style code →
   `api.searchSku`, as before. A UPC is never sent to the style-code search.
-- A UPC names one shoe **and one size**: the shoe is set, the style code replaces the digits in the
+- A UPC names one shoe **and one size** (the resolver's `product.scannedSize` — NOT `size`): the shoe is set, the style code replaces the digits in the
   box, and that size is **priced straight away** (`tapSize(size, …, { product, force })` — `product`
   because the new shoe is not in state yet, `force` so scanning the same box twice prices it again
   instead of unticking the size). A size the catalogue does not list still gets its own chip. A UPC

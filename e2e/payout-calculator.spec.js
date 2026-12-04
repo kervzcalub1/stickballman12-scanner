@@ -568,7 +568,7 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
 
   test('a scanner types the UPC and presses Enter: the shoe, its size and the prices are all filled', async ({ page }) => {
     const quotes = [];
-    const asked = await open(page, { quoteSeen: quotes, upc: (r, upc) => r.fulfill({ json: { ok: true, product: { ...SHOE, size: upc === '196478217290' ? '10' : '9', upc } } }) });
+    const asked = await open(page, { quoteSeen: quotes, upc: (r, upc) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: upc === '196478217290' ? '10' : '9', upc } } }) });   // `scannedSize`: the resolver's own field (api/upc-search.js)
     await expect(page.getByText('Scanning the barcode on the box fills the shoe')).toBeVisible();
     await box(page).fill('196478217290');
     await box(page).press('Enter');
@@ -601,7 +601,7 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
   });
 
   test('a UPC that names a size the catalogue does not list still gets its size; one that names none asks for a tap', async ({ page }) => {
-    await open(page, { upc: (r, upc) => r.fulfill({ json: { ok: true, product: upc === '196478217375' ? { ...SHOE, size: '13.5' } : { ...SHOE, size: null } } }) });
+    await open(page, { upc: (r, upc) => r.fulfill({ json: { ok: true, product: upc === '196478217375' ? { ...SHOE, scannedSize: '13.5' } : upc === '196478217399' ? { ...SHOE, scannedSize: null, sizes: [] } : { ...SHOE, scannedSize: null } } }) });
     await box(page).fill('196478217375');
     await box(page).press('Enter');
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('13.5');
@@ -612,6 +612,11 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveCount(0);
     await page.locator('.pi-chip', { hasText: /^9$/ }).click();
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
+    // No size from the barcode AND no sizes listed for the shoe: there is nothing to tap, and the line does not say to.
+    await box(page).fill('196478217399');
+    await box(page).press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Scanned UPC' })).toContainText('no sizes are listed for this shoe — type the sale price below');
+    await expect(page.locator('.pi-sizegrid')).toHaveCount(0);
   });
 
   test('a UPC nobody knows says what to do next; a style code still goes to the style-code search', async ({ page }) => {
@@ -621,19 +626,23 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await expect(page.locator('.error')).toHaveText('No shoe found for UPC 196478217299. Type the style code off the box label instead.');
     await expect(page.locator('.pi-product')).toHaveCount(0);
     await expect(box(page)).toBeFocused();
-    // A style code — digits and a dash, or shorter than a barcode — is never taken for a UPC.
+    // The short barcodes the camera also reads (EAN-8 / UPC-E, 8 digits) are barcodes too.
+    await box(page).fill('96385074');
+    await box(page).press('Enter');
+    await expect(page.locator('.error')).toHaveText('No shoe found for UPC 96385074. Type the style code off the box label instead.');
+    // A style code — a letter or a dash in it, or a length no barcode has — is never taken for a UPC.
     for (const code of ['DZ5485-612', '553558-161', '12345678901']) {
       await box(page).fill(code);
       await box(page).press('Enter');
       await expect(page.locator('.pi-product-sku')).toHaveText('ID1481');
     }
-    expect(asked.upc).toEqual(['196478217299']);
+    expect(asked.upc).toEqual(['196478217299', '96385074']);
     expect(asked.sku.map((b) => b.sku)).toEqual(['DZ5485-612', '553558-161', '12345678901']);
   });
 
   test('the Scan button opens the camera and closes it again; on a phone the row fits', async ({ page, context }) => {
     await context.grantPermissions(['camera']).catch(() => {});
-    await open(page, { upc: (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, size: '10' } } }) });
+    await open(page, { upc: (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: '10' } } }) });
     await page.setViewportSize({ width: 390, height: 844 });
     const wide = await page.evaluate(() => [...document.querySelectorAll('.pc-lookup, .pc-lookup *, .pc-scan-hint')].filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).map((el) => el.className));
     expect(wide).toEqual([]);

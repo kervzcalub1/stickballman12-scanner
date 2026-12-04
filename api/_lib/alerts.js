@@ -358,7 +358,8 @@ const ROUTES = {
   newinv:    { main: '/report',        ph: '/ph/new-inventory' },
   cancellations: { main: '/cancellations', ph: '/ph/cancellations' },
   inboundissues: { main: '/inbound-issues', ph: '/ph/inbound-issues' },
-  manifestreports: { main: '/manifest-reports', ph: '/ph/manifest-reports' },
+  // The Manifest Discrepancies page is part of Inbound Issues (2026-12-05).
+  manifestreports: { main: '/inbound-issues', ph: '/ph/inbound-issues' },
   expected:  { main: '/expected',      ph: '/ph/expected' },
   postatus:  { main: '/reconcile',     ph: '/ph/po-status' },
   ebaysync:  { main: '/ebay?tab=sync', ph: '/ph/ebay-listings?tab=sync' },

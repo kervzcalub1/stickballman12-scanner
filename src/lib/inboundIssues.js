@@ -11,7 +11,7 @@
 import { toCsv } from './manifestCsv.js';
 import { estDate, estTime } from './format.js';
 import { ISSUE_TYPES, DEFECT_TYPES } from './constants.js';
-import { gapWords } from './manifestReports.js';
+import { gapWords, caseSupplier } from './manifestReports.js';
 
 // open        → nobody owns it yet (the alert went out; somebody has to take it)
 // in_progress → an owner is on it (contacting the supplier, starting a return …)
@@ -19,6 +19,11 @@ import { gapWords } from './manifestReports.js';
 // resolved    → done, with an outcome
 export const STATUSES = { open: 'New', in_progress: 'In progress', waiting: 'Waiting on supplier', resolved: 'Resolved' };
 export const OPEN_STATUSES = ['open', 'in_progress', 'waiting'];
+
+// Whose order a case is about (`order_source`, set by the server): the page keeps the two
+// apart, because an online order is chased with a store and a supplier order with a supplier.
+export const SOURCES = [['supplier', 'Supplier orders'], ['online', 'Online orders']];
+export const sourceLabel = (k) => (k === 'online' ? 'Online order' : 'Supplier order');
 
 // What the supplier gave us — the money side of the case.
 export const OUTCOMES = [
@@ -122,7 +127,7 @@ export function issueHeadline(r) {
 }
 
 const CSV_COLS = [
-  ['id', 'Case'], ['status', 'Status'], ['scope', 'Shipment / pair'], ['what', 'Problem'], ['description', 'Details'],
+  ['id', 'Case'], ['status', 'Status'], ['order_type', 'Order type'], ['scope', 'Shipment / pair'], ['what', 'Problem'], ['description', 'Details'],
   ['supplier', 'Supplier'], ['po_code', 'PO'], ['tracking_number', 'Tracking #'], ['batch_code', 'Batch'], ['box_number', 'Box'],
   ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['product', 'Shoe'], ['cost', 'Cost'],
   ['reported_by', 'Reported by'], ['reported', 'Reported (EST)'], ['owner', 'Owner'],
@@ -136,6 +141,8 @@ export function inboundIssuesCsv(rows) {
     ...r,
     id: `#${r.id}`,
     status: STATUSES[r.status] || r.status,
+    order_type: sourceLabel(r.order_source),
+    supplier: caseSupplier(r),          // the name on the card (a hand report's own supplier / store)
     scope: r.scope === 'pair' ? 'Pair' : 'Shipment',
     what: typeLabel(r.scope, r.type),
     cost: money(r.cost),

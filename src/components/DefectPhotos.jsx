@@ -13,7 +13,9 @@ const MAX = 4;
 // `sign(contentType)` → { uploadUrl, publicUrl }: where the picture goes. Defaults to the
 // per-VIN defect path; the receiving Issues step and the Inbound Issues page pass their own
 // (a shipment's photos have no VIN). `max` = how many this list may hold.
-export function DefectPhotos({ vin, photos = [], onChange, onSignOut, sign = null, max = MAX }) {
+// `onError` (optional): also told when a photo could not be uploaded — for a caller whose
+// uploader may be closed before the upload answers (the message here goes with it).
+export function DefectPhotos({ vin, photos = [], onChange, onSignOut, sign = null, max = MAX, onError = null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const cameraRef = useRef(null);   // capture=environment → opens the device camera
@@ -33,6 +35,7 @@ export function DefectPhotos({ vin, photos = [], onChange, onSignOut, sign = nul
     } catch (err) {
       if (err.unauthorized) return onSignOut?.();
       setError(err.message || 'Could not upload the photo.');
+      onError?.(err.message || 'Could not upload the photo.');
     } finally { setBusy(false); }
   }
 

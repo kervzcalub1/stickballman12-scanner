@@ -29,6 +29,27 @@ const readJson = async (k) => { try { return JSON.parse((await getSetting(k)) ||
 export const lastShopifyCheck = () => readJson(CHECK_KEY);
 export const lastMarketPass = () => readJson(MARKET_KEY);
 
+// What a new record says about the last FINISHED full read, worked out from the record before
+// it. `truncated` rides along because Restock must know whether that read was a WHOLE one
+// (restock.md): true / false only when a record SAYS so — a record from before the flag
+// existed is null, "not known", never false.
+const saidTruncated = (v) => (typeof v === 'boolean' ? v : null);
+/** For a read now starting: { at, variants, truncated } of the last finished one, or null. */
+export function prevFullRead(last) {
+  if (last?.state === 'done') return { at: last.at, variants: last.variants, truncated: saidTruncated(last.truncated) };
+  if (last?.prev) return last.prev;
+  // A retry after a FAILED read keeps what that record knew.
+  return last?.lastGood ? { at: last.lastGood, truncated: saidTruncated(last.lastGoodTruncated) } : null;
+}
+/** For a read that just failed: { lastGood, lastGoodTruncated }. */
+export function lastGoodFullRead(last) {
+  if (last?.state === 'done') return { lastGood: last.at, lastGoodTruncated: saidTruncated(last.truncated) };
+  return {
+    lastGood: last?.lastGood || last?.prev?.at || null,
+    lastGoodTruncated: typeof last?.lastGoodTruncated === 'boolean' ? last.lastGoodTruncated : saidTruncated(last?.prev?.truncated),
+  };
+}
+
 let fullRunning = false;
 /** Every Shopify variant → the stored copy. Never prunes on a partial read. */
 export async function shopifyFullCheck(by = 'auto (every 30 min)') {
@@ -40,7 +61,7 @@ export async function shopifyFullCheck(by = 'auto (every 30 min)') {
   const startedAt = new Date().toISOString();
   const put = (o) => setSetting(CHECK_KEY, JSON.stringify({ by, startedAt, pid: process.pid, ...o }), by).catch(() => {});
   try {
-    await put({ state: 'running', prev: last?.state === 'done' ? { at: last.at, variants: last.variants } : last?.prev || null });
+    await put({ state: 'running', prev: prevFullRead(last) });
     const r = await shopifyAllVariants({ paced: true });
     if (r.error) throw new Error(r.error);
     const before = await countShopifyListingVariants();
@@ -54,7 +75,7 @@ export async function shopifyFullCheck(by = 'auto (every 30 min)') {
   } catch (e) {
     console.error('[listings-watch] shopify full read:', e.message);
     await put({ state: 'failed', at: new Date().toISOString(), error: e.message.slice(0, 300),
-      lastGood: last?.state === 'done' ? last.at : last?.lastGood || null });
+      ...lastGoodFullRead(last) });
     return { error: e.message };
   } finally { fullRunning = false; }
 }

@@ -340,6 +340,21 @@ export function sendToChat(chatId, lines) {
   if (!chatId) return Promise.reject(new Error('No Telegram chat is set'));
   return enqueue(() => tg('sendMessage', { chat_id: chatId, text: htmlLines(lines), parse_mode: 'HTML', disable_web_page_preview: true }));
 }
+// The same, with the chat looked up AT DISPATCH — after any wait in the queue above, not when
+// the message was handed over. For a destination an admin can remove or change while a send
+// is waiting (restock.md): `getChatId` is asked when this message's turn comes. No chat then,
+// or the chat could not be looked up = nothing is sent, and the error says so (`notSent`), so
+// the caller knows it was never tried — unlike a timeout, after which it may have arrived.
+export function sendToChatLazy(getChatId, lines) {
+  if (!env('TELEGRAM_BOT_TOKEN')) return Promise.reject(new Error('TELEGRAM_BOT_TOKEN is not set'));
+  return enqueue(async () => {
+    let chatId;
+    try { chatId = await getChatId(); } catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { notSent: true }); }
+    if (!chatId) throw Object.assign(new Error('No Telegram chat is set'), { notSent: true });
+    await tg('sendMessage', { chat_id: chatId, text: htmlLines(lines), parse_mode: 'HTML', disable_web_page_preview: true });
+    return chatId;
+  });
+}
 // Pre-sell price moves (market competition + 🔒 lock) → their own group (owner, 2026-10-11).
 export const priceAlertChatId = () => env('PRICE_ALERT_CHAT_ID');
 export function sendPriceAlert(lines) {

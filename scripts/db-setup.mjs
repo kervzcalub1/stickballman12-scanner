@@ -4410,6 +4410,52 @@ await sql(`
 await sql(`CREATE INDEX IF NOT EXISTS buy_log_payments_buy_idx ON buy_log_payments (buy_id)`);
 // The screenshot(s) of the payment (owner, 2026-11-26: "for cross checking") — R2 public URLs.
 await sql(`ALTER TABLE buy_log_payments ADD COLUMN IF NOT EXISTS proof TEXT[] NOT NULL DEFAULT '{}'`);
+// ── Restock (docs/context/restock.md) ────────────────────────────────────────────────
+// Which good sellers are low or sold out. `restock_rows` is the list the page shows: one row
+// per style, replaced whole by every run of the job (api/_lib/restock.js), so it is a cache
+// of a calculation and holds nothing that cannot be worked out again. `restock_alerted` is
+// what the Telegram group has already been told, so a shoe is news once per sellout.
+await sql(`
+  CREATE TABLE IF NOT EXISTS restock_rows (
+    style       TEXT PRIMARY KEY,
+    name        TEXT NOT NULL DEFAULT '',
+    image       TEXT,
+    sold        INT NOT NULL DEFAULT 0,        -- units sold in the window, every channel
+    stock       INT NOT NULL DEFAULT 0,        -- what Shopify holds now
+    days_left   NUMERIC(8,1),                  -- NULL = nothing sold, so no pace
+    state       TEXT NOT NULL DEFAULT 'ok',    -- sold_out | low | sizes_out | unknown | ok
+    good        BOOLEAN NOT NULL DEFAULT FALSE, -- sold at least the "sells well" number
+    covered     BOOLEAN NOT NULL DEFAULT FALSE, -- pairs here or on the way already cover it
+    not_listed  INT NOT NULL DEFAULT 0,
+    presell     INT NOT NULL DEFAULT 0,        -- still for sale on Pre-sell Listings (never on Shopify)
+    incoming    INT NOT NULL DEFAULT 0,
+    approved    INT NOT NULL DEFAULT 0,
+    suggest     INT NOT NULL DEFAULT 0,
+    last_sold   TEXT,                          -- 'YYYY-MM-DD', EST
+    on_shopify  BOOLEAN NOT NULL DEFAULT FALSE,
+    sizes       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    computed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    gen         TEXT                           -- the run that published it
+  )`);
+await sql(`ALTER TABLE restock_rows ADD COLUMN IF NOT EXISTS presell INT NOT NULL DEFAULT 0`);
+// Which publication a row belongs to (the run's id). Two runs can start in the same
+// millisecond, so `computed_at` alone cannot tell their rows apart.
+await sql(`ALTER TABLE restock_rows ADD COLUMN IF NOT EXISTS gen TEXT`);
+// Every code the shoe goes by, '/'-joined without punctuation (it is shown under ONE; an
+// order, a box barcode or the sales may name another) — what a search matches.
+await sql(`ALTER TABLE restock_rows ADD COLUMN IF NOT EXISTS codes TEXT`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS restock_alerted (
+    style            TEXT PRIMARY KEY,
+    state            TEXT NOT NULL,                  -- as of the last pass
+    daily_state      TEXT,                           -- as of the last daily list it was on
+    sizes_out        TEXT[] NOT NULL DEFAULT '{}',   -- as of the last daily list
+    sold_out_sent_at TIMESTAMPTZ,                    -- the "sold out" message; cleared when stock is back
+    daily_at         TIMESTAMPTZ,                    -- last daily list it was on
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`ALTER TABLE restock_alerted ADD COLUMN IF NOT EXISTS daily_state TEXT`);
+
 await sql(`
   CREATE TABLE IF NOT EXISTS buy_log_pos (
     buy_id    BIGINT NOT NULL REFERENCES buy_logs(id) ON DELETE CASCADE,
@@ -4447,6 +4493,7 @@ const LIVE_TABLES = [
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',
+  'restock_rows',
 ];
 for (const t of LIVE_TABLES) {
   await sql(`DROP TRIGGER IF EXISTS sb_live ON ${t}`);   // the first, one-trigger version

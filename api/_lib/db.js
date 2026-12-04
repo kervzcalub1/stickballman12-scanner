@@ -17816,3 +17816,394 @@ export async function recentKcSendLines(minutes = 60, now = Date.now()) {
   const lines = rows.flatMap((r) => (Array.isArray(r.lines) ? r.lines : []));
   return lines.filter((l) => { const t = Date.parse(l?.at); return !Number.isFinite(t) || now - t < minutes * 60_000; });
 }
+
+// ── Restock (docs/context/restock.md) ────────────────────────────────────────────────
+// What the restock job reads from OUR database (sales come from Shopify), and the two tables
+// it writes: `restock_rows` (the list the page shows, replaced whole by every run) and
+// `restock_alerted` (what the Telegram group has already been told).
+
+/** Shopify's copy of every size, for the styles that have a style code. */
+export async function restockVariants() {
+  return db()`
+    SELECT style, size, qty, product_title, image, status
+      FROM shopify_listing_variants
+     WHERE coalesce(btrim(style), '') <> ''`;
+}
+
+/**
+ * Pairs waiting to be listed: ours, in the building, not on Shopify yet (`synced_shopify`
+ * false), per code + size. ONLY pairs the PH team will list — the same four exclusions as
+ * every PH path, because /ph/restock shows this number: PH_EXCLUDED_KINDS (in-store,
+ * existing stock, empty boxes), pre-sell holds, the waitlist, and the held statuses
+ * (no box, box swap, issue). A held pair is not a reason to stop buying.
+ */
+export async function restockNotListed() {
+  return db()`
+    SELECT upper(btrim(i.sku)) AS sku, btrim(coalesce(i.size, '')) AS size, count(*)::int AS qty
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND i.status NOT IN ('sold', 'shipped', 'missing', 'issue', 'pre_sold', 'no_box', 'box_swap')
+       AND NOT coalesce(i.synced_shopify, false)
+       AND NOT coalesce(i.pre_sell, false)
+       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+       AND coalesce(btrim(i.sku), '') <> ''
+     GROUP BY 1, 2`;
+}
+
+/**
+ * Pre-sell stock, one entry per row (docs/context/presell-listings.md): listed on Alias +
+ * StockX from its own stock, never on Shopify.
+ *   remaining     still for sale AND still pre-sell's: qty − sold − released_qty. A pair that
+ *                 arrived and was RELEASED to ordinary inventory (claimPresellArrival) is an
+ *                 `items` pair from then on — in "here, not listed" until PH lists it, in
+ *                 Shopify's stock after, gone when it sells. Counting it here too is how a
+ *                 shoe with nothing left read as covered.
+ *   links         per order still on its way: `qty` = pairs of this row pre-listed against it
+ *                 (presell_stock_po), `sold` = sales recorded against it (presell_sales.po_id,
+ *                 cancelled ones left out). Those are the SAME pairs as that order's, so
+ *                 src/lib/restock.js netSupply counts them once, order by order.
+ *   unattributed  sales of this row with no order on record.
+ */
+export async function restockPresell(draftDays = 45) {
+  return db()`
+    SELECT upper(btrim(s.sku)) AS sku, btrim(coalesce(s.size, '')) AS size,
+           greatest(s.qty - s.sold - coalesce(s.released_qty, 0), 0)::int AS remaining,
+           greatest(s.sold - coalesce(att.n, 0), 0)::int                  AS unattributed,
+           coalesce(li.links, '[]'::jsonb)                                AS links
+      FROM presell_stock s
+      LEFT JOIN LATERAL (
+        SELECT count(*)::int AS n FROM presell_sales ps
+         WHERE ps.stock_id = s.id AND ps.po_id IS NOT NULL AND coalesce(ps.ship_state, '') <> 'cancelled'
+      ) att ON true
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('po_id', x.po_id, 'qty', x.qty, 'sold',
+                 (SELECT count(*) FROM presell_sales ps
+                   WHERE ps.stock_id = s.id AND ps.po_id = x.po_id AND coalesce(ps.ship_state, '') <> 'cancelled'))
+               ORDER BY p.created_at, x.po_id) AS links
+          FROM presell_stock_po x
+          JOIN purchase_orders p ON p.id = x.po_id
+         WHERE x.stock_id = s.id AND x.qty > 0 AND p.order_kind = 'shoes'
+           AND (p.status = 'shipped' OR (p.status = 'draft' AND p.created_at > now() - make_interval(days => ${draftDays})))
+      ) li ON true
+     WHERE coalesce(btrim(s.sku), '') <> ''`;
+}
+
+/**
+ * Pairs on shoe orders that have not started arriving: shipped, or a draft made in the last
+ * `draftDays` (an older draft is an order nobody finished, not stock on its way).
+ *
+ * An order can carry TWO lists of the same pairs (purchase-orders.md "TWO lists on one
+ * order"): the order-level list (`po_box_id IS NULL`, what we paid for) and the per-box
+ * packing list. Each order is read ONE way — its order-level list when it has one, else what
+ * its labels declare (never a replacement label) — the same rule as poExpectedByKey.
+ * One row per order + code + size: netSupply needs to know WHICH order a pair is on.
+ */
+export async function restockIncoming(draftDays = 45) {
+  return db()`
+    WITH l AS (
+      SELECT l.po_id, l.sku, l.size, l.qty_expected, l.po_box_id, b.kind AS box_kind,
+             bool_or(l.po_box_id IS NULL) OVER (PARTITION BY l.po_id) AS has_order_list
+        FROM po_lines l
+        JOIN purchase_orders p ON p.id = l.po_id
+        LEFT JOIN po_boxes b ON b.id = l.po_box_id
+       WHERE p.order_kind = 'shoes' AND l.dimensions IS NULL
+         AND (p.status = 'shipped' OR (p.status = 'draft' AND p.created_at > now() - make_interval(days => ${draftDays})))
+    )
+    SELECT po_id, upper(btrim(sku)) AS sku, btrim(coalesce(size, '')) AS size, sum(qty_expected)::int AS qty
+      FROM l
+     WHERE coalesce(btrim(sku), '') <> '' AND qty_expected > 0
+       AND ((has_order_list AND po_box_id IS NULL)
+         OR (NOT has_order_list AND box_kind IS DISTINCT FROM 'replacement'))
+     GROUP BY 1, 2, 3`;
+}
+
+/**
+ * Pairs approved on buying requests still being bought (approved or funded, no order raised
+ * yet, touched in the last `days`). Shown beside the stock, never added to it: an approval
+ * is a plan, and the shop may not have the size.
+ */
+export async function restockApproved(days = 21) {
+  return db()`
+    SELECT upper(btrim(l.sku)) AS sku, btrim(coalesce(l.size, '')) AS size, sum(coalesce(l.qty, 1))::int AS qty
+      FROM buy_cart_lines l
+      JOIN buy_carts c ON c.id = l.cart_id
+     WHERE l.status = 'approved' AND c.status IN ('approved', 'funded') AND c.po_id IS NULL
+       AND greatest(l.updated_at, c.created_at) > now() - make_interval(days => ${days})
+       AND coalesce(btrim(l.sku), '') <> ''
+     GROUP BY 1, 2`;
+}
+
+export const RESTOCK_SNAPSHOT_KEY = 'restock_snapshot';
+const restockNote = (value) => {
+  if (value == null) return null;
+  const o = JSON.parse(value);                    // an unreadable note is an error, never "no note"
+  return o && typeof o === 'object' ? o : null;
+};
+/**
+ * Replace the whole list with this run's rows — ONE transaction: every row, the removal of
+ * what the run no longer has, and the snapshot note (the settings and counts these rows were
+ * worked out with). A reader sees the old list or the new one, never half of each; a failure
+ * anywhere leaves the old list and its note exactly as they were.
+ *
+ * Saves are taken one at a time across every server instance (an advisory lock held for the
+ * transaction), and a run that STARTED before the list now saved is turned away: an older
+ * run finishing late must not put back the list — and the window — a newer one replaced.
+ * @returns {{ saved: true } | { superseded: true, by: string }}
+ */
+export async function saveRestockRows(rows, at, snapshot = {}) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('restock_rows_save'))`);
+    // A note that cannot be parsed must not stop the very save that would replace it.
+    let cur = null;
+    try { cur = restockNote((await client.query('SELECT value FROM app_settings WHERE key = $1', [RESTOCK_SNAPSHOT_KEY])).rows[0]?.value); } catch { cur = null; }
+    // `gen` names the publication. Two runs can start in the same millisecond, so the time
+    // alone cannot tell their rows apart; what is not of THIS publication goes.
+    const gen = String(snapshot.gen || at);
+    // ONE order for every run, shared with the run status (restockRunOrder): the start time,
+    // and the run's id to break a tie. A run that is EARLIER in that order than the list now
+    // saved is turned away — so the list and the status always describe the same run.
+    if (cur?.at && restockRunOrder(cur.at, cur.gen) > restockRunOrder(at, gen)) {
+      await client.query('ROLLBACK');
+      return { superseded: true, by: cur.at };
+    }
+    for (let i = 0; i < rows.length; i += 400) {
+      const chunk = JSON.stringify(rows.slice(i, i + 400).map((r) => ({
+        style: r.style, codes: (Array.isArray(r.codes) ? r.codes : []).join('/'), name: r.name || '', image: r.image || null, sold: r.sold, stock: r.stock,
+        days_left: r.days_left, state: r.state, good: !!r.good, covered: !!r.covered, not_listed: r.not_listed, presell: r.presell || 0,
+        incoming: r.incoming, approved: r.approved, suggest: r.suggest, last_sold: r.last_sold || null,
+        on_shopify: !!r.on_shopify, sizes: r.sizes,
+      })));
+      await client.query(`
+        INSERT INTO restock_rows (style, codes, name, image, sold, stock, days_left, state, good, covered, not_listed, presell, incoming, approved, suggest, last_sold, on_shopify, sizes, computed_at, gen)
+        SELECT x.style, x.codes, x.name, x.image, x.sold, x.stock, x.days_left, x.state, x.good, x.covered, x.not_listed, x.presell, x.incoming, x.approved, x.suggest, x.last_sold, x.on_shopify, x.sizes, $2::timestamptz, $3
+          FROM jsonb_to_recordset($1::jsonb) AS x(style text, codes text, name text, image text, sold int, stock int, days_left numeric, state text,
+               good boolean, covered boolean, not_listed int, presell int, incoming int, approved int, suggest int, last_sold text, on_shopify boolean, sizes jsonb)
+        ON CONFLICT (style) DO UPDATE SET
+          codes = EXCLUDED.codes, name = EXCLUDED.name, image = EXCLUDED.image, sold = EXCLUDED.sold, stock = EXCLUDED.stock, days_left = EXCLUDED.days_left,
+          state = EXCLUDED.state, good = EXCLUDED.good, covered = EXCLUDED.covered, not_listed = EXCLUDED.not_listed, presell = EXCLUDED.presell,
+          incoming = EXCLUDED.incoming, approved = EXCLUDED.approved, suggest = EXCLUDED.suggest, last_sold = EXCLUDED.last_sold,
+          on_shopify = EXCLUDED.on_shopify, sizes = EXCLUDED.sizes, computed_at = EXCLUDED.computed_at, gen = EXCLUDED.gen`, [chunk, at, gen]);
+    }
+    await client.query('DELETE FROM restock_rows WHERE gen IS DISTINCT FROM $1', [gen]);
+    await client.query(`
+      INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ($1, $2, 'restock', now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [RESTOCK_SNAPSHOT_KEY, JSON.stringify({ ...snapshot, at, gen })]);
+    await client.query('COMMIT');
+    return { saved: true };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * ONE order for every restock run, used by BOTH the saved list and the run status: when the
+ * run started, and — two runs can start in the same millisecond — its id. Comparable as a
+ * string. (An unreadable time sorts first: anything real replaces it.)
+ */
+export function restockRunOrder(startedAt, runId) {
+  const t = Date.parse(startedAt);
+  return `${String(Number.isFinite(t) ? t : 0).padStart(15, '0')}|${runId ?? ''}`;
+}
+
+/**
+ * ONE alert pass at a time, across every server instance — a Postgres SESSION advisory lock
+ * on its own connection, held for as long as `fn` runs. It has no lease to run out while a
+ * send waits on Telegram, it cannot be released by anyone else, and if the process dies the
+ * connection goes and Postgres frees it. → fn's result, or `{ busy: true }` when another
+ * pass holds it (that pass is doing this work).
+ */
+export async function withRestockAlertLock(fn) {
+  const client = await pool().connect();
+  let held = false;
+  try {
+    held = (await client.query(`SELECT pg_try_advisory_lock(hashtext('restock_alert_pass')) AS ok`)).rows[0]?.ok === true;
+    if (!held) return { busy: true };
+    return await fn();
+  } finally {
+    if (held) { try { await client.query(`SELECT pg_advisory_unlock(hashtext('restock_alert_pass'))`); } catch { /* the connection is gone, and the lock with it */ } }
+    client.release();
+  }
+}
+
+/**
+ * The run's status (app_settings.restock_run), written only when it is not OLDER news than
+ * what is there: a run that started earlier and reports late — "running" after a newer run is
+ * done, or "error" after a newer run published — must not replace the newer run's status.
+ * One writer at a time (advisory lock), compared on `startedAt`.
+ * @returns {boolean} written
+ */
+export async function setRestockRun(state, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('restock_run_state'))`);
+    let cur = null;
+    try { cur = JSON.parse((await client.query(`SELECT value FROM app_settings WHERE key = 'restock_run'`)).rows[0]?.value || 'null'); } catch { cur = null; }
+    // The same order as the saved list's (restockRunOrder): start time, then the run's id.
+    const newer = cur?.startedAt && state?.startedAt && restockRunOrder(cur.startedAt, cur.runId) > restockRunOrder(state.startedAt, state.runId);
+    if (!newer) {
+      await client.query(`
+        INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ('restock_run', $1, $2, now())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`, [JSON.stringify(state), by || null]);
+    }
+    await client.query('COMMIT');
+    return !newer;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const RESTOCK_JOB = `good AND state IN ('sold_out', 'low', 'sizes_out')`;
+const RESTOCK_ORDER = `CASE state WHEN 'sold_out' THEN 0 WHEN 'low' THEN 1 WHEN 'sizes_out' THEN 2 WHEN 'unknown' THEN 3 ELSE 4 END, sold DESC, style`;
+// Several reads that must describe ONE saved list: run in a single REPEATABLE READ
+// transaction, so a refresh that commits between two of them is not seen by the later one.
+// (READ COMMITTED — the default — takes a new snapshot per statement: the rows of one list
+// could come back with the note, and so the sales window, of the next.)
+async function restockRead(fn) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const out = await fn((text, values) => client.query(text, values).then((r) => r.rows));
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+const readNote = async (q) => restockNote((await q('SELECT value FROM app_settings WHERE key = $1', [RESTOCK_SNAPSHOT_KEY]))[0]?.value);
+
+/**
+ * The page's read — rows, counts and the note they were made with, all of ONE saved list.
+ * No search = the restock jobs (good seller, low or out), `covered` ones only when asked.
+ * A search looks at EVERY shoe, good seller or not, by name or by any of the codes typed
+ * ("A / B" finds a shoe saved under either). `more` = there are rows past `limit`.
+ */
+export async function readRestockView({ q = '', state = '', covered = false, limit = 200, _between = null } = {}) {
+  const term = String(q || '').trim();
+  // No ceiling a list could outgrow: "Show more" must reach the last shoe, and the table
+  // holds one row per shoe we carry (about 1,400), so the whole of it is a bounded answer.
+  const lim = Math.max(1, Math.min(1_000_000, Math.round(Number(limit)) || 200));
+  return restockRead(async (query) => {
+    let rows;
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const codes = term.split(/[/,|]/).map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean).map((c) => `%${c}%`);
+      // `codes` = every code the shoe goes by (it is shown under one; an order, a box or the
+      // sales may name another).
+      rows = await query(`
+        SELECT * FROM restock_rows
+         WHERE name ILIKE $1 OR coalesce(nullif(codes, ''), regexp_replace(upper(style), '[^A-Z0-9]', '', 'g')) LIKE ANY($2::text[])
+         ORDER BY ${RESTOCK_ORDER} LIMIT $3`, [like, codes, lim + 1]);
+    } else {
+      rows = await query(`
+        SELECT * FROM restock_rows
+         WHERE ${RESTOCK_JOB} AND ($1::boolean OR NOT covered) AND ($2 = '' OR state = $2)
+         ORDER BY ${RESTOCK_ORDER} LIMIT $3`, [!!covered, state || '', lim + 1]);
+    }
+    // Test seam only: something that happens between two of this read's statements.
+    if (_between) await _between();
+    const [c] = await query(`
+      SELECT count(*) FILTER (WHERE NOT covered AND state = 'sold_out')::int  AS sold_out,
+             count(*) FILTER (WHERE NOT covered AND state = 'low')::int       AS low,
+             count(*) FILTER (WHERE NOT covered AND state = 'sizes_out')::int AS sizes_out,
+             count(*) FILTER (WHERE covered)::int                             AS covered
+        FROM restock_rows WHERE ${RESTOCK_JOB}`);
+    const [all] = await query('SELECT count(*)::int AS n, max(computed_at) AS at FROM restock_rows');
+    return { rows: rows.slice(0, lim), more: rows.length > lim, counts: { ...c, shoes: all.n, at: all.at }, snapshot: await readNote(query) };
+  });
+}
+
+/** The alert pass's read: the jobs the group is told about, and the note of the SAME list. */
+export async function readRestockJobs() {
+  return restockRead(async (query) => ({
+    jobs: await query(`SELECT * FROM restock_rows WHERE ${RESTOCK_JOB} AND NOT covered ORDER BY ${RESTOCK_ORDER}`),
+    snapshot: await readNote(query),
+  }));
+}
+
+export async function listRestockAlerted() {
+  return db()`SELECT style, state, daily_state, sizes_out, sold_out_sent_at, daily_at FROM restock_alerted`;
+}
+/**
+ * Remember what a shoe looked like. `state` moves with every pass; `daily_state` and
+ * `sizes_out` move ONLY when a daily list carried the shoe (`daily`), because "new since the
+ * last list" has to be measured against the last list and not against half an hour ago.
+ */
+export async function upsertRestockAlerted(rows) {
+  if (!rows.length) return;
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.style, state: r.state, sizes_out: r.sizes_out || [], sold_out_sent: !!r.sold_out_sent, daily: !!r.daily })));
+  await db()`
+    INSERT INTO restock_alerted (style, state, daily_state, sizes_out, sold_out_sent_at, daily_at)
+    SELECT x.style, x.state, CASE WHEN x.daily THEN x.state END,
+           CASE WHEN x.daily THEN ARRAY(SELECT jsonb_array_elements_text(x.sizes_out)) ELSE '{}'::text[] END,
+           CASE WHEN x.sold_out_sent THEN now() END, CASE WHEN x.daily THEN now() END
+      FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, state text, sizes_out jsonb, sold_out_sent boolean, daily boolean)
+    ON CONFLICT (style) DO UPDATE SET
+      state = EXCLUDED.state,
+      daily_state = coalesce(EXCLUDED.daily_state, restock_alerted.daily_state),
+      sizes_out = CASE WHEN EXCLUDED.daily_at IS NOT NULL THEN EXCLUDED.sizes_out ELSE restock_alerted.sizes_out END,
+      sold_out_sent_at = coalesce(EXCLUDED.sold_out_sent_at, restock_alerted.sold_out_sent_at),
+      daily_at = coalesce(EXCLUDED.daily_at, restock_alerted.daily_at),
+      updated_at = now()`;
+}
+/**
+ * Take these sold-out shoes for THIS pass: each one's `sold_out_sent_at` is set only where it
+ * was empty, in one statement, and only the shoes this call actually took come back. Two
+ * passes running at once — on two instances, or one outliving the other's patience — cannot
+ * both take the same shoe, so a sellout is sent by at most one of them. A send that is then
+ * refused gives the shoes back (clearRestockSoldOut).
+ */
+export async function claimRestockSoldOut(rows) {
+  if (!rows.length) return [];
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.style, state: r.state })));
+  const out = await db()`
+    INSERT INTO restock_alerted (style, state, sold_out_sent_at)
+    SELECT x.style, x.state, now() FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, state text)
+    ON CONFLICT (style) DO UPDATE SET sold_out_sent_at = now(), state = EXCLUDED.state, updated_at = now()
+     WHERE restock_alerted.sold_out_sent_at IS NULL
+    RETURNING style`;
+  return out.map((r) => r.style);
+}
+// "Only while the list I read is still the saved one" — the guard on a pass's CLEAN-UP. A pass
+// that was held up (a slow send) may finish after a newer list was saved and a newer pass
+// recorded things against it; its clean-up is then stale and must do nothing. One statement,
+// so the check and the write cannot be split.
+/**
+ * These shoes left the list (restocked, covered, no longer a good seller): forget them, so a
+ * later sellout is news again. ONLY the shoes named — never "everything I did not see", which
+ * would delete what a newer pass has just recorded — and only while `gen` is still the saved list.
+ */
+export async function forgetRestockAlerted(styles, gen) {
+  if (!styles.length) return;
+  await db()`DELETE FROM restock_alerted WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
+}
+/** Everything not on the first list ever seen (the seeding pass; nothing can be newer yet). */
+export async function pruneRestockAlerted(keepStyles) {
+  await db()`DELETE FROM restock_alerted WHERE NOT (style = ANY(${keepStyles}::text[]))`;
+}
+/**
+ * The "sold out" message may be sent again. With `gen`: back above zero on THAT list, and only
+ * while it is still the saved one. Without: a refused send giving back its own claim.
+ */
+export async function clearRestockSoldOut(styles, gen = null) {
+  if (!styles.length) return;
+  if (gen == null) {
+    await db()`UPDATE restock_alerted SET sold_out_sent_at = NULL, updated_at = now() WHERE style = ANY(${styles}::text[])`;
+  } else {
+    await db()`UPDATE restock_alerted SET sold_out_sent_at = NULL, updated_at = now()
+                WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
+  }
+}

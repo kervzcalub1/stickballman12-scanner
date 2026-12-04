@@ -24,6 +24,8 @@ import { BLOCKERS as SHEIN_BLOCKERS, STATUS_CODES, searchTerms } from '../../src
 import { REJECT_CODES } from '../../src/lib/sheinRejected.js';
 import { photoKey, PHOTO_SKIP_MAX } from '../../src/lib/sheinPublish.js';
 import { styleIn } from '../../src/lib/cancellations.js';
+import { skuCodes } from '../../src/lib/sku.js';
+import { sizeMatchKey } from '../../src/lib/iiExport.js';
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
@@ -15336,6 +15338,82 @@ export async function listManifestReports({ view = 'open', days = 90 } = {}) {
   return { rows: rows.map(inboundRow), counts: c };
 }
 const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
+
+// ── II Export (docs/context/ii-export.md) ────────────────────────────────────────────
+// Every pair we HOLD and could put up for sale through Intelligent Inventory. "Hold" =
+// boxed, and not in a state that means gone, spoken for, or set aside:
+//   sold / shipped / used (terminal), missing, issue (held for a claim), no_box and
+//   box_swap (not sellable until boxed), returned, pre_sold (promised to a buyer — the
+//   STATUS, which Inventory can set by hand without touching the pre_sell flag);
+//   nor a pre_sell pair, nor one on the waitlist (kept off listing until its date),
+//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an empty shoe box
+//   (kind = 'boxes': stock, but not a shoe).
+// IN-STORE buys (kind = 'instore') and counted old stock (kind = 'existing') ARE in. Day to day
+// an in-store buy is listed by hand and never through II (in-store.md) — but this file is the
+// RESET after the recount: "everything that's on the shelf will be listed through II" (owner,
+// 2026-12-04). Those two kinds are never priced by the PH side, so most of them have no Global
+// Indicator: the page prices them by the pricing rule (api/ii-export/price.js).
+export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned', 'pre_sold'];
+export const II_EXPORT_EXCLUDED_KINDS = ['boxes'];
+// A style code as a key: letters and digits only, so "KI4559" and "KI-4559" are one code (as `sameSku` reads them).
+const iiCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+/**
+ * Every row, uncapped (the file must be able to hold all of it), each with a cost to fall
+ * back on when the pair has none of its own:
+ *   `upc_cost`  = the NEWEST cost we hold for the same UPC (leading zeros aside);
+ *   `size_cost` = the NEWEST cost among pairs sharing ANY style code with it (`skuCodes`:
+ *                 "A/B" and "B" are the same shoe) in the same shoe size (`sizeMatchKey`:
+ *                 "9" = "9.0" = "9 M"; a women's 9 is not a men's 9; an unknown size matches nothing).
+ * Both are read from SHOES only — an empty shoe box carries the shoe's SKU, size and UPC and
+ * costs $3 — and from sold pairs too (a sold pair still tells what that shoe cost).
+ */
+export async function listIiExportItems() {
+  const [rows, costs] = await Promise.all([
+    rawQuery(`
+      SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
+             i.created_at, i.location_code, b.date_received, b.kind
+        FROM items i
+        LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.with_box = true
+         AND i.status <> ALL($1::text[])
+         AND i.pre_sell = false
+         AND i.goat_only = false
+         AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+         AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
+       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_EXCLUDED_KINDS]),
+    // Newest first: a row's position IS its age, so "newest" below is "smallest position".
+    rawQuery(`
+      SELECT i.sku, i.size, i.upc, i.cost, i.gender, i.name
+        FROM items i
+        LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.cost IS NOT NULL AND (b.kind IS NULL OR b.kind <> 'boxes')
+       ORDER BY i.created_at DESC, i.id DESC`),
+  ]);
+  const byUpc = new Map(); const bySize = new Map();
+  costs.forEach((c, at) => {
+    const u = String(c.upc || '').replace(/^0+/, '');
+    if (u && !byUpc.has(u)) byUpc.set(u, c.cost);
+    const z = sizeMatchKey(c.size, { gender: c.gender, name: c.name });
+    if (!z) return;
+    for (const code of skuCodes(c.sku)) {
+      const k = `${iiCode(code)}|${z}`;
+      if (iiCode(code) && !bySize.has(k)) bySize.set(k, { cost: c.cost, at });
+    }
+  });
+  return {
+    rows: rows.map((r) => {
+      const u = String(r.upc || '').replace(/^0+/, '');
+      const z = sizeMatchKey(r.size, { gender: r.gender, name: r.name });
+      // Across ALL of this pair's style codes, the newest — not the first code that has one.
+      let best = null;
+      if (z) for (const code of skuCodes(r.sku)) {
+        const hit = bySize.get(`${iiCode(code)}|${z}`);
+        if (hit && (best == null || hit.at < best.at)) best = hit;
+      }
+      return { ...r, upc_cost: u ? byUpc.get(u) ?? null : null, size_cost: best ? best.cost : null };
+    }),
+  };
+}
 
 /**
  * An OPEN manifest / online-order case already about this parcel (same tracking number,

@@ -267,13 +267,12 @@ export const api = {
   markCancellationsSent: (ids) => post('/api/cancellations/action', { ids, action: 'submit' }),
   removeCancellation: (id, reason) => post('/api/cancellations/action', { id, action: 'remove', reason }),
   // Inbound issues (docs/context/inbound-issues.md)
-  inboundIssues: (view = 'open', days = '30') => get(`/api/inbound-issues/list?view=${encodeURIComponent(view)}&days=${encodeURIComponent(days)}`),
+  inboundIssues: (view = 'open', days = '30', from = '', sup = '', q = '') => get(`/api/inbound-issues/list?view=${encodeURIComponent(view)}&days=${encodeURIComponent(days)}${from ? `&from=${encodeURIComponent(from)}` : ''}${from === 'supplier' && sup ? `&sup=${encodeURIComponent(sup)}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   inboundIssue: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}`),
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),
-  // Manifest discrepancy reports (docs/context/manifest-reports.md)
-  manifestReports: (view = 'open') => get(`/api/inbound-issues/manifests?view=${encodeURIComponent(view)}`),
+  // Manifest discrepancy report: its cases are on Inbound Issues (docs/context/manifest-reports.md)
   reportManifestDiscrepancy: (body) => post('/api/inbound-issues/manifest-report', body),
   cancellationPhoto: (photoId) => downloadBlob(`/api/cancellations/photo?id=${encodeURIComponent(photoId)}`),
   searchSku: (sku) => post('/api/sku-search', { sku }),

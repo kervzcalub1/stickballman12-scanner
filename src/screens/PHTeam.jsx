@@ -43,7 +43,7 @@ import { Expected } from './Expected.jsx';
 import { TrackingDuplicates } from './TrackingDuplicates.jsx';
 import { Cancellations } from './Cancellations.jsx';
 import { InboundIssues } from './InboundIssues.jsx';
-import { ManifestReports } from './ManifestReports.jsx';
+import { movedManifestUrl } from '../lib/manifestReports.js';
 import { Receipts } from './Receipts.jsx';
 import { PresellListings } from './PresellListings.jsx';
 import { AliasCross } from './AliasCross.jsx';
@@ -114,7 +114,7 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     if (page === 'duptracking') return <TrackingDuplicates user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'cancellations') return <Cancellations onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'inboundissues') return <InboundIssues onHome={() => goPage(null)} onSignOut={onSignOut} />;
-    if (page === 'manifestreports') return <ManifestReports onHome={() => goPage(null)} onSignOut={onSignOut} />;
+    if (page === 'manifestreports') { window.location.replace(movedManifestUrl(window.location.pathname, window.location.search)); return null; }
     if (page === 'shopifylistings') return <ShopifyListings onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'ebayreprice') return <EbayReprice onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'temureprice') return <TemuReprice onHome={() => goPage(null)} onSignOut={onSignOut} />;
@@ -245,6 +245,8 @@ function phCardBadges(key, c) {
   if (key === 'request') return [['Pending audit', c.rescale_requests], ['Audited', c.rescale_requests_audited, 'ok']];
   if (key === 'reconcile') return homeCardBadges('reconcile', c);
   if (key === 'batches') return homeCardBadges('batches', c);
+  // Untaken cases, and how many of them are urgent (a parcel that does not match its paper).
+  if (key === 'inboundissues') return [['New', c.inbound_issues_new], ['Urgent', c.manifest_reports_new]];
   return [];
 }
 

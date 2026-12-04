@@ -15126,6 +15126,52 @@ export async function listCancellationsForDay(ymd) {
 // so the reads that use them go through rawQuery with positional parameters.
 const rawQuery = (text, values = []) => new Query(text, values);
 
+// Whose order the case is about (owner, 2026-12-05: online orders and supplier orders are
+// worked apart): 'online' = a parcel from a store we bought from ourselves, 'supplier' =
+// a delivery from one of our suppliers. A hand report says which it is; otherwise the
+// parcel is an online order's when one is on file for it (INBOUND_ISSUE_FROM's `oo`).
+const INBOUND_ISSUE_SOURCE = `CASE
+    WHEN ii.type = 'online_order' THEN 'online'
+    WHEN ii.manifest->>'origin' IN ('online', 'supplier') THEN ii.manifest->>'origin'
+    WHEN oo.id IS NOT NULL THEN 'online'
+    ELSE 'supplier' END`;
+// The name a case is filed under on the Supplier orders pile — the one its card shows
+// (`caseSupplier` in src/lib/manifestReports.js, same rule): a hand report's own supplier /
+// store, else the delivery's supplier.
+// The WHOLE name (a supplier name may be 200 characters; two that differ only at the end are two).
+const INBOUND_ISSUE_SUPPLIER = `btrim(regexp_replace(coalesce(
+    CASE WHEN ii.manifest IS NOT NULL THEN coalesce(nullif(btrim(ii.manifest->>'store'), ''), nullif(btrim(oo.store), '')) END,
+    b.supplier_name, ii.supplier, ''), '\\s+', ' ', 'g'))`;
+// What the page's search box reads on a case, as one text — the SAME fields, by the same rules, as
+// the filter in src/screens/InboundIssues.jsx (so the search can be done BEFORE the row limit and
+// nothing the page would then drop can take a matching case's place): the shown supplier / PO /
+// tracking # / batch / SKU / shoe (not their fallbacks too), Details only for a manifest-type case,
+// a report's store, order #, note and shoe rows. Fields are joined by a character nobody types,
+// so a term never matches across two fields. (The problem's NAME is matched by kind, in JS.)
+const INBOUND_ISSUE_HAY = `concat_ws(chr(31), '#' || ii.id, coalesce(b.supplier_name, ii.supplier), coalesce(po.po_code, ii.po_code),
+    coalesce(bx.tracking_number, b.tracking_number, ii.tracking_number), coalesce(b.batch_code, ii.batch_code), ii.vin,
+    coalesce(i.sku, ii.sku), coalesce(i.name, ii.product), ii.owner, ii.reported_by, oo.store, oo.order_number, ii.supplier_ref,
+    CASE WHEN ii.type IN ('manifest', 'online_order') THEN ii.description END,
+    ii.manifest->>'store', ii.manifest->>'orderNumber', ii.manifest->>'note',
+    (SELECT string_agg(l->>'shoe', chr(31)) FROM jsonb_array_elements(
+       CASE WHEN jsonb_typeof(ii.manifest->'lines') = 'array' THEN ii.manifest->'lines' ELSE '[]'::jsonb END) l))`;
+// Case-blind matching, the browser's way. The page compares with JavaScript's toUpperCase(),
+// which turns some single letters into SEVERAL ("ß" -> "SS", "ﬁ" -> "FI"); the database's upper()
+// leaves those alone. So both the text and the search term have those letters spelled out first
+// (the same list JavaScript uses, worked out once here), and then BOTH go through the database's
+// upper() — "Straße", "STRASSE" and "strasse" all find each other.
+const UPPER_EXPANSIONS = (() => {
+  const out = [];
+  for (let cp = 0x80; cp < 0xFFFF; cp += 1) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const ch = String.fromCharCode(cp); const up = ch.toUpperCase();
+    if (up.length > 1) out.push([ch, up]);
+  }
+  return out;
+})();
+const sqlText = (v) => `'${String(v).replace(/'/g, "''")}'`;
+const foldSql = (expr) => `upper(${UPPER_EXPANSIONS.reduce((e, [from, to]) => `replace(${e}, ${sqlText(from)}, ${sqlText(to)})`, expr)})`;
+const foldTerm = (t) => [...String(t)].map((c) => { const u = c.toUpperCase(); return c.length === 1 && u.length > 1 ? u : c; }).join('');
 const INBOUND_ISSUE_COLS = `
   ii.id, ii.scope, ii.type, ii.description, ii.expected_count, ii.received_count, ii.photos,
   ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status,
@@ -15145,7 +15191,9 @@ const INBOUND_ISSUE_COLS = `
   b.date_received, b.buyer_name, b.kind AS batch_kind, b.no_tracking,
   po.date_of_purchase AS po_date, po.tag_code AS po_tag,
   i.status AS item_status, i.image_url, i.location_code,
-  oo.id AS online_order_id, oo.store AS online_store, oo.order_number AS online_order_number`;
+  oo.id AS online_order_id, oo.store AS online_store, oo.order_number AS online_order_number,
+  ${INBOUND_ISSUE_SOURCE} AS order_source,
+  ${INBOUND_ISSUE_SUPPLIER} AS case_supplier`;
 // The FROM every read shares. The online order is the one the batch was linked to by hand
 // (Batch page), else matched by the parcel's tracking number — the same key receiving
 // uses to say "this box is that online order".
@@ -15287,13 +15335,30 @@ export async function getInboundIssue(id) {
 
 /**
  * The page's list. view: open | in_progress | waiting | mine | warehouse | resolved | all.
- * Open work shows whatever its age; `days` only trims resolved cases.
+ * source: 'supplier' | 'online' | null (both) — whose order the case is about.
+ * Open work shows whatever its age; `days` only trims resolved cases. On New the urgent
+ * cases (a parcel that does not match its paper) are first, before the row limit applies.
+ * supplier (Supplier pile only): one supplier's cases, by the name on the card.
+ * counts = the tabs' numbers for the chosen source; sources = cases not resolved, per source;
+ * suppliers = the names the picker offers (Supplier pile).
  */
-export async function listInboundIssues({ view = 'open', days = null, uid = null } = {}) {
+export async function listInboundIssues({ view = 'open', days = null, uid = null, source = null, supplier = null, search = null, labelOf = null } = {}) {
   const d = Number.isInteger(Number(days)) && Number(days) > 0 ? Number(days) : null;
-  const rows = await rawQuery(`
-    SELECT ${INBOUND_ISSUE_COLS} ${INBOUND_ISSUE_FROM}
-     WHERE (  $1 = 'all'
+  const src = source === 'supplier' || source === 'online' ? source : null;
+  // One supplier's cases (Supplier orders pile only), asked of the DATABASE, before the row
+  // limit: a supplier whose cases sit behind 1,500 others is still found.
+  const sup = src === 'supplier' && String(supplier || '').trim() ? String(supplier).trim() : null;
+  // The search box, asked of the database too (before the row limit). The page searches the
+  // problem's NAME as well ("Shoe boxes damaged"), which is not stored: the kinds whose name
+  // matches are worked out here and matched by kind.
+  const typed = String(search || '').trim();
+  const term = typed ? foldTerm(typed) : null;
+  let kinds = [];
+  if (term && typeof labelOf === 'function') {
+    const all = await db()`SELECT DISTINCT scope, type FROM inbound_issues`;
+    kinds = all.filter((k) => String(labelOf(k.scope, k.type) || '').toUpperCase().includes(typed.toUpperCase())).map((k) => `${k.scope}:${k.type}`);
+  }
+  const where = `(  $1 = 'all'
            OR ($1 = 'open' AND ii.status = 'open')
            OR ($1 = 'in_progress' AND ii.status = 'in_progress')
            OR ($1 = 'waiting' AND ii.status = 'waiting')
@@ -15301,41 +15366,36 @@ export async function listInboundIssues({ view = 'open', days = null, uid = null
            OR ($1 = 'warehouse' AND ii.status <> 'resolved' AND ii.warehouse_task IS NOT NULL AND ii.warehouse_done_at IS NULL)
            OR ($1 = 'resolved' AND ii.status = 'resolved'))
        AND ($3::int IS NULL OR ii.status <> 'resolved' OR ii.resolved_at > now() - make_interval(days => $3::int))
-     ORDER BY CASE WHEN ii.status = 'resolved' THEN 1 ELSE 0 END, ii.created_at ${view === 'resolved' || view === 'all' ? 'DESC' : 'ASC'}, ii.id
-     LIMIT 1500`, [view, uid, d]);
-  const [c] = await db()`
-    SELECT count(*) FILTER (WHERE status = 'open')::int AS open,
-           count(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
-           count(*) FILTER (WHERE status = 'waiting')::int AS waiting,
-           count(*) FILTER (WHERE status <> 'resolved' AND owner_user_id = ${uid}::bigint)::int AS mine,
-           count(*) FILTER (WHERE status <> 'resolved' AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL)::int AS warehouse
-      FROM inbound_issues`;
-  return { rows: rows.map(inboundRow), counts: c };
-}
-
-/**
- * The Manifest Discrepancies page (manifest-reports.md): the cases about a parcel that does
- * not match its paperwork — reported by hand (`manifest`) or found against a recorded online
- * order (`online_order`). view: open | working | resolved | all. Resolved ones from the last
- * `days` only; open work whatever its age.
- */
-export async function listManifestReports({ view = 'open', days = 90 } = {}) {
+       AND ($4::text IS NULL OR ${INBOUND_ISSUE_SOURCE} = $4::text)`;
   const rows = await rawQuery(`
     SELECT ${INBOUND_ISSUE_COLS} ${INBOUND_ISSUE_FROM}
-     WHERE ii.type = ANY($2::text[])
-       AND (  $1 = 'all'
-           OR ($1 = 'open' AND ii.status = 'open')
-           OR ($1 = 'working' AND ii.status IN ('in_progress', 'waiting'))
-           OR ($1 = 'resolved' AND ii.status = 'resolved'))
-       AND (ii.status <> 'resolved' OR ii.resolved_at > now() - make_interval(days => $3::int))
+     WHERE ${where}
+       AND ($6::text IS NULL OR ${INBOUND_ISSUE_SUPPLIER} = $6::text)
+       AND ($7::text IS NULL OR position(upper($7::text) in ${foldSql(INBOUND_ISSUE_HAY)}) > 0 OR (ii.scope || ':' || ii.type) = ANY($8::text[]))
      ORDER BY CASE WHEN ii.status = 'resolved' THEN 1 ELSE 0 END,
-              CASE WHEN ii.status = 'open' THEN 0 ELSE 1 END, ii.created_at DESC, ii.id DESC
-     LIMIT 1000`, [view, MANIFEST_CASE_TYPES, days]);
-  const [c] = await db()`
-    SELECT count(*) FILTER (WHERE status = 'open')::int AS open,
-           count(*) FILTER (WHERE status IN ('in_progress', 'waiting'))::int AS working
-      FROM inbound_issues WHERE type = ANY(${MANIFEST_CASE_TYPES})`;
-  return { rows: rows.map(inboundRow), counts: c };
+              ${view === 'open' ? `CASE WHEN ii.type = ANY($5::text[]) THEN 0 ELSE 1 END,` : `$5::text[] IS NULL,`}
+              ii.created_at ${view === 'resolved' || view === 'all' ? 'DESC' : 'ASC'}, ii.id
+     LIMIT 1500`, [view, uid, d, src, MANIFEST_CASE_TYPES, sup, term, kinds]);
+  // The picker: every supplier with a case on this tab of the Supplier pile, not only those
+  // among the rows returned.
+  const suppliers = src !== 'supplier' ? [] : (await rawQuery(`
+    SELECT DISTINCT ${INBOUND_ISSUE_SUPPLIER} AS name ${INBOUND_ISSUE_FROM}
+     WHERE ${where} ORDER BY 1`, [view, uid, d, src])).map((r) => r.name).filter(Boolean);
+  // Open work only, so the source of each case (one lookup per row) is asked of few rows.
+  const open = await rawQuery(`
+    SELECT ii.status, ii.owner_user_id, ii.warehouse_task, ii.warehouse_done_at, ${INBOUND_ISSUE_SOURCE} AS order_source
+      ${INBOUND_ISSUE_FROM}
+     WHERE ii.status <> 'resolved'`, []);
+  const counts = { open: 0, in_progress: 0, waiting: 0, mine: 0, warehouse: 0 };
+  const sources = { supplier: 0, online: 0 };
+  for (const r of open) {
+    sources[r.order_source] = (sources[r.order_source] || 0) + 1;
+    if (src && r.order_source !== src) continue;
+    counts[r.status] = (counts[r.status] || 0) + 1;
+    if (uid != null && r.owner_user_id != null && Number(r.owner_user_id) === Number(uid)) counts.mine += 1;
+    if (r.warehouse_task && !r.warehouse_done_at) counts.warehouse += 1;
+  }
+  return { rows: rows.map(inboundRow), counts, sources, suppliers };
 }
 const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 
@@ -15515,10 +15575,16 @@ export async function setInboundWarehouseTask(id, { actor, task }) {
   await logInboundIssueEvent(id, 'warehouse_task', actor, task);
   return getInboundIssue(id);
 }
-export async function doneInboundWarehouseTask(id, { actor, note = null }) {
+// `taskAt`: when the job the worker is confirming was asked (the page sends what it showed).
+// A job that was REPLACED since then is not this one: nothing is marked, the caller says so.
+export async function doneInboundWarehouseTask(id, { actor, note = null, taskAt = null }) {
   const rows = await db()`UPDATE inbound_issues SET warehouse_done_by = ${actor}, warehouse_done_at = now(),
                             updated_at = now(), last_activity_at = now()
-                           WHERE id = ${id} AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL RETURNING id`;
+                           WHERE id = ${id} AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL
+                             AND status <> 'resolved'          -- a closed case has no job left to confirm
+                             AND (${taskAt}::timestamptz IS NULL
+                                  OR date_trunc('milliseconds', warehouse_task_at) = date_trunc('milliseconds', ${taskAt}::timestamptz))
+                           RETURNING id`;
   if (!rows.length) return null;
   await logInboundIssueEvent(id, 'warehouse_done', actor, note);
   return getInboundIssue(id);

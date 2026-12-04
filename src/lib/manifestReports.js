@@ -12,7 +12,25 @@
 // against a recorded online order (type `online_order`) are the same kind of problem and
 // sit on the same page.
 
-/** The case types the Manifest Discrepancies page lists. */
+/**
+ * Where an old Manifest Discrepancies link goes now that the page is part of Inbound Issues
+ * (2026-12-05): same case (`id`), same form (`new`), the nearest tab. Old Telegram messages
+ * and bookmarks keep working.
+ */
+export function movedManifestUrl(pathname, search) {
+  const q = new URLSearchParams(search || ''); const out = new URLSearchParams();
+  if (q.get('id')) out.set('id', q.get('id'));
+  if (q.get('new')) out.set('new', q.get('new'));
+  // "Being worked" was In progress AND Waiting: no one tab here is both, so it lands on All
+  // (which holds them). The old page kept resolved cases for 90 days.
+  const view = { working: 'all', resolved: 'resolved', all: 'all' }[q.get('view')];
+  if (view) { out.set('view', view); out.set('days', '90'); }
+  if (q.get('q')) out.set('q', q.get('q'));
+  const qs = out.toString();
+  return `${String(pathname || '').startsWith('/ph/') ? '/ph/inbound-issues' : '/inbound-issues'}${qs ? `?${qs}` : ''}`;
+}
+
+/** The case types that are "the paper does not match the box" (urgent, manifest-vs-box card). */
 export const MANIFEST_TYPES = ['manifest', 'online_order'];
 export const isManifestCase = (r) => MANIFEST_TYPES.includes(String(r?.type || ''));
 
@@ -220,3 +238,60 @@ export const VIEWS = [
   ['resolved', 'Resolved'],
   ['all', 'All'],
 ];
+
+/**
+ * The name a case is filed under on the Supplier orders pile: what its card shows. A hand
+ * report names its own supplier (it can differ from the batch the parcel was received as);
+ * any other case has the delivery's supplier.
+ */
+export const caseSupplier = (r) => (typeof r?.case_supplier === 'string' ? r.case_supplier : str(r?.manifest ? (r.manifest.store || r.online_store || r.supplier) : r?.supplier, 300));   // the server's own answer when it gave one
+
+/** Which pile a case is on (the server's `order_source`). */
+export const pileOf = (r) => (r?.order_source === 'online' ? 'online' : 'supplier');
+
+/**
+ * The Inbound Issues list as cards, in the list's own order: manifest cases of one order
+ * share a card (it sits where the first of them sat), everything else is a card of its own.
+ * A card never crosses the piles: a supplier's order and a store's order with the same name
+ * and number are two cards, one on each pile. With `urgentFirst` (the New tab) the cards
+ * holding an untaken manifest case come first.
+ *   -> [{ key, store, orderNumber, rows: [...] }]
+ */
+export function issueCards(rows, urgentFirst = false) {
+  const list = Array.isArray(rows) ? rows : [];
+  const of = new Map();
+  for (const pile of ['supplier', 'online']) {
+    for (const g of groupManifestReports(list.filter((r) => isManifestCase(r) && pileOf(r) === pile))) {
+      const card = { ...g, key: `${pile}:${g.key}` };
+      for (const r of g.rows) of.set(r.id, card);
+    }
+  }
+  const out = []; const seen = new Set();
+  for (const r of list) {
+    const g = of.get(r.id) || { key: `#${r.id}`, rows: [r] };
+    if (seen.has(g.key)) continue;
+    seen.add(g.key); out.push(g);
+  }
+  if (!urgentFirst) return out;
+  const urgent = (g) => g.rows.some((r) => r.status === 'open' && isManifestCase(r));
+  return [...out.filter(urgent), ...out.filter((g) => !urgent(g))];
+}
+
+/**
+ * Whose order # a hand report carries when it is not (known to be) the slip's own store's.
+ *   · the number was taken from the order on file for the parcel (`manifest.orderStore`) and
+ *     the slip names another store            -> { store, sure: true }
+ *   · a report saved before 2026-12-04 (neither `orderTyped` nor `orderStore`) whose parcel is
+ *     on file under ANOTHER store with this very number: it may have been taken from that
+ *     order — nobody recorded which             -> { store, sure: false }
+ *   · typed off the slip, or the same store    -> null
+ */
+export function orderNumberOwner(r) {
+  const m = r?.manifest;
+  if (!m || !str(m.orderNumber, 80) || m.orderTyped === true) return null;
+  const owner = str(m.orderStore, 120);
+  if (owner) return sameKey(owner) !== sameKey(m.store) ? { store: owner, sure: true } : null;
+  const linked = str(r?.online_store, 120);
+  if (linked && sameKey(linked) !== sameKey(m.store) && sameKey(r?.online_order_number) === sameKey(m.orderNumber)) return { store: linked, sure: false };
+  return null;
+}

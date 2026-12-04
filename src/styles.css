@@ -8324,3 +8324,17 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
   .rs-shoe-head { align-items: flex-start; gap: 10px; padding: 12px; }
   .rs-run { width: 100%; justify-content: space-between; }
 }
+
+/* Inbound Issues, one page (2026-12-05): the two report buttons, the Supplier / Online
+   piles, and a full case nested in an order's card. */
+.ii-report { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ii-report .btn { flex: 1 1 220px; justify-content: center; padding: 12px 16px; }
+@media (min-width: 720px) { .ii-report .btn { flex: 0 0 auto; } }
+.ii-piles { display: flex; flex-wrap: wrap; margin-bottom: 10px; max-width: 100%; }
+.ii-piles .seg-btn { flex: 1 1 auto; font-weight: 600; }
+.ii-pile-h { margin: 6px 2px 0; font-size: 16px; }
+.ii-pile-h ~ .ii-pile-h { margin-top: 14px; }
+.ii-pile-none { margin: 0 2px; }
+.inbound-chip.ii-src.online { color: #9ec5fe; border-color: rgba(110,168,254,.45); }
+.inbound-chip.ii-src.supplier { color: #e6c07b; border-color: rgba(224,163,63,.45); }
+.ii-solo { display: contents; }   /* a lone case's wrapper: not a box of its own */

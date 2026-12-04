@@ -1,25 +1,35 @@
-# Manifest Discrepancies (the paper in the parcel doesn't match the box)
+# Manifest discrepancies (the paper in the parcel doesn't match the box)
 
-Screen `src/screens/ManifestReports.jsx` at **`/manifest-reports`** (warehouse/admin home →
-Receiving) and **`/ph/manifest-reports`** (PH home → Queues & Requests). Added 2026-11-20.
+**No page of its own since 2026-12-05.** Owner: *"I think they're almost the same… consolidate
+them."* The Manifest Discrepancies page was a second list of Inbound Issues cases (only Take it
+happened there; everything else needed "Open the case"). It is now part of **Inbound Issues**
+(`src/screens/InboundIssues.jsx`, `docs/context/inbound-issues.md` → "One page, two piles"):
+the report form (`src/components/ManifestReportModal.jsx`, **+ Report a manifest discrepancy**,
+`?new=1`), the manifest-vs-box card, one card per order and Take all all live there.
+`/manifest-reports` and `/ph/manifest-reports` (old Telegram messages, bookmarks) redirect to
+the same case / form on Inbound Issues (`movedManifestUrl`; the old "Being worked" view lands on
+All, and old views keep the old page's 90-day window for resolved cases). Added 2026-11-20.
 
 ## Why
 Owner, 2026-11-20: *"the manifest says we have 4 of them, but we only have 2"*. Mostly online
 orders (the packing slip in the box), sometimes a supplier who sent us no manifest but slipped
 one inside. The warehouse must be able to flag it with a **photo of the boxes** and a **photo
-of the manifest**, the PH team must hear on Telegram, it is **always urgent**, and it has its
-own page.
+of the manifest**, the PH team must hear on Telegram, it is **always urgent**, and it had its
+own page (until 2026-12-05; see above).
 
 What already existed: a parcel received against an online order **that is on file** is compared
-by the app (`online_order` issue, `docs/context/online-orders.md`). This page is for what that
+by the app (`online_order` issue, `docs/context/online-orders.md`). The report is for what that
 cannot see: the order is not recorded, the tracking number is not on it yet, the parcel is not
 received yet, or the paper is a supplier's.
 
 ## The report (anyone in warehouse / PH / admin; the floor's job)
-**+ Report a discrepancy** (the form is in the URL, `?new=1`) → `POST /api/inbound-issues/manifest-report`:
+**Inbound Issues → + Report a manifest discrepancy** (the form is in the URL, `?new=1`) → `POST /api/inbound-issues/manifest-report`:
 - **Online order / Supplier**, tracking # (optional: "leave empty if there is none"), store or
   supplier (required unless the tracking number is on an online order, which fills store + order #
   and offers **Fill in its shoes**), order #.
+- **Online order / Supplier is the reporter's call**: a tracking lookup that finds an online order
+  switches the form to Online order only if they have not picked one themselves (it decides the
+  pile the case goes on).
 - **Manifest lists N pairs / In the box M pairs** (required). Optional shoe rows (shoe or SKU,
   size, manifest, in box); once rows are typed the totals add up from them.
 - **Photo of the shipping label** first (2026-11-20, `receiving-evidence.md`): required, or tick "the carton is already thrown away" (`manifest.noLabel`, `manifest.labelPhotos`).
@@ -54,12 +64,14 @@ It does NOT also fire `inbound.issue_reported`.
   production only, once per case). Other cases keep their 4 h.
 - It is in the daily inbound-issues summary like any open case.
 
-## The page
-Tabs **Not taken · Being worked · Resolved · All** (`GET /api/inbound-issues/manifests?view=`),
-search, `?id=` opens one report. A card shows manifest vs box with **SHORT by N** / **N EXTRA** /
-"same count, different pairs", store, order #, tracking (courier link), batch if received, the
-rows (the ones that differ in red), the two photo groups, who reported and who owns it.
-- Lists **both** `manifest` and `online_order` cases: the app's own finds are the same problem.
+## On the Inbound Issues page
+A `manifest` or `online_order` case is drawn with its own pieces inside the normal case card
+(`isManifestCase`): **Manifest lists N · in the box M** with **SHORT by N** / **N EXTRA** / "same
+count, different pairs", the typed rows as a table (the ones that differ in red), the photos in
+their groups (shipping label · boxes · manifest · added later), an **Urgent** chip while nobody
+has taken it, and "Manifest report" / "Found by the app". Every case action (Take it, Waiting,
+Ask the warehouse, Resolve, Photos, Copy for supplier) is right on the card: no second page.
+On **New** the urgent ones are listed first.
 - **One order, one card** (owner, 2026-12-04: *"some inbounds have the same order number, from the
   same supplier — consolidate them into one card"*). Reports whose **order # AND store / supplier**
   are both known and equal (letters and digits only, of any alphabet, any case: *Macy's* = *Macys*,
@@ -79,9 +91,9 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   is never saved; the form also clears it when the tracking number changes). The store is handled the
   same way (**`storeFilled`**): an unedited filled store is cleared on a tracking change and re-derived
   by the server. They are shown as one card
-  (`ReportGroup`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
-  order on top, how many reports and their states, then each parcel as its own block (tracking,
-  rows, photos, owner, Take it, Open the case). **Display only: the cases are untouched**, each is
+  (`OrderGroup` in `InboundIssues.jsx`; `groupManifestReports` / `groupSummary` in `src/lib/manifestReports.js`): the
+  order on top, how many cases and their states, then each parcel as its own block (the full
+  case: tracking, rows, photos, owner and every action). **Display only: the cases are untouched**, each is
   still taken and resolved on its own; **✋ Take all N** (2+ untaken) is the same `claim` once per
   parcel. No order # → never grouped. Grouping is within the tab being read (a taken parcel and an
   untaken one of the same order meet on **All**). The "all together" pair total shows only when
@@ -89,27 +101,24 @@ rows (the ones that differ in red), the two photo groups, who reported and who o
   is counted against the whole order. Equal totals read "same total — see each parcel"
   (`groupGapWords`), never "different pairs": one parcel short and one over cancel out. Tab counts
   and the home badge still count **cases**, not cards.
-- **Taking, on this page**: one claim run at a time (single or Take all): while it is in flight
-  every Take button is off. What could not be taken is named by number with the server's reason on
-  its own line (`claimErr`, `role="alert"`), which a list refresh does not clear; what was taken is
-  said beside it. The refresh after a Take reads the tab **on screen** (`viewRef`), and a late answer
-  never replaces a newer one (`reads`), so changing tab mid-run is safe. The list is saved as soon as it
-  arrives; a `?id=` that cannot be read says so (`Report #N could not be opened`) and shows no other
-  case in its place; while it is still being read the page shows "Opening report #N…" and no other card.
-- PH / admin: **Take it** here (the normal `claim`); everything after that (waiting on the store,
-  ask the warehouse, resolve with the refund) is on the case: **Open the case →** Inbound Issues.
-- Home: card badge + "Manifest discrepancies not taken" (admins), PH home "Manifest discrepancies
-  to take" (`manifest_reports_new` in `pendingCounts`). The same case also counts in the Inbound
-  Issues numbers.
-- Live through `inbound_issues` (already in `LIVE_TABLES`).
+- **Take all**: one run at a time; while it is in flight every Take button is off. What could not
+  be taken is named by number with the server's reason on its own line (`claimErr`,
+  `role="alert"`), which a list refresh does not clear; what was taken is said beside it. The
+  refresh after it reads the tab **on screen** and a late answer never replaces a newer one
+  (`reads`). A `?id=` that cannot be read says so (`Case #N could not be opened`) and shows no
+  other case in its place; while it is being read the page shows "Opening case #N…".
+- Home: the Inbound Issues card carries **Urgent** (`manifest_reports_new`, untaken `manifest` +
+  `online_order` cases) beside New / Warehouse to-do / Open. There is one "Inbound issues to take"
+  line; the separate manifest line and card are gone (the same case was counted twice).
+- The list endpoint `GET /api/inbound-issues/manifests` and `listManifestReports` were removed.
 
 ## Tests
 `e2e/manifest-reports.spec.js`: both photos required, a real difference required, supplier role
 403, the case's fields, duplicate → 409 with the case id, no-tracking report, list + PH claim,
-badge count, the page and the form's messages, PH's copy of the page, one card per order (grouping
-rules + Take all).
+badge count, the old link redirecting, the card and the form's messages, **the two piles (API
+`from=` and the page)**, PH's copy of the page, one card per order (grouping rules + Take all).
 
 ## Not yet
 - The alert links the photos; it does not attach them as Telegram pictures.
-- No "report it" shortcut inside Receive New (the page is one tap from Home).
+- No "report it" shortcut inside Receive New (Inbound Issues is one tap from Home).
 - Reporting does not change an online order (count in / refund follow-up stay on Online Orders).

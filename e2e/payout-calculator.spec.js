@@ -587,6 +587,8 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await expect(page.getByRole('status').filter({ hasText: 'Scanned UPC' })).toHaveText('Scanned UPC 196478217306 → ID1481 · size 9');
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
     // The SAME box scanned again prices it again — it does not untick the size.
+    await expect.poll(() => quotes.length).toBe(2);
+    await expect(box(page)).toBeFocused();                                          // the lookup is done: the box takes the next scan
     await page.keyboard.type('196478217306');
     await page.keyboard.press('Enter');
     await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');

@@ -15346,12 +15346,15 @@ const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 //   box_swap (not sellable until boxed), returned, pre_sold (promised to a buyer — the
 //   STATUS, which Inventory can set by hand without touching the pre_sell flag);
 //   nor a pre_sell pair, nor one on the waitlist (kept off listing until its date),
-//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an in-store buy
-//   (kind = 'instore': listed to the stores BY HAND, never through II — in-store.md),
-//   nor an empty shoe box (kind = 'boxes': stock, but not a shoe).
-// Counted old stock (kind = 'existing') IS in: it was on II before, and comes back the same way.
+//   nor a GOAT-only pair (it never goes on II — ph-report.md), nor an empty shoe box
+//   (kind = 'boxes': stock, but not a shoe).
+// IN-STORE buys (kind = 'instore') and counted old stock (kind = 'existing') ARE in. Day to day
+// an in-store buy is listed by hand and never through II (in-store.md) — but this file is the
+// RESET after the recount: "everything that's on the shelf will be listed through II" (owner,
+// 2026-12-04). Those two kinds are never priced by the PH side, so most of them have no Global
+// Indicator: the page prices them by the pricing rule (api/ii-export/price.js).
 export const II_EXPORT_EXCLUDED_STATUSES = ['sold', 'shipped', 'used', 'missing', 'issue', 'no_box', 'box_swap', 'returned', 'pre_sold'];
-export const II_EXPORT_EXCLUDED_KINDS = ['instore', 'boxes'];
+export const II_EXPORT_EXCLUDED_KINDS = ['boxes'];
 // A style code as a key: letters and digits only, so "KI4559" and "KI-4559" are one code (as `sameSku` reads them).
 const iiCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 /**

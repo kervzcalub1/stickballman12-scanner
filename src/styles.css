@@ -8255,3 +8255,5 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .iix-table td, .iix-table th { font-size: 13.5px; vertical-align: top; }
 .iix-table tr.picked td { background: rgba(79,124,255,.08); }
 .iix-bad { color: #e08f8f; font-weight: 600; }
+.iix-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(224,163,63,.5); background: rgba(224,163,63,.08); font-size: 14px; }
+.iix-rule > span:first-child { flex: 1 1 320px; min-width: 0; }

@@ -28,9 +28,11 @@ export const II_COLS = [
 export const II_HEADER = II_COLS.map(([, label]) => label).join(',');
 
 export const DEFAULT_MARKUP = 12;
+const hasGi = (v) => v != null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
 export const PAGE_SIZES = [100, 200, 500, 1000];
-export const SIZE_FORMATS = [['ii', 'II sample: 9M/10.5W'], ['plain', 'As we store it: 9']];
-export const ROW_MODES = [['pair', 'One row per pair'], ['combined', 'Combine same shoe, size, price and cost']];
+export const SIZE_FORMATS = [['ours', 'As it is: 10, 7W'], ['ii', 'II sample: 9M/10.5W']];
+export const ROW_MODES = [['combined', 'One row per style code + size'], ['pair', 'One row per pair']];
+export const DEFAULT_PAGE_SIZE = 1000;      // II: bulk works, in chunks; they suggest 1,500–2,000 — 1,000 to be safe (owner, 2026-12-04)
 
 /** The markup as typed ("12", "12.5") → a number 0–200, or null when it is not one. */
 export function parseMarkup(v) {
@@ -65,7 +67,9 @@ export function iiCost(row) {
   const same = pick(row?.size_cost); if (same != null) return { cost: same, source: 'size' };
   return { cost: 0, source: 'none' };
 }
-export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'from the same shoe + size', none: 'no cost on file' };
+export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'from the same shoe + size', none: 'no cost on file', all: '', some: '' };
+/** The pricing rule's steps, as words for the screen (the table itself is api/_lib/pricing.js / PRICE_BASES in ph.js). */
+export const PRICE_BASIS_LABEL = { gi: '', consigned: 'Global Indicator, consigned', with_you: 'Global Indicator, with you', lowest_consigned: 'lowest ask, consigned', lowest_with_you: 'lowest ask, with you', last_sold_consigned: 'last sold, consigned', last_sold_with_you: 'last sold, with you', highest_consigned: 'highest offer, consigned', highest_with_you: 'highest offer, with you', rule: 'the pricing rule' };
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 /**
@@ -108,19 +112,6 @@ export function sizeScale(raw, { gender, name } = {}) {
 /** Is this a shoe size at all (for this pair)? */
 export const isShoeSize = (raw, who) => sizeScale(raw, who) != null;
 
-// Clothing and accessories carry numeric sizes too (a pant in 8, a fitted cap in 7). The file is
-// for shoes and II's Category is Footwear on every row, so a product whose NAME says it is
-// something else is set aside whatever its size. There is no category column, so this is read off
-// the name, in two halves:
-//   · it names a garment or an accessory ("Golf Pant", "Fitted Cap", "Crew Socks", "Hoodie") …
-//   · … and it does NOT also name a shoe. Shoes borrow those words for models and colourways —
-//     Sock Dart, Air Jordan 11 "Cap and Gown", Dunk Low "Varsity Jacket", SB Dunk "90s Backpack" —
-//     and a shoe set aside is worse than a garment let through.
-const GARMENT_RE = /\b(?:pants?|shorts?|hoodie|sweatshirt|sweatpants?|joggers?|t-?shirt|tee|shirt|jersey|jacket|coat|vest|crewneck|leggings|tights|socks?|beanie|hat|cap|backpack|bag|duffel|belt|gloves?|scarf|wallet|sunglasses|keychain|towel)\b/i;
-const SHOE_RE = /\b(?:shoes?|sneakers?|boots?|sandals?|slides?|clogs?|trainers?|runners?|cleats?|loafers?|mules?|dunk|air\s+jordan|jordan\s+\d+|air\s+force|af1|air\s+max|retro|yeezy|samba|gazelle|campus|superstar|dart|foamposite|kobe|lebron|kd|sabrina|blazer|cortez|pegasus|vapormax|huarache|\d{3,4}(?:v\d)?|low|mid|high|og|sb)\b/i;
-/** Does the name say this is not a shoe? */
-export const namedNotFootwear = (name) => { const n = String(name || ''); return GARMENT_RE.test(n) && !SHOE_RE.test(n); };
-
 /**
  * One spelling for "the same shoe size", for matching one pair's cost to another's: "9",
  * "9.0", "US 9" and "9 M" are all `9`; a women's 9 is `9W` however it is stored ("9W", or a
@@ -132,18 +123,23 @@ export function sizeMatchKey(raw, who) {
 }
 
 /**
- * Our size → II's. "plain": exactly as stored. "ii": the way II's sample file writes it —
- * a men's N is "NM/(N+1.5)W", a women's N is "(N-1.5)M/NW". A bare "8" on a women's shoe is a
- * WOMEN'S 8 and goes up as "6.5M/8W", never "8M/9.5W". Youth / child sizes have no
- * men's–women's pair and go up with their letter ("6Y", "10C"); a wide size, or one we do not
- * understand, goes up as written.
+ * The size as it goes in the file (owner, 2026-12-04): **as it is — a 10 is "10", and a W only
+ * when it is a women's size ("7W")**. No men's-to-women's conversion. Youth / child keep their
+ * letter ("6Y", "10C"), a wide size its word ("10.5 Wide"), and the spellings of one size come
+ * out as one ("9", "9.0", "US 9", "9 M" → "9"). Whose size it is: the letter on it, then the
+ * pair's gender, then the name (`sizeParts`) — so a bare 7 on a women's shoe is "7W".
+ * A size we do not understand goes up as written.
+ * "ii" is the other spelling, the one in II's sample file ("9M/10.5W", women's "6.5M/8W"), kept
+ * as a setting in case II asks for it.
  */
-export function iiSize(raw, format = 'ii', who = {}) {
+export function iiSize(raw, format = 'ours', who = {}) {
   const kept = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  if (format !== 'ii' || !kept) return kept;
+  if (!kept) return kept;
   const z = sizeScale(kept, who);
-  if (!z || z.wide) return kept;
-  const { n, scale } = z;
+  if (!z) return kept;
+  const { n, scale, wide } = z;
+  if (format !== 'ii') return `${half(n)}${scale}${wide ? ' Wide' : ''}`;
+  if (wide) return kept;
   if (scale === 'Y' || scale === 'C') return `${half(n)}${scale}`;
   if (scale === 'W') return n - 1.5 >= 1 ? `${half(n - 1.5)}M/${half(n)}W` : `${half(n)}W`;
   return `${half(n)}M/${half(n + 1.5)}W`;
@@ -196,7 +192,7 @@ export function iiAcquiredAt(row) {
 }
 
 /** One pair of ours → one II line (plus what the screen shows about it). */
-export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ii' } = {}) {
+export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ours' } = {}) {
   const { cost, source } = iiCost(row);
   // "HV9918-301-/-HV9919-301" is how a two-code shoe is sometimes stored (spaces around the slash
   // became hyphens on the way in): the hyphens left hanging on each code are not part of it.
@@ -210,42 +206,65 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ii' } = {})
     styleId: (codes[0] || '').toUpperCase(),
     category: 'Footwear',
     condition: 'New',
-    unitPrice: iiUnitPrice(row?.global_indicator, markup),
+    // The pair's own Global Indicator; with none on file, the price the pricing rule gave for its
+    // style code + size (`rule_price`, put on the row by the page — api/ii-export/price.js).
+    unitPrice: iiUnitPrice(hasGi(row?.global_indicator) ? row.global_indicator : row?.rule_price, markup),
     size: iiSize(row?.size, sizeFormat, { gender: row?.gender, name: row?.name }),
     acquiredAt: iiAcquiredAt(row),
     cost, quantity: 1, description: '',
     // Not in the file: for the screen.
-    ourSize: String(row?.size || ''), gi: row?.global_indicator == null ? null : Number(row.global_indicator),
+    ourSize: String(row?.size || ''),
+    gi: hasGi(row?.global_indicator) ? Number(row.global_indicator) : hasGi(row?.rule_price) ? Number(row.rule_price) : null,
+    // Where the price came from: 'gi' (on the pair), a step of the pricing rule ('with_you',
+    // 'lowest_consigned' …) when it was worked out for the file, or '' when there is none.
+    priceBasis: hasGi(row?.global_indicator) ? 'gi' : hasGi(row?.rule_price) ? (row.rule_basis || 'rule') : '',
+    priceKey: `${(codes[0] || '').toUpperCase()}|${String(row?.size ?? '').trim()}`,
     costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
-    // Not a shoe (a hoodie in "M", socks in "6-12"): the file is for shoes, and II's Category on every row is Footwear.
-    notShoe: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }) || namedNotFootwear(row?.name),
-    // Why, for the "Left out" view: the size is not a shoe size, or the name reads as clothing / an accessory.
-    notShoeWhy: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }) ? 'size' : namedNotFootwear(row?.name) ? 'name' : '',
+    // Shoes only (owner, 2026-12-04). There is no category column, so the test is the SIZE: a pair
+    // whose size is not a shoe size ("M", "XL", "6-12") is set aside and shown, in no file.
+    notShoe: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }),
   };
 }
 
 /**
- * Every pair → the lines to upload. "pair": one line each. "combined": pairs that would
- * upload identically (style, size, price, cost, name, brand) become one line with their
- * Quantity added up and the EARLIEST acquisition date.
+ * Every pair → the lines to upload.
+ * "combined" (the default — owner, 2026-12-04: "the same SKU and size is just one row; the same
+ * SKU but a different size is a different row; that's how the quantity works"): one line per
+ * style code + size, Quantity = how many pairs. Pairs of one line can differ in price and cost,
+ * and a line has one of each:
+ *   · Unit Price — the HIGHEST among its pairs (the rule prices a style + size, so they normally
+ *     agree; when a stale one is lower, the row is not under-priced because of it);
+ *   · Acquisition Cost — the AVERAGE of the pairs that have a cost (so Quantity × cost is what
+ *     those pairs cost in total), 0 when none has one; `costKnown` says how many did;
+ *   · Acquisition Date — the earliest.
+ * "pair": one line each, Quantity 1.
  */
 export function iiLines(rows, opts = {}) {
   const lines = (rows || []).map((r) => iiLine(r, opts));
-  if (opts.mode !== 'combined') return lines;
+  if (opts.mode === 'pair') return lines;
   const out = new Map();
   for (const l of lines) {
-    // Where the cost came from is part of the key: a pair with a recorded $0 and one with no cost
-    // at all both upload 0, but only one is missing a cost; a pair's own $50 and a borrowed $50 are
-    // counted differently on the page. Combined, either would depend on which pair came first.
-    const k = [l.styleId, l.size, l.unitPrice, l.cost, l.costSource, l.name, l.brand, l.notShoe].join('|');
-    const g = out.get(k);
-    if (!g) { out.set(k, { ...l, key: `c${l.ids[0]}`, ids: [...l.ids], vins: [...l.vins], locations: [...l.locations] }); continue; }
+    const k = `${l.styleId}|${l.size}|${l.notShoe ? 1 : 0}`;
+    let g = out.get(k);
+    if (!g) {
+      g = { ...l, key: `c${l.ids[0]}`, ids: [], vins: [], locations: [], quantity: 0, costs: [], unitPrice: 0, gi: null, priceBasis: '' };
+      out.set(k, g);
+    }
     g.ids.push(...l.ids); g.vins.push(...l.vins); g.quantity += 1;
     for (const loc of l.locations) if (!g.locations.includes(loc)) g.locations.push(loc);
-    g.location = g.locations.join(', ');
+    if (l.costSource !== 'none') g.costs.push(l.cost);
+    if (l.unitPrice > g.unitPrice) { g.unitPrice = l.unitPrice; g.gi = l.gi; g.priceBasis = l.priceBasis; }
+    if (!g.name && l.name) g.name = l.name;
+    if (!g.brand && l.brand) g.brand = l.brand;
     if (l.acquiredAt && (!g.acquiredAt || l.acquiredAt < g.acquiredAt)) g.acquiredAt = l.acquiredAt;
   }
-  return [...out.values()];
+  return [...out.values()].map(({ costs, ...g }) => ({
+    ...g,
+    location: g.locations.join(', '),
+    cost: costs.length ? Math.round((costs.reduce((a, b) => a + b, 0) / costs.length) * 100) / 100 : 0,
+    costKnown: costs.length,
+    costSource: !costs.length ? 'none' : costs.length < g.quantity ? 'some' : 'all',
+  }));
 }
 
 /** What is wrong with a line, for the screen's filters and counts. */

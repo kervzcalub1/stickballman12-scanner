@@ -7,19 +7,19 @@
 // only the ticked lines, or everything.
 //
 // Read-only. Downloading a file changes nothing in the app.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
-  II_HEADER, DEFAULT_MARKUP, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL,
+  II_HEADER, DEFAULT_MARKUP, DEFAULT_PAGE_SIZE, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL, PRICE_BASIS_LABEL,
   parseMarkup, parsePageSize, iiLines, iiCsv, pageOf, lineProblems,
 } from '../lib/iiExport.js';
 
 const money = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
-const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code'], ['notshoe', 'Left out: not a shoe']];
+const SHOWS = [['all', 'Everything'], ['noprice', 'No price'], ['nocost', 'No cost'], ['other', 'Missing a name, brand, size or style code'], ['notshoe', 'Left out: not a shoe size']];
 const shows = (l, show) => {
   const p = lineProblems(l);
   if (show === 'noprice') return p.includes('no price');
@@ -32,15 +32,22 @@ export function IiExport({ onHome, onSignOut }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [q, setQ] = useQueryParam('q', '');
-  const [sizeRaw, setSizeRaw] = useQueryParam('per', '100');
+  const [sizeRaw, setSizeRaw] = useQueryParam('per', String(DEFAULT_PAGE_SIZE));
   const [pageRaw, setPageRaw] = useQueryParam('page', '1');
   const [markupRaw, setMarkupRaw] = useQueryParam('markup', String(DEFAULT_MARKUP));
-  const [sizeFormat, setSizeFormat] = useQueryParam('size', 'ii');
-  const [mode, setMode] = useQueryParam('rows', 'pair');
+  const [sizeFormat, setSizeFormat] = useQueryParam('size', 'ours');
+  const [mode, setMode] = useQueryParam('rows', 'combined');
   const [show, setShow] = useQueryParam('show', 'all');
   const [picked, setPicked] = useState(() => new Set());
   const [done, setDone] = useState('');
   const [busy, setBusy] = useState('');
+  // Prices worked out by the pricing rule for pairs with no Global Indicator on file:
+  // "STYLE|size" -> { value, basis } (value null = the rule has no price for it either). Held on
+  // this page only — nothing is written to the pairs — and kept for the browser session, so a
+  // refresh does not ask Alias for 800 sizes again.
+  const [rule, setRule] = useState(() => { try { return new Map(JSON.parse(sessionStorage.getItem('iix_rule_prices') || '[]')); } catch { return new Map(); } });
+  const [pricing, setPricing] = useState(null);       // { done, total } while it runs
+  const stop = useRef(false);
 
   async function load() {
     setError('');
@@ -54,13 +61,51 @@ export function IiExport({ onHome, onSignOut }) {
 
   const markup = parseMarkup(markupRaw);
   const per = parsePageSize(sizeRaw);
-  const fmt = SIZE_FORMATS.some(([k]) => k === sizeFormat) ? sizeFormat : 'ii';
-  const rowMode = ROW_MODES.some(([k]) => k === mode) ? mode : 'pair';
+  const fmt = SIZE_FORMATS.some(([k]) => k === sizeFormat) ? sizeFormat : 'ours';
+  const rowMode = ROW_MODES.some(([k]) => k === mode) ? mode : 'combined';
 
   // Every line, with the settings above applied — then split: what the file is FOR (shoes), and
   // what is left out of it because its size is not a shoe size (a hoodie in "M", socks in "6-12").
-  const build = (d) => (d && markup != null ? iiLines(d.rows, { markup, sizeFormat: fmt, mode: rowMode }) : []);
-  const every = useMemo(() => build(data), [data, markup, fmt, rowMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ruleKey = (r) => `${String(r.sku || '').split(/[/,|]/)[0].trim().replace(/\s+/g, '-').replace(/^-+|-+$/g, '').toUpperCase()}|${String(r.size ?? '').trim()}`;
+  const withRule = (rows) => rows.map((r) => {
+    if (r.global_indicator != null && Number(r.global_indicator) > 0) return r;
+    const hit = rule.get(ruleKey(r));
+    return hit?.value > 0 ? { ...r, rule_price: hit.value, rule_basis: hit.basis } : r;
+  });
+  const build = (d) => (d && markup != null ? iiLines(withRule(d.rows), { markup, sizeFormat: fmt, mode: rowMode }) : []);
+  const every = useMemo(() => build(data), [data, markup, fmt, rowMode, rule]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Style code + size of every SHOE pair with no Global Indicator on file that the rule has not been asked about yet.
+  const unpriced = useMemo(() => {
+    const m = new Map();
+    for (const r of data?.rows || []) {
+      if (r.global_indicator != null && Number(r.global_indicator) > 0) continue;
+      const k = ruleKey(r); const [sku, size] = k.split('|');
+      if (!sku || !size || rule.has(k)) continue;
+      if (!m.has(sku)) m.set(sku, new Set());
+      m.get(sku).add(size);
+    }
+    return [...m.entries()].map(([sku, sizes]) => ({ sku, sizes: [...sizes] }));
+  }, [data, rule]);
+
+  // Ask the pricing rule, ten style codes at a time, until every one has an answer or Stop is pressed.
+  async function priceByRule() {
+    if (pricing || !unpriced.length) return;
+    stop.current = false;
+    const todo = unpriced; let done = 0; const got = new Map(rule);
+    setPricing({ done: 0, total: todo.length }); setError('');
+    try {
+      for (let i = 0; i < todo.length && !stop.current; i += 10) {
+        const part = todo.slice(i, i + 10);
+        const r = await api.iiExportPrice(part);
+        if (!r.configured) { setError('Alias pricing is not set up on this server, so the pricing rule cannot be asked.'); break; }
+        for (const p of r.prices) got.set(`${p.sku}|${p.size}`, { value: p.value, basis: p.basis });
+        done += part.length;
+        setRule(new Map(got)); setPricing({ done, total: todo.length });
+        try { sessionStorage.setItem('iix_rule_prices', JSON.stringify([...got])); } catch { /* a full store only costs the cache */ }
+      }
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(`${e.message} ${done} of ${todo.length} style codes were priced; press the button again for the rest.`); }
+    finally { setPricing(null); }
+  }
   const all = useMemo(() => every.filter((l) => !l.notShoe), [every]);
   const leftOut = useMemo(() => every.filter((l) => l.notShoe), [every]);
   const matches = (l) => {
@@ -70,7 +115,7 @@ export function IiExport({ onHome, onSignOut }) {
   const viewing = show === 'notshoe';                 // looking at what is left out: nothing here can be downloaded
   const listed = (ls, lo) => (viewing ? lo : ls.filter((l) => shows(l, show))).filter(matches);
   const lines = useMemo(() => listed(all, leftOut), [all, leftOut, q, show]); // eslint-disable-line react-hooks/exhaustive-deps
-  const { page, pages, rows } = pageOf(lines, pageRaw, per || 100);
+  const { page, pages, rows } = pageOf(lines, pageRaw, per || DEFAULT_PAGE_SIZE);
   const count = (f) => all.filter(f).length;
   const pairs = (ls) => ls.reduce((n, l) => n + l.quantity, 0);
   // What is ticked is PAIRS (their ids), not rows: whatever the search box says now, and whatever a
@@ -83,7 +128,7 @@ export function IiExport({ onHome, onSignOut }) {
   const pageAllPicked = rows.length > 0 && rows.every(isPicked);
   // A file that cannot be trusted to be what it says is not offered: the list was cut short, or
   // the page size on screen is not the one typed.
-  const blocked = markup == null || viewing || !!busy;
+  const blocked = markup == null || viewing || !!busy || !!pricing;
 
   const toggle = (l) => setPicked((s) => {
     const n = new Set(s); const on = l.ids.every((id) => n.has(id));
@@ -140,7 +185,7 @@ export function IiExport({ onHome, onSignOut }) {
       <div className="card">
         <p className="muted sm">
           Every pair we hold that can be sold, as a file in <b>Intelligent Inventory’s</b> own layout, for a bulk upload.
-          Sold, shipped, missing, held, no-box, pre-sold, waitlisted, GOAT-only and in-store pairs are left out. Downloading changes nothing here.
+          Shoes only. Sold, shipped, missing, held, no-box, pre-sold, waitlisted and GOAT-only pairs are left out; in-store buys are in. Downloading changes nothing here.
         </p>
         {error && <div className="error mt">{error} <button type="button" className="btn xs" onClick={load}>Try again</button></div>}
 
@@ -165,20 +210,31 @@ export function IiExport({ onHome, onSignOut }) {
           </label>
         </div>
         {markup == null && <div className="error mt">The markup must be a number from 0 to 200, like 12 or 12.5.</div>}
-        {per == null && <div className="error mt">Rows on a page must be a whole number, 1 or more. The list shows 100 until it is, and “this page” cannot be downloaded.</div>}
+        {per == null && <div className="error mt">Rows on a page must be a whole number, 1 or more. The list shows 1,000 until it is, and “this page” cannot be downloaded.</div>}
 
         {data && markup != null && (
           <p className="iix-counts" role="status">
             <b>{pairs(all)}</b> pairs · <b>{all.length}</b> rows
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('noprice'); setPageRaw('1'); }}><b>{count((l) => !(l.unitPrice > 0))}</b> with no price (goes up as 0)</button>
+            {' · '}<b>{count((l) => l.priceBasis && l.priceBasis !== 'gi')}</b> priced by the pricing rule
             {' · '}<button type="button" className="iix-link" onClick={() => { setShow('nocost'); setPageRaw('1'); }}><b>{count((l) => l.costSource === 'none')}</b> with no cost (goes up as 0)</button>
-            {' · '}<b>{count((l) => l.costSource === 'upc' || l.costSource === 'size')}</b> with a cost taken from the same shoe
-            {leftOut.length > 0 && <>{' · '}<button type="button" className="iix-link" onClick={() => { setShow('notshoe'); setPageRaw('1'); }}><b>{pairs(leftOut)}</b> left out: not a shoe</button></>}
+            {leftOut.length > 0 && <>{' · '}<button type="button" className="iix-link" onClick={() => { setShow('notshoe'); setPageRaw('1'); }}><b>{pairs(leftOut)}</b> left out: not a shoe size</button></>}
             {data.at ? <span className="muted"> · read {estDate(data.at)} {estTime(data.at)} EST</span> : null}
             {' '}<button type="button" className="btn xs ghost" disabled={!!busy} onClick={load}>Read again</button>
           </p>
         )}
 
+        {data && (unpriced.length > 0 || pricing) && (
+          <div className="iix-rule">
+            <span>
+              <b>{unpriced.length}</b> style code{unpriced.length === 1 ? '' : 's'} have pairs with <b>no Global Indicator on file</b>.
+              The pricing rule can price them: Global Indicator consigned → with you → lowest ask → last sold → highest offer.
+            </span>
+            {pricing
+              ? <><span role="status">Pricing… {pricing.done} of {pricing.total}</span> <button type="button" className="btn sm ghost" onClick={() => { stop.current = true; }}>Stop</button></>
+              : <button type="button" className="btn sm primary" disabled={!!busy} onClick={priceByRule}>Price them by the rule</button>}
+          </div>
+        )}
         <div className="iix-filters">
           <input className="input iix-search" value={q} onChange={(e) => { setQ(e.target.value); setPageRaw('1'); }}
             placeholder="Shoe, style code, brand, size, shelf or VIN" aria-label="Search" />
@@ -194,7 +250,7 @@ export function IiExport({ onHome, onSignOut }) {
           {picked.size > 0 && <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>Clear the selection</button>}
         </div>
         {done && <div className="ok mt" role="status">{done}</div>}
-        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>. Each row says why: its <b>size</b> is not a shoe size (clothing, socks, or a size typed wrong — fix the size in Inventory and it joins the list), or its <b>name</b> reads as clothing or an accessory. If a real shoe is here because of its name, tell an admin: that is read off the name and can be wrong.</p>}
+        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
 
         <details className="iix-preview">
           <summary>What the file looks like (the heading and the first rows of this page)</summary>
@@ -210,7 +266,7 @@ export function IiExport({ onHome, onSignOut }) {
           <>
             <div className="iix-pager">
               <button type="button" className="btn sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>← Previous</button>
-              <span>Page <b>{page}</b> of {pages} · rows {(page - 1) * (per || 100) + 1}–{(page - 1) * (per || 100) + rows.length} of {lines.length}</span>
+              <span>Page <b>{page}</b> of {pages} · rows {(page - 1) * (per || DEFAULT_PAGE_SIZE) + 1}–{(page - 1) * (per || DEFAULT_PAGE_SIZE) + rows.length} of {lines.length}</span>
               <button type="button" className="btn sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next →</button>
             </div>
             <div className="bc-scroll">
@@ -225,14 +281,16 @@ export function IiExport({ onHome, onSignOut }) {
                     <tr key={l.key} className={isPicked(l) ? 'picked' : ''}>
                       <td><input type="checkbox" checked={isPicked(l)} disabled={viewing} onChange={() => toggle(l)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
                       <td>{l.name || <span className="iix-bad">no name</span>}<div className="muted xs">{l.quantity === 1 ? l.vins[0] : `${l.quantity} pairs`}</div>
-                        {l.notShoe && <div className="iix-bad xs">Left out: {l.notShoeWhy === 'size' ? `“${l.ourSize}” is not a shoe size` : 'the name reads as clothing or an accessory'}</div>}</td>
+                        {l.notShoe && <div className="iix-bad xs">Left out: “{l.ourSize}” is not a shoe size</div>}</td>
                       <td>{l.brand || <span className="iix-bad">not in the name</span>}</td>
                       <td>{l.styleId || <span className="iix-bad">none</span>}</td>
                       <td>{l.size || <span className="iix-bad">none</span>}{l.size !== l.ourSize && l.ourSize ? <div className="muted xs">ours: {l.ourSize}</div> : null}</td>
                       <td>{l.quantity}</td>
                       <td>{l.gi == null ? <span className="iix-bad">none</span> : money(l.gi)}</td>
-                      <td>{l.unitPrice > 0 ? `$${l.unitPrice}` : <span className="iix-bad">0</span>}</td>
-                      <td>{l.costSource === 'none' ? <span className="iix-bad">0</span> : money(l.cost)}{COST_SOURCE_LABEL[l.costSource] && l.costSource !== 'none' ? <div className="muted xs">{COST_SOURCE_LABEL[l.costSource]}</div> : null}</td>
+                      <td>{l.unitPrice > 0 ? `$${l.unitPrice}` : <span className="iix-bad">0</span>}{PRICE_BASIS_LABEL[l.priceBasis] ? <div className="muted xs">rule: {PRICE_BASIS_LABEL[l.priceBasis]}</div> : null}</td>
+                      <td>{l.costSource === 'none' ? <span className="iix-bad">0</span> : money(l.cost)}
+                        {COST_SOURCE_LABEL[l.costSource] && l.costSource !== 'none' ? <div className="muted xs">{COST_SOURCE_LABEL[l.costSource]}</div> : null}
+                        {l.costSource === 'some' ? <div className="muted xs">average of {l.costKnown} of {l.quantity} pairs</div> : l.costSource === 'all' && l.quantity > 1 ? <div className="muted xs">average of {l.quantity}</div> : null}</td>
                       <td>{l.acquiredAt ? estDate(l.acquiredAt) : '—'}</td>
                       <td>{l.locations.length ? l.locations.join(', ') : <span className="muted">—</span>}</td>
                     </tr>

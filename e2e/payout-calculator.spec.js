@@ -616,6 +616,29 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     await expect(liq('Weekly')).toHaveAttribute('aria-pressed', 'true');            // the new shoe's own measurement
   });
 
+  test('a liquidity picked while the scan is still out wins; and the box does not take the focus back from the shelf price', async ({ page }) => {
+    let release;
+    await page.route('**/api/upc-search', (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: '10' } } }));
+    await page.route('**/api/payout/quote', (r) => new Promise((done) => { release = () => done(r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
+      velocity: { sold: 16, days: 30, per_week: 4, liquidity: 'weekly', channels: {} },
+      results: [{ size: '10', lowest_listing: 120, highest_offer: 100, last_sold: 110, global_indicator: 115 }] } })); }));
+    await openCalc(page);
+    const liq = (name) => page.locator('.pc-liq').getByRole('button', { name, exact: true });
+    await box(page).fill('196478217290');
+    await box(page).press('Enter');
+    await expect.poll(() => typeof release).toBe('function');                      // the quote is out
+    await liq('Monthly').click();                                                   // picked by hand, for THIS shoe, before it lands
+    await field(page, 'Shelf price').click();
+    await page.keyboard.type('1');
+    release();
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');
+    await expect(page.locator('.pc-liq-why')).toContainText('you overrode this');
+    await expect(liq('Monthly')).toHaveAttribute('aria-pressed', 'true');           // the person's pick, not the measured Weekly
+    await page.keyboard.type('00');                                                 // still typing the shelf price
+    await expect(field(page, 'Shelf price')).toHaveValue('100');
+    await expect(box(page)).toHaveValue('ID1481');
+  });
+
   test('a UPC that names a size the catalogue does not list still gets its size; one that names none asks for a tap', async ({ page }) => {
     await open(page, { upc: (r, upc) => r.fulfill({ json: { ok: true, product: upc === '196478217375' ? { ...SHOE, scannedSize: '13.5' } : upc === '196478217399' ? { ...SHOE, scannedSize: null, sizes: [] } : { ...SHOE, scannedSize: null } } }) });
     await box(page).fill('196478217375');

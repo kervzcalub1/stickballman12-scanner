@@ -401,7 +401,12 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // is what stops a measured value from stomping a deliberate choice — someone who
   // knows this shoe is about to drop can say "daily" and keep it.
   const [liquidity, setLiquidity] = useState('');
-  const [liquidityTouched, setLiquidityTouched] = useState(false);
+  const [liquidityTouched, setLiquidityTouchedState] = useState(false);
+  // Also as a ref, read by the quote when it lands: "did the person pick the liquidity themselves?"
+  // has to be answered as of THAT moment — not as of the render that started the quote, which is
+  // wrong both ways on a scan (it still sees the previous shoe's pick, and misses one made since).
+  const liquidityTouchedRef = useRef(false);
+  const setLiquidityTouched = (v) => { liquidityTouchedRef.current = v; setLiquidityTouchedState(v); };
   const [velocity, setVelocity] = useState(null);   // { sold_30d, per_week, liquidity, … }
   // MARKET sales of the size on screen (Alias/GOAT recent sales, T-1427): undefined = not asked
   // yet (no size picked), null = asked and unreadable, else the summary. Distinct from `velocity`
@@ -583,7 +588,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         const named = read ? (list.find((l) => sizeSame(l, read)) || String(read)) : '';
         const p = named && !list.some((l) => sizeSame(l, named)) ? { ...p0, sizes: [named, ...(p0.sizes || [])] } : p0;
         setProduct(p); setSkuInput(p.sku); setScanned({ upc, size: named });
-        if (named) await tapSize(named, undefined, { product: p, force: true, fresh: true });
+        if (named) await tapSize(named, undefined, { product: p, force: true });
         return;
       }
       const { product: p } = await api.searchSku(typed);
@@ -597,7 +602,12 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       setLooking(false);
       // Ready for the next box: a handheld scanner types over what is selected.
       // (Not after a CAMERA scan: on a phone, focusing the box throws the keyboard up over the result.)
-      if (upc && !fromCamera) setTimeout(() => { skuRef.current?.focus(); skuRef.current?.select(); }, 0);
+      // And only when the person is still AT the box: if they have moved on to the shelf price while
+      // the quote was out, the next keys they press belong there.
+      if (upc && !fromCamera) setTimeout(() => {
+        const at = document.activeElement;
+        if (!at || at === document.body || at === skuRef.current) { skuRef.current?.focus(); skuRef.current?.select(); }
+      }, 0);
     }
   }
 
@@ -607,9 +617,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // waiting for the state update to land.
   // `product` / `force`: a UPC scan prices its size in the same breath as it sets the shoe, before
   // the new product is in state — and a second scan of the same box must price it again, not untick it.
-  // `fresh`: this is a NEW shoe being priced in the same breath as it was set (a scan). The "you chose the
-  // liquidity yourself" flag was just cleared for it, but this call still sees the old value — so it is told.
-  async function tapSize(sz, basisOverride, { salesOnly = false, product: shoe = product, force = false, fresh = false } = {}) {
+  async function tapSize(sz, basisOverride, { salesOnly = false, product: shoe = product, force = false } = {}) {
     const nextBasis = basisOverride || basis;
     const seq = ++quoteSeq.current;
     if (salesOnly) return readAgain(sz, nextBasis, seq);
@@ -633,7 +641,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       if (res.criteria && !criteriaReadyRef.current) setCriteriaNow(res.criteria);
       // "Try again" on unreadable sales re-reads the DEMAND only: the prices on screen — typed,
       // or picked from the strip — are what the person is evaluating and are left alone.
-      if (res.velocity?.liquidity && res.velocity.sold > 0 && (fresh || !liquidityTouched)) {
+      if (res.velocity?.liquidity && res.velocity.sold > 0 && !liquidityTouchedRef.current) {
         setLiquidity(res.velocity.liquidity);
       }
       const sxHit = res.stockx?.results?.[0] || null;

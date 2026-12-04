@@ -13,7 +13,7 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  II_HEADER, iiUnitPrice, iiCost, iiSize, isShoeSize, sizeMatchKey, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, pageOf, parseMarkup, parsePageSize, lineProblems,
+  II_HEADER, iiUnitPrice, iiCost, iiSize, isShoeSize, sizeMatchKey, namedNotFootwear, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, pageOf, parseMarkup, parsePageSize, lineProblems,
 } from '../src/lib/iiExport.js';
 
 loadEnv();
@@ -65,13 +65,19 @@ test('the file is in II’s layout: its heading, and what each column carries', 
   expect(iiSize('8W', 'ii', { gender: 'Men' })).toBe('6.5M/8W');                      // the size's own letter came off the pair: it wins
   expect(iiSize('8', 'plain', { gender: 'Women' })).toBe('8');
   // What is a shoe size at all: the spellings the app already treats as one size are, a waist or a clothing size is not.
-  for (const yes of ['9', '10.5', '8W', '7Y', '10C', '12 M', '10.5 Wide', '5.5GS', '9.0', 'US 9', 'US 9.5', '0C', '20'])
+  for (const yes of ['9', '10.5', '8W', '7Y', '10C', '12 M', '10.5 Wide', '5.5GS', '9.0', 'US 9', 'US 9.5', 'US-9', 'Size 9', 'SIZE 9', '9-M', '20'])
     expect(isShoeSize(yes), yes).toBe(true);
-  for (const no of ['M', 'XL', '2XL', '6-12', 'OS', '', '11191526415918', '9.25', '0', '32', '99', '21']) expect(isShoeSize(no), no).toBe(false);
+  for (const no of ['M', 'XL', '2XL', '6-12', 'OS', '', '11191526415918', '9.25', '0', '0.5', '32', '99', '21']) expect(isShoeSize(no), no).toBe(false);
+  // A bare 0.5 is a size on a toddler shoe, and nothing on a men's.
+  expect(isShoeSize('0.5', { gender: 'Toddler' })).toBe(true); expect(isShoeSize('0.5', { gender: 'Men' })).toBe(false);
+  expect(iiSize('0.5', 'ii', { gender: 'Toddler' })).toBe('0.5C');
+  // Clothing carries numeric sizes too: the NAME says it is not a shoe.
+  for (const yes of ["Nike Women's Golf Pants", 'Nike x Stussy Hoodie', 'Jordan Flight Shorts', 'Supreme socks', 'Nike Everyday Crew Socks']) expect(namedNotFootwear(yes), yes).toBe(true);
+  for (const no of ['Nike Air Force 1 Low', 'Jordan 4 Retro Bred', 'adidas Samba OG Shoes', 'Nike SB Dunk Low', 'New Balance 9060']) expect(namedNotFootwear(no), no).toBe(false);
   expect(iiSize('9.0')).toBe('9M/10.5W'); expect(iiSize('US 9.5')).toBe('9.5M/11W');
   expect(iiSize('32')).toBe('32');                                                  // not a shoe size: as written (and the pair is set aside)
   // One spelling for "the same shoe size" when one pair's cost is matched to another's.
-  expect(['9', '9.0', 'US 9', '9 M', '9M'].map((x) => sizeMatchKey(x))).toEqual(['9', '9', '9', '9', '9']);
+  expect(['9', '9.0', 'US 9', '9 M', '9M', '9-M', 'SIZE 9', 'US-9'].map((x) => sizeMatchKey(x))).toEqual(Array(8).fill('9'));
   expect(sizeMatchKey('9', { gender: 'Women' })).toBe('9W'); expect(sizeMatchKey('9W')).toBe('9W'); expect(sizeMatchKey('9 W')).toBe('9W');
   expect(sizeMatchKey('9', { gender: 'Women' })).not.toBe(sizeMatchKey('9', { gender: 'Men' }));
   expect(sizeMatchKey('6', { gender: 'Youth' })).toBe('6Y'); expect(sizeMatchKey('10.5 Wide')).toBe('10.5WIDE');
@@ -82,6 +88,7 @@ test('the file is in II’s layout: its heading, and what each column carries', 
   expect(iiBrand('adidas Samba OG Shoes')).toBe('adidas'); expect(iiBrand('New Balance 9060')).toBe('New Balance');
   expect(iiBrand('Supreme x Nike Air Force 1 Low')).toBe('Nike'); expect(iiBrand('J. Balvin x Air Jordan 3')).toBe('Jordan');
   expect(iiBrand('Bad Bunny x adidas Gazelle')).toBe('adidas'); expect(iiBrand('YZY YS-01')).toBe('Yeezy');
+  expect(iiBrand('BEAMS x Mizuno Wave Rider')).toBe('Mizuno'); expect(iiBrand('Someone x Brooks Ghost')).toBe('Brooks');   // every brand, later in the name too
   expect(iiBrand('PROGRID OMNI 9')).toBe(''); expect(iiBrand('')).toBe('');
 
   // Acquisition Date: II's ISO shape; the received day when we have it.
@@ -120,6 +127,8 @@ test('rows: one per pair or combined, and the CSV is safe to open', () => {
   const mixed = [pair(13, { cost: 50 }), pair(14, { cost: null, size_cost: 50 })];
   for (const order of [mixed, [...mixed].reverse()])
     expect(iiLines(order, { mode: 'combined' }).map((l) => l.costSource).sort()).toEqual(['pair', 'size']);
+  // …nor women's golf pants in size 8, a size a shoe also comes in.
+  expect(iiLine(pair(16, { size: '8', gender: 'Women', name: "Nike Women's Golf Pants" })).notShoe).toBe(true);
   // Golf pants in waist 32 are not a shoe either.
   expect(iiLine(pair(15, { size: '32', name: 'Nike Golf Pants' })).notShoe).toBe(true);
   // A hoodie in M is not a shoe: marked, so the page keeps it out of the file.
@@ -141,7 +150,7 @@ test('rows: one per pair or combined, and the CSV is safe to open', () => {
   expect(pageOf([1, 2, 3], 99, 2).page).toBe(2);
   expect(parsePageSize('200')).toBe(200); expect(parsePageSize('37')).toBe(37);
   // Any whole number from 1 up is a page size (a page larger than the list is the whole list).
-  expect(parsePageSize('5')).toBe(5); expect(parsePageSize('1')).toBe(1); expect(parsePageSize('5001')).toBe(5001); expect(parsePageSize('60001')).toBe(60001);
+  expect(parsePageSize('5')).toBe(5); expect(parsePageSize('1')).toBe(1); expect(parsePageSize('5001')).toBe(5001); expect(parsePageSize('10000000')).toBe(10000000);
   for (const bad of ['', '0', '10.5', 'abc', '-5', '1e2']) expect(parsePageSize(bad)).toBeNull();
   expect(pageOf([1, 2, 3], 1, 60001)).toEqual({ page: 1, pages: 1, rows: [1, 2, 3] });
   // A page number is a whole number: a fraction cannot make an overlapping slice.
@@ -296,7 +305,9 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
   // The settings reach the file: 15% markup, sizes as we store them.
   await page.getByLabel(/Markup on the Global Indicator/).fill('15');
   await page.getByLabel('Size is written').selectOption('plain');
-  await expect(page.getByRole('button', { name: /CSV — selected \(0\)/ })).toBeDisabled();   // a different cut: the ticks are cleared
+  await expect(page.getByRole('button', { name: /CSV — selected \(2\)/ })).toBeEnabled();    // the ticks are PAIRS: a setting does not untick them
+  await page.getByRole('button', { name: 'Clear the selection' }).click();
+  await expect(page.getByRole('button', { name: /CSV — selected \(0\)/ })).toBeDisabled();
   got = await save(/CSV — everything \(250\)/);
   expect(got.lines).toHaveLength(251);
   expect(got.lines[2]).toBe('Nike Test Shoe 2,,Nike,TS1001-100,Footwear,New,115,9,2026-11-01T12:00:00.000Z,50,1,');
@@ -354,6 +365,7 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
 
   // COMBINED rows and a re-read: the file is the PAIRS that were on the row. Sold pairs drop out without taking
   // the row with them, and a pair that arrived since does not ride along.
+  await page.getByRole('button', { name: 'Clear the selection' }).click();       // the ticks from above are still held: start clean
   const twin = (id, more = {}) => ({ ...rows[9], id, vin: `SBM-T-${id}`, name: 'Nike Combined Shoe', sku: 'CMB100-100', ...more });
   serve = [...rows, twin(8001), twin(8002), twin(8003)];
   await page.locator('.iix-field select').nth(1).selectOption('combined');
@@ -362,12 +374,25 @@ test('the page: a page of N rows downloads N rows, ticked rows download only tho
   await expect(trs).toHaveCount(1);
   await expect(trs.first()).toContainText('3 pairs');
   await trs.first().getByRole('checkbox').check();
-  serve = [...rows, twin(8002), twin(8003), twin(8004)];                         // 8001 sold, 8004 arrived
+  await expect(page.getByRole('button', { name: /CSV — selected \(1\)/ })).toBeEnabled();
+  // The list is read again BEFORE the download (the button here; a live update does the same): 8001 has sold and
+  // 8004 has arrived. What was ticked is still pairs 8001–8003: the row of three now holds a pair that was not
+  // ticked, so it shows unticked, and "selected" is the two ticked pairs that are left — not zero, not four.
+  serve = [...rows, twin(8002), twin(8003), twin(8004)];
+  await page.getByRole('button', { name: 'Read again' }).click();
+  await expect(trs.first()).toContainText('3 pairs');
+  await expect(trs.first().getByRole('checkbox')).not.toBeChecked();
+  await expect(page.getByRole('button', { name: /CSV — selected \(1\)/ })).toBeEnabled();
   got = await save(/CSV — selected \(1\)/);
   expect(got.lines).toHaveLength(2);
   expect(got.lines[1]).toContain('Nike Combined Shoe,');
-  expect(got.lines[1].split(',').at(-2)).toBe('2');                               // Quantity: the two that are still here, not 3, not 4
+  expect(got.lines[1].split(',').at(-2)).toBe('2');                               // Quantity: 8002 + 8003
+  // And when the change lands only at the download itself: 8002 sells in that moment.
+  serve = [...rows, twin(8003), twin(8004)];
+  got = await save(/CSV — selected \(1\)/);
+  expect(got.lines[1].split(',').at(-2)).toBe('1');
   await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('1 pair was left out: no longer in stock to sell');
+  await page.getByRole('button', { name: 'Clear the selection' }).click();
   await page.getByLabel('Search').fill('');
   await page.locator('.iix-field select').nth(1).selectOption('pair');
   serve = rows;

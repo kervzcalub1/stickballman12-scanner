@@ -73,21 +73,26 @@ export function IiExport({ onHome, onSignOut }) {
   const { page, pages, rows } = pageOf(lines, pageRaw, per || 100);
   const count = (f) => all.filter(f).length;
   const pairs = (ls) => ls.reduce((n, l) => n + l.quantity, 0);
-  // What is ticked is ticked, whatever the search box says now: a row ticked under one search and
-  // a row ticked under another are BOTH in "selected".
-  const pickedLines = all.filter((l) => picked.has(l.key));
-  const pageAllPicked = rows.length > 0 && rows.every((l) => picked.has(l.key));
+  // What is ticked is PAIRS (their ids), not rows: whatever the search box says now, and whatever a
+  // refresh does to a combined row in the meantime. A row shows as ticked while every pair on it is;
+  // "selected" is the ticked pairs, cut into rows the way the settings say.
+  const isPicked = (l) => l.ids.every((id) => picked.has(id));
+  const pickedLines = useMemo(() => (data && markup != null && picked.size
+    ? build({ rows: data.rows.filter((r) => picked.has(r.id)) }).filter((l) => !l.notShoe) : []),
+  [data, markup, fmt, rowMode, picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pageAllPicked = rows.length > 0 && rows.every(isPicked);
   // A file that cannot be trusted to be what it says is not offered: the list was cut short, or
   // the page size on screen is not the one typed.
   const blocked = markup == null || viewing || !!busy;
 
-  // A different cut of the list is a different set of lines: what was ticked no longer means the same thing.
-  useEffect(() => { setPicked(new Set()); }, [rowMode, fmt, markupRaw]);
-
-  const toggle = (key) => setPicked((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  const toggle = (l) => setPicked((s) => {
+    const n = new Set(s); const on = l.ids.every((id) => n.has(id));
+    for (const id of l.ids) { if (on) n.delete(id); else n.add(id); }
+    return n;
+  });
   const togglePage = () => setPicked((s) => {
     const n = new Set(s);
-    for (const l of rows) { if (pageAllPicked) n.delete(l.key); else n.add(l.key); }
+    for (const l of rows) for (const id of l.ids) { if (pageAllPicked) n.delete(id); else n.add(id); }
     return n;
   });
 
@@ -104,11 +109,11 @@ export function IiExport({ onHome, onSignOut }) {
       // "Everything listed" is everything that matches NOW. A page or a selection is the PAIRS that
       // were on those rows (by pair, not by row: a combined row is found again whatever its first pair
       // is now, and never grows by a pair that arrived since) — the ones still ours to sell.
-      const ids = new Set(want.flatMap((l) => l.ids));
+      const ids = which === 'picked' ? new Set(picked) : new Set(want.flatMap((l) => l.ids));
       const set = which === 'all'
         ? listed(build(fresh).filter((l) => !l.notShoe), [])
         : build({ rows: fresh.rows.filter((r) => ids.has(r.id)) }).filter((l) => !l.notShoe);
-      const gone = which === 'all' ? 0 : ids.size - pairs(set);
+      const gone = which === 'all' ? 0 : want.reduce((n, l) => n + l.quantity, 0) - pairs(set);
       if (!set.length) { setError('None of those pairs is still in stock to sell, so no file was made.'); return; }
       const at = Date.now();
       const blob = new Blob([iiCsv(set)], { type: 'text/csv;charset=utf-8' });
@@ -215,8 +220,8 @@ export function IiExport({ onHome, onSignOut }) {
                 </tr></thead>
                 <tbody>
                   {rows.map((l) => (
-                    <tr key={l.key} className={picked.has(l.key) ? 'picked' : ''}>
-                      <td><input type="checkbox" checked={picked.has(l.key)} disabled={viewing} onChange={() => toggle(l.key)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
+                    <tr key={l.key} className={isPicked(l) ? 'picked' : ''}>
+                      <td><input type="checkbox" checked={isPicked(l)} disabled={viewing} onChange={() => toggle(l)} aria-label={`Select ${l.name || l.styleId} size ${l.ourSize}`} /></td>
                       <td>{l.name || <span className="iix-bad">no name</span>}<div className="muted xs">{l.quantity === 1 ? l.vins[0] : `${l.quantity} pairs`}</div></td>
                       <td>{l.brand || <span className="iix-bad">not in the name</span>}</td>
                       <td>{l.styleId || <span className="iix-bad">none</span>}</td>

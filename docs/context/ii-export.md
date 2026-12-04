@@ -46,9 +46,12 @@ the recount relist should carry them through II too, remove `'instore'` from `II
   code** (`skuCodes`: `A/B` and `B` are one shoe; newest across all the pair's codes, not the first
   code that has one) in the **same shoe size** (`sizeMatchKey`: `9` = `9.0` = `US 9` = `9 M`; a
   women's 9 — `9W` or a bare 9 on a women's shoe — is not a men's 9; an unknown size matches nothing).
-- **Not a shoe size** (`shoeSize` / `isShoeSize`: "M", "XL", "6-12", "OS", a waist "32", "0", "99") →
-  the pair is counted and shown under "Left out: not a shoe size" and is in **no** file (Category is
-  Footwear on every row). Adult / youth sizes 1–20, child (C / TD / PS) from 0.
+- **Not a shoe** → the pair is counted and shown under "Left out: not a shoe size" and is in **no**
+  file (Category is Footwear on every row). Two tests: the size is not a shoe size (`sizeScale`, read
+  through the app's own `normalizeSize` so "9" = "9.0" = "US-9" = "Size 9" = "9-M"; "M", "XL", "6-12",
+  a waist "32", "0", "99" are not; adult / youth 1–20, a toddler's from 0.5), **or the name says it is
+  clothing or an accessory** (`namedNotFootwear`: pants, hoodie, shorts, socks, hat, bag …) — pants
+  come in size 8 too.
 - **After the recount this becomes "what was counted"** — the list source changes, the file does not.
 
 ## The page
@@ -64,8 +67,10 @@ and the first rows of the page as they will be in the file.
   selection is the PAIRS that were on those rows (by pair id, so a combined row neither vanishes
   when its first pair sells nor grows by a pair that arrived since); pairs no longer ours to sell
   are left out and the message says how many.
-- Ticks are kept across searches and pages ("selected" = every ticked row, not only the ones the
-  search shows); a setting that changes the rows clears them. Combined rows show every shelf, and
+- **Ticks are PAIRS (pair ids), not rows**: kept across searches, pages, setting changes and
+  refreshes. A row shows ticked while every pair on it is; "selected" is the ticked pairs cut into
+  rows the way the settings say (so a combined row that gained an unticked pair shows unticked, and
+  the file still holds exactly the ticked pairs that are left). Combined rows show every shelf, and
   never mix pairs whose cost came from different places.
 - Rows on a page: any whole number from 1 (a page larger than the list is the whole list). Anything
   else → the list shows 100 and "this page" cannot be downloaded. The route itself is admin-gated in

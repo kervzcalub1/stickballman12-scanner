@@ -18,7 +18,7 @@
 //
 // Pure: nothing here reads the clock or the network.
 import { skuCodes } from './sku.js';
-import { sizeParts } from './codes.js';
+import { sizeParts, normalizeSize } from './codes.js';
 
 export const II_COLS = [
   ['name', 'Product Name'], ['productId', 'Product ID'], ['brand', 'Brand'], ['styleId', 'Style ID'],
@@ -69,35 +69,49 @@ export const COST_SOURCE_LABEL = { pair: '', upc: 'from the same UPC', size: 'fr
 
 const half = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 /**
- * A stored size read as a SHOE size: `{ n, mark }` (mark = the letter written on it: M, W, Y,
- * GS, K, C, TD, PS, or WIDE) — or null when it is not one. Spellings the app already treats as
- * the same size are accepted ("9", "9.0", "US 9", "9 M"); a number that is no shoe size is not
- * ("0", "32" — a waist — "99", "9.25"), nor a clothing size ("M", "XL", "6-12", "OS").
- * Adult / youth sizes run 1–20; child sizes (C / TD / PS) from 0.
+ * A stored size read as a SHOE size: `{ n, mark }` (mark = the letter written on it: W, Y, C,
+ * or WIDE; a men's "M" is dropped) — or null when it is not one. It is read the way the rest
+ * of the app reads a size (`normalizeSize`: "9", "9.0", "US 9", "US-9", "Size 9", "9 M", "9-M"
+ * are all 9), plus the kids' letters and "Wide" that normalizeSize does not carry. A clothing
+ * size ("M", "XL", "OS", "6-12") is not one. The RANGE is not judged here — `sizeScale` does,
+ * once it knows whose size it is.
  */
 export function shoeSize(raw) {
-  const t = String(raw ?? '').trim().replace(/^US\s*/i, '');
-  const m = t.match(/^(\d{1,2}(?:\.[05])?)\s*(M|W|Y|GS|K|C|TD|PS|WIDE)?$/i);
+  const t = String(raw ?? '').trim();
+  const wide = t.match(/^(.*?)[\s-]*WIDE$/i);
+  const kids = t.toUpperCase().replace(/[\s-]+/g, '').replace(/^(?:US|SIZE)/, '').match(/^(\d{1,2}(?:\.[05])?)(GS|K|TD|PS)$/);
+  if (kids) return { n: Number(kids[1]), mark: ['GS', 'K'].includes(kids[2]) ? 'Y' : 'C' };
+  const norm = normalizeSize(wide ? wide[1] : t);
+  const m = norm && norm.match(/^(\d{1,2}(?:\.5)?)([WYC])?$/);
   if (!m) return null;
-  const n = Number(m[1]);
-  const mark = (m[2] || '').toUpperCase();
-  const child = ['C', 'TD', 'PS'].includes(mark);
-  if (n > 20 || n < (child ? 0 : 1)) return null;
-  return { n, mark };
+  return { n: Number(m[1]), mark: wide ? 'WIDE' : (m[2] || '') };
 }
-/** Is this a shoe size at all? */
-export const isShoeSize = (raw) => shoeSize(raw) != null;
 
 /**
- * Whose size it is: 'W', 'Y', 'C', or '' (men's, unisex, unknown) — read by `sizeParts`, the
- * same reading the box labels use: the size's own letter, then the pair's gender, then the name.
+ * Whose size it is and whether it can be a shoe's: `{ n, scale, wide }` with scale 'W', 'Y',
+ * 'C' or '' (men's, unisex, unknown) — read by `sizeParts`, the same reading the box labels
+ * use (the size's own letter, then the pair's gender, then the name) — or null. Adult and
+ * youth sizes run 1–20; a child's (toddler / infant) starts at 0, so a bare "0.5" is a size
+ * on a toddler shoe and nothing on a men's.
  */
 export function sizeScale(raw, { gender, name } = {}) {
   const z = shoeSize(raw);
   if (!z) return null;
   const { suffix } = sizeParts(`${half(z.n)}${z.mark === 'WIDE' ? '' : z.mark}`, gender, name);
-  return { n: z.n, scale: suffix === 'M' ? '' : suffix, wide: z.mark === 'WIDE' };
+  const scale = suffix === 'M' ? '' : suffix;
+  if (z.n > 20 || z.n < (scale === 'C' ? 0 : 1)) return null;
+  return { n: z.n, scale, wide: z.mark === 'WIDE' };
 }
+/** Is this a shoe size at all (for this pair)? */
+export const isShoeSize = (raw, who) => sizeScale(raw, who) != null;
+
+// Clothing and accessories carry numeric sizes too (pants in 8, socks in 9–11). The file is for
+// shoes and II's Category is Footwear on every row, so a product whose NAME says it is something
+// else is set aside whatever its size.
+const NOT_FOOTWEAR_RE = /\b(?:pants?|shorts?|hoodie|hooded|sweatshirt|sweatpants|joggers?|jacket|coat|vest|tee|t-?shirt|shirt|jersey|crewneck|fleece|leggings|tights|bra|socks?|beanie|hat|cap|bag|backpack|duffel|belt|gloves?|scarf|wallet|sunglasses|keychain|towel|ball)\b/i;
+/** Does the name say this is not a shoe? */
+export const namedNotFootwear = (name) => NOT_FOOTWEAR_RE.test(String(name || ''));
+
 /**
  * One spelling for "the same shoe size", for matching one pair's cost to another's: "9",
  * "9.0", "US 9" and "9 M" are all `9`; a women's 9 is `9W` however it is stored ("9W", or a
@@ -138,14 +152,13 @@ const BRANDS = [
   // Nike lines commonly written without the brand in front.
   ['Nike', /^(?:air\s+(?:max|force|more|foamposite|zoom|trainer|huarache|presto|vapormax)|dunk|kobe|lebron|kd\b|sabrina|ja\s|zoom|blazer|cortez|foamposite|sb\s)/i],
 ];
-// The same list, for a brand named LATER in the name: a collaboration is written partner-first
-// ("Supreme x Nike Air Force 1", "J. Balvin x Air Jordan 3"), and the shoe is still a Nike / a Jordan.
+// For a brand named LATER in the name: a collaboration is written partner-first ("Supreme x Nike
+// Air Force 1", "BEAMS x Mizuno Wave Rider"), and the shoe is still a Nike / a Mizuno. EVERY brand
+// the prefix list knows is looked for (its pattern, un-anchored), plus a few spellings of its own.
 const BRAND_WORDS = [
-  ['Jordan', /\bjordan\b/i], ['Yeezy', /\b(?:yeezy|yzy)\b/i], ['New Balance', /\bnew\s+balance\b/i], ['adidas', /\badidas\b/i],
-  ['ASICS', /\basics\b/i], ['Puma', /\bpuma\b/i], ['Reebok', /\breebok\b/i], ['Converse', /\bconverse\b/i], ['Vans', /\bvans\b/i],
-  ['Under Armour', /\bunder\s+armou?r\b/i], ['Saucony', /\bsaucony\b/i], ['Crocs', /\bcrocs\b/i], ['UGG', /\bugg\b/i],
-  ['Timberland', /\btimberland\b/i], ['Hoka', /\bhoka\b/i], ['Salomon', /\bsalomon\b/i], ['BAPE', /\b(?:bape|bapesta|bathing\s+ape)\b/i],
-  ['Nike', /\bnike\b|\bair\s+(?:max|force|more|foamposite|zoom)\b|\bdunk\b|\bkobe\b|\blebron\b/i],
+  ...BRANDS.filter(([, re]) => !re.source.includes('(?:air\\s+(?:max')).map(([brand, re]) => [brand, new RegExp(re.source.replace(/^\^/, '\\b'), 'i')]),
+  ['Yeezy', /\byzy\b/i], ['BAPE', /\b(?:bape|bapesta|bathing\s+ape)\b/i],
+  ['Nike', /\bair\s+(?:max|force|more|foamposite|zoom)\b|\bdunk\b|\bkobe\b|\blebron\b/i],
 ];
 /**
  * The brand, read off the shoe's name: what the name starts with (after a "Wmns" / "GS" style
@@ -196,7 +209,7 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ii' } = {})
     ourSize: String(row?.size || ''), gi: row?.global_indicator == null ? null : Number(row.global_indicator),
     costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
     // Not a shoe (a hoodie in "M", socks in "6-12"): the file is for shoes, and II's Category on every row is Footwear.
-    notShoe: !isShoeSize(row?.size),
+    notShoe: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }) || namedNotFootwear(row?.name),
   };
 }
 
@@ -254,7 +267,7 @@ export function pageOf(lines, page, size) {
 /** A page size as typed: any whole number from 1 up, or null. (A page larger than the list is the whole list.) */
 export function parsePageSize(v) {
   const t = String(v ?? '').trim();
-  if (!/^\d{1,7}$/.test(t)) return null;
+  if (!/^\d+$/.test(t)) return null;
   const n = Number(t);
   return n >= 1 ? n : null;
 }

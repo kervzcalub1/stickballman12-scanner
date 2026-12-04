@@ -8238,3 +8238,8 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
   .kc-table td[data-label="Shoe"] { display: block; text-align: left; }
   .kc-table td[data-label="Shoe"]::before { content: none; }
 }
+/* Payout Calculator — scanning a box UPC (payout-calculator.md) */
+.pc-lookup { flex-wrap: wrap; }
+.pc-scan-hint { margin: 6px 0 0; }
+.pc-scanned { margin: 8px 0 0; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; background: rgba(107,191,138,.10); border: 1px solid rgba(107,191,138,.35); overflow-wrap: anywhere; }
+.pc-scanned-warn { color: #e0a33f; font-weight: 600; }

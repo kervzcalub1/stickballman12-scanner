@@ -545,3 +545,104 @@ test('deleting a supplier drops its chip and its claim on the numbers', async ({
   // The cost stack it filled STAYS — it's what the pair in your hand is being bought at.
   await expect(field(page, 'Tip')).toHaveValue('5');
 });
+
+// Scanning the box (Alex, 2026-12-04): "scan the UPC via a scanner or also via camera … if we scan the
+// UPC, we get the SKU and the size also." A UPC names one shoe AND one size, so one scan fills both and
+// prices the pair. A handheld scanner types the digits into the box and presses Enter; the camera hands the
+// same digits to the same lookup.
+test.describe('Payout Calculator — scanning a box UPC', () => {
+  const SHOE = { sku: 'ID1481', name: 'adidas Samba OG Shoes', colorway: 'White', image: null, sizes: ['8', '9', '10', '10.5'] };
+  async function open(page, { upc, quoteSeen = [] } = {}) {
+    const asked = { upc: [], sku: [] };
+    await page.route('**/api/upc-search', (r) => { const b = r.request().postDataJSON(); asked.upc.push(b.upc); return upc(r, b.upc); });
+    await page.route('**/api/sku-search', (r) => { asked.sku.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, product: SHOE } }); });
+    await page.route('**/api/payout/quote', (r) => {
+      const b = r.request().postDataJSON(); quoteSeen.push(b);
+      return r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
+        results: [{ size: String(b.sizes?.[0] ?? ''), lowest_listing: 120, highest_offer: 100, last_sold: 110, global_indicator: 115 }] } });
+    });
+    await openCalc(page);
+    return asked;
+  }
+  const box = (page) => page.getByLabel('UPC or SKU');
+
+  test('a scanner types the UPC and presses Enter: the shoe, its size and the prices are all filled', async ({ page }) => {
+    const quotes = [];
+    const asked = await open(page, { quoteSeen: quotes, upc: (r, upc) => r.fulfill({ json: { ok: true, product: { ...SHOE, size: upc === '196478217290' ? '10' : '9', upc } } }) });
+    await expect(page.getByText('Scanning the barcode on the box fills the shoe')).toBeVisible();
+    await box(page).fill('196478217290');
+    await box(page).press('Enter');
+    await expect(page.locator('.pi-product-sku')).toHaveText('ID1481');
+    await expect(box(page)).toHaveValue('ID1481');                                 // the style code, not the digits, is left in the box
+    await expect(page.getByRole('status').filter({ hasText: 'Scanned UPC' })).toHaveText('Scanned UPC 196478217290 → ID1481 · size 10');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');   // the size the barcode names is the one priced
+    expect(asked.upc).toEqual(['196478217290']);
+    expect(asked.sku).toEqual([]);                                                  // a UPC never goes to the style-code search
+    await expect.poll(() => quotes.length).toBe(1);
+    expect(quotes[0]).toMatchObject({ sku: 'ID1481', sizes: ['10'] });
+    // The next box: the scanner types straight over what is there (the box is focused with its text selected).
+    await expect(box(page)).toBeFocused();
+    await page.keyboard.type('196478217306');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Scanned UPC' })).toHaveText('Scanned UPC 196478217306 → ID1481 · size 9');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
+    // The SAME box scanned again prices it again — it does not untick the size.
+    await page.keyboard.type('196478217306');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
+    await expect.poll(() => quotes.length).toBe(3);
+    // Spaces or dashes in the digits are still a UPC.
+    await box(page).fill('1964 7821-7290');
+    await box(page).press('Enter');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');
+    expect(asked.upc.at(-1)).toBe('196478217290');
+  });
+
+  test('a UPC that names a size the catalogue does not list still gets its size; one that names none asks for a tap', async ({ page }) => {
+    await open(page, { upc: (r, upc) => r.fulfill({ json: { ok: true, product: upc === '196478217375' ? { ...SHOE, size: '13.5' } : { ...SHOE, size: null } } }) });
+    await box(page).fill('196478217375');
+    await box(page).press('Enter');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('13.5');
+    await expect(page.locator('.pi-sizegrid .pi-chip')).toHaveCount(5);                          // 13.5 joined the four the catalogue lists
+    await box(page).fill('196478217382');
+    await box(page).press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Scanned UPC' })).toContainText('the barcode did not say the size — tap it below');
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveCount(0);
+    await page.locator('.pi-chip', { hasText: /^9$/ }).click();
+    await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('9');
+  });
+
+  test('a UPC nobody knows says what to do next; a style code still goes to the style-code search', async ({ page }) => {
+    const asked = await open(page, { upc: (r) => r.fulfill({ status: 404, json: { ok: false, error: 'No product found for that UPC.' } }) });
+    await box(page).fill('196478217299');
+    await box(page).press('Enter');
+    await expect(page.locator('.error')).toHaveText('No shoe found for UPC 196478217299. Type the style code off the box label instead.');
+    await expect(page.locator('.pi-product')).toHaveCount(0);
+    await expect(box(page)).toBeFocused();
+    // A style code — digits and a dash, or shorter than a barcode — is never taken for a UPC.
+    for (const code of ['DZ5485-612', '553558-161', '12345678901']) {
+      await box(page).fill(code);
+      await box(page).press('Enter');
+      await expect(page.locator('.pi-product-sku')).toHaveText('ID1481');
+    }
+    expect(asked.upc).toEqual(['196478217299']);
+    expect(asked.sku.map((b) => b.sku)).toEqual(['DZ5485-612', '553558-161', '12345678901']);
+  });
+
+  test('the Scan button opens the camera and closes it again; on a phone the row fits', async ({ page, context }) => {
+    await context.grantPermissions(['camera']).catch(() => {});
+    await open(page, { upc: (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, size: '10' } } }) });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const wide = await page.evaluate(() => [...document.querySelectorAll('.pc-lookup, .pc-lookup *, .pc-scan-hint')].filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).map((el) => el.className));
+    expect(wide).toEqual([]);
+    await page.getByRole('button', { name: 'Scan', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Close camera' })).toBeVisible();
+    await page.getByRole('button', { name: 'Close camera' }).click();
+    await expect(page.getByRole('button', { name: 'Scan', exact: true })).toBeVisible();
+    if (process.env.SHOT) {
+      await page.getByLabel('UPC or SKU').fill('196478217290'); await page.getByLabel('UPC or SKU').press('Enter');
+      await expect(page.locator('.pi-chip[aria-pressed="true"]')).toHaveText('10');
+      await page.screenshot({ path: process.env.SHOT });
+    }
+  });
+});

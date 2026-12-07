@@ -138,8 +138,14 @@ test('the next check looks back to the last one (minus an hour); a date looks ba
 
   await db.query(`UPDATE app_settings SET value = jsonb_set(value::jsonb, '{at}', to_jsonb($1::text))::text WHERE key = 'receipt_sweep_last'`,
     [new Date(Date.now() - 5 * 60_000).toISOString()]);
-  const dated = await (await request.post('/api/receipts/sweep', { headers: WH, data: { since: '2026-10-06' } })).json();
-  expect(dated.since).toBe('2026-10-06T04:00:00.000Z');   // midnight EDT
+  // A day ten days back, not a fixed one: the endpoint refuses anything older than 60 days,
+  // so the hard-coded 2026-10-06 that stood here began failing on 2026-12-05.
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(Date.now() - 10 * 86_400_000));
+  // That day's midnight in New York is 04:00Z (EDT) or 05:00Z (EST) — whichever reads 00 there.
+  const midnight = ['04', '05'].map((h) => `${day}T${h}:00:00.000Z`)
+    .find((iso) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date(iso)) === '00');
+  const dated = await (await request.post('/api/receipts/sweep', { headers: WH, data: { since: day } })).json();
+  expect(dated.since).toBe(midnight);
   expect((await request.post('/api/receipts/sweep', { headers: WH, data: { since: '2099-01-01' } })).status()).toBe(400);
 });
 

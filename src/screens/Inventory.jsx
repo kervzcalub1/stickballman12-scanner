@@ -22,6 +22,19 @@ import { ymd, periodRange, periodLabel, shiftAnchor, estToday, estCivil, estCivi
 import { SUPPLIERS } from '../lib/constants.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 
+// When a pair arrived. Receiving stamps the row when the box is scanned in, so that is
+// the pair's own day (EST); a rescale / in-store / existing-stock row has no such moment
+// and keeps its batch's date. The batch date is a DATE ('YYYY-MM-DD…'), never re-zoned.
+const batchDay = (r) => String(r?.date_received || '').slice(0, 10);
+const pairReceived = (r) => {
+  const own = (!r?.kind || r.kind === 'receiving') && r?.created_at ? estDate(r.created_at) : '';
+  return own || batchDay(r);
+};
+const receivedSpan = (rows) => {
+  const days = [...new Set(rows.map(pairReceived).filter(Boolean))].sort();
+  return days.length <= 1 ? (days[0] || '') : `${days[0]} → ${days[days.length - 1]}`;
+};
+
 // Lazy-loaded so the barcode library only downloads when the camera is opened.
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -861,7 +874,12 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       : it.kind === 'instore' ? `In-store${it.origin ? ` (${it.origin})` : ''}`
                         : it.kind === 'existing' ? `Existing stock${it.origin ? ` (${it.origin})` : ''}` : 'Received'}</dd></div>
                     <div><dt>Supplier</dt><dd>{it.supplier_name || '—'}</dd></div>
-                    <div><dt>Received</dt><dd>{(it.date_received || '').slice(0, 10) || '—'}</dd></div>
+                    {/* The day THIS pair was scanned in (EST). A batch can stay open for
+                        weeks — opened Nov 20, this box scanned Dec 5 — so the batch's date
+                        is shown beside it only when the two differ. */}
+                    <div><dt>Received</dt><dd>{pairReceived(it) || '—'}
+                      {batchDay(it) && batchDay(it) !== pairReceived(it)
+                        ? <span className="muted sm"> · batch {it.batch_code || ''} dated {batchDay(it)}</span> : null}</dd></div>
                     <div><dt>Price</dt><dd>{it.price != null ? `$${Number(it.price).toFixed(2)}` : '—'}</dd></div>
                     <div><dt>Listed</dt><dd><SyncBadges item={it} /> <ShopifyCheckButton sku={it.sku} size={it.size} /></dd></div>
                   </dl>
@@ -1005,10 +1023,12 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const locs = [...new Set(gItems.map((r) => r.location_code).filter(Boolean))];
     const locLabel = locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} shelves`;
     const unshelved = gItems.filter(shelvable);
+    const batches = [...new Set(gItems.map((r) => r.batch_code).filter(Boolean))];
+    const suppliers = [...new Set(gItems.map((r) => r.supplier_name).filter(Boolean))];
     return (
     <div className="inv-detail">
       <dl className="inv-metrics">
-        <div><dt>Date received</dt><dd>{(g.date_received || '').slice(0, 10) || '—'}</dd></div>
+        <div><dt>Date received</dt><dd>{receivedSpan(gItems) || '—'}</dd></div>
         <div><dt>Location</dt><dd>{locLabel ? <span className="loc-chip" title={locs.join(', ')}><Icon name="pin" /> {locLabel}</span> : <span className="muted">Not shelved</span>}</dd></div>
         <div><dt>Cost</dt><dd>
           {g.cost != null ? `${g.costMixed ? '~' : ''}$${Number(g.cost).toFixed(2)}` : <span className="muted">no cost</span>}
@@ -1017,7 +1037,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               onClick={() => onOpenCosts(g.sku)}><Icon name="pencil" /></button>
           )}
         </dd></div>
-        <div><dt>Supplier / Buyer</dt><dd>{g.supplier_name || '—'}{g.buyer_name ? ` / ${g.buyer_name}` : ''}</dd></div>
+        <div><dt>Supplier / Buyer</dt><dd>{suppliers.length > 1 ? suppliers.join(', ') : <>{g.supplier_name || '—'}{g.buyer_name ? ` / ${g.buyer_name}` : ''}</>}</dd></div>
+        {/* A row here is every pair of the SKU in one status, so it can hold several
+            batches. Saying so beats showing the first pair's batch as if it were all. */}
+        <div><dt>Batches</dt><dd>{batches.length === 0 ? '—' : batches.length <= 3 ? batches.join(', ') : `${batches.length} batches`}</dd></div>
         <div><dt>Total units</dt><dd>{size ? <>{n} <span className="muted">of {g.qty} · size {size}</span></> : g.qty}</dd></div>
         <div className="inv-metrics-wide"><dt>Sizes</dt><dd><SizesQty sizes={g.sizes} active={size} onPick={(sz) => pickSize(g, sz)} /></dd></div>
         <div><dt>Price</dt><dd>{g.price != null ? `${g.priceMixed ? '~' : ''}$${Number(g.price).toFixed(2)}` : '—'}</dd></div>
@@ -1058,6 +1081,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             <span className="muted sm">{r.size ? `US ${r.size}` : '—'}</span>
             {/* UPC lives on the UNIT, not the SKU group — it's per size. */}
             {r.upc ? <CopyText text={r.upc} className="muted sm" title={`Copy UPC ${r.upc}`}>UPC {r.upc}</CopyText> : null}
+            {/* Which shipment this pair is from — the group mixes batches. */}
+            {r.batch_code ? <span className="muted sm" title={r.tracking_number ? `Tracking ${r.tracking_number}` : undefined}>
+              {r.batch_code}{r.box_number != null ? ` · box ${r.box_number}` : ''}{pairReceived(r) ? ` · ${pairReceived(r)}` : ''}</span> : null}
             {r.location_code ? <span className="loc-chip sm" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
             {canEditStock && shelvable(r) && <button className="btn sm ghost" onClick={() => openShelve([r], r.name || g.name)} title="Place this unit on a shelf"><Icon name="pin" /> Shelve</button>}
             <button className="btn sm ghost" onClick={() => openDetail(r.vin)}>Details →</button>
@@ -1076,7 +1102,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       <div className="card">
         {/* One box: scan a VIN (gun or camera) to open it, or type to search. */}
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-          <input ref={searchRef} placeholder="Scan a VIN or shelf — or search by keywords: name, SKU, UPC, shelf…" value={q}
+          <input ref={searchRef} placeholder="Scan a VIN or shelf — or search by keywords: name, SKU, UPC, shelf, batch, tracking #…" value={q}
             onChange={(e) => setQ(e.target.value)} autoCapitalize="characters" />
           <button className="btn primary" disabled={loading}>Go</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}</button>

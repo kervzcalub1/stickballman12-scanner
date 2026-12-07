@@ -267,7 +267,7 @@ export const PRIVILEGES = [
   { key: 'audit_po', label: 'Audit store orders', hint: 'Check a store order’s pairs, receipts and card charges, then mark it audited', notBuying: true },
   // ADMIN TOOLS on top of a job (2026-10-27): the role — and so the dashboard — stays theirs.
   // Only a real admin grants or removes these two (`adminLevel`).
-  { key: 'manage_access', label: 'Manage user access', hint: 'Open Check Access: approve sign-ups, change roles and privileges, link Telegram, reset passwords — on non-admin accounts', notBuying: true, adminLevel: true },
+  { key: 'manage_access', label: 'Manage user access', hint: 'Open Check Access: approve sign-ups, change roles and privileges, link Telegram, reset passwords — on non-admin accounts; also change the purchasing criteria on the Payout Calculator', notBuying: true, adminLevel: true },
   { key: 'connect_integrations', label: 'Connect integrations', hint: 'Connect or disconnect SHEIN and eBay, and switch the SHEIN live sync', notBuying: true, adminLevel: true },
   // Not a permission — a call: @-mentioned on every PREMIUM shoe's card in the buying chat.
   { key: 'premium_ping', label: 'Tagged on premium shoes', hint: 'Mentioned by name on every premium shoe’s card in the buying Telegram chat (their Telegram must be linked)', notBuying: true },

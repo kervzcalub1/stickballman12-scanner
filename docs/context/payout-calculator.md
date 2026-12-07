@@ -529,7 +529,7 @@ screen, cost stack and verdict, judged against a rule that is now a setting.
 - **On the calculator**: a **Market sales · size N** strip (30 days, 7 days, average a
   week, average a month, sold-for average and range, the window the averages are over),
   the per-criterion checks under the call, the rule in one line (`criteriaSentence`) with
-  who set it, and — admin only — **Change criteria**. **The calculator always passes the
+  who set it, and — with admin permission — **Change criteria** (an admin account, or a PH / warehouse account holding the admin-level `manage_access` privilege; owner 2026-12-08. `api/payout/criteria.js` checks it with `requirePrivilege`, read from the DB on every call). **The calculator always passes the
   `market` key**: sales are known only for a size that was picked AND read, so prices
   typed by hand with no size, a read still in flight, or a failed quote are all "unknown"
   → the money shows, the call waits at Watch ("not checked — pick a size" / "reading…" /

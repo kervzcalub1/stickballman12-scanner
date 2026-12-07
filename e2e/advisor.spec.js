@@ -69,6 +69,7 @@ test('on the calculator it carries that screen’s numbers', async ({ page }) =>
   await loginAs(page, 'warehouse');
   let sent = null;
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: { name: 'Dunk Low Panda', sku: 'DD1391-100', sizes: ['9', '10'] } } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (r) => r.fulfill({ json: {
     ok: true, configured: true,
     results: [{ size: '10', lowest_listing: 130, highest_offer: 90, last_sold: 118, global_indicator: 100 }],

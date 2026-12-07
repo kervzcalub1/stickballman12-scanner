@@ -266,6 +266,7 @@ const field = (page, label) => page.locator('.pc-field', { hasText: label }).fir
 
 async function openCalc(page, { role = 'warehouse', marketSales, criteria = DEFAULT_CRITERIA, onSave, quote } = {}) {
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (r) => (quote ? quote(r) : r.fulfill({ json: { ok: true, configured: true, results: [ALIAS_ROW], stockx: { configured: false, results: [] }, velocity: null, criteria,
     ...(marketSales === undefined ? {} : { marketSales: { 10: marketSales } }) } })));
   await page.route('**/api/payout/criteria', (r) => {
@@ -397,6 +398,7 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     // the settings GET fails; the quote says the owner requires 40% ROI
     await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
     await page.route('**/api/payout/criteria', (r) => r.fulfill({ status: 503, json: { ok: false, error: 'The purchasing criteria couldn’t be read just now.' } }));
+    await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
     await page.route('**/api/payout/quote', (r) => r.fulfill({ json: { ok: true, configured: true, results: [ALIAS_ROW], stockx: { configured: false, results: [] }, velocity: null,
       marketSales: { 10: SUMMARY }, criteria: { minRoi: 40, minProfit: 0, minSalesMonth: 3 } } }));
     await loginAs(page, 'warehouse');

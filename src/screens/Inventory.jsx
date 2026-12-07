@@ -1029,6 +1029,13 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const groupChecked = (g) => g.vins.every((v) => sel.has(v));
   const toggleGroup = (g) => setSel((s) => { const n = new Set(s); const all = g.vins.every((v) => n.has(v)); g.vins.forEach((v) => (all ? n.delete(v) : n.add(v))); return n; });
   const selectedItems = rows.filter((r) => sel.has(r.vin));
+  const toggleUnit = (vin) => setSel((s) => { const n = new Set(s); if (n.has(vin)) n.delete(vin); else n.add(vin); return n; });
+  // Remove exactly the ticked pairs — the modal lists them and counts nothing down.
+  const removePicked = (units) => setRemoving({
+    title: `${units.length} ticked pair${units.length === 1 ? '' : 's'}`,
+    sku: [...new Set(units.map((u) => u.sku).filter(Boolean))].length === 1 ? units[0].sku : null,
+    units, exact: true,
+  });
 
   // Status change over a SKU group via bulk-status — every VIN, or only the picked
   // size's when the detail is narrowed (the label beside the control says which).
@@ -1066,6 +1073,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const locs = [...new Set(gItems.map((r) => r.location_code).filter(Boolean))];
     const locLabel = locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} shelves`;
     const unshelved = gItems.filter(shelvable);
+    const ticked = gItems.filter((r) => sel.has(r.vin));
     const batches = [...new Set(gItems.map((r) => r.batch_code).filter(Boolean))];
     const suppliers = [...new Set(gItems.map((r) => r.supplier_name).filter(Boolean))];
     return (
@@ -1108,10 +1116,19 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
           </>
         )}
         <button className="btn sm ghost" onClick={() => setLabels(gItems)}><Icon name="print" /> Print labels ({n})</button>
-        <button className="btn sm ghost danger" title="Correct the count — deletes pairs and files them under Deleted"
-          onClick={() => setRemoving({ title: g.name || g.sku || 'Unknown shoe', sku: g.sku, units: gItems })}>
-          Remove pairs…
-        </button>
+        {/* Ticked some of these pairs? Then those are the ones to remove — by VIN, not by
+            count. With none ticked it is the old "keep N of each size" (newest go first). */}
+        {ticked.length > 0 ? (
+          <button className="btn sm ghost danger" title="Deletes exactly the ticked pairs and files them under Deleted"
+            onClick={() => removePicked(ticked)}>
+            Remove ticked ({ticked.length})…
+          </button>
+        ) : (
+          <button className="btn sm ghost danger" title="Correct the count — deletes pairs and files them under Deleted. To choose the exact VINs, tick them below first."
+            onClick={() => setRemoving({ title: g.name || g.sku || 'Unknown shoe', sku: g.sku, units: gItems })}>
+            Remove pairs…
+          </button>
+        )}
       </div>
       <div className="inv-units">
         <div className="inv-history-title">
@@ -1119,7 +1136,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             <button type="button" className="btn sm ghost inv-size-clear" onClick={() => pickSize(g, size)}>Show all {g.qty}</button></>}
         </div>
         {gItems.map((r) => (
-          <div className="inv-unit-row" key={r.vin}>
+          <div className={`inv-unit-row${sel.has(r.vin) ? ' ticked' : ''}`} key={r.vin}>
+            <input type="checkbox" className="inv-unit-tick" checked={sel.has(r.vin)} onChange={() => toggleUnit(r.vin)} aria-label={`Select ${r.vin}`} />
             <CopyText text={r.vin} className="vin">{r.vin}</CopyText>
             <span className="muted sm">{r.size ? `US ${r.size}` : '—'}</span>
             {/* UPC lives on the UNIT, not the SKU group — it's per size. */}
@@ -1241,6 +1259,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                 </button>
               ); })()}
               <button className="btn sm primary" disabled={!sel.size} onClick={() => setLabels(selectedItems)}><Icon name="print" /> Print {sel.size || ''} label{sel.size === 1 ? '' : 's'}</button>
+              {/* Counted from the pairs still ON SCREEN, not from the tick set: a pair someone
+                  else removed since stays in the set, and this number must be what is sent. */}
+              <button className="btn sm ghost danger" disabled={!selectedItems.length} title="Deletes exactly the ticked pairs and files them under Deleted"
+                onClick={() => removePicked(selectedItems)}>Remove ticked{selectedItems.length ? ` (${selectedItems.length})` : ''}…</button>
               <button className="btn sm ghost" disabled={!rows.length} onClick={() => downloadCSV(`inventory_${from || 'all'}_${to || ''}.csv`, toCSV(rows))}>Export CSV</button>
             </span>
           </div>

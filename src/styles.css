@@ -8403,3 +8403,9 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
   .inv-unit-row .muted { flex: 0 1 auto; min-width: 0; }
   .inv-metrics { grid-template-columns: 1fr; }
 }
+
+
+/* Inventory, a tracking-number / batch search: the line above each batch + box section. */
+.inv-batch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 12px; margin-top: 10px; font-size: 13px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent, #6ea8fe); border-radius: 8px; }
+.inv-batch-head b { color: var(--text, inherit); font-size: 14px; }
+.inv-batch-row > td { padding: 6px 0 2px; border: none; background: none; }

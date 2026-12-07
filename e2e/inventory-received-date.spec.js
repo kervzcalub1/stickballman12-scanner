@@ -109,8 +109,8 @@ test('detail shows the pair\'s own EST scan day plus the batch note, in Manila t
 test('expanded row: date span, both batches, per-unit batch · box · day; size chip narrows; bare pair tolerated', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
-  await search(page, `${TRK}`);
-  // tracking search: 3 pairs, all with batches
+  // By SKU: one merged row across both batches (a tracking search is laid out by batch instead).
+  await search(page, SKU);
   const row = page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first();
   await expect(row).toBeVisible();
   await row.click();
@@ -120,7 +120,7 @@ test('expanded row: date span, both batches, per-unit batch · box · day; size 
   const batches = detail.locator('dt', { hasText: /^Batches$/ }).locator('xpath=following-sibling::dd');
   await expect(batches).toContainText(codeA);
   await expect(batches).toContainText(codeB);
-  await expect(detail.locator('.inv-unit-row')).toHaveCount(4);
+  await expect(detail.locator('.inv-unit-row')).toHaveCount(5);
   await expect(detail.locator('.inv-unit-row').filter({ hasText: vins.a1 })).toContainText(`${codeA} · box 3 · ${SCAN_EST}`);
   await expect(detail.locator('.inv-unit-row').filter({ hasText: vins.b1 })).toContainText(`${codeB} · box 1 · 2026-12-04`);
 
@@ -145,7 +145,7 @@ test('expanded row: date span, both batches, per-unit batch · box · day; size 
 test('PH route (read-only) shows the same received day and batches', async ({ page }) => {
   await loginAs(page, 'ph_team');
   await page.goto('/ph/inventory');
-  await search(page, TRK);
+  await search(page, SKU);
   const row = page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first();
   await expect(row).toBeVisible();
   await row.click();
@@ -153,4 +153,172 @@ test('PH route (read-only) shows the same received day and batches', async ({ pa
   await expect(detail.locator('dt', { hasText: 'Date received' }).locator('xpath=following-sibling::dd')).toContainText('2026-12-04 → 2026-12-06');
   await expect(detail.locator('dt', { hasText: /^Batches$/ }).locator('xpath=following-sibling::dd')).toContainText(codeB);
   await expect(detail.locator('.inv-unit-row').filter({ hasText: vins.a1 })).toContainText(`${codeA} · box 3 · ${SCAN_EST}`);
+});
+
+// A tracking number is a question about a shipment, so the answer is laid out by batch:
+// one section per batch + box, each with its own row for the shoe — not one row with the
+// two deliveries' pairs added together.
+test('a tracking-number search is grouped by the batch it was received in', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory');
+  await search(page, TRK);
+  const heads = page.locator('.inv-batch-head');
+  await expect(heads).toHaveCount(2);
+  // Oldest arrival first: batch B's first pair came in Dec 4 10:00 EST, batch A's at 21:30.
+  await expect(heads.nth(0)).toContainText(codeB);
+  await expect(heads.nth(0)).toContainText('box 1');
+  await expect(heads.nth(0)).toContainText('received 2026-12-04 → 2026-12-06');
+  await expect(heads.nth(0)).toContainText('2 pairs');
+  await expect(heads.nth(1)).toContainText(codeA);
+  await expect(heads.nth(1)).toContainText('box 3');
+  await expect(heads.nth(1)).toContainText(`received ${SCAN_EST}`);
+  await expect(heads.nth(1)).toContainText('2 pairs');
+  await expect(heads.nth(1)).toContainText(TRK);
+  // The shoe has a row under each batch, and each opens on its own pairs only.
+  const rows = page.locator('.inv-trow').filter({ hasText: SKU });
+  await expect(rows).toHaveCount(2);
+  await rows.nth(1).click();
+  const detail = page.locator('.inv-detail');
+  await expect(detail).toHaveCount(1);
+  await expect(detail.locator('.inv-unit-row')).toHaveCount(2);
+  await expect(detail).toContainText(vins.a1);
+  await expect(detail).not.toContainText(vins.b1);
+
+  // A batch code is a shipment too.
+  await search(page, codeA);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(1);
+  await expect(page.locator('.inv-batch-head')).toContainText(codeA);
+  // A SKU search stays one merged row, with no batch sections.
+  await search(page, SKU);
+  await expect(page.locator('.inv-trow').filter({ hasText: SKU })).toHaveCount(1);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(0);
+});
+
+test('on a phone the tracking search shows the same batch sections', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory');
+  await search(page, TRK);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await expect(page.locator('.dcard').filter({ hasText: SKU })).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+/* ---- QA additions: break attempts on the by-batch layout ---- */
+const goSearchBox = (page) => page.getByPlaceholder(/Scan a VIN or shelf/i);
+
+test('detection: case, spaces, partial 8+ chars group; a short fragment and a SKU search do not; filters keep it', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory');
+  const heads = page.locator('.inv-batch-head');
+  await search(page, `  ${TRK.toLowerCase()}  `);
+  await expect(heads).toHaveCount(2);
+  await search(page, TRK.slice(0, 12));            // 12 chars, partial
+  await expect(heads).toHaveCount(2);
+  await search(page, TRK.slice(-6));               // 6 chars: server finds them, but it is not a "shipment" search
+  await expect(page.locator('.inv-trow').filter({ hasText: SKU })).toHaveCount(1);
+  await expect(heads).toHaveCount(0);
+  await search(page, `${TRK} ${SKU}`);             // multi-word: tracking + sku still sections
+  await expect(heads).toHaveCount(2);
+  await search(page, `${TRK} ${codeA}`);           // tracking + batch narrows to one section
+  await expect(heads).toHaveCount(1);
+  await expect(heads).toContainText(codeA);
+  // status filter on: still sections, only matching pairs
+  await page.locator('.report-filters select').nth(1).selectOption('in_stock');
+  await search(page, TRK);
+  await expect(heads).toHaveCount(2);
+});
+
+test('restored from ?q= in the URL, and after opening a pair and coming back', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto(`/inventory?q=${TRK}`);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await page.reload();
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  // open one pair's detail from an expanded row, then go back
+  await page.locator('.inv-trow').filter({ hasText: SKU }).first().click();
+  await page.getByRole('button', { name: /Details/ }).first().click();
+  await expect(page.locator('.inv-batch-head')).toHaveCount(0);
+  await page.getByRole('button', { name: /Back to list/ }).click();
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+});
+
+test('typing without submitting never changes the layout the rows came from', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory');
+  await search(page, TRK);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await goSearchBox(page).fill('');                // clear, no submit
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await goSearchBox(page).fill(SKU);               // different text, no submit
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await expect(page.locator('.inv-trow').filter({ hasText: SKU })).toHaveCount(2);
+  await page.getByRole('button', { name: 'Day', exact: true }).click();  // switching the date range re-runs load()
+  await expect(page.locator('.inv-batch-head')).toHaveCount(0);          // box now says SKU (+ a day): merged or empty, never half-sectioned
+});
+
+test('same SKU in two sections: expand, size chip, selection, status draft are independent; totals count each pair once', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory');
+  await search(page, TRK);
+  const rows = page.locator('.inv-trow').filter({ hasText: SKU });
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('.batch-totals')).toContainText('4 items');
+  // section checkbox -> exactly that section's 2 pairs
+  await rows.nth(0).locator('input[type=checkbox]').check();
+  await expect(page.getByRole('button', { name: /Print 2 labels/ })).toBeVisible();
+  await expect(rows.nth(1).locator('input[type=checkbox]')).not.toBeChecked();
+  await page.getByRole('checkbox', { name: 'Select all' }).check();
+  await expect(page.getByRole('button', { name: /Print 4 labels/ })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Select all' }).uncheck();
+  // size chip in section 2 (batch A: 7W, 9W) must not narrow section 1
+  await rows.nth(1).locator('.szq-chip.pick').filter({ hasText: /7W/ }).click();
+  await expect(page.locator('.inv-detail')).toHaveCount(1);
+  await expect(page.locator('.inv-detail .inv-unit-row')).toHaveCount(1);
+  await expect(page.locator('.inv-detail')).toContainText(vins.a1);
+  // open section 1 too: its detail lists its own 2 pairs, all sizes
+  await rows.nth(0).click();
+  await expect(page.locator('.inv-detail')).toHaveCount(2);
+  await expect(page.locator('.inv-detail').nth(0).locator('.inv-unit-row')).toHaveCount(2);
+  // status draft in section 1: its Save enables, section 2's stays disabled
+  const d0 = page.locator('.inv-detail').nth(0), d1 = page.locator('.inv-detail').nth(1);
+  const sel0 = d0.locator('select').first();
+  const opts = await sel0.locator('option').evaluateAll((os) => os.map((o) => o.value));
+  const cur = await sel0.inputValue();
+  await sel0.selectOption(opts.find((v) => v !== cur && v !== 'in_stock'));
+  await expect(d0.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await expect(d1.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  expect(await d1.locator('select').first().inputValue()).toBe(cur);
+});
+
+test('loose pair on the batch tracking, two boxes of one batch with one tracking, and a bare pair', async ({ page }) => {
+  const T2 = `${Date.now()}`.slice(-6), TRK2 = `1ZE2EXTRA${T2}`, SKU2 = `E2E-RCVD2-${T2}`, ORG2 = `E2E rcvd2 ${T2}`;
+  const b = (await q(`INSERT INTO batches (supplier_name, date_received, kind, status, notes, origin, tracking_number)
+    VALUES ('E2E Supplier','2026-12-04','receiving','committed','x',$1,$2) RETURNING id, batch_code`, [ORG2, TRK2]))[0];
+  const bx = async (n, t) => (await q(`INSERT INTO batch_boxes (batch_id, box_number, tracking_number, status) VALUES ($1,$2,$3,'received') RETURNING id`, [b.id, n, t]))[0].id;
+  const b1 = await bx(1, TRK2); const b2 = await bx(2, TRK2);
+  const it = (box, size, at) => q(`INSERT INTO items (batch_id, box_id, name, sku, size, status, created_at, created_by) VALUES ($1,$2,'E2E x',$3,$4,'in_stock',$5,'e2e')`, [b.id, box, SKU2, size, at]);
+  try {
+    await it(b1, '8', '2026-12-04T15:00:00Z'); await it(b2, '8', '2026-12-04T16:00:00Z'); await it(null, '8', '2026-12-04T17:00:00Z');
+    await loginAs(page, 'warehouse');
+    await page.goto('/inventory');
+    await search(page, TRK2);
+    // box 1, box 2 (same batch, same tracking) and the loose pair (batch tracking fallback) = 3 sections
+    await expect(page.locator('.inv-batch-head')).toHaveCount(3);
+    await expect(page.locator('.batch-totals')).toContainText('3 items');
+    await expect(page.locator('.inv-batch-head').filter({ hasText: 'box 1' })).toHaveCount(1);
+    await expect(page.locator('.inv-batch-head').filter({ hasText: 'box 2' })).toHaveCount(1);
+  } finally {
+    await q('DELETE FROM items WHERE sku = $1', [SKU2]);
+    await q('DELETE FROM batch_boxes WHERE batch_id = $1', [b.id]);
+    await q('DELETE FROM batches WHERE id = $1', [b.id]);
+  }
+});
+
+test('PH route: tracking search is sectioned and read-only', async ({ page }) => {
+  await loginAs(page, 'ph_team');
+  await page.goto('/ph/inventory');
+  await search(page, TRK);
+  await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: /Edit status/ })).toHaveCount(0);
 });

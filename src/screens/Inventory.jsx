@@ -35,6 +35,41 @@ const receivedSpan = (rows) => {
   return days.length <= 1 ? (days[0] || '') : `${days[0]} → ${days[days.length - 1]}`;
 };
 
+// Is this search about a SHIPMENT? Yes when one of its keywords is found in the tracking
+// number (8+ characters, so "10" or a SKU fragment can't qualify) or the batch code of
+// EVERY row that came back — i.e. the keyword is what selected them.
+function shipmentSearch(q, rows) {
+  if (!rows.length) return false;
+  const toks = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return toks.some((t) => (t.length >= 8 && rows.every((r) => String(r.tracking_number || '').toLowerCase().includes(t)))
+    || (/^b-\d{3,}/.test(t) && rows.every((r) => String(r.batch_code || '').toLowerCase().includes(t))));
+}
+// Rows → one section per batch + box, oldest arrival first.
+function batchSections(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const key = `${r.batch_code || ''}#${r.box_number ?? ''}`;
+    if (!map.has(key)) map.set(key, { key, batch_code: r.batch_code || null, box_number: r.box_number ?? null, supplier_name: r.supplier_name || null, tracking_number: r.tracking_number || null, rows: [] });
+    map.get(key).rows.push(r);
+  }
+  const first = (sec) => sec.rows.reduce((m, r) => (String(r.created_at) < m ? String(r.created_at) : m), '9');
+  return [...map.values()].sort((a, b) => first(a).localeCompare(first(b)) || a.key.localeCompare(b.key));
+}
+// The line above a section: which batch and box, who sent it, when it was scanned in.
+function BatchHead({ sec }) {
+  const n = sec.rows.length;
+  return (
+    <div className="inv-batch-head" data-batch={sec.batch_code || ''}>
+      <b>{sec.batch_code || 'No batch'}</b>
+      {sec.box_number != null ? <span>box {sec.box_number}</span> : null}
+      {sec.supplier_name ? <span>{sec.supplier_name}</span> : null}
+      <span>received {receivedSpan(sec.rows) || '—'}</span>
+      <span>{n} pair{n === 1 ? '' : 's'}</span>
+      {sec.tracking_number ? <CopyText text={sec.tracking_number} className="muted sm">{sec.tracking_number}</CopyText> : null}
+    </div>
+  );
+}
+
 // Lazy-loaded so the barcode library only downloads when the camera is opened.
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -974,7 +1009,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   /* ----- list view ----- */
   const rows = data?.rows || [];
   // Merge by SKU + status (sizes aggregated), same as the PH report.
-  const groups = groupPhRows(rows);
+  //
+  // A TRACKING NUMBER (or a batch code) is a question about a shipment, not about a shoe,
+  // so its answer is laid out by where the pairs came in: one section per batch + box,
+  // each with its own SKU rows. The same tracking number received twice then reads as two
+  // sections side by side instead of one row with the pair count doubled. Keys carry the
+  // section so a SKU in two batches keeps two independent rows (expand, size pick, status).
+  const shipment = shipmentSearch(lastParams.current?.q, rows);
+  const groups = !shipment ? groupPhRows(rows) : batchSections(rows).flatMap((sec) =>
+    groupPhRows(sec.rows).map((g, i) => ({ ...g, key: `${sec.key}|${g.key}`, _head: i === 0 ? sec : null })));
   const groupItems = (g) => rows.filter((r) => g.vins.includes(r.vin));
   // Compact shelf summary for a merged row: one code, "N shelves", or null.
   const groupLoc = (g) => {
@@ -1219,7 +1262,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                 {groups.map((g) => {
                   const open = expanded.has(g.key);
                   return (
-                    <div className={`dcard ${open ? 'open' : ''}`} key={g.key}>
+                    <React.Fragment key={g.key}>
+                    {g._head && <BatchHead sec={g._head} />}
+                    <div className={`dcard ${open ? 'open' : ''}`}>
                       <div className="dcard-top">
                         <label onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={groupChecked(g)} onChange={() => toggleGroup(g)} /> <ShoeThumb url={g.photo_url} size={34} /> <CopyText text={g.name} className="dcard-name">{g.name}</CopyText></label>
                         <button className="btn icon ghost sm" onClick={() => toggleRow(g.key)} aria-expanded={open}>{open ? '▾' : '▸'}</button>
@@ -1232,6 +1277,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       </button>
                       {open && invDetail(g)}
                     </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -1255,6 +1301,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                     const open = expanded.has(g.key);
                     return (
                       <React.Fragment key={g.key}>
+                        {g._head && <tr className="inv-batch-row"><td colSpan={6}><BatchHead sec={g._head} /></td></tr>}
                         <tr className={`inv-trow ${open ? 'open' : ''}`} onClick={() => toggleRow(g.key)}>
                           <td className="inv-col-check" onClick={(e) => e.stopPropagation()}>
                             <input type="checkbox" checked={groupChecked(g)} onChange={() => toggleGroup(g)} aria-label={`Select ${g.sku}`} />

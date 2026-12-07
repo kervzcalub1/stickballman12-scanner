@@ -883,6 +883,23 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           <p className="muted mt">StockX has no market for size {size}.</p>
         )}
 
+        {/* 1½ — Quick view, every size (Alex, 2026-12-08): the whole run priced as soon as
+            the shoe is looked up — ask and payout on both platforms, the best one, profit a
+            pair, and each row tinted by its own buy call. The cost is the one below (the
+            shelf price doesn't change with the size); tap a row for that size's full call. */}
+        <PlatformBySize
+          quick auto title="Quick view — all sizes"
+          criteria={criteria} criteriaReady={criteriaReady}
+          sku={product?.sku || ''}
+          sizes={sizeRows}
+          basis={basis}
+          finalCost={breakdown.finalCost}
+          fees={fees}
+          currentSize={size}
+          onSignOut={onSignOut}
+          onPickSize={(sz) => { if (String(sz) !== String(size)) tapSize(sz); }}
+        />
+
         {/* 2 — what it costs at the register */}
         <h3 className="pc-h">Store cost</h3>
         {/* Who's buying it. One tap fills the whole stack below — four numbers nobody
@@ -1164,23 +1181,6 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             }}
             onClose={() => setEditCriteria(false)} />
         )}
-
-        {/* 4½ — the same shoe, every size: which platform each one sells best on. The
-            cost is the one above (the shelf price doesn't change with the size); only
-            the asks do, and they don't move together across a size run. */}
-        <PlatformBySize
-          sku={product?.sku || ''}
-          sizes={sizeRows}
-          basis={basis}
-          finalCost={breakdown.finalCost}
-          fees={fees}
-          currentSize={size}
-          onSignOut={onSignOut}
-          onPickSize={(sz) => {
-            if (String(sz) !== String(size)) tapSize(sz);
-            document.querySelector('.pi-sizes')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-        />
 
         {/* 5 — the same question, asked about a whole list. It lives DOWN HERE, under the
             cost stack, on purpose: every pasted price is run through the register above,

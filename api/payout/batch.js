@@ -81,7 +81,9 @@ export default async function handler(req, res) {
   const user = requireRole(req, res, ['warehouse', 'ph_team', 'supplier']); // admin/superadmin auto-allowed
   if (!user) return;
   // One request here is worth many of quote.js's, so it's throttled far harder.
-  if (!rateLimit(req, { windowMs: 60_000, max: 6 }))
+  // 20 a minute: the calculator's quick view now prices the size run on every look-up
+  // (one request a shoe), and a buyer scanning a wall of shoes does more than 6 a minute.
+  if (!rateLimit(req, { windowMs: 60_000, max: 20 }))
     return send(res, 429, { ok: false, error: 'Give the last batch a moment to finish before running another.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 

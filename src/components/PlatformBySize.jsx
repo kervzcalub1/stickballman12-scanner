@@ -11,9 +11,9 @@
 // size here and a size there can never be priced by two code paths that disagree.
 // Fetched on a tap, not on look-up: it's one StockX call per size against a shared
 // daily quota, and the one-pair lookup shouldn't wait on thirty of them.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { platformBySize, PLATFORMS, DEFAULT_FEE_PCT } from '../lib/payout.js';
+import { platformBySize, judgeNumbers, PLATFORMS, DEFAULT_FEE_PCT } from '../lib/payout.js';
 import { BasisChip } from './common.jsx';
 
 const money = (v) => `${Number(v) < 0 ? '−' : ''}$${Math.abs(Number(v || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -29,7 +29,13 @@ const LABEL = Object.fromEntries(PLATFORMS.map((p) => [p.key, p.label]));
 // `compact` drops the intro and footnote for the PH grid, where it sits under a table.
 // `hierarchy` (PH): Alias is priced by the 8-level pricing hierarchy — the GI column's
 // number, With You when consigned is empty — instead of the lowest ask on `basis`.
-export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false, finalCost = 0, fees = DEFAULT_FEE_PCT, currentSize, onPickSize, onSignOut, compact = false, title = 'Best platform by size' }) {
+//
+// `quick` (the calculator, 2026-12-08, Alex's ask): the "Quick view — all sizes" table —
+// ask and payout on each platform, the best one, profit a pair, and the row tinted by the
+// buy call for THAT size (green Buy · amber Watch · red Pass, judged by `criteria` on the
+// money alone). `auto` prices the run by itself as soon as a shoe is looked up instead of
+// waiting for the button; the lookup above never waits on it.
+export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false, finalCost = 0, fees = DEFAULT_FEE_PCT, currentSize, onPickSize, onSignOut, compact = false, title = 'Best platform by size', quick = false, auto = false, criteria = null, criteriaReady = true }) {
   const [quotes, setQuotes] = useState(null);   // [{ size, alias, stockx, stockxInexact }]
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +44,11 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
   // A new shoe or a new Alias basis makes every number here a statement about something
   // else — drop them rather than leave a stale table looking current.
   const key = `${sku || ''}|${basis}`;
-  useEffect(() => { setQuotes(null); setError(''); setSxNote(''); }, [key]);
+  // Which shoe + basis the run in flight belongs to: a slow answer for the previous shoe
+  // must not land under the next one.
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  useEffect(() => { setQuotes(null); setError(''); setSxNote(''); setBusy(false); }, [key]);
 
   const sizes = useMemo(() => (sizeRows || []).map((r) => String(r.size)), [sizeRows]);
   const costBySize = useMemo(() => new Map((sizeRows || []).map((r) => [String(r.size), r.cost ?? null])), [sizeRows]);
@@ -57,6 +67,8 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
 
   async function run() {
     if (!sku || !sizes.length) return;
+    const mine = key;
+    const stale = () => keyRef.current !== mine;
     setBusy(true); setError(''); setSxNote('');
     try {
       const all = sizes;
@@ -68,6 +80,7 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       // split across requests rather than across entries of one.
       for (let i = 0; i < all.length; i += CHUNK) {
         const res = await api.payoutBatch([{ sku, sizes: all.slice(i, i + CHUNK) }], basis === 'consigned', { hierarchy });
+        if (stale()) return;
         const q = res.quotes?.[String(sku).toUpperCase()] || Object.values(res.quotes || {})[0];
         if (!q) continue;
         if (q.alias?.error) setError(q.alias.error);
@@ -89,9 +102,16 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       else if (sxError) setSxNote(sxError);
     } catch (e) {
       if (e.unauthorized) return onSignOut?.();
-      setError(e.message);
-    } finally { setBusy(false); }
+      if (!stale()) setError(e.message);
+    } finally { if (!stale()) setBusy(false); }
   }
+
+  // `auto`: price the whole run once per shoe + basis, as soon as its sizes are known.
+  const sizeKey = sizes.join(',');
+  useEffect(() => {
+    if (auto && sku && sizes.length) run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, key, sizeKey]);
 
   if (!sku || !sizes.length) return null;
   const anyInexact = (rows || []).some((r) => r.stockxInexact && r.stockx);
@@ -101,10 +121,16 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       <div className="pc-h-row">
         <h3 className="pc-h">{title}</h3>
         <button type="button" className="btn ghost sm" onClick={run} disabled={busy}>
-          {busy ? 'Pricing every size…' : quotes ? 'Refresh' : 'Compare every size'}
+          {busy ? 'Pricing every size…' : quotes ? 'Refresh' : auto ? 'Try again' : 'Compare every size'}
         </button>
       </div>
-      {!compact && (
+      {!compact && quick && (
+        <p className="muted sm pc-bysize-intro">
+          Lowest ask on Alias ({basis === 'with_you' ? 'With You' : 'Consigned'}) and StockX for every size, what each pays after its fee,
+          the better platform, and the profit a pair against the final cost below.
+        </p>
+      )}
+      {!compact && !quick && (
         <p className="muted sm pc-bysize-intro">
           Each size’s lowest ask on Alias ({basis === 'with_you' ? 'With You' : 'Consigned'}) and StockX,
           less that platform’s fee, less the final cost above — so you know where to list each size.
@@ -114,6 +140,20 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       {error && <div className="error mt">{error}</div>}
       {sxNote && <div className="notice mt">{sxNote}</div>}
 
+      {/* The run is still being priced: hold its place with one line a size, so the table
+          arriving doesn't push the Store cost boxes down under someone typing in them. */}
+      {quick && busy && !rows && (
+        <div className="pc-quick-wrap" aria-hidden="true">
+          <p className="pc-bysize-tally sm muted">Pricing {sizes.length} size{sizes.length === 1 ? '' : 's'}…</p>
+          <div className="pc-quick">
+            {sizes.map((sz) => (
+              <div key={sz} className="pc-quick-row pending">
+                <span className="pc-quick-size">{sz}</span><span>…</span><span>…</span><span>…</span><span>…</span><span /><span />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {rows && (
         <>
           <p className="pc-bysize-tally sm">
@@ -128,14 +168,18 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
                 : 'Enter a shelf price above to see profit — until then this ranks by payout, which picks the same platform.'}
             </p>
           )}
-          <BySizeTable rows={rows} onPickSize={onPickSize} currentSize={currentSize} />
+          {quick
+            ? <QuickTable rows={rows} onPickSize={onPickSize} currentSize={currentSize} criteria={criteria} criteriaReady={criteriaReady} />
+            : <BySizeTable rows={rows} onPickSize={onPickSize} currentSize={currentSize} />}
           {anyInexact && (
             <p className="muted sm mt">≈ StockX matched a different listing than this exact style for that size — check it before trusting it.</p>
           )}
           <p className="pc-note muted sm">
             Profit is after the platform fee ({PLATFORMS.map((p) => `${p.label} ${pct(fees[p.key])}`).join(', ')}){compact
               ? `, against each size’s cost on file. ${hierarchy ? 'Alias priced like the GI column (GI Consigned → GI With You → Lowest …); StockX lowest ask.' : `Alias ${basis === 'with_you' ? 'With You' : 'Consigned'} lowest ask.`}`
-              : ' and uses the market price — markup isn’t applied here. Tap a size to load it into the calculator.'}
+              : quick
+                ? ' and uses the market price — markup isn’t applied here. Green = Buy, amber = Watch, red = Pass, on profit and ROI against the purchasing criteria; market sales are checked only for the size you pick. Tap a size for its full call.'
+                : ' and uses the market price — markup isn’t applied here. Tap a size to load it into the calculator.'}
           </p>
         </>
       )}
@@ -194,6 +238,71 @@ export function BySizeTable({ rows, onPickSize, currentSize }) {
           </span>
         </Row>
       ))}
+    </div>
+  );
+}
+
+const CALL = { buy: 'Buy', watch: 'Watch', pass: 'Pass' };
+
+// The calculator's quick view: one line a size, the columns the floor reads off —
+// Alias ask · StockX ask · Alias payout · StockX payout · Best · Profit / pair. The row
+// carries that size's buy call as its colour. The call is the MONEY half of the
+// purchasing criteria (profit and ROI) at the best platform's market price; it needs a
+// cost, so until a shelf price is typed the rows are plain and Profit reads "—".
+export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaReady = true }) {
+  const Row = onPickSize ? 'button' : 'div';
+  return (
+    <div className="pc-quick-wrap">
+      <div className="pc-quick" role="table" aria-label="Quick view — all sizes">
+        <div className="pc-quick-row head" role="row">
+          <span role="columnheader">Size</span>
+          <span role="columnheader">Alias</span>
+          <span role="columnheader">StockX</span>
+          {/* On a phone these sit directly under "Alias" / "StockX", so the name is dropped. */}
+          <span role="columnheader"><span className="pc-quick-hp">Alias </span>payout</span>
+          <span role="columnheader"><span className="pc-quick-hp">StockX </span>payout</span>
+          <span role="columnheader">Best</span>
+          <span role="columnheader">Profit / pair</span>
+        </div>
+        {rows.map((r) => {
+          const hasCost = Number(r.cost) > 0;
+          // A tie pays the same either way, so either platform's numbers are the answer.
+          const top = r.best === 'tie' ? r.alias : r.best ? r[r.best] : null;
+          let call = hasCost && top ? judgeNumbers({ profit: top.profit, roi: top.roi }, criteria).call : null;
+          // The saved rule not read yet: never a green light under a rule nobody set.
+          if (call === 'buy' && !criteriaReady) call = 'watch';
+          const wins = (k) => r.best === k || (r.best === 'tie' && !!r[k]);
+          return (
+            <Row key={r.size} role="row" data-size={r.size} data-call={call || undefined}
+              {...(onPickSize ? { type: 'button', title: 'Show the full call for this size', onClick: () => onPickSize(r.size) } : {})}
+              className={`pc-quick-row${call ? ` ${call}` : ''}${onPickSize ? ' pickable' : ''}${String(r.size) === String(currentSize) ? ' current' : ''}`}>
+              <span role="cell" className="pc-quick-size">{r.size}</span>
+              {PLATFORMS.map(({ key: k }) => (
+                <span role="cell" key={`a-${k}`} className="pc-quick-ask">
+                  {r[k] ? <>{money(r[k].salePrice)}{k === 'stockx' && r.stockxInexact ? <span className="pc-batch-warn" title="StockX matched a different listing for this style"> ≈</span> : null}</>
+                    : <span className="muted">—</span>}
+                </span>
+              ))}
+              {PLATFORMS.map(({ key: k }) => (
+                <span role="cell" key={`p-${k}`} className={`pc-quick-pay${wins(k) ? ' win' : ''}`}>
+                  {r[k] ? money(r[k].payout) : <span className="muted">—</span>}
+                </span>
+              ))}
+              <span role="cell" className="pc-quick-best">
+                {r.best === 'tie' ? 'Either' : r.best ? <>{LABEL[r.best]} ✓</> : <span className="muted">—</span>}
+              </span>
+              <span role="cell" className="pc-quick-profit">
+                {hasCost && top ? (
+                  <>
+                    <b>{money(top.profit)}</b>
+                    {call ? <span className="pc-quick-call">{CALL[call]}</span> : null}
+                  </>
+                ) : <span className="muted">—</span>}
+              </span>
+            </Row>
+          );
+        })}
+      </div>
     </div>
   );
 }

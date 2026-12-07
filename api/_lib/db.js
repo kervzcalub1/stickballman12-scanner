@@ -2095,8 +2095,10 @@ function searchTokens(q) {
 }
 
 // Unified inventory query — powers the merged Inventory page (browse + report).
-// Any combination of: keyword search (q over vin/sku/name/upc/colorway/shelf,
-// every keyword required — see searchTokens), received-date range
+// Any combination of: keyword search (q over vin/sku/name/upc/colorway/shelf, plus the
+// batch code and the box's tracking number — a tracking number typed here lists every
+// pair that came in on it, in whichever batches; every keyword required — see
+// searchTokens), received-date range
 // (from/to), supplier, status. Nulls are ignored. Received date = the batch's
 // date_received (falling back to the item's created date).
 export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, limit = 2000 }) {
@@ -2115,9 +2117,14 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
            (SELECT count(*)::int FROM product_photos p WHERE p.sku = i.sku) AS photo_count,
            (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
               ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2 WHEN 'outsole' THEN 3 WHEN 'rear' THEN 4 ELSE 5 END, (p.source = 'ph_edited') DESC, p.created_at LIMIT 1) AS photo_url,
-           b.batch_code, b.supplier_name, b.buyer_name, b.date_received, b.kind
+           b.batch_code, b.supplier_name, b.buyer_name, b.date_received, b.kind,
+           -- The box the pair came out of. One batch can be received over several days
+           -- (opened Nov 20, most boxes scanned Dec 5), so the batch date alone does not
+           -- say when THIS pair arrived; the list shows both.
+           bb.box_number, coalesce(bb.tracking_number, b.tracking_number) AS tracking_number
     FROM items i
     LEFT JOIN batches b ON b.id = i.batch_id
+    LEFT JOIN batch_boxes bb ON bb.id = i.box_id
     -- The item's own date is its EST day, like the batch queries above — a bare
     -- created_at::date is the DATABASE's (UTC) day, so every pair received after ~7-8 PM
     -- EST fell off Inventory's "Day" view onto tomorrow (caught by inventory-search-date
@@ -2134,7 +2141,9 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
                AND coalesce(i.name, '')          NOT ILIKE tok
                AND coalesce(i.upc, '')           NOT ILIKE tok
                AND coalesce(i.colorway, '')      NOT ILIKE tok
-               AND coalesce(i.location_code, '') NOT ILIKE tok))
+               AND coalesce(i.location_code, '') NOT ILIKE tok
+               AND coalesce(b.batch_code, '')    NOT ILIKE tok
+               AND coalesce(bb.tracking_number, b.tracking_number, '') NOT ILIKE tok))
     ORDER BY i.vin
     LIMIT ${lim}
   `;

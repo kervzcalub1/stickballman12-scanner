@@ -660,7 +660,7 @@ export const api = {
   cartStock: (cartId) => post('/api/cart/stock', { cartId }),
   cartNotHere: (cartId) => post('/api/cart/not-here', { cartId }),
   // "Close the request": the buyer's list is complete. Same route as the old send.
-  cartCloseList: (cartId) => post('/api/cart/submit', { cartId }),
+  cartCloseList: (cartId, { declinePending = false } = {}) => post('/api/cart/submit', declinePending ? { cartId, declinePending: true } : { cartId }),
   cartReopenList: (cartId) => post('/api/cart/submit', { cartId, reopen: true }),
   // Approving CARRIES the quantity: the buyer reports what they found, and how many to
   // buy is the decision. `qty` is a { lineId: n } map; `qtyAll` covers an approve-all.

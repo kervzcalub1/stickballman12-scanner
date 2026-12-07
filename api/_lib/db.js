@@ -9532,8 +9532,20 @@ export async function askBuyCart(cartId, actor) {
 // `submitted` on the way (a desk-entered list the buyer never asked about is asked about
 // now); anything further along keeps its status, since closing changes no decision.
 // Returns null when there was nothing to close (already closed, or finished).
+//
+// CLOSING ANSWERS WHAT WAS STILL WAITING (owner, 2026-12-08). A buyer closed a request with
+// one pair still pending; the gift-card desk records nothing while a line is pending, so
+// the request sat until somebody went back and approved or turned down a pair the buyer
+// had already stopped waiting for. Now the close itself turns down every pair still
+// pending — recorded as an automatic decision (`decided_role = 'system'`), never under the
+// buyer's name or an approver's — and the request moves on. An approver can still reverse
+// one ("Change") until the cards are out, and the buyer can re-open and ask again.
+// NOT on a draft: there the close IS the ask (nobody has been asked yet), so its lines stay
+// pending. Returns the cart with `autoDeclined` = the lines it turned down.
+export const AUTO_DECLINE_REASON = 'Not answered before the request was closed — turned down automatically';
 export async function closeBuyCartList(cartId, actor) {
   const sql = db();
+  const [before] = await sql`SELECT status FROM buy_carts WHERE id = ${cartId}`;
   const rows = await sql`
     UPDATE buy_carts SET
       list_closed_at = now(),
@@ -9550,7 +9562,16 @@ export async function closeBuyCartList(cartId, actor) {
     cartId, kind: 'list_closed', actor,
     body: `${rows[0].line_count} line${Number(rows[0].line_count) === 1 ? '' : 's'} · ${rows[0].pending_count} still to decide`,
   });
-  return getBuyCartFull(cartId);
+  let autoDeclined = [];
+  if (before?.status !== 'draft' && Number(rows[0].pending_count) > 0) {
+    const out = await decideBuyCartLines({
+      cartId, action: 'reject', reason: AUTO_DECLINE_REASON, pendingOnly: true,
+      actor: { name: 'Automatic', username: 'system', role: 'system' },
+    });
+    autoDeclined = out.lines || [];
+  }
+  const full = await getBuyCartFull(cartId);
+  return full ? { ...full, autoDeclined } : full;
 }
 
 // …AND CAN OPEN IT AGAIN, until the receipt is in. A buyer who closed the list and then
@@ -10107,6 +10128,9 @@ export async function decideBuyCartLines({
         updated_at = now()
       WHERE id = ${t.id} AND cart_id = ${cartId}
         AND NOT (status = ${status} AND qty IS NOT DISTINCT FROM ${qty ?? null})
+        -- pendingOnly is enforced HERE too, not only in the read above: the automatic
+        -- turn-down at close must never land on a pair an approver answered in between.
+        AND (NOT ${pendingOnly}::boolean OR status = 'pending')
       RETURNING *`;
     if (row) rows.push(row);
   }

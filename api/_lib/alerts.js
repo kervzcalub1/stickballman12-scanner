@@ -693,7 +693,7 @@ export function alertListReopened(cartId, actor) {
   });
 }
 
-export function alertListReclosed(cartId, actor) {
+export function alertListReclosed(cartId, actor, { autoDeclined = 0 } = {}) {
   fireAlert(async () => {
     const cart = await getBuyCart(cartId);
     if (!cart?.list_reopened_at || !deskInPlay(cart)) return null;
@@ -721,6 +721,9 @@ export function alertListReclosed(cartId, actor) {
       code: cart.cart_code,
       body: `${cart.buyer_name || 'The buyer'} closed ${cart.cart_code} again `
         + (what.length ? `— ${what.join('; ')}.` : 'with no changes.')
+        // The close turns down what nobody had answered (closeBuyCartList) — the desk is
+        // funding a total that those pairs are NOT part of, so it is said outright.
+        + (autoDeclined > 0 ? `\n${autoDeclined} pair${autoDeclined === 1 ? '' : 's'} had no answer yet and ${autoDeclined === 1 ? 'was' : 'were'} turned down automatically.` : '')
         + `\n${next}`,
       path: at('buying', `request=${Number(cart.id)}`),
     });

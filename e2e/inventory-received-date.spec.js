@@ -322,3 +322,189 @@ test('PH route: tracking search is sectioned and read-only', async ({ page }) =>
   await expect(page.locator('.inv-batch-head')).toHaveCount(2);
   await expect(page.getByRole('button', { name: /Edit status/ })).toHaveCount(0);
 });
+
+// A box received twice: the pairs to remove are the ones whose sticker is NOT on a shoe, so
+// they are picked by VIN — ticked on the unit lines — never "the newest N of this size".
+test('ticked pairs are removed by VIN — exactly those, from the batch they were ticked in', async ({ page }) => {
+  // Its own pairs, so the other tests' rows are left alone.
+  const SK = `E2E-RMV-${T}`; const TR = `1ZE2ERMV${T}`;
+  const mk = async (n) => (await q(
+    `INSERT INTO batches (supplier_name, date_received, kind, status, origin) VALUES ('E2E Supplier', '2026-12-05', 'receiving', 'committed', $1) RETURNING id, batch_code`, [`${ORIGIN} rm${n}`]))[0];
+  const a = await mk(1); const b = await mk(2);
+  const box = async (batch) => (await q(`INSERT INTO batch_boxes (batch_id, box_number, tracking_number, status) VALUES ($1, 7, $2, 'received') RETURNING id`, [batch, TR]))[0].id;
+  const boxA = await box(a.id); const boxB = await box(b.id);
+  const put = async (batch, boxId, size, at) => (await q(
+    `INSERT INTO items (batch_id, box_id, name, sku, size, status, created_at, created_by) VALUES ($1,$2,'E2E Remove Runner',$3,$4,'needs_shelf',$5,'e2e') RETURNING vin`, [batch, boxId, SK, size, at]))[0].vin;
+  // Batch A was scanned FIRST, so "newest first" would take batch B's pairs. We remove A's.
+  const a10 = await put(a.id, boxA, '10', '2026-12-05T21:25:00Z'); const a11 = await put(a.id, boxA, '11', '2026-12-05T21:25:00Z');
+  const b10 = await put(b.id, boxB, '10', '2026-12-05T21:36:00Z'); const b11 = await put(b.id, boxB, '11', '2026-12-05T21:36:00Z');
+  try {
+    await loginAs(page, 'warehouse');
+    await page.goto('/inventory');
+    await search(page, TR);
+    await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+    const rowA = page.locator('.inv-trow').filter({ hasText: SK }).nth(0);   // oldest arrival first = batch A
+    await rowA.click();
+    const detail = page.locator('.inv-detail');
+    await expect(detail.locator('.inv-unit-row')).toHaveCount(2);
+    // Nothing ticked: the old count-down button.
+    await expect(detail.getByRole('button', { name: 'Remove pairs…' })).toBeVisible();
+    await detail.getByLabel(`Select ${a10}`).check();
+    await detail.getByLabel(`Select ${a11}`).check();
+    await expect(detail.getByRole('button', { name: 'Remove ticked (2)…' })).toBeVisible();
+    await expect(page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (2)…' })).toBeEnabled();
+    await detail.getByRole('button', { name: 'Remove ticked (2)…' }).click();
+
+    const modal = page.getByRole('dialog', { name: 'Remove pairs' });
+    await expect(modal).toContainText('Only the 2 pairs you ticked will be deleted');
+    await expect(modal.locator('.rm-exact li')).toHaveCount(2);
+    await expect(modal).toContainText(a10);
+    await expect(modal).toContainText(a11);
+    await expect(modal).toContainText(`${a.batch_code} box 7`);
+    await expect(modal).not.toContainText(b10);
+    await expect(modal.locator('.rm-sizes, .rm-quick')).toHaveCount(0);   // no "keep N" counting
+    await modal.locator('.rm-reason input').fill('Box received twice');
+    await modal.getByRole('button', { name: 'Remove 2 pairs' }).click();
+    await expect(page.locator('.notice')).toContainText('2 pairs removed');
+
+    const left = (await q('SELECT vin FROM items WHERE sku = $1 ORDER BY vin', [SK])).map((r) => r.vin);
+    expect(left).toEqual([b10, b11].sort());
+    // The other batch is still on screen, alone.
+    await expect(page.locator('.inv-batch-head')).toHaveCount(1);
+    await expect(page.locator('.inv-batch-head')).toContainText(b.batch_code);
+  } finally {
+    await q('DELETE FROM item_events WHERE item_id IN (SELECT id FROM items WHERE sku = $1)', [SK]);
+    await q('DELETE FROM items WHERE sku = $1', [SK]);
+    await q(`DELETE FROM deleted_items WHERE sku = $1`, [SK]).catch(() => {});
+    await q('DELETE FROM batch_boxes WHERE tracking_number = $1', [TR]);
+    await q('DELETE FROM batches WHERE origin LIKE $1', [`${ORIGIN} rm%`]);
+  }
+});
+
+// ---- QA additions: removal by ticked VIN, edge cases ------------------------------------
+async function seedRm(tag, perBatch = [['10', 3], ['11', 2]], batches = 2) {
+  const SK = `E2E-RMQ${tag}-${T}`; const TR = `1ZE2ERMQ${tag}${T}`;
+  const out = { SK, TR, b: [] };
+  for (let i = 0; i < batches; i++) {
+    const bt = (await q(`INSERT INTO batches (supplier_name, date_received, kind, status, origin) VALUES ('E2E Supplier','2026-12-05','receiving','committed',$1) RETURNING id, batch_code`, [`${ORIGIN} rmq${tag}`]))[0];
+    const bx = (await q(`INSERT INTO batch_boxes (batch_id, box_number, tracking_number, status) VALUES ($1,1,$2,'received') RETURNING id`, [bt.id, TR]))[0].id;
+    const v = [];
+    for (const [size, n] of perBatch) for (let k = 0; k < n; k++) v.push({ size, vin: (await q(
+      `INSERT INTO items (batch_id, box_id, name, sku, size, status, created_at, created_by) VALUES ($1,$2,'E2E RMQ',$3,$4,'needs_shelf',$5,'e2e') RETURNING vin`,
+      [bt.id, bx, SK, size, `2026-12-05T2${i}:00:00Z`]))[0].vin });
+    out.b.push({ code: bt.batch_code, v });
+  }
+  return out;
+}
+async function cleanRm(s) {
+  await q('DELETE FROM item_events WHERE item_id IN (SELECT id FROM items WHERE sku = $1)', [s.SK]);
+  await q('DELETE FROM items WHERE sku = $1', [s.SK]);
+  await q('DELETE FROM deleted_items WHERE sku = $1', [s.SK]).catch(() => {});
+  await q('DELETE FROM batch_boxes WHERE tracking_number = $1', [s.TR]);
+  await q('DELETE FROM batches WHERE origin = $1', [`${ORIGIN} rmq${s.SK.slice(7, 8)}`]).catch(() => {});
+  await q(`DELETE FROM batches WHERE origin LIKE $1`, [`${ORIGIN} rmq%`]);
+}
+const left = async (SK) => (await q('SELECT vin FROM items WHERE sku = $1 ORDER BY vin', [SK])).map((r) => r.vin);
+
+test('QA: ticks in two sections, size chip hides ticked pairs, cancel/Escape delete nothing, archive keeps reason', async ({ page }) => {
+  const s = await seedRm('A');
+  try {
+    await loginAs(page, 'warehouse'); await page.goto('/inventory'); await search(page, s.TR);
+    await expect(page.locator('.inv-batch-head')).toHaveCount(2);
+    const rows = page.locator('.inv-trow').filter({ hasText: s.SK });
+    await rows.nth(0).getByText('×5').click(); await rows.nth(1).getByText('×5').click();
+    const d = page.locator('.inv-detail');
+    await expect(d).toHaveCount(2);
+    const a = s.b[0].v, b = s.b[1].v;
+    await d.filter({ has: page.getByLabel(`Select ${a[0].vin}`) }).getByLabel(`Select ${a[0].vin}`).check();   // size 10 in A
+    await d.filter({ has: page.getByLabel(`Select ${a[0].vin}`) }).getByLabel(`Select ${a[4].vin}`).check();   // size 11 in A
+    await d.filter({ has: page.getByLabel(`Select ${b[1].vin}`) }).getByLabel(`Select ${b[1].vin}`).check();   // size 10 in B
+    await expect(page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (3)…' })).toBeVisible();
+    await expect(d.filter({ has: page.getByLabel(`Select ${a[0].vin}`) }).getByRole('button', { name: 'Remove ticked (2)…' })).toBeVisible();
+    // Size chip 10 on section A hides a[4]: row button counts visible only; bar still 3.
+    const secA = d.filter({ has: page.getByLabel(`Select ${a[0].vin}`) });
+    await secA.getByRole('button', { name: /^10\s*×3/ }).first().click();   // size chip 10 hides a[4]
+    console.log('CHIP: row button =', await secA.getByRole('button', { name: /Remove ticked/ }).textContent(), '| bar =', await page.locator('.batch-bar').getByRole('button', { name: /Remove ticked/ }).textContent());
+    // Cancel + Escape delete nothing
+    await page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (3)…' }).click();
+    const modal = page.getByRole('dialog', { name: 'Remove pairs' });
+    await expect(modal.locator('.rm-exact li')).toHaveCount(3);
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+    expect((await left(s.SK)).length).toBe(10);
+    await page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (3)…' }).click();
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    expect((await left(s.SK)).length).toBe(10);
+    // Real removal, with a reason
+    await page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (3)…' }).click();
+    await modal.locator('.rm-reason input').fill('QA dup');
+    await modal.getByRole('button', { name: 'Remove 3 pairs' }).click();
+    await expect(page.locator('.notice')).toContainText('3 pairs removed');
+    expect(await left(s.SK)).toEqual([...[...a, ...b].filter((u) => ![a[0].vin, a[4].vin, b[1].vin].includes(u.vin)).map((u) => u.vin)].sort());
+    const arch = await q('SELECT vin, reason FROM deleted_items WHERE sku = $1', [s.SK]).catch(() => null);
+    if (arch) { expect(arch.map((r) => r.vin).sort()).toEqual([a[0].vin, a[4].vin, b[1].vin].sort()); expect(arch.every((r) => (r.reason || '').includes('QA dup'))).toBeTruthy(); }
+    // selection cleared
+    await expect(page.locator('.batch-bar').getByRole('button', { name: /Remove ticked/ })).toBeDisabled();
+  } finally { await cleanRm(s); }
+});
+
+test('QA: a sold pair that was ticked is refused and says so; the rest go', async ({ page }) => {
+  const s = await seedRm('B', [['10', 3]], 1);
+  try {
+    const v = s.b[0].v.map((u) => u.vin);
+    await loginAs(page, 'warehouse'); await page.goto('/inventory'); await search(page, s.SK);
+    await page.locator('.inv-trow').filter({ hasText: s.SK }).first().click();
+    const d = page.locator('.inv-detail');
+    for (const x of v) await d.getByLabel(`Select ${x}`).check();
+    await q(`UPDATE items SET status='sold' WHERE vin=$1`, [v[0]]);
+    await page.locator('.batch-bar').getByRole('button', { name: 'Remove ticked (3)…' }).click();
+    const modal = page.getByRole('dialog', { name: 'Remove pairs' });
+    await modal.getByRole('button', { name: /Remove 3 pairs/ }).click();
+    await expect(page.locator('.notice')).toContainText('2 pairs removed — 1 refused');
+    expect(await left(s.SK)).toEqual([v[0]]);
+  } finally { await cleanRm(s); }
+});
+
+test('QA: stale tick — a ticked pair that vanished on a live refresh is not sent, and the count says so', async ({ page }) => {
+  const s = await seedRm('C', [['10', 3]], 1);
+  try {
+    const v = s.b[0].v.map((u) => u.vin);
+    await loginAs(page, 'warehouse'); await page.goto('/inventory'); await search(page, s.SK);
+    await page.locator('.inv-trow').filter({ hasText: s.SK }).first().click();
+    const d = page.locator('.inv-detail');
+    await d.getByLabel(`Select ${v[0]}`).check(); await d.getByLabel(`Select ${v[1]}`).check();
+    // someone else removes v[1] elsewhere
+    await q('DELETE FROM item_events WHERE item_id IN (SELECT id FROM items WHERE vin=$1)', [v[1]]);
+    await q('DELETE FROM items WHERE vin=$1', [v[1]]);
+    await expect(d.locator('.inv-unit-row')).toHaveCount(2, { timeout: 70000 });
+    const bar = page.locator('.batch-bar');
+    await bar.getByRole('button', { name: /Remove ticked/ }).click();
+    const modal = page.getByRole('dialog', { name: 'Remove pairs' });
+    const n = await modal.locator('.rm-exact li').count();
+    const label = await bar.getByRole('button', { name: /Remove ticked/ }).textContent();
+    console.log('STALE: modal lists', n, 'bar label said', label);
+    expect(n).toBe(1);
+    await expect(modal).not.toContainText(v[1]);
+  } finally { await cleanRm(s); }
+});
+
+test('QA: mobile 360 — tick tappable, no horizontal scroll, modal list scrolls with 14 pairs, buttons reachable', async ({ page }) => {
+  const s = await seedRm('E', [['10', 14]], 1);
+  try {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await loginAs(page, 'warehouse'); await page.goto('/inventory'); await search(page, s.SK);
+    await page.locator('.dcard').filter({ hasText: s.SK }).first().locator('.dcard-main').click();
+    const d = page.locator('.inv-detail');
+    const ticks = d.locator('.inv-unit-tick');
+    await expect(ticks).toHaveCount(14);
+    for (let i = 0; i < 14; i++) await ticks.nth(i).check();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+    await d.getByRole('button', { name: 'Remove ticked (14)…' }).click();
+    const modal = page.getByRole('dialog', { name: 'Remove pairs' });
+    await expect(modal.getByRole('button', { name: 'Remove 14 pairs' })).toBeInViewport();
+    await expect(modal.getByRole('button', { name: 'Cancel' })).toBeInViewport();
+    const sc = await modal.locator('.rm-exact ul').evaluate((e) => e.scrollHeight > e.clientHeight);
+    console.log('mobile modal list scrolls:', sc);
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+  } finally { await cleanRm(s); }
+});

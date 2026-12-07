@@ -145,6 +145,14 @@ its history over one character.
   `B-…` keyword in every row's batch code. Row keys carry the section (`batch#box|sku|status`)
   so the same SKU under two batches expands, picks a size and changes status independently.
   A SKU / name search is unchanged: one merged row. Pinned by `e2e/inventory-received-date.spec.js`.
+- **Remove pairs BY VIN** (owner, 2026-12-08 — a box received twice: the pairs to delete are
+  the ones whose sticker is not on a shoe). Every unit line in an expanded row has a tick
+  (the same `sel` set as the row checkboxes, so ticked pairs also print / shelve / change
+  status from the bar). With pairs ticked, the row's button reads **Remove ticked (n)…** and
+  the bar has the same button for everything ticked across rows. `RemoveUnitsModal exact`
+  then lists exactly those VINs (with batch · box) and deletes them — no "keep N of each
+  size", no newest-first. With nothing ticked, **Remove pairs…** is the old count-down.
+  Same endpoint (`api/items/delete.js`), same Deleted archive, sold/shipped still refused.
 - **"Received" is the pair's own scan day (EST), not the batch's date.** A batch can stay
   open for weeks (B-102717: opened Nov 20, seven of eight boxes scanned Dec 5), so
   `batches.date_received` alone made a Dec 5 pair read "Nov 20". The pair detail prints the

@@ -132,6 +132,13 @@ export const buyerCanAdd = (cart) => listOpen(cart) && LIST_ADDABLE.includes(car
 /** May the buyer close the list? Same window, and there has to be something on it. */
 export const buyerCanClose = (cart) => listOpen(cart) && LIST_ADDABLE.includes(cart?.status) && Number(cart?.line_count) > 0;
 
+/**
+ * How many pairs closing the list would TURN DOWN: everything still pending — except on a
+ * draft, where the close is the ask itself (nobody has been asked yet) and they stay pending.
+ * The server refuses the close without `declinePending` while this is above zero.
+ */
+export const closeDeclines = (cart) => (!cart || cart.status === 'draft' ? 0 : Number(cart.pending_count) || 0);
+
 /** May the buyer re-open a closed list? Until the receipt is in. */
 export const buyerCanReopen = (cart) => !!cart?.list_closed_at && ['submitted', 'approved', 'denied', 'funded'].includes(cart?.status);
 

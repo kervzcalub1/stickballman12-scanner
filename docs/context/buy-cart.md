@@ -707,6 +707,24 @@ growing** (`cardsIssuable` in `src/lib/buycartRules.js` = list closed AND status
 approved/funded AND no pending line; `cardsRefusedBecause` is the 409 text and the
 panel's note). The group is told (`buying_request_closed`, below).
 
+- **Closing turns down what is still pending** (owner, 2026-12-08, from JK: a buyer closed
+  with one pair unanswered, and the desk could not issue cards until somebody went back and
+  approved or denied it). `closeBuyCartList` now rejects every still-pending line as part of
+  the close — `decideBuyCartLines({ action:'reject', pendingOnly:true })` under a system
+  actor (`decided_by = 'Automatic'`, `decided_role = 'system'`, reason `AUTO_DECLINE_REASON`),
+  never under the buyer's or an approver's name — so `cardsIssuable` holds at once.
+  - **Knowingly.** `cart/submit` refuses the close with 409 `{ needsConfirm:'declinePending',
+    pending }` unless the body carries `declinePending: true`; the screen asks first ("Close
+    with 2 pairs still waiting?", `closeDeclines` in `buycartRules.js`). So the working order
+    is: wait for the answers, THEN close — a buyer who closes early is choosing not to buy
+    what was not answered.
+  - **Not on a draft** — there the close IS the ask (nobody has been asked yet); its lines
+    stay pending and no confirm is needed.
+  - **Reversible until the cards are out**: an approver's Change (or a tap on the pair's
+    Telegram card) re-approves it, recorded as an override of `Automatic`. After `funded` the
+    decisions are frozen as always — the buyer re-opens and asks again.
+  - The group's "closed the request" message and the desk's re-close alert both say how many
+    were turned down automatically. All-pending + nothing approved ends the request `denied`.
 - **Adds are allowed while the list is open** on `draft` / `submitted` / `approved` /
   `denied` / **`funded`** (`buyerCanAdd`). `funded` is new: a buyer who finds the cards
   short, or one more pair on the way out, **re-opens** the list (`{ reopen:true }`,

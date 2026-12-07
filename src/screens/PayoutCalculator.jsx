@@ -27,6 +27,7 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { useAdvisorContext } from '../lib/advisorContext.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { estDate } from '../lib/format.js';
+import { hasPriv } from '../lib/constants.js';
 
 // The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -416,7 +417,6 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // another screen re-judges the pair on this one.
   const [criteria, criteriaInfo, setCriteriaNow, criteriaReady] = useCriteria({ onSignOut });
   const [editCriteria, setEditCriteria] = useState(false);
-  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   // Each size tap / lookup / clear takes the next number; an answer that comes back for an older
   // one is dropped. Without it a slow reply for size 9 lands under "size 10" — and now decides a buy.
   const quoteSeq = useRef(0);
@@ -1164,7 +1164,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           {!criteriaReady ? ' (Loading the saved criteria…)' : ''}
           {criteriaInfo && !criteriaInfo.saved ? ' These are the starting values.' : ''}
           {criteriaInfo?.saved && criteriaInfo.by ? ` Set by ${criteriaInfo.by}.` : ''}
-          {isAdmin && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
+          {/* Admin permission, not only the admin role: an account holding the admin-level
+              "Manage user access" privilege may set the rule too (the server checks again). */}
+          {hasPriv(user, 'manage_access') && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
         </p>
         {editCriteria && (
           <FormModal title="Purchasing criteria" submitLabel="Save"

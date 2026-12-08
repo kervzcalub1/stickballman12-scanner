@@ -1,0 +1,427 @@
+<!doctype html><html><head><meta charset="utf-8"><title>SOP: Full Inventory Recount</title><style>
+  @page { size: Letter; margin: 14mm 14mm 13mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font: 10.5pt/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1a1d24; background: #fff; }
+  h1, h2, h3 { margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+  p { margin: 0 0 7px; }
+  b, strong { font-weight: 700; }
+
+  .brandline { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 3px solid #2f6bff; padding-bottom: 7px; margin-bottom: 13px; }
+  .brand { font-size: 13pt; font-weight: 700; }
+  .brand-r { font-size: 9pt; color: #6b7280; }
+  h1 { font-size: 23pt; line-height: 1.1; margin-bottom: 5px; }
+  .dates { font-size: 13pt; font-weight: 700; margin-bottom: 4px; }
+  .sub { font-size: 10.5pt; color: #4b5563; margin-bottom: 13px; }
+
+  .loop { display: flex; gap: 5px; margin: 0 0 13px; }
+  .loop div { flex: 1; background: #f2f5fb; border-top: 3px solid #2f6bff; padding: 8px 9px 9px; font-size: 8.6pt; line-height: 1.3; }
+  .loop .n { display: block; font-weight: 700; font-size: 8pt; color: #2f6bff; margin-bottom: 2px; }
+  .loop .t { display: block; font-weight: 700; font-size: 10pt; }
+  .loop div.hot { background: #e8f6ec; border-top-color: #1f9d55; }
+  .loop div.hot .n { color: #1f9d55; }
+
+  .why { border: 2px solid #2f6bff; border-radius: 6px; padding: 9px 12px; margin: 0 0 12px; background: #f5f8ff; page-break-inside: avoid; }
+  .why h3 { font-size: 11.5pt; margin-bottom: 4px; color: #1d4fd6; }
+  .why p:last-child { margin-bottom: 0; }
+
+  h2.sec, .sec-sub, .step-h { page-break-after: avoid; }
+  h2.sec { font-size: 15pt; margin: 10px 0 3px; padding-bottom: 5px; border-bottom: 2px solid #232a36; }
+  .sec-sub { font-size: 9.5pt; color: #6b7280; margin: 0 0 11px; }
+  .pb { page-break-before: always; }
+
+  .step { page-break-inside: avoid; margin: 0 0 15px; }
+  .step-h { display: flex; gap: 9px; align-items: baseline; margin-bottom: 6px; }
+  .step-n { flex: none; width: 23px; height: 23px; border-radius: 50%; background: #2f6bff; color: #fff; font-size: 11pt; font-weight: 700; text-align: center; line-height: 23px; position: relative; top: 3px; }
+  .step-t { font-size: 13.5pt; font-weight: 700; }
+  .fig { display: flex; gap: 13px; align-items: flex-start; }
+  .fig .pic { flex: none; width: 50mm; }
+  .fig .pic.wide { width: 74mm; }
+  .fig img { display: block; width: 100%; border: 1px solid #c9ced8; border-radius: 9px; }
+  .fig .txt { flex: 1; min-width: 0; }
+  .fig.stack { display: block; }
+  .fig.stack .pic { width: 100%; max-width: 128mm; margin-bottom: 8px; }
+  .fig.stack ol.marks { columns: 2; column-gap: 16px; }
+  .fig.stack ol.marks li { break-inside: avoid; }
+  .cap { font-size: 8pt; color: #6b7280; margin-top: 4px; }
+  ol.marks { list-style: none; margin: 0 0 8px; padding: 0; }
+  ol.marks li { position: relative; padding-left: 27px; margin-bottom: 6px; }
+  ol.marks li .m { position: absolute; left: 0; top: 0; width: 19px; height: 19px; border-radius: 50%; background: #ff3b5c; color: #fff; font-size: 9pt; font-weight: 700; text-align: center; line-height: 19px; }
+  ul.do { margin: 0 0 8px; padding-left: 17px; }
+  ul.do li { margin-bottom: 3px; }
+
+  .note { border-left: 3px solid #c8ced9; background: #f7f8fa; padding: 7px 11px; margin: 8px 0; font-size: 9.5pt; page-break-inside: avoid; }
+  .note.ok { border-left-color: #1f9d55; background: #eef9f1; }
+  .note.warn { border-left-color: #d98324; background: #fdf6ec; }
+  .note.stop { border-left-color: #c1493f; background: #fdf0ef; }
+  .note .lbl { display: block; font-size: 7.5pt; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #6b7280; margin-bottom: 2px; }
+  .note.ok .lbl { color: #1f7a41; } .note.warn .lbl { color: #b5701c; } .note.stop .lbl { color: #b03a30; }
+  .note p:last-child { margin-bottom: 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 9.5pt; margin: 6px 0 12px; }
+  th { text-align: left; font-size: 7.5pt; letter-spacing: .07em; text-transform: uppercase; color: #fff; background: #232a36; padding: 6px 9px; }
+  td { padding: 6px 9px; border-bottom: 1px solid #e4e8ee; vertical-align: top; }
+  tr { page-break-inside: avoid; }
+  thead { display: table-header-group; }
+  tr:nth-child(even) td { background: #f7f8fa; }
+  td.say { width: 39%; font-weight: 700; }
+  .g { color: #1f7a41; } .a { color: #b5701c; } .r { color: #b03a30; }
+
+  .two { display: flex; gap: 14px; align-items: flex-start; }
+  .two > div { flex: 1; }
+  .box { border-radius: 6px; padding: 9px 12px; page-break-inside: avoid; }
+  .box h3 { font-size: 11pt; margin-bottom: 5px; }
+  .box.do { border: 2px solid #1f9d55; background: #f1faf4; } .box.do h3 { color: #1f7a41; }
+  .box.dont { border: 2px solid #c1493f; background: #fdf3f2; } .box.dont h3 { color: #b03a30; }
+  .box ul { margin: 0; padding-left: 16px; } .box li { margin-bottom: 3px; }
+  footer.foot { margin-top: 14px; padding-top: 7px; border-top: 1px solid #d7dce5; font-size: 8pt; color: #6b7280; }
+</style></head><body>
+
+<!-- ═══════════════ PAGE 1 ═══════════════ -->
+<div class="brandline"><span class="brand">Stickballman12 · Warehouse SOP</span><span class="brand-r">Read this before December 30</span></div>
+<h1>Full inventory recount: how to scan</h1>
+<p class="dates">Wednesday, December 30 and Thursday, December 31, 2026 · start 9:00 AM</p>
+<p class="sub">For the scanning team: Emma, Savannah, Karon and Jadielys. Everyone else gets their job from Alex. Questions: ask Alex or Karon.</p>
+
+<div class="loop">
+  <div><span class="n">STEP 1</span><span class="t">Scan the shelf</span>Once for each shelf.</div>
+  <div><span class="n">STEP 2</span><span class="t">Scan the sticker</span>The SBM sticker on the box.</div>
+  <div><span class="n">STEP 3</span><span class="t">Scan the box</span>The barcode printed on the same box.</div>
+  <div class="hot"><span class="n">RESULT</span><span class="t">Green = counted</span>Put the pair back. Take the next one.</div>
+</div>
+
+<div class="why">
+  <h3>The one rule</h3>
+  <p><b>Every pair gets two scans: its sticker, then its box.</b> The app checks that the sticker is on the right shoe and the right size. If it is not, the pair gets a new sticker. You do not need to stop and ask anyone.</p>
+</div>
+
+<div class="two">
+  <div>
+    <h2 class="sec">What you need</h2>
+    <p class="sec-sub">Check these before 9:00 AM.</p>
+    <ul class="do">
+      <li>Your phone, charged, signed in to the app.</li>
+      <li>Your scanner. No scanner? Use the <b>Camera</b> button on the screen.</li>
+      <li>A roll of <b>new 1ID stickers</b> (they start with <b>SBM-R-</b>). Get it from Alex.</li>
+      <li>A bag for old stickers you peel off.</li>
+      <li>Your section of shelves. Alex tells you which.</li>
+    </ul>
+  </div>
+  <div>
+    <h2 class="sec">Good to know</h2>
+    <p class="sec-sub">How the Recount screen behaves.</p>
+    <ul class="do">
+      <li><b>There is no Save button.</b> When the screen turns green and says “Counted”, the pair is counted.</li>
+      <li>If the phone dies or the page reloads, nothing is lost. Open Recount again and carry on.</li>
+      <li>The answer to your last scan is always in the colored bar above the scan field. <span class="g"><b>Green</b></span> = counted. <span class="a"><b>Orange</b></span> = the app needs you to do something. <span class="r"><b>Red</b></span> = not counted, read why.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="step" style="margin-top:6px">
+  <div class="step-h"><span class="step-n">0</span><span class="step-t">Open Recount</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/01-home.png" alt="Home screen with the Recount card"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>On the Home screen, under <b>Shelves &amp; Stock</b>, tap <b>Recount</b>.</li>
+      </ol>
+      <div class="note"><span class="lbl">If it says no count is open</span><p>Alex has not started the count yet. Nothing can be scanned until he does. Tell Alex or Karon.</p></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 2 ═══════════════ -->
+<h2 class="sec pb">The normal pair: sticker and box match</h2>
+<p class="sec-sub">Most pairs go like this. Three scans, no taps.</p>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">1</span><span class="step-t">Scan the shelf</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/02-scan-shelf.png" alt="Recount screen asking for a shelf"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>The screen tells you what to scan next. It starts with the shelf.</li>
+        <li><span class="m">2</span>Scan the <b>barcode label on the shelf</b> you are standing at. You do not need to tap the field first.</li>
+        <li><span class="m">3</span>No scanner? Tap <b>Camera</b> and point the phone at the barcode. <b>Pick shelf</b> lets you choose the shelf from a list if its label is missing.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">2</span><span class="step-t">Check the shelf name, then scan a sticker</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/03-shelf-set.png" alt="Shelf is set"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>The shelf name shows in big letters. <b>Check it is the shelf in front of you.</b> Every pair you scan now is recorded on this shelf.</li>
+        <li><span class="m">2</span>Pick up one pair. Scan the <b>sticker</b> on its box (it starts with SBM-).</li>
+        <li><span class="m">3</span>Tap <b>Next shelf</b> only when every pair on this shelf is done.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">3</span><span class="step-t">The screen shows the shoe. Scan the box.</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/04-sticker.png" alt="The sticker says"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>This is the SKU the sticker belongs to.</li>
+        <li><span class="m">2</span>This is the size the sticker belongs to.</li>
+        <li><span class="m">3</span>Now scan the <b>barcode printed on the same box</b> (the UPC on the box label). The app compares the two for you.</li>
+        <li><span class="m">4</span><b>Only if the box barcode will not scan:</b> read the box label yourself. Tap <b>Same shoe, same size</b> if the SKU and the size are both the same as on the screen. Tap <b>Different shoe or size</b> if either one is different.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 3 ═══════════════ -->
+<div class="step">
+  <div class="step-h"><span class="step-n">4</span><span class="step-t">Green: the pair is counted</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/05-counted.png" alt="Counted"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>Green bar, “Counted”, and you hear a beep. Put the pair back on the shelf. Pick up the next pair and scan its sticker.</li>
+        <li><span class="m">2</span>The shelf stays the same. The number shows how many pairs you counted here.</li>
+        <li><span class="m">3</span>Your last scans are listed at the bottom, newest first.</li>
+      </ol>
+      <div class="note ok"><span class="lbl">That is the whole job</span><p>Sticker, box, green. Sticker, box, green. When the shelf is finished, tap <b>Next shelf</b> and scan the next shelf.</p></div>
+    </div>
+  </div>
+</div>
+
+<h2 class="sec">The sticker is on the wrong shoe</h2>
+<p class="sec-sub">The SKU or the size on the box is different from the sticker. The pair gets a new sticker.</p>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">5</span><span class="step-t">The box does not match the sticker</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/06-differ.png" alt="Sticker and box are different"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>What the sticker says.</li>
+        <li><span class="m">2</span>What the box barcode says.</li>
+        <li><span class="m">3</span><b>Read the label on the box.</b> If the box label agrees with line 2, tap <b>The box is right — new sticker</b>. This is the usual answer.</li>
+        <li><span class="m">4</span>If the box label agrees with line 1 (the app read the barcode wrong), tap <b>The sticker is right — count it</b>.</li>
+      </ol>
+      <div class="note warn"><span class="lbl">Did you scan the wrong box?</span><p>Tap <b>Cancel</b> and start this pair again: sticker first, then its own box.</p></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 4 ═══════════════ -->
+<div class="step">
+  <div class="step-h"><span class="step-n">6</span><span class="step-t">Put a new sticker on, and scan it</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/07-new-sticker.png" alt="New sticker steps"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>The shoe and size the new sticker will belong to. It is what the box says.</li>
+        <li><span class="m">2</span>Do these three things in order: peel off (or cover) the <b>old</b> sticker, put a <b>new 1ID sticker</b> from your roll on the box, then <b>scan the new sticker</b>.</li>
+        <li><span class="m">3</span>The scan field is waiting for the new sticker.</li>
+      </ol>
+      <div class="note stop"><span class="lbl">Never reuse a sticker</span><p>The old sticker goes in your bag. Do not put it on another box. Its number is closed in the system.</p></div>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">7</span><span class="step-t">Green: counted under the new sticker</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/08-new-counted.png" alt="New sticker counted"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>The green bar shows the new sticker number, the shoe and size, and that the old sticker was removed. Put the pair back and take the next one.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 5 ═══════════════ -->
+<h2 class="sec">A pair with no sticker</h2>
+<p class="sec-sub">Start with the box. The pair gets a new sticker and is counted. It does not go through Receiving.</p>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">8</span><span class="step-t">Scan the box first, then a new sticker</span></div>
+  <div class="fig">
+    <div class="pic"><img src="sop-recount/10-no-sticker.png" alt="No sticker on this pair"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>You scanned a box barcode without a sticker first, so the app knows this pair has no sticker.</li>
+        <li><span class="m">2</span><b>Check the size against the box label.</b></li>
+        <li><span class="m">3</span>If the size is wrong, tap <b>Change size</b> and tap the right one. If the app shows no size, tap the size printed on the box. Use Women’s (W), Youth (Y) or Child (C) when the box prints that letter.</li>
+        <li><span class="m">4</span>Put a new 1ID sticker on the box and scan it. Green bar: counted.</li>
+      </ol>
+      <div class="note"><span class="lbl">The app does not know the box barcode</span><p>Tap <b>Type</b>, enter the SKU printed on the box label, then tap the size.</p></div>
+    </div>
+  </div>
+</div>
+
+<h2 class="sec">Two messages you will see</h2>
+<p class="sec-sub">Neither one is a problem. Read the bar and do what it says.</p>
+
+<div class="two">
+  <div class="step">
+    <div class="step-h"><span class="step-n">A</span><span class="step-t">Already counted</span></div>
+    <div class="pic" style="width:56mm"><img style="display:block;width:100%;border:1px solid #c9ced8;border-radius:9px" src="sop-recount/09-already.png" alt="Already counted"></div>
+    <ol class="marks" style="margin-top:7px">
+      <li><span class="m">1</span>Who counted this sticker, when, and on which shelf.</li>
+      <li><span class="m">2</span>You scanned it twice by mistake: tap <b>OK, it was scanned twice</b>. The pair was moved from another shelf: tap <b>Same pair — it is on this shelf now</b>. It is a <b>different</b> pair wearing the same sticker number: tap <b>A second pair with this sticker — new sticker</b>.</li>
+    </ol>
+  </div>
+  <div class="step">
+    <div class="step-h"><span class="step-n">B</span><span class="step-t">Sold, waiting to ship</span></div>
+    <div class="pic" style="width:56mm"><img style="display:block;width:100%;border:1px solid #c9ced8;border-radius:9px" src="sop-recount/11-sold.png" alt="Sold pair is not counted"></div>
+    <ol class="marks" style="margin-top:7px">
+      <li><span class="m">1</span>Red bar: this pair is sold and waiting to ship. <b>It is not counted.</b> Leave it on the shelf for the picker and take the next pair.</li>
+    </ol>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 6 ═══════════════ -->
+<h2 class="sec pb">What the screen says, and what you do</h2>
+<p class="sec-sub">Find the message in the left column.</p>
+<table>
+  <thead><tr><th>The screen says</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><td class="say">Scan the shelf first.</td><td>Scan the barcode label on the shelf, then scan the sticker again.</td></tr>
+    <tr><td class="say">Only part of the sticker read. Scan it again.</td><td>Hold the scanner steady and scan the sticker again.</td></tr>
+    <tr><td class="say">Check the pair in your hand first.</td><td>You scanned a second sticker before finishing the first pair. Scan the box of the pair on the screen, or tap a button, or tap Cancel.</td></tr>
+    <tr><td class="say">The box does not match the sticker.</td><td>Read the box label. Tap <b>The box is right — new sticker</b> or <b>The sticker is right — count it</b>. See step 5.</td></tr>
+    <tr><td class="say">Could not read that box barcode. Check the pair by eye.</td><td>Read the box label. Tap <b>Same shoe, same size</b> or <b>Different shoe or size</b>.</td></tr>
+    <tr><td class="say">The box barcode gave no size. Check the size by eye.</td><td>Compare the size on the box label with the size on the screen. Tap Same or Different.</td></tr>
+    <tr><td class="say">This sticker was already counted.</td><td>See message A on the page before this one.</td></tr>
+    <tr><td class="say">… is SOLD and waiting to ship.</td><td>Leave it for the picker. It is not counted.</td></tr>
+    <tr><td class="say">Our record says this pair already shipped. It gets a new sticker.</td><td>Check the shoe and size on the screen against the box (scan the box if they look wrong). Cover the old sticker, put a new 1ID sticker on, scan it.</td></tr>
+    <tr><td class="say">This sticker is not in the system. Scan the box.</td><td>Scan the box barcode, check the size, cover the old sticker, put a new 1ID sticker on, scan it.</td></tr>
+    <tr><td class="say">That is a blank sticker. Scan the BOX first.</td><td>You scanned a new sticker before the app knew which shoe it is for. Scan the box barcode, then the new sticker.</td></tr>
+    <tr><td class="say">That is an old sticker. Scan a NEW 1ID sticker from the roll.</td><td>The app is waiting for a new sticker (SBM-R-…). Take one from your roll and scan it.</td></tr>
+    <tr><td class="say">Sticker … is already on another pair. Take a fresh sticker.</td><td>Throw that sticker away, put another new one on the box, and scan it.</td></tr>
+    <tr><td class="say">We do not know that box barcode. Type the SKU.</td><td>Tap <b>Type</b>, enter the SKU printed on the box label, then tap the size.</td></tr>
+    <tr><td class="say">This pair has no box. It is counted, then take it to the No Box area.</td><td>Do what it says after the green bar. A pair with no box cannot stay on a shelf.</td></tr>
+    <tr><td class="say">This pair is held for an open issue.</td><td>It is counted and stays held. If the app asks you to set it aside, set it aside and tell Alex or Karon.</td></tr>
+    <tr><td class="say">That scan did not go through — scan it again.</td><td>The Wi-Fi dropped for a moment. Scan again. Nothing was lost.</td></tr>
+    <tr><td class="say">No count is open right now.</td><td>Stop scanning and tell Alex or Karon.</td></tr>
+  </tbody>
+</table>
+
+<div class="two">
+  <div class="box do">
+    <h3>Always</h3>
+    <ul>
+      <li>Scan the sticker, then the box, for <b>every</b> pair.</li>
+      <li>Finish one pair before you pick up the next.</li>
+      <li>Check the shelf name on the screen when you move.</li>
+      <li>Read the colored bar after each scan.</li>
+      <li>Put each pair back on the shelf you took it from.</li>
+      <li>Accuracy first. Slow and right is better than fast and wrong.</li>
+    </ul>
+  </div>
+  <div class="box dont">
+    <h3>Never</h3>
+    <ul>
+      <li>Never scan only the sticker and move on.</li>
+      <li>Never tap “Same shoe, same size” without reading the box label.</li>
+      <li>Never put an old sticker on another box.</li>
+      <li>Never skip a pair because it gave a message. Every message has an answer in the table above.</li>
+      <li>Never receive a new shipment on December 30 or 31.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="note warn" style="margin-top:11px"><span class="lbl">Orders on the two count days</span>
+  <p>All listings are down, so no new orders come in. Orders placed on <b>December 29 or earlier</b> still ship. Whoever picks them: when you take a pair off a shelf for an order, scan it out on <b>Home → Mark Shipped</b> as usual, so the system knows it left.</p>
+</div>
+
+<!-- ═══════════════ PAGE 7 ═══════════════ -->
+<h2 class="sec pb">For Alex and admins: start, watch, close</h2>
+<p class="sec-sub">Only an admin account sees the “Close the count” tab.</p>
+
+<div class="two">
+  <div>
+    <div class="note"><span class="lbl">Before December 30</span>
+      <ul class="do" style="margin:0">
+        <li>Print enough new 1ID stickers: <b>Home → 1ID Stickers</b>. Every pair with no sticker or a wrong sticker uses one.</li>
+        <li>Every shelf needs a barcode label: <b>Home → Locate Shoe</b>, select shelves, <b>Print labels</b>.</li>
+        <li>Every started intake is submitted.</li>
+        <li>All listings are taken down for December 30 and 31.</li>
+      </ul>
+    </div>
+  </div>
+  <div>
+    <div class="note"><span class="lbl">After the count is closed</span>
+      <ul class="do" style="margin:0">
+        <li><b>Home → II Export</b>: download the files (1,000 rows each) and bulk upload them to Intelligent Inventory. This puts every counted pair back on sale.</li>
+        <li>Keep the “Not found” list. It is the record of what the count took out.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="step" style="margin-top:8px">
+  <div class="step-h"><span class="step-n">1</span><span class="step-t">Start the count (morning of December 30)</span></div>
+  <div class="fig stack">
+    <div class="pic"><img src="sop-recount/20-admin-start.png" alt="Start a count"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>Recount → <b>Close the count</b> tab. Give the count a name.</li>
+        <li><span class="m">2</span>Tap <b>Start the count</b>. Starting changes no stock. It only opens the Count tab for the warehouse.</li>
+      </ol>
+      <div class="note"><span class="lbl">Start it once, on the first morning</span><p>The same count stays open for both days. Do not close it at the end of December 30.</p></div>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">2</span><span class="step-t">Watch the progress (both days)</span></div>
+  <div class="fig stack">
+    <div class="pic"><img src="sop-recount/12-progress.png" alt="Progress tab"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>Pairs counted so far. It updates by itself.</li>
+        <li><span class="m">2</span>Pairs in the system that nobody has scanned yet.</li>
+        <li><span class="m">3</span>Pairs counted by each person.</li>
+        <li><span class="m">4</span>Lists to download: not scanned yet, sticker changes, pairs per shelf, scans not counted.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ PAGE 8 ═══════════════ -->
+<div class="step">
+  <div class="step-h"><span class="step-n">3</span><span class="step-t">Close the count (end of December 31, every shelf done)</span></div>
+  <div class="fig stack">
+    <div class="pic"><img src="sop-recount/21-admin-close.png" alt="Close the count"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>The number of pairs nobody scanned. <b>Closing takes these out of stock.</b></li>
+        <li><span class="m">2</span>Download the list first and look at it. If a whole shelf is on it, that shelf was missed: count it before closing.</li>
+        <li><span class="m">3</span>Type <b>CLOSE</b>.</li>
+        <li><span class="m">4</span>Tap the red button. If the number changed since you opened the page, the app refuses and shows the new number.</li>
+      </ol>
+      <div class="note stop"><span class="lbl">What closing does</span><p>Every pair that was in the system and was not scanned becomes <b>Missing</b> and leaves its shelf. Sold and shipped pairs are not touched. Pairs received after the count started are not touched.</p></div>
+    </div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-h"><span class="step-n">4</span><span class="step-t">The result, and Undo</span></div>
+  <div class="fig stack">
+    <div class="pic"><img src="sop-recount/22-admin-result.png" alt="Result of the count"></div>
+    <div class="txt">
+      <ol class="marks">
+        <li><span class="m">1</span>Pairs counted, pairs not found, and what each group cost (and how many pairs have no cost on file).</li>
+        <li><span class="m">2</span>The list of pairs that were not found.</li>
+        <li><span class="m">3</span><b>Undo the close</b> opens the count again and puts every not-found pair back as it was. Use it if the count was closed too early.</li>
+      </ol>
+      <div class="note ok"><span class="lbl">A pair that turns up later</span><p>Scan it onto a shelf (Home → Shelve / Put-away). It is back in stock.</p></div>
+    </div>
+  </div>
+</div>
+
+<footer class="foot">Stickballman12 · SOP: Full inventory recount · Screenshots are from the Recount screen with sample pairs · Version 1, December 8, 2026 (EST)</footer>
+</body></html>

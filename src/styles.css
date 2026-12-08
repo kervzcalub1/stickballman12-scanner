@@ -8507,3 +8507,69 @@ dt .pr-when { display: block; }
 .pr-today-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
 .pr-today-head .btn { margin-left: auto; }
 .pr-moved { margin-top: 4px; }
+
+/* ── Recount (src/screens/Recount.jsx) ─────────────────────────────────────────────── */
+.rcn { padding-bottom: 110px; }   /* the last buttons clear the app's two floating buttons */
+.rcn-tabs .tab { flex: 1; min-height: 44px; }
+.rcn-shelf { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+.rcn-shelf-name { font-size: 24px; font-weight: 800; line-height: 1.2; display: flex; align-items: center; gap: 6px; }
+.rcn-step { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); font-size: 15px; line-height: 1.35; }
+.rcn-step--on { background: rgba(79, 124, 255, 0.16); border: 1px solid rgba(79, 124, 255, 0.5); }
+.rcn-step-n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: #fff; font-weight: 700; font-size: 14px; }
+.rcn-flash { margin: 0 0 2px; padding: 12px 14px; border-radius: 10px; font-weight: 600; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.rcn-flash--ok { background: rgba(46, 204, 113, 0.16); color: var(--ok); border: 1px solid rgba(46, 204, 113, 0.5); }
+.rcn-flash--warn { background: rgba(224, 168, 120, 0.16); color: #e0a878; border: 1px solid rgba(224, 168, 120, 0.6); }
+.rcn-flash--err { background: rgba(255, 107, 107, 0.14); color: var(--err); border: 1px solid rgba(255, 107, 107, 0.55); }
+.rcn-pair--warn { border-color: rgba(224, 168, 120, 0.6); }
+.rcn-pair--new { border-color: rgba(79, 124, 255, 0.6); }
+.rcn-pair-head { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.rcn-pair-head--box { margin-top: 14px; }
+.rcn-shoe { display: flex; align-items: center; gap: 12px; }
+.rcn-img { width: 72px; height: 52px; object-fit: contain; border-radius: 8px; background: #fff; flex: none; }
+.rcn-img--none { display: grid; place-items: center; background: var(--panel-2); font-size: 24px; }
+.rcn-shoe-text { flex: 1; min-width: 0; }
+.rcn-name { font-weight: 600; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+.rcn-sku { font-family: ui-monospace, Menlo, monospace; font-size: 17px; font-weight: 700; margin-top: 2px; overflow-wrap: anywhere; }
+.rcn-vin { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
+.rcn-size { flex: none; min-width: 72px; padding: 6px 10px; border-radius: 10px; background: var(--panel-2); text-align: center; display: flex; flex-direction: column; }
+.rcn-size-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.rcn-size-num { font-size: 30px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.rcn-note { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); font-size: 14px; line-height: 1.4; }
+.rcn-pair > .muted.sm { margin: 12px 0 0; }
+.rcn-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.rcn-actions .btn { min-height: 46px; }
+.rcn-sizes { margin-top: 12px; }
+.rcn-sizes--set .btn { min-height: 44px; }
+.rcn-sizes--set { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.rcn-suffix, .rcn-size-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rcn-chip { min-width: 48px; min-height: 44px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 15px; font-weight: 600; cursor: pointer; }
+.rcn-chip.on { border-color: var(--primary); background: var(--primary); color: #fff; }
+.rcn-todo { margin: 12px 0 0; padding: 12px 12px 12px 32px; border-radius: 10px; background: rgba(79, 124, 255, 0.12); border: 1px solid rgba(79, 124, 255, 0.45); font-size: 15px; line-height: 1.5; }
+.rcn-todo li + li { margin-top: 4px; }
+.rcn-log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; }
+.rcn-log li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px; }
+.rcn-log li:first-child { border-top: 0; }
+.rcn-log li.bad { color: #e0a878; }
+.rcn-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+.rcn-tile { padding: 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); line-height: 1.3; }
+.rcn-tile-n { font-size: 26px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.1; overflow-wrap: anywhere; }
+.rcn-tile.ok .rcn-tile-n { color: var(--ok); }
+.rcn-tile.warn .rcn-tile-n { color: #e0a878; }
+.rcn-table { display: table; width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; }
+.rcn-table thead { display: table-header-group; }
+.rcn-table tr { display: table-row; }
+.rcn-table th, .rcn-table td { display: table-cell; text-align: left; overflow-wrap: anywhere; }
+.rcn-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px 6px 0; }
+.rcn-table td { padding: 8px 8px 8px 0; border-top: 1px solid var(--border); }
+.rcn-field { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+.rcn-field input { font-size: 16px; }
+.rcn-scanrow { display: flex; gap: 8px; align-items: stretch; margin-top: 10px; }
+.rcn-scanrow input { flex: 1; min-width: 0; min-height: 48px; font-size: 16px; }   /* 16px stops iOS zooming the page on focus */
+.rcn-scanrow .btn { flex: none; min-height: 48px; }
+.rcn-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.rcn-tools .btn { flex: 1 1 0; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+@media (max-width: 480px) {
+  .rcn-shelf-name { font-size: 20px; }
+  .rcn-actions .btn { flex: 1 1 100%; }
+}
+.rcn-sku { word-break: normal; }

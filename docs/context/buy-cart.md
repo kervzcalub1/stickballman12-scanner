@@ -44,6 +44,17 @@ BUY CART (new)                          PURCHASE ORDER (existing)
 10 CLOSED ◄──────────────────────────────  Reconciled
 ```
 
+## Download CSV, per request (2026-12-09)
+Every request page has **Download CSV** in the header actions (`src/lib/buycartCsv.js`,
+file named `BC-####.csv`). **One row per pair line** (shoe + size) with the request's facts
+repeated on each row (request, status, buyer, store, opened EST, purchase order), then SKU,
+shoe, size, in store, qty, shelf price, shelf total, decision, decided by, reason, premium,
+full box, tips. Built in the browser from the cart the page already holds — **no new
+endpoint**, so it carries only what that viewer may see: staff also get cost, call, profit,
+ROI, best platform / payout, Alias and StockX; a **buyer's file has none of those columns**
+(their copy is already stripped by `redactCartForViewer`). Blank is not zero. No gift card
+data is in the file. Unit test, no DB: `e2e/buycart-csv.spec.js` (in `playwright.pure.config.js`).
+
 ## Whose turn — the UI pass of 2026-09-25
 Every role used to open a request and hunt for their part. What changed:
 - **Next step line** under the progress dots (`nextStep` in `src/lib/buycartRules.js`,

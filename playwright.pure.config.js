@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['ocr-normalize.spec.js'],
+  testMatch: ['ocr-normalize.spec.js', 'buycart-csv.spec.js'],
   reporter: 'list',
   workers: 1,
 });

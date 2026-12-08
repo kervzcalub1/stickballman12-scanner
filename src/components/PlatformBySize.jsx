@@ -127,7 +127,7 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       {!compact && quick && (
         <p className="muted sm pc-bysize-intro">
           Lowest ask on Alias ({basis === 'with_you' ? 'With You' : 'Consigned'}) and StockX for every size, what each pays after its fee,
-          the better platform, and the profit a pair against the final cost below.
+          the better platform, and the profit a pair against the final cost above.
         </p>
       )}
       {!compact && !quick && (
@@ -141,7 +141,8 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       {sxNote && <div className="notice mt">{sxNote}</div>}
 
       {/* The run is still being priced: hold its place with one line a size, so the table
-          arriving doesn't push the Store cost boxes down under someone typing in them. */}
+          arriving doesn't jump the page under someone reading it (the Store cost boxes now sit
+          above the table, so they no longer move). */}
       {quick && busy && !rows && (
         <div className="pc-quick-wrap" aria-hidden="true">
           <p className="pc-bysize-tally sm muted">Pricing {sizes.length} size{sizes.length === 1 ? '' : 's'}…</p>

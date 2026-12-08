@@ -25,6 +25,13 @@ and AI advisor were **not** ported: we already have all of those, or don't
 want them. Their **bulk/batch analyser** was, on 2026-08-26 — see below.
 
 ## The steps down the page
+**Order on screen (owner, 2026-12-09):** SKU / UPC look-up → size chips → **Store cost**
+(step 2) → **The call** (step 4: the verdict box first, then the criteria line, the "How
+often does it sell?" picker and the market sales) → **Quick view, all sizes** → the two
+market strips → Expected payouts. Cost comes first so everything under it already has it;
+the decision follows the cost; the market strips sit with the Expected payouts they fill.
+The numbering below is the older order and is kept for the anchors.
+
 1. **Shoe** (optional) — SKU → Alias catalogue (`api/sku-search.js`, shared with PH's
    Price Inquiry) → tap the size you're holding → **one call** (`api/payout/quote.js`)
    returns that size's live market on **both** platforms, as two tappable strips:
@@ -87,8 +94,8 @@ want them. Their **bulk/batch analyser** was, on 2026-08-26 — see below.
    profit / ROI, then a **Buy / Watch / Pass** verdict with risk and platform spread.
 
 ## Quick view — all sizes (2026-12-08, Alex's ask)
-On the calculator the by-size table below is now the **quick view**, moved up to sit right
-under the size chips and **priced by itself on look-up** (`quick auto` on `PlatformBySize`;
+On the calculator the by-size table below is now the **quick view**, sitting under the
+Store cost boxes and The call (since 2026-12-09; it was right under the size chips) and **priced by itself on look-up** (`quick auto` on `PlatformBySize`;
 `QuickTable` in the same file). The PH grid and the Platform Profit report keep the older
 `BySizeTable`.
 

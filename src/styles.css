@@ -940,6 +940,12 @@ body {
 .review-size-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .recv-caret-btn { background: none; border: none; color: var(--muted, #8a8a8a); cursor: pointer; font-size: 13px; width: 18px; }
 .review-size-row .recv-size-name { min-width: 48px; font-weight: 600; }
+/* "Good buy?" chip on a Review size row (inbound-payout.md). On a phone it takes its own
+   line under the size, so it never pushes the row's × off the edge. */
+@media (max-width: 768px) {
+  .review-size-row { flex-wrap: wrap; }
+  .review-size-row > .pr-chip { order: 9; margin-left: 28px; white-space: normal; }
+}
 .qty-stepper.sm { display: inline-flex; align-items: center; gap: 2px; }
 .qty-stepper.sm .qty-val { min-width: 24px; text-align: center; font-variant-numeric: tabular-nums; }
 .btn.icon.remove.sm { width: 26px; height: 26px; font-size: 15px; }

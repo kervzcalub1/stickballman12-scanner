@@ -26,6 +26,9 @@ import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
 import { estToday } from '../lib/format.js';
+import { useCriteria } from '../lib/useCriteria.js';
+import { batchPayoutSummary } from '../lib/payout.js';
+import { BatchPayoutCard, LivePayoutChip, useTodayQuotes, liveGrade } from '../components/PayoutAtReceiving.jsx';
 import { declaresPerBox, trackKey } from '../lib/postatus.js';
 
 // Lazy-loaded so the barcode library only downloads when the camera is opened.
@@ -152,6 +155,7 @@ function asMens(it, r) {
 export function Receiving({ mode = 'receiving', navBack, batchContext = null, onBatchDone, onOpenItem, onOpenReconcile, onHome, onSignOut }) {
   const isRescale = mode === 'rescale';
   const isInstore = mode === 'instore';
+  const [payCriteria, , , payCriteriaReady] = useCriteria({ onSignOut });
   // No-shipment intake (rescale OR in-store buying): no supplier/buyer/tracking and
   // no Review/Issues steps — a 2-step Details → Items flow. `isRescale` alone still
   // gates the VIN-rescan behaviour; in-store is fresh stock, scanned like receiving.
@@ -2478,6 +2482,36 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Pairs about to land with NO cost — said out loud on the confirm, so a skipped box
   // is a choice rather than a surprise on the Costs backlog next month.
   const uncostedUnits = items.reduce((sum, it) => sum + it.sizes.reduce((a, s) => a + (sizeCost(it, s) == null ? Math.max(0, Number(s.qty) || 0) : 0), 0), 0);
+  // "Was this a good buy?" on the Review step (owner, 2026-12-09; inbound-payout.md): today's
+  // prices for every shoe + size in the box, against the cost each pair is about to be saved
+  // with. Shoes only, on a real receive — never rescale (already ours), in-store /
+  // existing-stock counts, or an empty-shoe-box order.
+  const rateHere = mode === 'receiving' && !isBoxesPo && step === 3;
+  const rateRows = rateHere ? items.flatMap((it) => (it.pending ? [] : it.sizes.map((s) => {
+    const m = asMens(it, s);
+    return { it, s, sku: String(m.sku || it.sku || '').trim(), size: String(m.size || s.size || '').trim(), qty: Math.max(0, Number(s.qty) || 0), cost: sizeCost(it, s) };
+  }))).filter((r) => r.sku && r.size && r.qty > 0) : [];
+  const [quoteFor, retryQuotes] = useTodayQuotes(rateRows, { enabled: rateHere, onSignOut });
+  const gradeFor = (it, s) => {
+    const r = rateRows.find((x) => x.it === it && x.s === s);
+    return r ? liveGrade(quoteFor(r.sku, r.size), r.cost, payCriteria) : null;
+  };
+  // The same summary the Batch page draws, over one line per PAIR about to be saved.
+  const rateSummary = (() => {
+    if (!rateRows.length) return null;
+    const pairs = []; const snaps = [];
+    const nowIso = new Date().toISOString();
+    rateRows.forEach((r, ri) => {
+      const q = quoteFor(r.sku, r.size);
+      for (let i = 0; i < r.qty; i++) {
+        const id = `${ri}:${i}`;
+        pairs.push({ id, sku: r.sku, size: r.size, cost: r.cost, created_at: nowIso });
+        if (q === null) snaps.push({ item_id: id, status: 'failed' });
+        else if (q) snaps.push({ item_id: id, status: 'priced', alias_price: q.alias, stockx_ask: q.stockx, stockx_inexact: q.stockxInexact, priced_at: q.at });
+      }
+    });
+    return batchPayoutSummary(pairs, snaps, { criteria: payCriteria });
+  })();
   const rescaledCount = rescanned.length; // existing units re-scanned by VIN (rescale only)
 
   // Rescale finish: allow new stock and/or rescanned VINs, and require a status
@@ -3601,6 +3635,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                 <ManifestSummary summary={onlineCheck} showHow={false} against="the online order" notOn="Not on order" notOnStat="not on order"
                   title={`Box against online order ${onlineOrderCode(activeOnlineOrder.id)} · ${activeOnlineOrder.store}`} />
               )}
+              {rateSummary && (
+                <BatchPayoutCard live summary={rateSummary} ready={payCriteriaReady} criteria={payCriteria}>
+                  {rateSummary.failed > 0 && (
+                    <p className="muted sm">Some prices could not be read. <button type="button" className="btn ghost sm" onClick={retryQuotes}>Check again</button></p>
+                  )}
+                </BatchPayoutCard>
+              )}
               <div className="card">
                 <div className="step-head">
                   <h3 className="rows-title">Review <span className="muted">({totalItems} unit{totalItems === 1 ? '' : 's'} · {items.length} shoe{items.length === 1 ? '' : 's'})</span></h3>
@@ -3672,6 +3713,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                     <span className="qty-val">{s.qty}</span>
                                     <button type="button" className="btn icon ghost step" onClick={() => bumpSizeQty(it.key, s.key, 1)}>+</button>
                                   </div>
+                                  {gradeFor(it, s) && <LivePayoutChip grade={gradeFor(it, s)} ready={payCriteriaReady} />}
                                   <button type="button" className="btn icon ghost remove sm" title="Remove size" onClick={() => removeSizeRow(it.key, s.key)}>×</button>
                                 </div>
                                 {open && (

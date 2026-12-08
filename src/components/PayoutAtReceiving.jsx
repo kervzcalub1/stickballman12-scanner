@@ -77,16 +77,18 @@ export function PayoutLines({ grade, snap, ready = true, criteria = null, dated 
 }
 
 // The batch as a whole — the "finalized submission".
-export function BatchPayoutCard({ summary: s, ready = true, criteria = null, children = null }) {
+// `live` = the Review step of receiving: the box is still open, the prices are today's and
+// were asked a moment ago, and the cost is typed on the card right below.
+export function BatchPayoutCard({ summary: s, ready = true, criteria = null, children = null, live = false }) {
   // Nothing here was ever priced (a batch from before this existed): say nothing at all.
   if (!s || !s.pairs || s.unpriced === s.pairs) return null;
   const priced = s.pairs - s.pending - s.failed - s.unpriced;
   const withAsk = s.graded + s.nocost;
   return (
     <div className="card pr-card" data-payout-card="">
-      <h3 className="rows-title">Was this a good buy? <span className="pr-when">{s.fromGi === s.pairs ? 'at PH’s price' : 'when it arrived'}</span> <span className="muted">({s.pairs} pair{s.pairs === 1 ? '' : 's'})</span></h3>
+      <h3 className="rows-title">Was this a good buy? <span className="pr-when">{live ? 'at today’s prices' : s.fromGi === s.pairs ? 'at PH’s price' : 'when it arrived'}</span> <span className="muted">({s.pairs} pair{s.pairs === 1 ? '' : 's'})</span></h3>
       <p className="muted sm">
-        What these pairs sell for on Alias (GOAT) and StockX after their fees, checked on the day they arrived.
+        What these pairs sell for on Alias (GOAT) and StockX after their fees, {live ? 'checked just now' : 'checked on the day they arrived'}.
         Each pair uses whichever of the two leaves us more. A pair needs a cost to be rated.
       </p>
       <dl className="pr-stats">
@@ -117,7 +119,7 @@ export function BatchPayoutCard({ summary: s, ready = true, criteria = null, chi
       {s.nocost > 0 && priced > 0 && (
         <p className="muted sm">
           {s.nocost} pair{s.nocost === 1 ? ' has' : 's have'} no cost entered, so {s.nocost === 1 ? 'it is' : 'they are'} left out of “We paid” and “Profit”.
-          Once the cost is filled in on the Costs page, {s.nocost === 1 ? 'it is' : 'they are'} rated here straight away.
+          {live ? 'Type the cost on the shoe’s card below' : 'Once the cost is filled in on the Costs page'}, {live ? 'and ' : ''}{s.nocost === 1 ? 'it is' : 'they are'} rated here straight away.
         </p>
       )}
       {children}
@@ -315,4 +317,66 @@ export function BatchTodayBlock({ then, today, state, onRun, ready = true }) {
       )}
     </div>
   );
+}
+
+// ---- On the receiving screen itself (owner, 2026-12-09) -----------------------------------
+// "The decision should be seen on the inbound screen rather than the batch screen." The
+// arrival snapshot is written a minute or two AFTER the box is submitted, so the person
+// receiving never saw it. On the Review step the same question is answered while the box is
+// still open: today's prices for every shoe + size in it (api/payout/today.js — the same two
+// prices the snapshot will record, cache first), against the cost each pair is about to be
+// saved with. Nothing is written; the snapshot worker still makes the record after submit.
+//
+// `pairs` = [{ sku, size }] as the pairs will be RECEIVED (men's code for a GS pair received as
+// men's). Asked 700 ms after the list settles, so a SKU being retyped on a card is not looked
+// up letter by letter; each shoe + size is asked once for the life of the screen.
+// Returns [get(sku, size) → undefined (checking) | null (not read) | quote, retry].
+export function useTodayQuotes(pairs, { enabled = true, onSignOut } = {}) {
+  const [quotes, setQuotes] = useState(() => new Map());
+  const asked = useRef(new Set());
+  const [tick, setTick] = useState(0);
+  const keys = [...new Set((pairs || []).filter((p) => String(p?.sku || '').trim().length >= 5 && String(p?.size || '').trim()).map((p) => keyOf(p.sku, p.size)))].sort();
+  const sig = keys.join(',');
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const need = keys.filter((k) => !asked.current.has(k));
+    if (!need.length) return undefined;
+    const t = setTimeout(async () => {
+      need.forEach((k) => asked.current.add(k));
+      const bySku = new Map();
+      for (const k of need) { const [sku, size] = k.split('|'); if (!bySku.has(sku)) bySku.set(sku, []); bySku.get(sku).push(size); }
+      const styles = [...bySku.entries()];
+      for (let i = 0; i < styles.length; i += 12) {   // 12 styles a request — the endpoint's cap
+        const chunk = styles.slice(i, i + 12).flatMap(([sku, sizes]) => sizes.map((size) => ({ sku, size })));
+        let got = [];
+        try { got = (await api.payoutToday(chunk)).quotes || []; } catch (e) { if (e?.unauthorized) return onSignOut?.(); }
+        const have = new Map(got.map((q) => [keyOf(q.sku, q.size), q]));
+        setQuotes((m) => { const n = new Map(m); for (const c of chunk) { const k = keyOf(c.sku, c.size); n.set(k, have.get(k) || null); } return n; });
+      }
+      return undefined;
+    }, 700);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, enabled, tick]);
+  const get = (sku, size) => quotes.get(keyOf(sku, size));
+  // Ask again for what could not be read (an outage, a rate limit) — not for what was.
+  const retry = () => {
+    for (const [k, q] of quotes) if (q === null) asked.current.delete(k);
+    setQuotes((m) => new Map([...m].filter(([, q]) => q !== null)));
+    setTick((n) => n + 1);
+  };
+  return [get, retry];
+}
+
+// One shoe + size on the Review step, from useTodayQuotes' answer and the cost it will be saved with.
+export function liveGrade(quote, cost, criteria) {
+  if (quote === undefined) return { state: 'pending' };
+  if (quote === null) return { state: 'failed' };
+  return purchaseGrade(quoteSnap(quote), cost, { criteria });
+}
+export function LivePayoutChip({ grade, ready = true }) {
+  if (grade?.state === 'pending') return <span className="pr-chip muted">checking prices…</span>;
+  if (grade?.state === 'failed') return <span className="pr-chip muted" title="Today’s prices could not be read just now. It does not mean the shoe is not selling.">prices not read</span>;
+  if (grade?.state === 'noask') return <span className="pr-chip muted" title="Nobody is selling this size on Alias or StockX today, so there is no price to go by.">no price found</span>;
+  return <PayoutChip grade={grade} ready={ready} />;
 }

@@ -54,6 +54,7 @@ import { Expected } from './screens/Expected.jsx';
 import { TrackingDuplicates } from './screens/TrackingDuplicates.jsx';
 import { Undelivered } from './screens/Undelivered.jsx';
 import { IiExport } from './screens/IiExport.jsx';
+import { Recount } from './screens/Recount.jsx';
 import { Restock } from './screens/Restock.jsx';
 import { LostPackages } from './screens/LostPackages.jsx';
 import { Cancellations } from './screens/Cancellations.jsx';
@@ -292,6 +293,7 @@ export default function App() {
   if (view === 'sold') return withAdvisor(<StatusScanPage target="sold" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'shipped') return withAdvisor(<StatusScanPage target="shipped" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'rescalereq') return withAdvisor(<RescaleRequestsReport canAudit showPricing={user.role !== 'warehouse'} onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'recount') return withAdvisor(<Recount user={user} navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'shelve') return withAdvisor(<ShelvePage navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'locations') return withAdvisor(<Locations onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'reconcile') return withAdvisor(<Reconciliation canReconcile={user.role === 'warehouse' || isPrivilegedRole(user.role)} showDropoff={isPrivilegedRole(user.role)} onHome={() => go('home')} onSignOut={signOut} />);

@@ -767,6 +767,9 @@ export const api = {
   phSetGoat: (vins, goatOnly) => post('/api/ph/set-goat', { vins, goatOnly }),
   // Waitlist (docs/context/waitlist.md): { action:'hold', vins, days, note } | { action:'release', vins }.
   phWaitlist: (body) => post('/api/ph/waitlist', body),
+  // Pairs removed / not sellable AFTER they were listed (ph-report.md): still on a platform until delisted.
+  phPulled: () => get('/api/ph/pulled'),
+  phPulledDelisted: (vins) => post('/api/ph/pulled', { action: 'delisted', vins }),
   phWaitlistList: ({ from, to } = {}) => {
     const qs = new URLSearchParams();
     if (from) qs.set('from', from);

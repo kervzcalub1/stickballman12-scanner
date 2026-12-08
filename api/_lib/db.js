@@ -12703,6 +12703,71 @@ export async function releaseWaitlist({ vins, by }) {
 // every pair WAITLISTED in that range — still held or not — with `state` saying where it
 // is now (On hold / Back on Pending / Sold), so "what did we park last week, and did it
 // come back" is answerable. No range = what's on hold right now (the daily report).
+// ── Pulled after listing (ph-report.md → "Pulled after listing") ───────────────────────────
+// A pair that was REMOVED from inventory, or declared NOT SELLABLE, after PH had already
+// ticked it as listed somewhere (II / Alias / StockX / Shopify). It is gone from New
+// Inventory either way — which is exactly the problem: the platforms still offer it. These
+// are the pairs PH has to take off the platforms; each stays on the list until somebody
+// says "Delisted". Only from the day this shipped: older removals were handled by hand.
+const PULLED_SINCE = '2026-12-08T00:00:00-05:00';
+export async function listPulledPairs() {
+  const held = await db()`
+    SELECT i.vin, i.sku, i.size, i.name, i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify,
+           'not_sellable' AS why, c.id AS case_id, c.description AS note, c.reported_by AS by, c.created_at AS at
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      JOIN LATERAL (SELECT ii.id, ii.description, ii.reported_by, ii.created_at FROM inbound_issues ii
+                     WHERE ii.item_id = i.id AND ii.not_sellable AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable')
+                     ORDER BY ii.id DESC LIMIT 1) c ON true
+     WHERE i.status = 'issue'
+       AND (i.added_to_intel_inv OR i.synced_alias OR i.synced_stockx OR i.synced_shopify)
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT i.pre_sell
+     ORDER BY c.created_at DESC LIMIT 500`;
+  const gone = await db()`
+    SELECT d.vin, d.sku, d.size, d.name,
+           (d.item_json->'added_to_intel_inv' = 'true'::jsonb) AS added_to_intel_inv,
+           (d.item_json->'synced_alias' = 'true'::jsonb) AS synced_alias,
+           (d.item_json->'synced_stockx' = 'true'::jsonb) AS synced_stockx,
+           (d.item_json->'synced_shopify' = 'true'::jsonb) AS synced_shopify,
+           'removed' AS why, NULL::bigint AS case_id, d.reason AS note, d.deleted_by AS by, d.deleted_at AS at
+      FROM deleted_items d
+      LEFT JOIN batches b ON b.id = d.batch_id
+     WHERE d.delisted_at IS NULL
+       AND d.deleted_at >= ${PULLED_SINCE}::timestamptz AND d.deleted_at > now() - interval '90 days'
+       AND ((d.item_json->'added_to_intel_inv' = 'true'::jsonb) OR (d.item_json->'synced_alias' = 'true'::jsonb)
+            OR (d.item_json->'synced_stockx' = 'true'::jsonb) OR (d.item_json->'synced_shopify' = 'true'::jsonb))
+       AND coalesce(d.status, '') NOT IN ('sold', 'shipped')
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT (d.item_json->'pre_sell' = 'true'::jsonb)
+     ORDER BY d.deleted_at DESC LIMIT 500`;
+  return [...held, ...gone].map((r) => ({ ...r, case_id: r.case_id == null ? null : Number(r.case_id) }));
+}
+/**
+ * "Delisted": PH took these pairs off the platforms. A held pair has its store ticks
+ * cleared (it is no longer offered anywhere — and so leaves the list); a removed pair's
+ * tombstone is stamped. Returns how many of each were closed.
+ */
+export async function markPulledDelisted(vins, by) {
+  const list = [...new Set((vins || []).map((v) => String(v || '').trim().toUpperCase()).filter(Boolean))];
+  if (!list.length) return { held: 0, removed: 0 };
+  const held = await db()`
+    WITH up AS (
+      UPDATE items SET added_to_intel_inv = false, synced_alias = false, synced_stockx = false, synced_shopify = false, updated_at = now()
+       WHERE vin = ANY(${list}) AND status = 'issue'
+         AND (added_to_intel_inv OR synced_alias OR synced_stockx OR synced_shopify)
+         -- only a pair that is ON the list: held as NOT SELLABLE (an ordinary held pair keeps its ticks)
+         AND EXISTS (SELECT 1 FROM inbound_issues ii WHERE ii.item_id = items.id AND ii.not_sellable
+                        AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable'))
+       RETURNING id)
+    INSERT INTO item_events (item_id, type, details, created_by)
+    SELECT id, 'ph_update', ${JSON.stringify({ text: 'Delisted from the platforms — not sellable', delisted: true })}::jsonb, ${by || null} FROM up
+    RETURNING item_id`;
+  const removed = await db()`UPDATE deleted_items SET delisted_at = now(), delisted_by = ${by || null}
+                              WHERE upper(vin) = ANY(${list}) AND delisted_at IS NULL RETURNING id`;
+  return { held: held.length, removed: removed.length };
+}
+
 export async function listWaitlist({ from = null, to = null } = {}) {
   const ranged = !!(from || to);
   return await db()`

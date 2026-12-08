@@ -297,6 +297,34 @@ dropped. **Production only** by default (`SHOPIFY_ORDER_INDEX=on|off`); state in
 so an order we hold first-hand (eBay, SHEIN, pre-sell) is the one a number matches; a database
 without the table yet answers "no match", not an error.
 
+### A photo taken sideways or upside down; a number sent under the wrong platform (live 2026-12-04)
+Row #160: a Temu slip photographed **upside down**, sent under `/sg`. Nothing was read (the
+text came back as "MG'L :3ZIS" for "SIZE: 7.5W"); the number was typed in a reply; the row
+stayed **Stadium Goods, no shoe, no flag** — although `PO-211-06604634606710344` was, exactly,
+our Temu order #37045 in the index. Two faults, two fixes:
+
+**1. The reader turns the photo upright** (`api/_lib/cancelOcr.js`). sharp's `.rotate()` only
+follows the orientation the PHONE wrote in the file, and Telegram strips that from a compressed
+photo. tesseract's own orientation detector needs a model we don't ship, so: when the read as
+sent finds **no order number**, `uprightTurn` takes a quick look each way up (1000 px, sparse
+text) and `pickTurn` picks the turn with the most real words × confidence — only when it has
+≥ 4 words and at least **twice** the score of the photo as it is. Then the full read runs again
+on the turned picture (PNG, no second JPEG loss); `turned` (90 / 180 / 270) is kept in the
+row's `ai_raw`. Measured on three real slips × four turns: the quick look named the upright
+turn 12 of 12. After the fix both Temu samples read at every turn (upside down: none before);
+a sideways page tesseract often follows by itself. **The thin-print SHEIN sample is still not
+read once turned** — it barely reads upright (one preparation of four), so a turned SHEIN slip
+will still come back to be typed. Cost: only a photo with no number pays, about +10 s.
+
+**2. Our own order names the platform over a wrong tap** (`fillDetails`). When the sender named
+a platform, the number is none of ITS orders, but it IS — exactly, never a look-alike — one of
+our orders on another platform (and every order with that number is on that one platform), the
+row is recorded as that platform with that order's shoe, and the note says so ("Sent as Stadium
+Goods; this number is our Temu order…"). Applies to photos and to typed / replied numbers.
+And where no order of ours settles it: a number whose SHAPE is another platform's own on a row
+whose platform has no shape (a `PO-211-…` under Stadium Goods) now gets the `format` flag, so it
+shows under ⚠️ Check instead of ✅ (`flagsFor`).
+
 ### Look-alike characters by FIELD, and the raw-vs-recorded trail (2026-12-03)
 tesseract reads `I l |` for 1, `O Q D` for 0, `S` for 5, `B` for 8, `Z` for 2 (and back). All
 of that now lives in ONE pure module, **`src/lib/ocrNormalize.js`** (tests:

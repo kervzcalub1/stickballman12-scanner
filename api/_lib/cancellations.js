@@ -287,10 +287,22 @@ export async function fillDetails(orders, named, { text = '', typed = false, gue
       const alt = matchOurOrder(cleanOrderNo(o.other), named || o.platform || null, known);
       if (alt && !alt.corrected) { m = alt; other = order_number; }
     }
+    // The sender named a platform, and the number is none of ITS orders — but it is, exactly,
+    // one of our orders on ANOTHER platform (live 2026-12-04: a Temu slip sent under /sg, its
+    // "PO-211-…" typed in a reply; the row stayed Stadium Goods with no shoe). Our own order
+    // record beats a wrong tap: exact number only, and only when every order with that number
+    // is on the one platform.
+    let sentAs = null;
+    if (!m && named && order_number) {
+      const k = orderKey(order_number);
+      const any = matchOurOrder(order_number, null, known);
+      if (any && !any.corrected && known.filter((x) => x.key === k).every((x) => x.platform === any.order.platform)) { m = any; sentAs = named; }
+    }
     const f = { ...o, order_number, platform: named || o.platform || platformFromNumber(order_number) || null, from: [], extra_flags: [] };
     if (m && (!m.corrected || !typed)) {
       const d = detailsFromOrder(m.order, o) || {};
-      f.platform = named || m.order.platform;
+      f.platform = sentAs ? m.order.platform : named || m.order.platform;
+      if (sentAs) f.note = `Sent as ${platformLabel(sentAs)}; this number is our ${platformLabel(m.order.platform)} order, so recorded as ${platformLabel(m.order.platform)}.`;
       if (m.corrected) {
         f.read_as = order_number;
         f.note = `Read as ${order_number} on the photo; one character off our ${platformLabel(m.order.platform)} order ${m.order.order_id} (or its look-alike characters misread), so recorded as that.`;
@@ -499,7 +511,8 @@ export async function fileCancellationPhoto(buf, { photoId = null, who, caption 
     o.by_tracking ? 'No order number on the photo — found by the tracking number on it.' : null].filter(Boolean).join(' ') || null;
     // What read it, and (no AI) the text it read — so a miss can be turned into a new rule.
     // `ocr` = raw vs normalized per field (ocrNormalize) — the page shows it beside the row.
-    const raw = { ...ai, by: read.by, ...(read.text ? { text: read.text } : {}), ...(o.ocr && Object.keys(o.ocr).length ? { ocr: o.ocr } : {}) };
+    const raw = { ...ai, by: read.by, ...(read.text ? { text: read.text } : {}), ...(o.ocr && Object.keys(o.ocr).length ? { ocr: o.ocr } : {}),
+      ...(read.turned ? { turned: read.turned } : {}) };   // the photo arrived sideways / upside down and was turned to read it
     const out = await createCancellation({ ...base, ...row, order_key: key, flags, note, ai_confidence: ai.confidence ?? null, ai_raw: raw,
       details_from: o.details_from, order_match: o.order_match || null, platform_ref: o.platform_ref || null });
     if (out.duplicate) dupes.push({ order_number: o.order_number, existing: out.duplicate });
@@ -548,12 +561,12 @@ export async function fileTypedCancellation(text, { who, platform: given = null,
     const shoe = Object.fromEntries(kept.map((k) => [k, cur[k]]));
     const from = [...new Set([...String(f.details_from || '').split(','), ...(kept.length ? String(cur.details_from || 'label').split(',') : [])]
       .map((x) => x.trim()).filter(Boolean))].join(',') || null;
-    const out = await updateCancellationFields(open.id, { ...f, ...shoe, details_from: from, platform: f.platform || cur.platform, reason: t.reason || cur.reason, note: cur.note,
+    const out = await updateCancellationFields(open.id, { ...f, ...shoe, details_from: from, platform: f.platform || cur.platform, reason: t.reason || cur.reason, note: o.note || cur.note,
       changed: `order number typed to the bot: ${o.order_number}` }, who.name);
     if (out.duplicate) return { rows: [], dupes: [{ order_number, existing: out.duplicate }] };
     return { rows: [{ ...out.row, filled: true }], dupes: [] };
   }
-  const out = await createCancellation({ ...f, reason: t.reason, source: 'typed', sent_by_user_id: who.id, sent_by: who.name, tg_chat_id: tgChatId, tg_message_id: tgMessageId });
+  const out = await createCancellation({ ...f, reason: t.reason, note: o.note || null, source: 'typed', sent_by_user_id: who.id, sent_by: who.name, tg_chat_id: tgChatId, tg_message_id: tgMessageId });
   return out.duplicate ? { rows: [], dupes: [{ order_number, existing: out.duplicate }] } : { rows: [out.row], dupes: [] };
 }
 

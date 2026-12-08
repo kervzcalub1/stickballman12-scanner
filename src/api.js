@@ -361,6 +361,11 @@ export const api = {
     post('/api/items/stock-check', { code, ...(size ? { size } : {}), ...(countId != null ? { countId } : {}), ...(via ? { via } : {}), ...(recheck ? { recheck } : {}) }),
   stockCountOpen: () => get('/api/items/stock-count'),
   stockCount: (action, body = {}) => post('/api/items/stock-count', { action, ...body }),
+  // Full warehouse recount (docs/context/recount.md). The server decides every scan.
+  recount: () => get('/api/recount'),
+  recountAction: (action, body = {}) => post('/api/recount', { action, ...body }),
+  recountScan: (action, body = {}) => post('/api/recount/scan', { action, ...body }),
+  recountReport: (list, id = null) => get(`/api/recount/report?${new URLSearchParams({ list, ...(id ? { id: String(id) } : {}) })}`),
   myScans: ({ from, to, user = '' }) => get(`/api/items/my-scans?${new URLSearchParams({ from, to, ...(user ? { user } : {}) })}`),
   // Exact UPC/SKU match against our own stock (Box Labels asks this before the catalogue).
   itemsFind: (code) => get(`/api/items/find?code=${encodeURIComponent(code)}`),

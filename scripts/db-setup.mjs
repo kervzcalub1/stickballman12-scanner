@@ -3971,6 +3971,85 @@ await sql(`CREATE INDEX IF NOT EXISTS stock_check_scans_count_idx ON stock_check
 await sql(`CREATE UNIQUE INDEX IF NOT EXISTS stock_check_scans_vin_once
              ON stock_check_scans (count_id, vin) WHERE counted AND NOT undone AND vin IS NOT NULL`);
 
+// ── Full warehouse recount (docs/context/recount.md) ───────────────────────────────────
+// One row per count (the Dec 30–31, 2026 year-end count is the first). ONE count is open at
+// a time. `batch_id` = the batch every pair that got a NEW sticker during the count is filed
+// under (kind 'existing': counted in, never received). `close_summary` = the numbers at the
+// moment it was closed, kept so the page can still say them after the stock moved on.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recounts (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'open',
+    batch_id       BIGINT,
+    started_by     TEXT,
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_by      TEXT,
+    closed_at      TIMESTAMPTZ,
+    close_summary  JSONB
+  )
+`);
+await sql(`ALTER TABLE recounts DROP CONSTRAINT IF EXISTS recounts_status_check`);
+await sql(`ALTER TABLE recounts ADD CONSTRAINT recounts_status_check CHECK (status IN ('open','closed'))`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS recounts_one_open ON recounts ((true)) WHERE status = 'open'`);
+// Every scan the Recount screen makes that DID something, and every one it refused —
+// append-only, written by the server. `result`:
+//   counted        the pair's own sticker, checked against the box, counted on a shelf
+//   moved          already counted, scanned again on another shelf (the shelf follows the pair)
+//   retired        a sticker that was on the wrong shoe: its record removed (Deleted archive)
+//   new_sticker    a pair that got a new sticker (reason says why)
+//   refused        not counted, `note` says why (sold and waiting to ship, held for an issue, …)
+// `item_id` is NOT a foreign key: a retired sticker's row is gone, and the scan still happened.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recount_scans (
+    id             BIGSERIAL PRIMARY KEY,
+    recount_id     BIGINT NOT NULL REFERENCES recounts(id) ON DELETE CASCADE,
+    result         TEXT NOT NULL,
+    reason         TEXT,
+    checked_by     TEXT,
+    vin            TEXT,
+    item_id        BIGINT,
+    sku            TEXT,
+    size           TEXT,
+    name           TEXT,
+    upc            TEXT,
+    replaced_vin   TEXT,
+    location_id    BIGINT,
+    location_code  TEXT,
+    note           TEXT,
+    username       TEXT,
+    user_name      TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+`);
+await sql(`CREATE INDEX IF NOT EXISTS recount_scans_recount_idx ON recount_scans (recount_id, created_at DESC)`);
+await sql(`CREATE INDEX IF NOT EXISTS recount_scans_vin_idx ON recount_scans (vin)`);
+// What closing a count took out of live stock, and what each pair was before — so a close
+// made by mistake can be put back exactly (Undo close), pair by pair.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recount_not_found (
+    recount_id          BIGINT NOT NULL REFERENCES recounts(id) ON DELETE CASCADE,
+    item_id             BIGINT NOT NULL,
+    vin                 TEXT NOT NULL,
+    sku                 TEXT,
+    size                TEXT,
+    name                TEXT,
+    cost                NUMERIC(12,2),
+    prev_status         TEXT,
+    prev_location_id    BIGINT,
+    prev_location_code  TEXT,
+    restored_at         TIMESTAMPTZ,
+    PRIMARY KEY (recount_id, item_id)
+  )
+`);
+// On the pair: which count last saw it (and where, when, who), and which count closed it
+// as not found. `recount_missing_id` is cleared the moment the pair turns up again.
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_id BIGINT`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_by TEXT`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_missing_id BIGINT`);
+await sql(`CREATE INDEX IF NOT EXISTS items_recount_idx ON items (recount_id)`);
+
 // ── eBay Sync (docs/ebay-sync-plan.md, docs/context/ebay-sync.md) ─────────────────────
 // Our own replacement for DPL's Shopify <-> eBay work. Every switch ships in shadow: nothing is
 // written to eBay or Shopify until a person turns it to live. No buyer data is kept in any of these
@@ -4518,6 +4597,7 @@ const LIVE_TABLES = [
   'cancellations', 'cancellation_photos', 'cancellation_events',
   'inbound_issues', 'inbound_issue_events',
   'stock_counts', 'stock_check_scans',
+  'recounts', 'recount_scans',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',

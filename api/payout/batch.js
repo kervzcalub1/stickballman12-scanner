@@ -42,7 +42,9 @@ async function pool(items, n, job) {
   return out;
 }
 
-async function quoteOne({ sku, sizes }, consigned, hierarchy) {
+// Exported for the payout-at-receiving worker (api/_lib/payout-snapshot-worker.js), so a pair
+// priced on arrival and a pair priced on PH's grid go through this one routine.
+export async function quoteOne({ sku, sizes }, consigned, hierarchy) {
   const out = { alias: { configured: false, results: [] }, stockx: { configured: stockxConfigured(), results: [] } };
   try {
     const a = await priceInquiryForSkuSizes(sku, sizes, { consigned, hierarchy });

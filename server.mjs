@@ -232,6 +232,12 @@ import('./api/_lib/inbound-issues-worker.js')
   .then((m) => m.startInboundIssuesWorker())
   .catch((e) => console.error('[inbound-issues-worker] failed to start:', e.message));
 
+// Payout at receiving: every newly received pair gets the day's Alias + StockX prices
+// attached, in the background (docs/context/inbound-payout.md).
+import('./api/_lib/payout-snapshot-worker.js')
+  .then((m) => m.startPayoutSnapshotWorker())
+  .catch((e) => console.error('[payout-snapshot-worker] failed to start:', e.message));
+
 // The Shopify order index — the marketplace's own order number for every recent Shopify order,
 // which is how the cancellations bot confirms a photographed number and learns its platform
 // (docs/context/cancellations.md). Read-only on Shopify. Production only by default.

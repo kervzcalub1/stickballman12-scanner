@@ -1887,7 +1887,7 @@ export async function renumberBatchBox(batchId, boxId, boxNumber) {
 // shoes (VIN → history) under each box row.
 export async function listItemsByBatch(batchId) {
   return await db()`
-    SELECT id, vin, box_id, name, sku, size, status, with_box, cost
+    SELECT id, vin, box_id, name, sku, size, status, with_box, cost, created_at
     FROM items WHERE batch_id = ${batchId} ORDER BY box_id NULLS LAST, id
   `;
 }
@@ -3477,6 +3477,89 @@ export async function savePlatformQuotes(rows, consigned) {
       SET alias_ask = EXCLUDED.alias_ask, stockx_ask = EXCLUDED.stockx_ask,
           stockx_inexact = EXCLUDED.stockx_inexact, fetched_at = EXCLUDED.fetched_at`;
   return list.length;
+}
+
+// ---- Payout at receiving (docs/context/inbound-payout.md) --------------------------------
+// Received pairs the worker has not priced yet, or should try again. Only real receiving
+// (not rescale / in-store / existing-stock intake — those are not purchases arriving), only
+// pairs scanned in the last `sinceHours` (so switching this on never walks the whole shelf
+// through the StockX quota), and only pairs with a style code and a size to ask about.
+export async function listItemsNeedingPayoutSnapshot({ sinceHours = 48, limit = 400 } = {}) {
+  const hrs = Math.max(1, Number(sinceHours) || 48);
+  const lim = Math.min(2000, Math.max(1, Number(limit) || 400));
+  return await db()`
+    SELECT i.id, upper(trim(i.sku)) AS sku, trim(i.size) AS size, coalesce(s.attempts, 0) AS attempts
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      LEFT JOIN item_payout_snapshots s ON s.item_id = i.id
+     WHERE (b.kind IS NULL OR b.kind = 'receiving')
+       AND i.created_at > now() - (${hrs} * interval '1 hour')
+       AND coalesce(trim(i.sku), '') <> '' AND coalesce(trim(i.size), '') <> ''
+       AND (s.item_id IS NULL
+            OR (s.status = 'retry' AND s.updated_at < now() - interval '10 minutes')
+            -- The pair's style code or size was corrected AFTER it was priced: the row is
+            -- about a different shoe now, so it is priced again as what it really is.
+            OR s.sku <> upper(trim(i.sku)) OR s.size <> trim(i.size))
+     ORDER BY i.created_at, i.id
+     LIMIT ${lim}`;
+}
+
+// One row per pair. `rows`: [{ itemId, sku, size, alias, aliasBasis, stockx, stockxInexact,
+// status, note }]. An upsert, because a 'retry' row is written again when it is tried again;
+// a row that is already 'priced' is never overwritten — the snapshot is of the day the pair
+// arrived, and a second pass must not quietly replace it with a later market.
+export async function savePayoutSnapshots(rows) {
+  const list = (rows || []).filter((r) => r && Number(r.itemId) > 0 && r.sku && r.size);
+  if (!list.length) return 0;
+  const n = (v) => (v == null || !(Number(v) > 0) ? null : Number(v));
+  await db()`
+    INSERT INTO item_payout_snapshots
+      (item_id, sku, size, alias_price, alias_basis, stockx_ask, stockx_inexact, status, attempts, note, priced_at, updated_at)
+    SELECT u.item_id, u.sku, u.size, u.alias_price, u.alias_basis, u.stockx_ask, u.inexact, u.status, 1, u.note,
+           CASE WHEN u.status = 'priced' THEN now() ELSE NULL END, now()
+      FROM unnest(${list.map((r) => Number(r.itemId))}::bigint[],
+                  ${list.map((r) => String(r.sku).toUpperCase())}::text[],
+                  ${list.map((r) => String(r.size))}::text[],
+                  ${list.map((r) => n(r.alias))}::numeric[],
+                  ${list.map((r) => r.aliasBasis || null)}::text[],
+                  ${list.map((r) => n(r.stockx))}::numeric[],
+                  ${list.map((r) => !!r.stockxInexact)}::boolean[],
+                  ${list.map((r) => (['priced', 'retry', 'failed'].includes(r.status) ? r.status : 'priced'))}::text[],
+                  ${list.map((r) => (r.note ? String(r.note).slice(0, 200) : null))}::text[])
+           AS u(item_id, sku, size, alias_price, alias_basis, stockx_ask, inexact, status, note)
+     WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = u.item_id)
+    ON CONFLICT (item_id) DO UPDATE
+      SET sku = EXCLUDED.sku, size = EXCLUDED.size,
+          alias_price = EXCLUDED.alias_price, alias_basis = EXCLUDED.alias_basis,
+          stockx_ask = EXCLUDED.stockx_ask, stockx_inexact = EXCLUDED.stockx_inexact,
+          status = EXCLUDED.status, note = EXCLUDED.note, priced_at = EXCLUDED.priced_at,
+          attempts = CASE WHEN item_payout_snapshots.sku <> EXCLUDED.sku OR item_payout_snapshots.size <> EXCLUDED.size
+                          THEN 1 ELSE item_payout_snapshots.attempts + 1 END,
+          updated_at = now()
+      -- …except a row priced as a DIFFERENT shoe or size (the pair was corrected since).
+      WHERE item_payout_snapshots.status <> 'priced'
+         OR item_payout_snapshots.sku <> EXCLUDED.sku OR item_payout_snapshots.size <> EXCLUDED.size`;
+  return list.length;
+}
+
+// The snapshots of a batch's pairs / of one pair, for the Batch page and the pair's card.
+// Their own queries (not a join on the item reads) so a server that is ahead of db:setup
+// still opens the batch — the callers catch and carry on without the payout block.
+export async function payoutSnapshotsForBatch(batchId) {
+  return await db()`
+    SELECT s.item_id, s.alias_price, s.alias_basis, s.stockx_ask, s.stockx_inexact, s.status, s.priced_at
+      FROM item_payout_snapshots s JOIN items i ON i.id = s.item_id
+     WHERE i.batch_id = ${batchId}
+       -- Only a snapshot of the shoe + size the pair IS. One taken before its code or size
+       -- was corrected is another shoe's market, and grading on it would be a confident lie.
+       AND s.sku = upper(trim(i.sku)) AND s.size = trim(i.size)`;
+}
+export async function payoutSnapshotForItem(itemId) {
+  const rows = await db()`
+    SELECT s.item_id, s.alias_price, s.alias_basis, s.stockx_ask, s.stockx_inexact, s.status, s.priced_at
+      FROM item_payout_snapshots s JOIN items i ON i.id = s.item_id
+     WHERE s.item_id = ${itemId} AND s.sku = upper(trim(i.sku)) AND s.size = trim(i.size)`;
+  return rows[0] || null;
 }
 
 // Quotes younger than `maxAgeHours` for these styles. An older one is not returned at

@@ -7,7 +7,7 @@
 // email in them is more than connecting an account. Read-only: nothing is marked read.
 import { send, applySecurity, rateLimit, requireAdmin } from '../_lib/util.js';
 import { dbConfigured } from '../_lib/db.js';
-import { searchMail, readMail } from '../_lib/mailboxes.js';
+import { mail } from '../_lib/mail-reader.js';
 
 const MAX_TEXT = 200 * 1024;
 
@@ -21,13 +21,13 @@ export default async function handler(req, res) {
   const q = new URL(req.url, 'http://x').searchParams;
   try {
     if (q.get('uid')) {
-      const email = await readMail(Number(q.get('account')), String(q.get('folder') || ''), Number(q.get('uid')));
+      const email = await mail.read(Number(q.get('account')), String(q.get('folder') || ''), Number(q.get('uid')));
       if (!email) return send(res, 404, { ok: false, error: 'That email is not there any more.' });
       return send(res, 200, { ok: true, email: { subject: email.subject, from: email.from, to: email.to, date: email.date, folder: email.folder, mailbox: email.mailbox, text: String(email.text || '').slice(0, MAX_TEXT) } });
     }
     const term = String(q.get('q') || '').trim().slice(0, 120);
     if (term.length < 3) return send(res, 400, { ok: false, error: 'Type at least 3 characters.' });
-    const { emails, errors } = await searchMail(term, { bodies: false, perFolder: 15 });
+    const { emails, errors } = await mail.search(term, { bodies: false, perFolder: 15 });
     console.log(`[mail/search] ${user.username || user.name} searched the mailboxes (${emails.length} found)`);
     return send(res, 200, { ok: true, emails: emails.reverse().slice(0, 150), errors });
   } catch (e) {

@@ -2576,6 +2576,24 @@ await sql(`
     updated_by    TEXT,
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
+// A shoe's receipt name → its style code (2026-12-09, docs/context/mailboxes.md → "The parser's
+// own lookups"). Champs / Foot Locker print only an abbreviated name; the style code found for it
+// (a web-search model, api/_lib/receipt-parser/lookups.js) is remembered here, as the Make data
+// store did. Only FOUND codes are kept. name_key = the name, trimmed and lower-cased.
+await sql(`
+  CREATE TABLE IF NOT EXISTS receipt_name_styles (
+    name_key     TEXT PRIMARY KEY,
+    receipt_name TEXT NOT NULL,
+    store        TEXT,
+    style_sku    TEXT NOT NULL,
+    product_name TEXT,
+    colorway     TEXT,
+    brand        TEXT,
+    confidence   TEXT,
+    source_url   TEXT,
+    reason       TEXT,
+    cached_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
 await sql(`
   CREATE TABLE IF NOT EXISTS mail_account_folders (
     account_id  BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,

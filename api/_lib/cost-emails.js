@@ -14,8 +14,7 @@ import {
   listCostEmailCandidates, getCostEmailLookup, saveCostEmailLookup, getCostEmailRun, touchCostEmailRun,
   finishCostEmailRun, markCostEmailRunApplied, fillItemsCost,
 } from './db.js';
-import { splitOrderEmails } from './online-order-shipments.js';
-import { mailDirect, mailDirectGmailOn, orderEmails } from './mailboxes.js';
+import { mail } from './mail-reader.js';
 import { readParcel, readOrder, priceParcel, learnNames, readSkuLines, priceBySku, priceFromOrder, bare } from '../../src/lib/costEmails.js';
 
 const TIMEOUT_MS = 150_000;   // a SKU that is in forty long emails is a 300 KB answer
@@ -25,24 +24,10 @@ export const MAX_SKUS = 200;
 // A miss is asked again after a day (the email may not have arrived yet); a hit is kept.
 const MISS_HOURS = 24;
 
-const hookUrl = () => String(process.env.MAKE_ORDER_EMAILS_URL || '').trim();
-export const costEmailsConfigured = () => { if (mailDirectGmailOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
-
-async function askMailbox(term) {
-  // Our own connection to Gmail when one is set up (Settings → Mailboxes); else Make.
-  if ((await mailDirect()).gmail) {
-    try { return await orderEmails(term); }
-    catch (e) { if (!hookUrl()) throw e; console.warn('[cost-emails] mailboxes failed, asking Make:', e.message); }
-  }
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  try {
-    const r = await fetch(hookUrl(), { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order: term }) });
-    const text = await r.text();
-    if (!r.ok || !text.includes('@@SUBJECT@@')) throw new Error(`the mailbox search answered ${r.status}`);
-    return splitOrderEmails(text);
-  } finally { clearTimeout(timer); }
-}
+// The mailbox is asked through the one MailReader (api/_lib/mail-reader.js): our own connection
+// to Gmail, with the old Make scenario as its way back.
+export const costEmailsConfigured = () => mail.canFindOrderEmails();
+const askMailbox = (term) => mail.orderEmails(term, { timeoutMs: TIMEOUT_MS });
 
 // What a tracking number ('T:') or an order number ('O:') reads as — from memory when it
 // was asked before, else from the mailbox (two tries: Make drops the odd request).

@@ -231,8 +231,8 @@ export const sizesAgree = (printed, scanned) => {
   return n(printed) === n(scanned);
 };
 
-async function lookUp(upc, cache) {
-  if (!cache.has(upc)) cache.set(upc, IO.resolveUpc(upc).catch(() => null));
+async function lookUp(upc, cache, ask = IO.resolveUpc) {
+  if (!cache.has(upc)) cache.set(upc, Promise.resolve().then(() => ask(upc)).catch(() => null));
   return cache.get(upc);
 }
 
@@ -241,8 +241,7 @@ async function lookUp(upc, cache) {
  * with `sku` filled from the UPC, `size` from the UPC when it agrees (it carries the W/Y/C),
  * and `note` on any row a person must look at.
  */
-export async function resolveReceiptUpcs(rows, other = []) {
-  const cache = new Map();
+export async function resolveReceiptUpcs(rows, other = [], { cache = new Map() } = {}) {
   // UPCs from EITHER read that pass the check digit — a misread one in this read is often
   // read right in the other (or on another line of the same shoe).
   const pool = [...rows, ...other].filter((r) => r.upc && gtinValid(r.upc));

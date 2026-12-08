@@ -18,25 +18,19 @@ import { mentionsOrder } from './online-order-receipts.js';
 import { planParcels } from '../../src/lib/onlineOrderParcels.js';
 import { compareOrdersSoon } from './online-order-received.js';
 import { trackKey } from '../../src/lib/onlineOrders.js';
-import { mailDirect, mailDirectGmailOn, orderEmails, joinOrderEmails } from './mailboxes.js';
+import { mail, splitOrderEmails } from './mail-reader.js';
+import { joinOrderEmails } from './mailboxes.js';
 
 const TIMEOUT_MS = 45_000;
-const SEP = '\n@@SBM-EMAIL-END@@\n';
 export const ACTOR = 'Store email';
 
-const hookUrl = () => String(process.env.MAKE_ORDER_EMAILS_URL || '').trim();
-export const orderEmailsConfigured = () => { if (mailDirectGmailOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
+// Asked through the one MailReader (api/_lib/mail-reader.js).
+export const orderEmailsConfigured = () => mail.canFindOrderEmails();
 // OO_SHIP_APPLY=off: parcels are still read and shown, but no order is changed.
 const applyOn = () => String(process.env.OO_SHIP_APPLY || '').trim().toLowerCase() !== 'off';
 
-/** The scenario's answer -> [{ subject, from, date, text }]. */
-export function splitOrderEmails(raw) {
-  return String(raw || '').split(SEP).map((p) => {
-    const f = (k) => (p.match(new RegExp(`^@@${k}@@ ?(.*)$`, 'm')) || [])[1]?.trim() || '';
-    const at = p.indexOf('@@TEXT@@\n');
-    return { subject: f('SUBJECT'), from: f('FROM'), date: f('DATE'), text: at < 0 ? '' : p.slice(at + 9) };
-  }).filter((e) => e.subject || e.text.trim());
-}
+// Kept here for the callers and tests that import it from this file.
+export { splitOrderEmails };
 
 const STATUS = [[/has been delivered|have been delivered/i, 'delivered'], [/out for delivery/i, 'out_for_delivery'], [/on the way|has shipped|shipping update/i, 'on_the_way']];
 export const STATUS_RANK = { on_the_way: 1, out_for_delivery: 2, delivered: 3 };
@@ -110,21 +104,8 @@ export function parcelsFromEmails(key, emails) {
   return { parcels: [...by.values()], shopify };
 }
 
-async function askMake(key) {
-  // Our own connection to Gmail when one is set up (Settings → Mailboxes); else Make.
-  if ((await mailDirect()).gmail) {
-    try { return joinOrderEmails(await orderEmails(key)); }
-    catch (e) { if (!hookUrl()) throw e; console.warn('[online-order-shipments] mailboxes failed, asking Make:', e.message); }
-  }
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  try {
-    const r = await fetch(hookUrl(), { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order: key }) });
-    const text = await r.text();
-    if (!r.ok || !text.includes('@@SUBJECT@@')) throw new Error(`the mailbox search answered ${r.status}`);
-    return text;
-  } finally { clearTimeout(timer); }
-}
+// The emails as the text block the reader below splits (and the tests hand in).
+const askMake = async (key) => joinOrderEmails(await mail.orderEmails(key, { timeoutMs: TIMEOUT_MS }));
 
 /** Put the parcels already read for this number on their orders. -> the steps taken. */
 export async function placeParcels(key, { io = {} } = {}) {

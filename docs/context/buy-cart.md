@@ -1871,6 +1871,12 @@ The search itself is `cart/receipt-email` below, which now runs on our own mailb
 - Tests: `e2e/receipt-order-number.spec.js`, and five screen tests at the end of `e2e/buy-cart.spec.js`.
 
 ## The receipt found by its number (2026-09-15)
+> **UPC-only lines (2026-12-09):** the parser asks one source (the StockX proxy), once per line, all at the
+> same moment. A 30-pair Nike Factory Store receipt came back with no style code on any line, while a scan
+> of the same UPC at receiving named shoe and size. `fillRowsFromUpcs` (receipt-email.js) now runs every
+> line that has a UPC and no style code through the scanner's own lookup (`resolveUpc`: StockX → Nike feed
+> → our stock → Alias), five at a time, each UPC once — for a searched email and for "Read this email".
+
 > Since 2026-12-09 the search runs on our own server when a mailbox is connected (Settings → Mailboxes);
 > the Make scenario below is the fallback.
 

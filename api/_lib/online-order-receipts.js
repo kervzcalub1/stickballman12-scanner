@@ -17,15 +17,15 @@ import {
   dueReceiptChecks, setReceiptCheck, ingestEmailReceipt, dbConfigured,
 } from './db.js';
 import { normalizeReceiptBody } from './receipt-ingest.js';
-import { mailDirect, mailDirectOn, lookupReceipt } from './mailboxes.js';
+import { mail } from './mail-reader.js';
 
 const TIMEOUT_MS = 45_000;
 // A number not in the mailbox yet is asked for again: the email can be minutes behind the
 // order, or the order was typed before it was placed. After these it stops by itself.
 export const RETRY_MIN = [15, 120, 1440];
 
-const hookUrl = () => String(process.env.MAKE_RECEIPT_PARSER_URL || '').trim();
-export const receiptLookupConfigured = () => { if (mailDirectOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
+// Asked through the one MailReader (api/_lib/mail-reader.js).
+export const receiptLookupConfigured = () => mail.canFindReceipts();
 
 const cents = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]|USD/gi, '')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
 const MONEY_LINE = /^-?\s*\$\s*[\d,]+(?:\.\d{1,2})?(?:\s*USD)?$/i;
@@ -118,25 +118,7 @@ export function receiptBodyFromLookup(key, payload, orderStore = null) {
   };
 }
 
-async function askMake(key) {
-  // Our own connection to the mailboxes when one is set up (Settings → Mailboxes); else Make.
-  if ((await mailDirect()).on) {
-    try { return await lookupReceipt(key); }
-    catch (e) { if (!hookUrl()) throw e; console.warn('[online-order-receipts] mailboxes failed, asking Make:', e.message); }
-  }
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  try {
-    const r = await fetch(hookUrl(), {
-      method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ transaction_id: key }),
-    });
-    const payload = await r.json().catch(() => null);
-    if (payload && payload.ok === false && payload.error === 'not_found') return { found: false };
-    if (!r.ok || !payload || payload.ok !== true) throw new Error(`the mailbox search answered ${r.status}`);
-    return { found: true, payload };
-  } finally { clearTimeout(timer); }
-}
+const askMake = (key) => mail.findReceipt(key, { timeoutMs: TIMEOUT_MS });
 
 /**
  * One order number: already filed? else ask the mailbox, file what comes back.

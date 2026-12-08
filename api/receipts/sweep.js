@@ -24,7 +24,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
 import { dbConfigured, getSetting, setSetting, sweepFoldersNearCap, sweepRunFolders } from '../_lib/db.js';
 import { estToday } from '../../src/lib/format.js';
-import { mailDirect, startMailCheck, mailCheckState } from '../_lib/mailboxes.js';
+import { mail } from '../_lib/mail-reader.js';
 
 const KEY = 'receipt_sweep_last';
 const OVERLAP_MS = 60 * 60 * 1000;          // re-read the hour before the last check
@@ -63,7 +63,7 @@ export default async function handler(req, res) {
 
   // Our own connection to the mailboxes (Settings → Mailboxes, api/_lib/mailboxes.js): when it
   // is on, the check reads the mail itself and Make is not called.
-  const direct = (await mailDirect()).on;
+  const direct = (await mail.status()).on;
 
   if (req.method === 'GET') {
     const last = await readLast();
@@ -82,7 +82,7 @@ export default async function handler(req, res) {
     if (done && done.run !== last?.at) done = null;
     // What the mail server said (and which address) is for an admin; staff are told that it failed.
     if (done?.errors?.length && !isPrivileged(user.role)) done = { ...done, errors: [`${done.errors.length} mailbox problem${done.errors.length === 1 ? '' : 's'}`] };
-    const run = mailCheckState();
+    const run = mail.checkState();
     return send(res, 200, {
       ok: true, configured: direct || configured(), direct, last, nearCap, folders, rejected,
       running: !!run.running, reading: run.running && isPrivileged(user.role) ? run.at || null : null, done,
@@ -124,7 +124,7 @@ export default async function handler(req, res) {
   const by = user.name || user.username || '';
   if (direct) {
     // Each folder carries on after the last email it read; a picked day is a catch-up from there.
-    const r = await startMailCheck({ by, since: picked });
+    const r = await mail.check({ by, since: picked });
     if (!r.started) return send(res, 409, { ok: false, error: r.why });
     return send(res, 200, { ok: true, at: r.at, since: r.since, direct: true, resumed: [] });
   }

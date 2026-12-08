@@ -18978,3 +18978,18 @@ export async function rawReceiptQueueDepth() {
   const rows = await db()`SELECT count(*)::int AS n FROM receipt_raw_queue WHERE status IN ('queued', 'working')`;
   return rows[0].n;
 }
+
+// A shoe's receipt name → its style code, remembered (api/_lib/receipt-parser/lookups.js).
+export async function getReceiptNameStyle(key) {
+  const rows = await db()`SELECT style_sku, product_name, colorway, brand, confidence, source_url, reason FROM receipt_name_styles WHERE name_key = ${key}`;
+  return rows[0] || null;
+}
+export async function saveReceiptNameStyle(r) {
+  await db()`
+    INSERT INTO receipt_name_styles (name_key, receipt_name, store, style_sku, product_name, colorway, brand, confidence, source_url, reason)
+    VALUES (${r.key}, ${r.receiptName}, ${r.store || null}, ${r.style_sku}, ${r.product_name || null}, ${r.colorway || null},
+            ${r.brand || null}, ${r.confidence || null}, ${r.source_url || null}, ${String(r.reason || '').slice(0, 500) || null})
+    ON CONFLICT (name_key) DO UPDATE
+       SET style_sku = EXCLUDED.style_sku, product_name = EXCLUDED.product_name, colorway = EXCLUDED.colorway, brand = EXCLUDED.brand,
+           confidence = EXCLUDED.confidence, source_url = EXCLUDED.source_url, reason = EXCLUDED.reason, store = EXCLUDED.store, cached_at = now()`;
+}

@@ -8367,7 +8367,7 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
   .batch-nav-item.has-take > .batch-nav-row { flex-basis: 100%; }
   .batch-nav-item.has-take > .audit-take { padding: 0 4px 10px; justify-content: flex-start; }
 }
-=======
+
 /* ── Restock (src/screens/Restock.jsx, docs/context/restock.md) ───────────────────── */
 .rs-head-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .rs-rule { margin: 0; flex: 1 1 320px; max-width: 760px; line-height: 1.5; }

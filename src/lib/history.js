@@ -36,7 +36,7 @@ export function eventLabel(e) {
     const t = e.details?.defectType;
     const label = t ? (DEFECT_LABEL[t] || t.replace(/_/g, ' ')) : '';
     const note = e.details?.note || e.details?.text || '';
-    const desc = [label, note].filter(Boolean).join(' — ');
+    const desc = [label, note, e.details?.notSellable ? 'NOT SELLABLE' : ''].filter(Boolean).join(' — ');
     return `Issue${desc ? `: ${desc}` : ''} (by ${by})`;
   }
   return `${e.type} (by ${by})`;

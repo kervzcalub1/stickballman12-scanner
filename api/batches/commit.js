@@ -21,7 +21,7 @@ import {
 import { cleanEvidence } from '../../src/lib/receivingEvidence.js';
 import { openCasesForIntake } from '../_lib/inbound-issues.js';
 import { registerWarehouseTracking } from '../_lib/tracking.js';
-import { enrichGlobalIndicators, normalizeItems, toCost } from '../_lib/intake.js';
+import { enrichGlobalIndicators, normalizeItems, toCost, parseUnitIssues } from '../_lib/intake.js';
 import { normalizeLocationCode } from '../_lib/locations.js';
 import { VIN_RE, duplicateVin } from '../_lib/vins.js';
 
@@ -63,15 +63,7 @@ export default async function handler(req, res) {
   const evidence = kind === 'receiving' || !kind ? cleanEvidence(body.evidence) : null;
   // Per-unit defect issues flagged on the Review screen (V6 Feature 4):
   // [{ vin, type, note, photos:[https…] }]. Mapped to item ids after insert.
-  const unitIssues = (Array.isArray(body.unitIssues) ? body.unitIssues : [])
-    .map((u) => ({
-      vin: String(u?.vin || '').trim().toUpperCase(),
-      type: String(u?.type ?? '').trim().slice(0, 40) || 'other',
-      note: String(u?.note ?? '').trim().slice(0, 500),
-      photos: (Array.isArray(u?.photos) ? u.photos : [])
-        .filter((p) => /^https:\/\//.test(String(p))).map((p) => String(p).slice(0, 500)).slice(0, 6),
-    }))
-    .filter((u) => VIN_RE.test(u.vin));
+  const unitIssues = parseUnitIssues(body);
 
   if (!rawItems.length)
     return send(res, 400, { ok: false, error: 'Add at least one item before committing the batch.' });
@@ -255,7 +247,7 @@ export default async function handler(req, res) {
       const idByVin = new Map(created.map((r) => [r.vin, r.id]));
       const entries = unitIssues
         .filter((u) => idByVin.has(u.vin))
-        .map((u) => ({ itemId: idByVin.get(u.vin), type: u.type, note: u.note, photos: u.photos }));
+        .map((u) => ({ itemId: idByVin.get(u.vin), type: u.type, note: u.note, photos: u.photos, notSellable: u.notSellable }));
       if (entries.length) await insertIssueEvents(entries, createdBy);
     }
 

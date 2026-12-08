@@ -986,6 +986,25 @@ body {
 .defect-issue { border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
 .defect-issue-head { display: flex; gap: 8px; align-items: center; }
 .defect-issue-head select { flex: 1; }
+/* "Not sellable" — one tick per pair, under its defects (inbound-issues.md). */
+.defect-unsellable { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 10px 12px;
+  border: 1px solid rgba(224,143,143,.45); border-radius: 10px; cursor: pointer; text-align: left; }
+.defect-unsellable.on { background: rgba(224,143,143,.12); border-color: #e08f8f; }
+.defect-unsellable input { width: 20px; height: 20px; margin-top: 2px; flex: 0 0 auto; }
+.defect-unsellable span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.defect-unsellable b { color: #e08f8f; font-size: 14px; }
+.defect-unsellable small { color: var(--muted, #9a9a9a); font-size: 12px; line-height: 1.4; }
+.ii-unsellable { color: #e08f8f; }
+.btn.ii-unsell-btn { color: #e08f8f; border-color: rgba(224,143,143,.45); }
+.ii-pairpick { max-height: 44vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; margin: 8px 0 12px; text-align: left; }
+.ii-pairpick-row { display: flex; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 13.5px; }
+.ii-pairpick-row:last-child { border-bottom: 0; }
+.ii-pairpick-q { width: 100%; }
+.ii-pairpick-row.on { background: rgba(224,143,143,.12); }
+.ii-pairpick-row.off { opacity: .6; cursor: default; }
+.ii-pairpick-row input { flex: 0 0 auto; width: 20px; height: 20px; }
+.ii-pairpick-row span { min-width: 0; overflow-wrap: anywhere; }
+.ii-pairpick-row i { color: var(--muted, #9a9a9a); }
 .defect-note {
   width: 100%; margin: 8px 0 4px; border-radius: 8px; padding: 7px 10px;
   background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.15); color: inherit; font: inherit;

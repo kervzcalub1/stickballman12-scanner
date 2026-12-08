@@ -1408,6 +1408,7 @@ export async function listBatches(limit = 50, kind = null,
     SELECT b.id, b.batch_code, b.kind, b.buyer_name, b.supplier_name, b.tracking_number,
            b.no_tracking, b.batch_tag, b.status, b.pre_sell, b.pre_sell_scope, b.merged_into_batch_id,
            b.manifest_received, b.audited_at, b.audited_by,
+           b.audit_taken_by, b.audit_taken_by_key, b.audit_taken_at,
            (SELECT m.batch_code FROM batches m WHERE m.id = b.merged_into_batch_id) AS merged_into_code,
            b.origin, b.date_received, b.created_by, b.created_at,
            count(*) OVER ()::int AS total_count,
@@ -1526,6 +1527,7 @@ export async function searchBatches(query,
                                       FROM batch_boxes bx WHERE bx.batch_id = b.id AND bx.tracking_number IS NOT NULL))) AS matched_oo,
            b.no_tracking, b.batch_tag, b.status, b.pre_sell, b.pre_sell_scope, b.merged_into_batch_id,
            b.manifest_received, b.audited_at, b.audited_by,
+           b.audit_taken_by, b.audit_taken_by_key, b.audit_taken_at,
            (SELECT m.batch_code FROM batches m WHERE m.id = b.merged_into_batch_id) AS merged_into_code,
            b.origin, b.date_received, b.created_by, b.created_at,
            count(*) OVER ()::int AS total_count,
@@ -1897,11 +1899,41 @@ export async function listItemsByBatch(batchId) {
 // against the tracking number's order or with the supplier, that what was expected is
 // what arrived. Only a batch that IS awaiting one — re-running it must not overwrite
 // who signed the first time.
-export async function auditBatch(id, note, by) {
+// `key` is the signer's account: the "Take it" claim is checked IN the statement, so a take
+// that lands between the handler's read and this write still wins (null → the caller says who).
+export async function auditBatch(id, note, by, key = null) {
   const rows = await db()`
-    UPDATE batches SET audited_at = now(), audited_by = ${by || null}, audit_note = ${note || null}
+    UPDATE batches SET audited_at = now(), audited_by = ${by || null}, audit_note = ${note || null},
+           audit_taken_by = NULL, audit_taken_by_key = NULL, audit_taken_at = NULL
      WHERE id = ${id} AND manifest_received = false AND audited_at IS NULL
+       AND (audit_taken_by_key IS NULL OR audit_taken_by_key = ${key || ''})
      RETURNING id, batch_code, audited_at, audited_by, audit_note`;
+  return rows[0] || null;
+}
+
+// "Take it": one person claims a pending no-manifest audit so nobody else works the same
+// batch. One statement, so two people pressing at once cannot both win — the loser gets
+// null and the endpoint reads back who has it. Taking what you already hold is a no-op.
+export async function takeBatchAudit(id, { key, name }) {
+  const rows = await db()`
+    UPDATE batches SET audit_taken_by = ${name || null}, audit_taken_by_key = ${key},
+           audit_taken_at = CASE WHEN audit_taken_by_key = ${key} THEN audit_taken_at ELSE now() END
+     WHERE id = ${id} AND manifest_received = false AND audited_at IS NULL
+       AND (audit_taken_by_key IS NULL OR audit_taken_by_key = ${key})
+     RETURNING id, audit_taken_by, audit_taken_by_key, audit_taken_at`;
+  return rows[0] || null;
+}
+
+// Hand it back. `key` + `at` name the claim being released — the holder's own, or (an admin
+// doing it for somebody who went home) the one they were LOOKING at: whose it was, and when it
+// was taken. Never "whoever holds it now": a claim that changed hands in between — even back
+// to the same person — is a different claim, and stays.
+export async function releaseBatchAudit(id, key, at) {
+  const rows = await db()`
+    UPDATE batches SET audit_taken_by = NULL, audit_taken_by_key = NULL, audit_taken_at = NULL
+     WHERE id = ${id} AND audit_taken_by_key = ${key}
+       AND date_trunc('milliseconds', audit_taken_at) = date_trunc('milliseconds', ${at}::timestamptz)
+     RETURNING id`;
   return rows[0] || null;
 }
 
@@ -1933,6 +1965,7 @@ export async function listOpenBatches() {
   return await db()`
     SELECT b.id, b.batch_code, b.supplier_name, b.batch_tag, b.expected_boxes, b.pre_sell, b.pre_sell_scope,
            b.manifest_received, b.audited_at, b.audited_by,
+           b.audit_taken_by, b.audit_taken_by_key, b.audit_taken_at,
            b.tracking_number, b.no_tracking, b.po_id,
            (SELECT p.po_code FROM purchase_orders p WHERE p.id = b.po_id) AS po_code,
            b.date_received, b.created_by, b.created_at,
@@ -7499,8 +7532,10 @@ export async function listBatchPoCandidates(batchId) {
 // tracking number — that match is what the caller confirms or corrects by hand.
 export async function getPoLinkPreview(poId, batchId) {
   const sql = db();
-  const batch = (await sql`SELECT * FROM batches WHERE id = ${batchId}`)[0];
-  if (!batch) return null;
+  const row = (await sql`SELECT * FROM batches WHERE id = ${batchId}`)[0];
+  if (!row) return null;
+  // The audit claim ("Take it") is nothing to this screen, and PH reads it for any batch.
+  const { audit_taken_by: _by, audit_taken_by_key: _key, audit_taken_at: _at, ...batch } = row;
   const labels = await sql`SELECT * FROM po_boxes WHERE po_id = ${poId} ORDER BY box_number`;
   const boxes = await sql`
     SELECT x.id, x.box_number, x.tracking_number, x.status,
@@ -8844,8 +8879,13 @@ const lineOut = (r) => (r ? {
 // Once cards are RELEASED the target stops following the rate: an auditor correcting the tax
 // off the receipt is stating what it cost, not asking for more money. It moves only by what
 // the approved pairs moved (a top-up pair, or one X'd out), taxed at the rate of the day.
-async function recalcCartMoney(sql, cartId) {
-  await sql`
+async function recalcCartMoney(sql, cartId) { await recalcCartMoneyQuery(sql, cartId); }
+// The statement itself, unexecuted, for a caller that has to run it INSIDE a transaction.
+// `ifVoidedNow`: a card id — recalculate only if THIS transaction voided that card
+// (`voided_at = now()`, and now() is the transaction's start). A fixed list of statements
+// cannot branch, so "nothing was removed, touch nothing" has to live in the statement.
+function recalcCartMoneyQuery(sql, cartId, { ifVoidedNow = null } = {}) {
+  return sql`
     UPDATE buy_carts c SET
       line_count     = l.total,
       approved_count = l.approved,
@@ -8880,6 +8920,8 @@ async function recalcCartMoney(sql, cartId) {
         FROM buy_cart_gift_cards WHERE cart_id = ${cartId} AND voided_at IS NULL
     ) g
     WHERE c.id = ${cartId}
+      AND (${ifVoidedNow}::bigint IS NULL OR EXISTS (
+            SELECT 1 FROM buy_cart_gift_cards v WHERE v.id = ${ifVoidedNow}::bigint AND v.voided_at = now()))
   `;
 }
 
@@ -9038,6 +9080,109 @@ export async function setBuyCartMerchant(cartId, gcMerchant, note, actor) {
 export async function getBuyCart(id) {
   const sql = db();
   return cartOut((await sql`SELECT * FROM buy_carts WHERE id = ${id}`)[0] || null);
+}
+
+// "Take it" on a request that needs auditing — the same claim as `takeBatchAudit`. Only while
+// there is an audit to do (`receipted` / `audited`). The row is locked first, so two takes
+// queue; the trail entry is written BY the same statement that takes it, and only when the
+// claim is new — so one acquisition is one `audit_taken`, however many taps arrived.
+// The two claim events carry the NAME and no `actor_id`: for a real account that id IS the
+// claim key, and the key is the one thing about a claim no browser gets.
+export async function takeBuyCartAudit(cartId, actor) {
+  const sql = db();
+  const key = actorKeyOf(actor);
+  const name = actor.name || actor.username || null;
+  const [, rows] = await sql.transaction([
+    sql`SELECT id FROM buy_carts WHERE id = ${cartId} FOR UPDATE`,
+    sql`
+      WITH upd AS (
+        UPDATE buy_carts c SET audit_taken_by = ${name}, audit_taken_by_key = ${key},
+               audit_taken_at = CASE WHEN c.audit_taken_by_key = ${key} THEN c.audit_taken_at ELSE now() END,
+               updated_at = now()
+          FROM (SELECT audit_taken_by_key AS k FROM buy_carts WHERE id = ${cartId}) was
+         WHERE c.id = ${cartId} AND c.status IN ('receipted', 'audited')
+           AND (was.k IS NULL OR was.k = ${key})
+        RETURNING c.id, (was.k IS NULL) AS fresh),
+      ev AS (
+        INSERT INTO buy_cart_events (cart_id, kind, actor_id, actor_name, actor_role)
+        SELECT id, 'audit_taken', NULL::bigint, ${name}::text, ${actor.role || null}::text FROM upd WHERE fresh
+        RETURNING id)
+      SELECT id, fresh FROM upd`,
+  ]);
+  return rows[0] || null;
+}
+
+// Release THE claim `key` + `at` name (see releaseBatchAudit) and write the trail entry with it.
+export async function releaseBuyCartAudit(cartId, key, at, actor, body = null) {
+  const name = actor.name || actor.username || null;
+  const rows = await db()`
+    WITH upd AS (
+      UPDATE buy_carts SET audit_taken_by = NULL, audit_taken_by_key = NULL, audit_taken_at = NULL, updated_at = now()
+       WHERE id = ${cartId} AND audit_taken_by_key = ${key}
+         AND date_trunc('milliseconds', audit_taken_at) = date_trunc('milliseconds', ${at}::timestamptz)
+      RETURNING id),
+    ev AS (
+      INSERT INTO buy_cart_events (cart_id, kind, body, actor_id, actor_name, actor_role)
+      SELECT id, 'audit_released', ${body}::text, NULL::bigint, ${name}::text, ${actor.role || null}::text FROM upd
+      RETURNING id)
+    SELECT id FROM upd`;
+  return rows[0] || null;
+}
+
+// Thrown by an audit write that found the audit taken by somebody else AT THE WRITE — the
+// handlers check first for a friendly answer, but only the statement itself can be sure.
+export class AuditHeldError extends Error {
+  constructor(holder) {
+    super(`${holder || 'Someone else'} took this audit and is working on it. Ask them to release it first.`);
+    this.auditHeld = true;
+  }
+}
+// After a gated write matched nothing: was it the claim? Throws if so; returns if not.
+async function throwIfAuditHeld(cartId, key) {
+  const [c] = await db()`SELECT audit_taken_by, audit_taken_by_key FROM buy_carts WHERE id = ${cartId}`;
+  if (c?.audit_taken_by_key && c.audit_taken_by_key !== key) throw new AuditHeldError(c.audit_taken_by);
+}
+
+// ONE transaction behind the "Take it" gate, for an audit write that touches rows OTHER than
+// the cart's own (its cards, its events): the cart row is locked, the claim is read under
+// that lock, and only then do `queries` run — so a take that lands meanwhile waits for all of
+// it, and one that landed first stops it before anything is touched. (A take locks the same
+// row.) The gate RAISES — a cast that cannot succeed, carrying the holder's name — because a
+// transaction here is a fixed list of statements with no branch between them. A write on the
+// cart row alone does not need this: the claim goes in its own WHERE.
+async function auditGatedTx(cartId, actor, queries) {
+  const sql = db();
+  const key = actorKeyOf(actor) || '';
+  try {
+    const out = await sql.transaction([
+      sql`SELECT id FROM buy_carts WHERE id = ${cartId} FOR UPDATE`,
+      sql`SELECT CASE WHEN audit_taken_by_key IS NOT NULL AND audit_taken_by_key <> ${key}
+                      THEN ('audit_held:' || coalesce(audit_taken_by, ''))::int END AS gate
+            FROM buy_carts WHERE id = ${cartId}`,
+      ...queries,
+    ]);
+    return out.slice(2);
+  } catch (e) {
+    const m = /audit_held:([^"]*)/.exec(e?.message || '');
+    if (m) throw new AuditHeldError(m[1]);
+    throw e;
+  }
+}
+const eventActor = (actor) => ({
+  id: actor && Number(actor.uid) ? Number(actor.uid) : null,
+  name: actor ? (actor.name || actor.username || null) : null,
+  role: actor ? actor.role || null : null,
+});
+
+// A note for the audit's record, refused when somebody else holds the audit.
+export async function addAuditNote({ cartId, note, actor }) {
+  const sql = db();
+  const a = eventActor(actor);
+  const [rows] = await auditGatedTx(cartId, actor, [sql`
+    INSERT INTO buy_cart_events (cart_id, kind, body, actor_id, actor_name, actor_role)
+    VALUES (${cartId}, 'audit_note', ${note}, ${a.id}, ${a.name}, ${a.role})
+    RETURNING id`]);
+  return rows[0] || null;
 }
 
 // The whole record for one screen. Gift cards come back MASKED — `code_last4` and the
@@ -10160,29 +10305,46 @@ export async function addBuyCartGiftCard({ cartId, codeEnc, codeLast4, pinEnc, b
 // account for money the till took. Ciphertext arrives encrypted, like the desk's cards.
 export async function addAuditGiftCard({ cartId, codeEnc, codeLast4, spent, personal, remark, actor }) {
   const sql = db();
-  const rows = await sql`
-    INSERT INTO buy_cart_gift_cards (cart_id, code_enc, code_last4, balance, spent_amount, remaining, personal, remark, issued_by, issued_by_id)
-    VALUES (${cartId}, ${codeEnc}, ${codeLast4}, ${spent}, ${spent}, 0, ${personal}, ${remark},
-            ${actor.name || actor.username || null}, ${actor && Number(actor.uid) ? Number(actor.uid) : null})
-    RETURNING id, code_last4, balance, spent_amount, remaining, personal, remark`;
-  await recalcCartMoney(sql, cartId);
-  await logCartEvent({
-    cartId, kind: personal ? 'gc_personal_added' : 'gc_added', gcId: rows[0].id, actor,
-    body: `${personal ? 'Personal card' : 'Card'} •••• ${codeLast4} · $${Number(spent).toFixed(2)} spent · ${remark}`,
-  });
+  const a = eventActor(actor);
+  const kind = personal ? 'gc_personal_added' : 'gc_added';
+  const words = `${personal ? 'Personal card' : 'Card'} •••• ${codeLast4} · $${Number(spent).toFixed(2)} spent · ${remark}`;
+  // The card, its trail entry and the totals: all of it or none, behind the "Take it" gate.
+  const [rows] = await auditGatedTx(cartId, actor, [
+    sql`
+      WITH ins AS (
+        INSERT INTO buy_cart_gift_cards (cart_id, code_enc, code_last4, balance, spent_amount, remaining, personal, remark, issued_by, issued_by_id)
+        VALUES (${cartId}, ${codeEnc}, ${codeLast4}, ${spent}, ${spent}, 0, ${personal}, ${remark}, ${a.name}, ${a.id})
+        RETURNING id, code_last4, balance, spent_amount, remaining, personal, remark),
+      ev AS (
+        INSERT INTO buy_cart_events (cart_id, kind, gc_id, body, actor_id, actor_name, actor_role)
+        SELECT ${cartId}::bigint, ${kind}::text, ins.id, ${words}::text, ${a.id}::bigint, ${a.name}::text, ${a.role}::text FROM ins
+        RETURNING id)
+      SELECT * FROM ins`,
+    recalcCartMoneyQuery(sql, cartId),
+  ]);
   return rows[0];
 }
 
 export async function removeAuditGiftCard({ cartId, gcId, reason, actor }) {
   const sql = db();
-  const rows = await sql`
-    UPDATE buy_cart_gift_cards SET voided_at = now(), voided_reason = ${reason || null}
-     WHERE id = ${gcId} AND cart_id = ${cartId} AND voided_at IS NULL AND personal
-     RETURNING id, code_last4`;
-  if (!rows[0]) return null;
-  await recalcCartMoney(sql, cartId);
-  await logCartEvent({ cartId, kind: 'gc_personal_removed', gcId, actor, body: `Personal card •••• ${rows[0].code_last4} taken off${reason ? `: ${reason}` : ''}` });
-  return rows[0];
+  const a = eventActor(actor);
+  const [rows] = await auditGatedTx(cartId, actor, [
+    sql`
+      WITH upd AS (
+        UPDATE buy_cart_gift_cards SET voided_at = now(), voided_reason = ${reason || null}
+         WHERE id = ${gcId} AND cart_id = ${cartId} AND voided_at IS NULL AND personal
+        RETURNING id, code_last4),
+      ev AS (
+        INSERT INTO buy_cart_events (cart_id, kind, gc_id, body, actor_id, actor_name, actor_role)
+        SELECT ${cartId}::bigint, 'gc_personal_removed', upd.id,
+               'Personal card •••• ' || upd.code_last4 || ' taken off' || ${reason ? `: ${reason}` : ''}::text,
+               ${a.id}::bigint, ${a.name}::text, ${a.role}::text FROM upd
+        RETURNING id)
+      SELECT * FROM upd`,
+    // Only when a card was actually removed here — a refused or repeated removal changes nothing.
+    recalcCartMoneyQuery(sql, cartId, { ifVoidedNow: gcId }),
+  ]);
+  return rows[0] || null;
 }
 
 // Void rather than delete: a card that was issued and then withdrawn is a thing that
@@ -10578,29 +10740,37 @@ export async function listPosForCartLink(buyerUserId, limit = 40) {
 // The auditor writes what each card was actually spent and what is left on it. Those
 // two numbers are what "the company can account for the funds supplied" means in
 // practice — an unexplained gap is exactly what the step exists to surface.
+// The cards and the signature in ONE transaction behind the "Take it" gate (auditGatedTx) —
+// never half an audit, and never one written under somebody else's claim.
 export async function auditBuyCart({ cartId, cards, actor }) {
   const sql = db();
-  for (const c of cards) {
-    await sql`
+  const out = await auditGatedTx(cartId, actor, [
+    ...cards.map((c) => sql`
       UPDATE buy_cart_gift_cards SET spent_amount = ${c.spent ?? null}, remaining = ${c.remaining ?? null}
-       WHERE id = ${c.id} AND cart_id = ${cartId}`;
-  }
-  const rows = await sql`
-    UPDATE buy_carts SET status = CASE WHEN status = 'receipted' THEN 'audited' ELSE status END,
-           audited_at = now(), audited_by = ${actor.name || actor.username || null},
-           audited_by_id = ${actor && Number(actor.uid) ? Number(actor.uid) : null},
-           audited_by_key = ${actorKeyOf(actor)}, updated_at = now()
-     WHERE id = ${cartId} RETURNING *`;
+       WHERE id = ${c.id} AND cart_id = ${cartId}`),
+    sql`
+      UPDATE buy_carts SET status = CASE WHEN status = 'receipted' THEN 'audited' ELSE status END,
+             audited_at = now(), audited_by = ${actor.name || actor.username || null},
+             audited_by_id = ${actor && Number(actor.uid) ? Number(actor.uid) : null},
+             audited_by_key = ${actorKeyOf(actor)}, updated_at = now()
+       WHERE id = ${cartId} RETURNING *`,
+  ]);
   await logCartEvent({ cartId, kind: 'audited', actor });
-  return cartOut(rows[0]);
+  return cartOut(out[out.length - 1][0]);
 }
 
 export async function closeBuyCart(cartId, actor) {
   const sql = db();
   const rows = await sql`
     UPDATE buy_carts SET status = 'closed', closed_at = now(),
-           closed_by = ${actor.name || actor.username || null}, updated_at = now()
-     WHERE id = ${cartId} RETURNING *`;
+           closed_by = ${actor.name || actor.username || null}, updated_at = now(),
+           audit_taken_by = NULL, audit_taken_by_key = NULL, audit_taken_at = NULL
+     WHERE id = ${cartId}
+       AND (audit_taken_by_key IS NULL OR audit_taken_by_key = ${actorKeyOf(actor) || ''})
+     RETURNING *`;
+  // Nothing closed: somebody else took this audit in the meantime ("Take it"). A finished
+  // request carries no claim — there is nothing left to hold, and no button to release it.
+  if (!rows[0]) { await throwIfAuditHeld(cartId, actorKeyOf(actor) || ''); return null; }
   await logCartEvent({ cartId, kind: 'closed', actor });
   return cartOut(rows[0]);
 }
@@ -10845,7 +11015,10 @@ export async function goodsAuditBuyCart({ cartId, note, actor }) {
            goods_audited_by = ${actor.name || actor.username || null},
            goods_audited_by_id = ${actor && Number(actor.uid) ? Number(actor.uid) : null},
            goods_audited_by_key = ${actorKeyOf(actor)}, updated_at = now()
-     WHERE id = ${cartId} RETURNING *`;
+     WHERE id = ${cartId}
+       AND (audit_taken_by_key IS NULL OR audit_taken_by_key = ${actorKeyOf(actor) || ''})
+     RETURNING *`;
+  if (!rows[0]) { await throwIfAuditHeld(cartId, actorKeyOf(actor) || ''); return null; }
   await logCartEvent({ cartId, kind: 'goods_audited', actor, body: note || null });
   return cartOut(rows[0]);
 }
@@ -10863,10 +11036,12 @@ export async function writeOffBuyCart({ cartId, reason, actor }) {
   const rows = await sql`
     UPDATE buy_carts SET status = 'written_off', written_off_at = now(),
            written_off_by = ${actor.name || actor.username || null},
-           write_off_reason = ${reason}, updated_at = now()
+           write_off_reason = ${reason}, updated_at = now(),
+           audit_taken_by = NULL, audit_taken_by_key = NULL, audit_taken_at = NULL
      WHERE id = ${cartId} AND status NOT IN ('closed', 'cancelled', 'written_off')
+       AND (audit_taken_by_key IS NULL OR audit_taken_by_key = ${actorKeyOf(actor) || ''})
      RETURNING *`;
-  if (!rows[0]) return null;
+  if (!rows[0]) { await throwIfAuditHeld(cartId, actorKeyOf(actor) || ''); return null; }
   await logCartEvent({ cartId, kind: 'written_off', actor, body: reason });
   return cartOut(rows[0]);
 }

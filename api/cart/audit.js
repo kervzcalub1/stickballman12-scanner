@@ -27,7 +27,7 @@
 // comparing on the stored user id rather than a display name.
 import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
 import { getBuyCart, getBuyCartFull, auditBuyCart, goodsAuditBuyCart, dbConfigured } from '../_lib/db.js';
-import { requireAuditPrivilege, cartCloseChecks, allChecksPass, redactCartForViewer } from '../_lib/buycart.js';
+import { requireAuditPrivilege, auditHeldByOther, cartCloseChecks, allChecksPass, redactCartForViewer } from '../_lib/buycart.js';
 import { alertCartAudited } from '../_lib/alerts.js';
 
 const money = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null; };
@@ -50,6 +50,10 @@ export default async function handler(req, res) {
   if (!rateLimit(req, { windowMs: 60_000, max: 30 }))
     return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
 
+  // Somebody else took this audit ("Take it") — theirs to record, or to release first.
+  const held = auditHeldByOther(cart, user);
+  if (held) return send(res, 409, { ok: false, error: held });
+
   try {
     const scope = body.scope === 'goods' ? 'goods' : 'money';
 
@@ -69,7 +73,8 @@ export default async function handler(req, res) {
           checks: await cartCloseChecks(before),
         });
       }
-      await goodsAuditBuyCart({ cartId, note: String(body.note ?? '').trim().slice(0, 500) || null, actor: user });
+      const signed = await goodsAuditBuyCart({ cartId, note: String(body.note ?? '').trim().slice(0, 500) || null, actor: user });
+      if (!signed) return send(res, 409, { ok: false, error: 'This request changed first — refresh and look again.' });
       alertCartAudited(cart, 'goods', user);
       const full = await getBuyCartFull(cartId);
       return send(res, 200, { ok: true, cart: redactCartForViewer(full, user), checks: await cartCloseChecks(full) });
@@ -105,6 +110,8 @@ export default async function handler(req, res) {
     const full = await getBuyCartFull(cartId);
     return send(res, 200, { ok: true, cart: redactCartForViewer(full, user), checks: await cartCloseChecks(full) });
   } catch (e) {
+    // Taken by somebody else between the check above and the write ("Take it").
+    if (e.auditHeld) return send(res, 409, { ok: false, error: e.message });
     console.error('[cart/audit]', e.message);
     return send(res, 500, { ok: false, error: 'Could not record the audit.' });
   }

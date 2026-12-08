@@ -21,7 +21,7 @@
 // decision, not a way past the checks.
 import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
 import { getBuyCart, getBuyCartFull, closeBuyCart, cancelBuyCart, writeOffBuyCart, dbConfigured } from '../_lib/db.js';
-import { requireAuditPrivilege, cartCloseChecks, allChecksPass, requirePrivilege, redactCartForViewer } from '../_lib/buycart.js';
+import { requireAuditPrivilege, auditHeldByOther, cartCloseChecks, allChecksPass, requirePrivilege, redactCartForViewer } from '../_lib/buycart.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -55,20 +55,32 @@ export default async function handler(req, res) {
     if (!user) return;
     if (!rateLimit(req, { windowMs: 60_000, max: 10 }))
       return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
+    const held = auditHeldByOther(cart, user);
+    if (held) return send(res, 409, { ok: false, error: held });
     const reason = String(body.reason ?? '').trim().slice(0, 1000);
     // The reason IS the control. A write-off with no account of what was lost and why
     // is indistinguishable from a force-close, which is the thing this is not.
     if (reason.length < 10)
       return send(res, 400, { ok: false, error: 'Say what could not be recovered and why — a write-off with no reason is just a force-close.' });
-    const out = await writeOffBuyCart({ cartId, reason, actor: user });
-    if (!out) return send(res, 409, { ok: false, error: 'This request is already finished.' });
-    return send(res, 200, { ok: true, cart: redactCartForViewer(out, user) });
+    try {
+      const out = await writeOffBuyCart({ cartId, reason, actor: user });
+      if (!out) return send(res, 409, { ok: false, error: 'This request is already finished.' });
+      return send(res, 200, { ok: true, cart: redactCartForViewer(out, user) });
+    } catch (e) {
+      // Taken by somebody else between the check above and the write ("Take it").
+      if (e.auditHeld) return send(res, 409, { ok: false, error: e.message });
+      console.error('[cart/close]', e.message);
+      return send(res, 500, { ok: false, error: 'Could not write that request off.' });
+    }
   }
 
   const user = await requireAuditPrivilege(req, res, cart);
   if (!user) return;
   if (!rateLimit(req, { windowMs: 60_000, max: 30 }))
     return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
+  // Somebody else took this audit ("Take it") — closing it out is theirs, or release first.
+  const held = auditHeldByOther(cart, user);
+  if (held) return send(res, 409, { ok: false, error: held });
 
   try {
     if (cart.status === 'closed') return send(res, 409, { ok: false, error: 'This request is already closed.' });
@@ -85,8 +97,11 @@ export default async function handler(req, res) {
       });
     }
     const out = await closeBuyCart(cartId, user);
+    if (!out) return send(res, 409, { ok: false, error: 'This request changed first — refresh and look again.' });
     return send(res, 200, { ok: true, cart: redactCartForViewer(out, user), checks });
   } catch (e) {
+    // Taken by somebody else between the check above and the write ("Take it").
+    if (e.auditHeld) return send(res, 409, { ok: false, error: e.message });
     console.error('[cart/close]', e.message);
     return send(res, 500, { ok: false, error: 'Could not close that request.' });
   }

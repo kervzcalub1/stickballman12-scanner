@@ -167,6 +167,32 @@ export function actorKey(user) {
   return u ? `env:${u}` : null;
 }
 
+// ---------------------------------------------------------------------------
+// "Take it" — one person claims an audit before working it (a buying request that needs
+// auditing, or a batch received with no manifest), so two people never work the same one.
+// The claim is `audit_taken_by` (the name shown) + `audit_taken_by_key` (the account) +
+// `audit_taken_at` on the row; these three helpers are the whole rule, shared by both.
+//
+// It is a HARD gate, unlike the PH grid's presence badge: while somebody else holds the
+// claim, every audit write on that record is refused with their name. Admins are refused
+// too — they release it first (which they can do for anybody), so a claim is never
+// silently walked over.
+
+/** The 409 text when somebody else holds the claim, or null when the caller may go on. */
+export function auditHeldByOther(row, user) {
+  if (!row?.audit_taken_by_key || row.audit_taken_by_key === actorKey(user)) return null;
+  return `${row.audit_taken_by || 'Someone else'} took this audit and is working on it. Ask them to release it first.`;
+}
+
+/** What one viewer may see of a claim: is it theirs, and may they release it. */
+export function auditTakeFor(row, user) {
+  // A row that never carried the claim columns goes back as it came — nothing to say.
+  if (!row || !('audit_taken_by_key' in row)) return row;
+  const { audit_taken_by_key: key, ...rest } = row;
+  const mine = !!key && key === actorKey(user);
+  return { ...rest, audit_taken_mine: mine, audit_taken_can_release: !!key && (mine || isPrivileged(user?.role)) };
+}
+
 // A buyer only ever reaches their own request. Staff reach all of them. Scoped on the
 // id off the token — a posted buyer id would let one buyer read another's spending.
 export function cartVisibleTo(user, cart) {
@@ -522,7 +548,7 @@ export async function hideCardFilesWithoutDuty(cart, user) {
   return { ...cart, files: cart.files.filter((f) => f.kind !== 'gift_card') };
 }
 
-const AUDIT_ONLY_EVENTS = ['gc_personal_added', 'gc_personal_removed', 'audit_note'];
+const AUDIT_ONLY_EVENTS = ['gc_personal_added', 'gc_personal_removed', 'audit_note', 'audit_taken', 'audit_released'];
 const isCardFileEvent = (e) => e.kind === 'gc_read' || e.kind === 'gc_read_all'
   || (e.kind === 'file_added' && String(e.body || '').startsWith('gift_card:'))
   || (e.kind === 'file_removed' && String(e.body || '').startsWith('Gift card image'));
@@ -534,9 +560,15 @@ const isCardFileEvent = (e) => e.kind === 'gc_read' || e.kind === 'gc_read_all'
  * `getBuyCartFull` cannot forget it.
  */
 export function redactCartForViewer(cart, user) {
-  if (!cart || canSeeBuyCall(user)) return cart;
+  if (!cart) return cart;
+  // Every viewer gets the claim as it concerns THEM (mine / may release), never the raw key.
+  if (canSeeBuyCall(user)) return auditTakeFor(cart, user);
   const out = {
     ...cart,
+    // Who is auditing is the desk's business, like the auditor's notes. Only on a row that
+    // carries the claim at all, so a bare row stays bare.
+    ...('audit_taken_by_key' in cart
+      ? { audit_taken_by: null, audit_taken_at: null, audit_taken_mine: false, audit_taken_can_release: false } : {}),
     // The stack itself, not just what it produces. Discounts, cashback and the tip we
     // pay are how the company buys — a supplier who can read them can price against them.
     // `funding_tax_pct` (the declared rate, on its own) is NOT part of this and stays.
@@ -561,6 +593,7 @@ export function redactCartForViewer(cart, user) {
       return { ...e, body: e.body.replace(/\s+—\s+(buy|watch|pass)\s*$/i, '') };
     return e;
   });
+  delete out.audit_taken_by_key;
   return out;
 }
 

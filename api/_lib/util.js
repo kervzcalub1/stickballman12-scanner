@@ -30,8 +30,15 @@ export async function getJsonBody(req) {
   catch { return {}; }
 }
 
+// `audit_taken_by_key` is the ACCOUNT behind a "Take it" claim (buycart.js → auditTakeFor).
+// It is on the batches / buy_carts rows, and many reads hand whole rows to the browser — so
+// it is dropped HERE, the one door every response leaves by, rather than in each handler.
+// The plain stringify stays the fast path; the second pass runs only when the key is there.
+const SERVER_ONLY_KEY = 'audit_taken_by_key';
 export function send(res, status, data) {
-  const payload = JSON.stringify(data);
+  let payload = JSON.stringify(data);
+  if (payload && payload.includes(`"${SERVER_ONLY_KEY}"`))
+    payload = JSON.stringify(data, (k, v) => (k === SERVER_ONLY_KEY ? undefined : v));
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');

@@ -16,6 +16,7 @@ import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { poHref } from '../lib/poLink.js';
 import { BuyCartProgress } from '../components/BuyCartProgress.jsx';
+import { AuditTake } from '../components/AuditTake.jsx';
 import { TopBar, PriceInput, FormModal, Modal } from '../components/common.jsx';
 import { BuyCartAdd, VerdictChip, lineCall, VERDICT_LABEL } from '../components/BuyCartAdd.jsx';
 import { BuyCartGiftCards } from '../components/BuyCartGiftCards.jsx';
@@ -1228,7 +1229,8 @@ function Lines({ cart, canDecide, canTip = false, whyNoDecide, canEditLines, can
 
 // Step 7. Each card's own spend and what is left on it — not one blended figure, because
 // "the company can account for the funds" means per card, not on average.
-function Audit({ cart, onChanged, onSignOut }) {
+// `held`: somebody else took this audit — every control here is off (the server refuses too).
+function Audit({ cart, onChanged, onSignOut, held = false }) {
   const cards = (cart.giftCards || []).filter((c) => !c.voided_at);
   const [vals, setVals] = useState(() => Object.fromEntries(cards.map((c) => [c.id, {
     spent: c.spent_amount != null ? String(c.spent_amount) : '',
@@ -1302,6 +1304,7 @@ function Audit({ cart, onChanged, onSignOut }) {
   const unaudited = recorded ? cards.filter((c) => c.spent_amount == null) : [];
   return (
     <section className="card bc-audit">
+      <fieldset className="bc-held-set" disabled={held}>
       <h3 className="bc-h">Financial audit</h3>
       <p className="muted sm">
         Cards issued {money(cart.gc_total)} → receipt {notRead ? 'not read in yet' : `${money(receipt)}${usesPrinted && cart.receipt_printed_total != null ? ' as printed' : ''}`}. Say what each card was
@@ -1398,6 +1401,7 @@ function Audit({ cart, onChanged, onSignOut }) {
           <button type="submit" className="btn sm" disabled={busy || note.trim().length < 3}>Add note</button>
         </form>
       </div>
+    </fieldset>
     </section>
   );
 }
@@ -1498,6 +1502,8 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
   const canDecide = mayDecide && decisionsOpen(cart?.status);
   const canIssue = !isBuyer && hasPriv(user, 'issue_gift_cards');
   const canAudit = !isBuyer && hasPriv(user, 'audit_buying');
+  // "Take it": somebody else put this audit under their name, so its writes are theirs.
+  const heldByOther = !!cart?.audit_taken_by && !cart?.audit_taken_mine;
   // Linking a request to the order it already shipped on: the buyer, the warehouse, PH, admin.
   const canLinkPo = isBuyer || ['warehouse', 'ph_team', 'admin', 'superadmin'].includes(role);
   // The cost side is the BUYER'S first — they are the one in the shop who can read the
@@ -1683,8 +1689,8 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
               and disabled, from the day a request was written — the most prominent
               button on the page for weeks, and one nobody could press. */}
           {canAudit && ['receipted', 'audited'].includes(cart.status) && (
-            <button className="btn primary" disabled={busy === 'close' || !checksDone}
-              title={checksDone ? '' : 'Not every closing condition is met yet.'}
+            <button className="btn primary" disabled={busy === 'close' || !checksDone || heldByOther}
+              title={heldByOther ? `${cart.audit_taken_by} took this audit` : checksDone ? '' : 'Not every closing condition is met yet.'}
               onClick={() => act(() => api.cartClose(cart.id), 'close')}>
               {busy === 'close' ? 'Closing…' : 'Close / reconciled'}
             </button>
@@ -1693,7 +1699,8 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
               it reads as a loss everywhere it is shown afterwards. Offered only once
               money has actually moved — before that, cancelling is the honest word. */}
           {canAudit && ['funded', 'receipted', 'audited'].includes(cart.status) && !checksDone && (
-            <button className="btn ghost danger" disabled={busy === 'wo'}
+            <button className="btn ghost danger" disabled={busy === 'wo' || heldByOther}
+              title={heldByOther ? `${cart.audit_taken_by} took this audit` : ''}
               onClick={() => setAsking('writeoff')}>Write off…</button>
           )}
           {canDecide && ['draft', 'submitted', 'denied'].includes(cart.status) && (
@@ -1914,8 +1921,27 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
             && !['closed', 'cancelled', 'written_off'].includes(cart.status)} /></div>
       )}
 
+      {/* "Take it": whose audit this is. While somebody else holds it the audit below is
+          theirs — the server refuses anybody else's writes, so say so before they type. */}
+      {!isBuyer && ['receipted', 'audited'].includes(cart.status) && (cart.audit_taken_by || canAudit) && (
+        <div className={`bc-audit-take ${heldByOther ? 'held' : ''}`} id="bc-sec-take">
+          <span className="bc-audit-take-words">
+            {heldByOther ? <><b>{cart.audit_taken_by}</b> took this audit{cart.audit_taken_at ? ` on ${estDate(cart.audit_taken_at)}` : ''}. It can’t be changed by anyone else until they release it.</>
+              : cart.audit_taken_mine ? <>This audit is under <b>your name</b> — nobody else can work on it. Release it if you stop.</>
+                : <>Nobody has taken this audit. <b>Take it</b> before you start, so nobody else works on it.</>}
+          </span>
+          <AuditTake row={cart} canTake={canAudit}
+            onAct={async (what, at) => {
+              // Re-read even when refused: a refusal means somebody else got there first.
+              setErr('');
+              try { await api.cartAuditTake(cart.id, what, at); await load(); }
+              catch (e) { if (e.unauthorized) return onSignOut(); await load(); setErr(e.message); }
+            }} />
+        </div>
+      )}
+
       {canAudit && ['receipted', 'audited'].includes(cart.status) && (
-        <div id="bc-sec-audit" className="bc-sec"><Audit cart={cart} onChanged={load} onSignOut={onSignOut} /></div>
+        <div id="bc-sec-audit" className={`bc-sec ${heldByOther ? 'bc-held' : ''}`}><Audit cart={cart} onChanged={load} onSignOut={onSignOut} held={heldByOther} /></div>
       )}
 
       {/* The goods sign-off is separate from the money one and can be weeks later, so it
@@ -1928,8 +1954,8 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
             into each box, and what the warehouse counted. Reconciliation only ever compared the
             last two — this is the one that takes nobody’s word for anything.
           </p>
-          <button type="button" className="btn primary" disabled={busy === 'ga' || !goodsDone}
-            title={goodsDone ? '' : 'The goods conditions below are not all met yet.'}
+          <button type="button" className="btn primary" disabled={busy === 'ga' || !goodsDone || heldByOther}
+            title={heldByOther ? `${cart.audit_taken_by} took this audit` : goodsDone ? '' : 'The goods conditions below are not all met yet.'}
             onClick={() => act(() => api.cartAuditGoods(cart.id, null), 'ga')}>
             {busy === 'ga' ? 'Signing off\u2026' : 'Sign off the shipment'}
           </button>

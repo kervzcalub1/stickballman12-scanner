@@ -46,14 +46,15 @@ BUY CART (new)                          PURCHASE ORDER (existing)
 
 ## Download CSV, per request (2026-12-09)
 Every request page has **Download CSV** in the header actions (`src/lib/buycartCsv.js`,
-file named `BC-####.csv`). **One row per pair line** (shoe + size) with the request's facts
-repeated on each row (request, status, buyer, store, opened EST, purchase order), then SKU,
-shoe, size, in store, qty, shelf price, shelf total, decision, decided by, reason, premium,
-full box, tips. Built in the browser from the cart the page already holds — **no new
-endpoint**, so it carries only what that viewer may see: staff also get cost, call, profit,
-ROI, best platform / payout, Alias and StockX; a **buyer's file has none of those columns**
-(their copy is already stripped by `redactCartForViewer`). Blank is not zero. No gift card
-data is in the file. Unit test, no DB: `e2e/buycart-csv.spec.js` (in `playwright.pure.config.js`).
+file named `BC-####.csv`). **One row per pair line** (shoe + size), and **twelve columns,
+the owner's list** (simplified the same day; the first file had 28): `BC Request #` · `Buyer` ·
+`Store` · `SKU` · `Size` · `Quantity` · `Decision` · `Shelf Price` · `Cost` · `Call` · `Profit` ·
+`ROI %`. **Sorted by decision inside each request:** Approved, then Declined, then Not buying,
+then Pending; the page's shoe + size order is kept inside each group. Built in the browser
+from the cart the page already holds — **no new endpoint**, so it carries only what that
+viewer may see: a **buyer's file stops at Shelf Price** (no Cost / Call / Profit / ROI; their
+copy is already stripped by `redactCartForViewer`). Blank is not zero. No gift card data is
+in the file. Unit test, no DB: `e2e/buycart-csv.spec.js` (in `playwright.pure.config.js`).
 
 **Several at once, from the list** (same day): the queue (`BuyCarts.jsx`) has a tick box on
 every request (table column + beside each phone card), **Select all (n)** and **Download CSV (n)**

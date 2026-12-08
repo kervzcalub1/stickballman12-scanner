@@ -21,39 +21,48 @@ const cart = {
 
 const parse = (csv) => csv.split('\n').map((r) => r.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map((c) => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')));
 
-test('one row per pair line, the request repeated on each, in the EST day', () => {
+test('the twelve columns, in the order asked for', () => {
+  expect(buyCartCsv(cart).split('\n')[0]).toBe('BC Request #,Buyer,Store,SKU,Size,Quantity,Decision,Shelf Price,Cost,Call,Profit,ROI %');
+});
+
+test('one row per pair line, the request repeated on each', () => {
   const rows = parse(buyCartCsv(cart));
   expect(rows).toHaveLength(5);
   const [head, a] = rows;
   const at = (row, label) => row[head.indexOf(label)];
-  expect(at(a, 'Request')).toBe('BC-0042');
+  expect(at(a, 'BC Request #')).toBe('BC-0042');
+  expect(at(a, 'Buyer')).toBe('Joey');
   expect(at(a, 'Store')).toBe('Nike, Outlet');          // a comma inside a cell survives
-  expect(at(a, 'Shoe')).toBe('Dunk Low "Panda"');       // and so do quotes
-  expect(at(a, 'Opened (EST)')).toContain('8');          // 03:30 UTC on the 9th is still Dec 8 in EST
-  expect(at(a, 'Opened (EST)')).not.toContain('9,');
-  expect(at(a, 'Purchase order')).toBe('PO-0007');
-  expect(at(a, 'Shelf total')).toBe('159.98');
-  expect(at(a, 'Decision')).toBe('Approved');
-  expect(at(a, 'Best platform')).toBe('Alias');
+  expect(at(a, 'SKU')).toBe('DD1391-100');
+  expect(at(a, 'Size')).toBe('9');
+  expect(at(a, 'Quantity')).toBe('2');
+  expect(at(a, 'Shelf Price')).toBe('79.99');
+  expect(at(a, 'Cost')).toBe('70.50');
+  expect(at(a, 'Call')).toBe('Buy');
+  expect(at(a, 'Profit')).toBe('21.25');
   expect(at(a, 'ROI %')).toBe('30.1');
-  expect(at(rows[3], 'Decision')).toBe('Not buying');
-  expect(at(rows[3], 'Decided by')).toBe('Joey');
-  expect(at(rows[4], 'Decision')).toBe('Declined');
-  expect(at(rows[4], 'Reason')).toBe('Too slow');
+});
+
+test('sorted by decision inside a request: approved, declined, not buying, pending', () => {
+  const rows = parse(buyCartCsv(cart));
+  const d = rows[0].indexOf('Decision');
+  expect(rows.slice(1).map((r) => r[d])).toEqual(['Approved', 'Declined', 'Not buying', 'Pending']);
+  // Same decision: the page's own shoe + size order is kept.
+  const two = { ...cart, lines: [{ sku: 'B', size: '9', status: 'rejected' }, { sku: 'A', size: '8', status: 'approved' }, { sku: 'A', size: '9', status: 'approved' }, { sku: 'C', size: '7', status: 'rejected' }] };
+  const r2 = parse(buyCartCsv(two)); const k = r2[0].indexOf('SKU'); const z = r2[0].indexOf('Size');
+  expect(r2.slice(1).map((r) => r[k] + r[z])).toEqual(['A8', 'A9', 'B9', 'C7']);
 });
 
 test('blank is not zero: an unset quantity, price or call is an empty cell', () => {
   const rows = parse(buyCartCsv(cart));
-  const [head, , pending] = rows;
-  for (const label of ['In store', 'Qty', 'Shelf price', 'Shelf total', 'Cost', 'Profit', 'ROI %', 'Tip proposed'])
+  const head = rows[0]; const pending = rows[4];
+  expect(pending[head.indexOf('Decision')]).toBe('Pending');
+  for (const label of ['Quantity', 'Shelf Price', 'Cost', 'Call', 'Profit', 'ROI %'])
     expect(pending[head.indexOf(label)], label).toBe('');
 });
 
 test("a buyer's file has no buy-call columns at all", () => {
-  const head = parse(buyCartCsv(cart, { buyer: true }))[0];
-  for (const label of ['Cost', 'Call', 'Profit', 'ROI %', 'Best platform', 'Best payout', 'Alias price', 'StockX price'])
-    expect(head).not.toContain(label);
-  expect(head).toContain('Shelf price');
+  expect(buyCartCsv(cart, { buyer: true }).split('\n')[0]).toBe('BC Request #,Buyer,Store,SKU,Size,Quantity,Decision,Shelf Price');
 });
 
 test('the file is named for the request', () => {
@@ -69,9 +78,9 @@ test('several requests in one file: same columns, each request together, an empt
   expect(rows).toHaveLength(1 + 4 + 1);
   expect(rows.slice(1, 5).every((r) => r[0] === 'BC-0042')).toBe(true);
   const empty = rows[5];
-  expect(empty[head.indexOf('Request')]).toBe('BC-0043');
+  expect(empty[head.indexOf('BC Request #')]).toBe('BC-0043');
   expect(empty[head.indexOf('Buyer')]).toBe('Eric');
-  for (const label of ['SKU', 'Qty', 'Decision', 'Shelf total']) expect(empty[head.indexOf(label)], label).toBe('');
+  for (const label of ['SKU', 'Quantity', 'Decision', 'Shelf Price']) expect(empty[head.indexOf(label)], label).toBe('');
   expect(parse(buyCartsCsv([cart, other], { buyer: true }))[0]).not.toContain('Profit');
   expect(buyCartsCsvName(2, '2026-12-09')).toBe('buying-requests-2026-12-09-2.csv');
 });

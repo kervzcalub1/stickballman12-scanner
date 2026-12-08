@@ -5,10 +5,12 @@
 //  • the ship-to address — where suppliers send their boxes. Read by every signed-in
 //    user (suppliers see it on their order, and it prints as the SHIP TO block on the
 //    manifest), so changing it here changes both at once.
+//  • the mailboxes (Gmail / Yahoo) this server reads itself — components/MailboxSettings.jsx.
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { setMarkupPct, getMarkupPct } from '../lib/config.js';
+import { MailboxSettings } from '../components/MailboxSettings.jsx';
 
 export function Settings({ onHome, onSignOut }) {
   const [pct, setPct] = useState(String(getMarkupPct()));
@@ -121,6 +123,8 @@ export function Settings({ onHome, onSignOut }) {
           </div>
         </form>
       </div>
+
+      <MailboxSettings onSignOut={onSignOut} />
     </div>
   );
 }

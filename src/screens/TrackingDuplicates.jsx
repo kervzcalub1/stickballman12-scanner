@@ -17,9 +17,13 @@ import { PH_DATE, PH_DATETIME } from '../lib/format.js';
 
 const when = (ts) => (ts ? `${PH_DATETIME.format(new Date(ts))} EST` : '');
 const day = (ts) => (ts ? PH_DATE.format(new Date(ts)) : '');
+// The Batch page lives at /batches for the warehouse and admins and at /ph/batches for the
+// PH team. This page is on both sides, and the link was hard-coded to /batches — so from
+// /ph/duplicate-tracking it sent PH to a route they don't have, i.e. to Home.
+const batchesPath = () => (typeof window !== 'undefined' && window.location.pathname.startsWith('/ph/') ? '/ph/batches' : '/batches');
 const where = (code, boxNo, batchId) => {
   const label = `${code || 'deleted batch'}${boxNo ? ` · box ${boxNo}` : ''}`;
-  return batchId ? <a href={`/batches?b=${batchId}`}>{label}</a> : label;
+  return batchId ? <a href={`${batchesPath()}?b=${batchId}`}>{label}</a> : label;
 };
 
 export function TrackingDuplicates({ user, onHome, onSignOut }) {

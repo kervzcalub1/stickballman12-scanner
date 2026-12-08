@@ -338,6 +338,85 @@ export function platformBySize(quotes, finalCost, feePct = {}) {
   });
 }
 
+// ---- Payout at receiving (docs/context/inbound-payout.md) -------------------------------
+// A received pair, judged against the market of the day it arrived. `snap` is its row in
+// item_payout_snapshots (PH's Alias listing price + the StockX lowest ask); `cost` is what
+// the pair cost us NOW — so a cost filled in later grades the pair with nothing re-run.
+// Same maths as everywhere else: platformBySize for the payouts (fee off the price, no
+// markup), judgeNumbers for the call (the money half of the purchasing criteria).
+//
+// → { state:'pending' }                      not priced yet (or being retried)
+//   { state:'unpriced' }                     never priced and never will be: the worker only
+//                                            takes pairs received in the last 48 hours, so a
+//                                            pair from before this existed (or with no style
+//                                            code / size) must not read "pricing…" for ever
+//   { state:'failed' }                       the price lookup gave up — NOT "no market"
+//   { state:'noask',  row }                  priced, and no ask on either platform
+//   { state:'nocost', row, top, payout }     priced, but the pair has no cost: payout only
+//   { state:'graded', row, top, payout, cost, profit, roi, call }   call = buy|watch|pass
+// A $0 cost counts as no cost — a free pair is rarer than a missing figure (costs.md).
+export const PAYOUT_SNAPSHOT_WINDOW_HOURS = 48;
+
+// A pair from BEFORE arrival pricing existed has no snapshot — but it does carry the Alias
+// price PH set for it (items.global_indicator, the same number the snapshot's Alias side
+// records: 4,998 of 4,999 costed pairs on hand had one on 2026-12-07). That is enough to
+// rate the purchase on Alias alone, and it is said to be exactly that: `fromGi` marks it, so
+// a screen never presents it as a two-platform record of the arrival day (PH may have
+// re-priced the pair since, and StockX was never recorded).
+//
+// ONLY for a pair the arrival worker will never reach (older than its window + an hour).
+// Receiving sets the Alias price at commit, so without this a pair scanned a minute ago
+// would read "at PH's price" and then flip to "when it arrived" when its real record lands.
+export function giSnapshot(item, now = Date.now()) {
+  const gi = num(item?.global_indicator);
+  const t = item?.created_at ? new Date(item.created_at).getTime() : NaN;
+  if (!Number.isFinite(t) || now - t <= (PAYOUT_SNAPSHOT_WINDOW_HOURS + 1) * 3600_000) return null;
+  return gi > 0 ? { status: 'priced', alias_price: gi, alias_basis: item.gi_basis || null, stockx_ask: null, stockx_inexact: false, priced_at: null, fromGi: true } : null;
+}
+export function purchaseGrade(snap, cost, { fees = DEFAULT_FEE_PCT, criteria = null, receivedAt = null, now = Date.now() } = {}) {
+  // No row yet, or one still being retried: "checking" only while the worker can still
+  // reach the pair. An hour past its window, so a pair it is about to take still reads as
+  // being checked — and a retry stranded at the window's edge does not read so for ever.
+  if (!snap || snap.status === 'retry') {
+    const t = receivedAt ? new Date(receivedAt).getTime() : NaN;
+    return Number.isFinite(t) && now - t > (PAYOUT_SNAPSHOT_WINDOW_HOURS + 1) * 3600_000 ? { state: 'unpriced' } : { state: 'pending' };
+  }
+  if (snap.status === 'failed') return { state: 'failed' };
+  const c = num(cost);
+  const [row] = platformBySize([{
+    size: '', alias: num(snap.alias_price) || null, stockx: num(snap.stockx_ask) || null,
+    cost: c > 0 ? c : 0, aliasBasis: snap.alias_basis || null, stockxInexact: !!snap.stockx_inexact,
+  }], 0, fees);
+  const top = row.best === 'tie' ? row.alias : row.best ? row[row.best] : null;
+  if (!top) return { state: 'noask', row };
+  if (!(c > 0)) return { state: 'nocost', row, top, payout: top.payout };
+  const { call } = judgeNumbers({ profit: top.profit, roi: top.roi }, criteria);
+  return { state: 'graded', row, top, payout: top.payout, cost: c, profit: top.profit, roi: top.roi, call };
+}
+
+// A whole batch: `items` = [{ id, cost }], `snapshots` = the batch's snapshot rows.
+// Totals are over what can honestly be totalled: payout over every pair with an ask, cost
+// and profit over GRADED pairs only (a pair with no cost adds nothing to either, and is
+// counted in `nocost` so the page can say how much of the batch the profit leaves out).
+export function batchPayoutSummary(items, snapshots, opts = {}) {
+  const byItem = new Map((snapshots || []).map((s) => [String(s.item_id), s]));
+  const out = { pairs: 0, pending: 0, unpriced: 0, failed: 0, noask: 0, nocost: 0, graded: 0, buy: 0, watch: 0, pass: 0, payout: 0, cost: 0, profit: 0, grades: new Map() };
+  out.fromGi = 0;
+  for (const it of items || []) {
+    const own = byItem.get(String(it.id));
+    const snap = own || (opts.giFallback ? giSnapshot(it) : null);
+    if (!own && snap) out.fromGi += 1;
+    const g = purchaseGrade(snap, it.cost, { ...opts, receivedAt: it.created_at });
+    out.grades.set(String(it.id), g);
+    out.pairs += 1;
+    out[g.state] += 1;
+    if (g.payout != null) out.payout += g.payout;
+    if (g.state === 'graded') { out.cost += g.cost; out.profit += g.profit; out[g.call] += 1; }
+  }
+  out.roi = out.cost > 0 ? (out.profit / out.cost) * 100 : null;
+  return out;
+}
+
 // One line's answer for the New Inventory chip: which platform these pairs should go to,
 // and what a pair makes there. Built on platformBySize so the chip, the "Where to sell"
 // table under the row and the Platform Profit report can never disagree about a size.

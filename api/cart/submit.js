@@ -1,4 +1,5 @@
 // POST /api/cart/submit  { cartId }               -> close the buyer's list
+//      … { cartId, declinePending:true }           -> close it AND turn down what is still pending
 // POST /api/cart/submit  { cartId, reopen:true }  -> open it again
 //   -> { ok, cart }
 //
@@ -23,7 +24,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { getBuyCart, closeBuyCartList, reopenBuyCartList, dbConfigured, skusWithoutPhotos } from '../_lib/db.js';
 import { cartVisibleTo, redactCartForViewer, requireBuyerAccess } from '../_lib/buycart.js';
-import { buyerCanClose, buyerCanReopen, reopenRefusedBecause } from '../../src/lib/buycartRules.js';
+import { buyerCanClose, buyerCanReopen, reopenRefusedBecause, closeDeclines } from '../../src/lib/buycartRules.js';
 import { merchantEditable } from '../../src/lib/giftCardMerchants.js';
 import { notifyRequestEvent, notifyIssuersIfReady } from '../_lib/notify.js';
 import { alertListReopened, alertListReclosed } from '../_lib/alerts.js';
@@ -84,12 +85,24 @@ export default async function handler(req, res) {
         error: `Add a photo of ${unshot.length === 1 ? 'this shoe' : 'these shoes'} first: ${unshot.slice(0, 4).join(', ')}${unshot.length > 4 ? `, and ${unshot.length - 4} more` : ''}. One photo covers every size of the same shoe.`,
       });
 
-    const out = await closeBuyCartList(cartId, user);
-    if (!out) return send(res, 409, { ok: false, error: 'This request is already closed.' });
-    notifyRequestEvent(cartId, 'buying_request_closed', user);
-    alertListReclosed(cartId, user);  // closed AGAIN after a re-open → the desk: what changed
+    // Pairs still waiting for an answer are TURNED DOWN by the close (closeBuyCartList), so
+    // the request can go on to the gift cards. That is the buyer's call to make knowingly:
+    // without `declinePending` the close is refused and says how many, and the screen asks.
+    // A draft is exempt — there the close is the ask itself, and its lines stay pending.
+    const waiting = closeDeclines(cart);
+    if (waiting > 0 && body.declinePending !== true)
+      return send(res, 409, {
+        ok: false, needsConfirm: 'declinePending', pending: waiting,
+        error: `${waiting} pair${waiting === 1 ? ' is' : 's are'} still waiting for approval. Closing the request turns ${waiting === 1 ? 'it' : 'them'} down. Wait for the answer, or close anyway.`,
+      });
+
+    const closed = await closeBuyCartList(cartId, user);
+    if (!closed) return send(res, 409, { ok: false, error: 'This request is already closed.' });
+    const { autoDeclined = [], ...out } = closed;
+    notifyRequestEvent(cartId, 'buying_request_closed', user, { autoDeclined: autoDeclined.length });
+    alertListReclosed(cartId, user, { autoDeclined: autoDeclined.length });  // closed AGAIN after a re-open → the desk: what changed
     notifyIssuersIfReady(cartId);   // everything already decided → the desk's turn now
-    return send(res, 200, { ok: true, cart: redactCartForViewer(out, user) });
+    return send(res, 200, { ok: true, cart: redactCartForViewer(out, user), autoDeclined: autoDeclined.length });
   } catch (e) {
     console.error('[cart/submit]', e.message);
     return send(res, 500, { ok: false, error: 'Could not update that request.' });

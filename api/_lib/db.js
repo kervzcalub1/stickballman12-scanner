@@ -26,6 +26,9 @@ import { photoKey, PHOTO_SKIP_MAX } from '../../src/lib/sheinPublish.js';
 import { styleIn } from '../../src/lib/cancellations.js';
 import { skuCodes } from '../../src/lib/sku.js';
 import { sizeMatchKey } from '../../src/lib/iiExport.js';
+import {
+  RECOUNT_CLOSE_SKIP_STATUSES, RECOUNT_SKIP_KINDS, statusAfterCount, retiresOldSticker,
+} from '../../src/lib/recount.js';
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
@@ -1314,7 +1317,7 @@ export async function insertIssueEvents(entries, createdBy) {
   const queries = entries.map((e) => sql`
     INSERT INTO item_events (item_id, type, details, created_by)
     VALUES (${e.itemId}, 'issue',
-      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [] })}::jsonb,
+      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [], ...(e.notSellable ? { notSellable: true } : {}) })}::jsonb,
       ${createdBy || null})
   `);
   await sql.transaction(queries);
@@ -1889,7 +1892,7 @@ export async function renumberBatchBox(batchId, boxId, boxNumber) {
 // shoes (VIN → history) under each box row.
 export async function listItemsByBatch(batchId) {
   return await db()`
-    SELECT id, vin, box_id, name, sku, size, status, with_box, cost
+    SELECT id, vin, box_id, name, sku, size, status, with_box, cost, created_at, global_indicator, gi_basis
     FROM items WHERE batch_id = ${batchId} ORDER BY box_id NULLS LAST, id
   `;
 }
@@ -2128,8 +2131,10 @@ function searchTokens(q) {
 }
 
 // Unified inventory query — powers the merged Inventory page (browse + report).
-// Any combination of: keyword search (q over vin/sku/name/upc/colorway/shelf,
-// every keyword required — see searchTokens), received-date range
+// Any combination of: keyword search (q over vin/sku/name/upc/colorway/shelf, plus the
+// batch code and the box's tracking number — a tracking number typed here lists every
+// pair that came in on it, in whichever batches; every keyword required — see
+// searchTokens), received-date range
 // (from/to), supplier, status. Nulls are ignored. Received date = the batch's
 // date_received (falling back to the item's created date).
 export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, limit = 2000 }) {
@@ -2148,9 +2153,14 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
            (SELECT count(*)::int FROM product_photos p WHERE p.sku = i.sku) AS photo_count,
            (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
               ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2 WHEN 'outsole' THEN 3 WHEN 'rear' THEN 4 ELSE 5 END, (p.source = 'ph_edited') DESC, p.created_at LIMIT 1) AS photo_url,
-           b.batch_code, b.supplier_name, b.buyer_name, b.date_received, b.kind
+           b.batch_code, b.supplier_name, b.buyer_name, b.date_received, b.kind,
+           -- The box the pair came out of. One batch can be received over several days
+           -- (opened Nov 20, most boxes scanned Dec 5), so the batch date alone does not
+           -- say when THIS pair arrived; the list shows both.
+           bb.box_number, coalesce(bb.tracking_number, b.tracking_number) AS tracking_number
     FROM items i
     LEFT JOIN batches b ON b.id = i.batch_id
+    LEFT JOIN batch_boxes bb ON bb.id = i.box_id
     -- The item's own date is its EST day, like the batch queries above — a bare
     -- created_at::date is the DATABASE's (UTC) day, so every pair received after ~7-8 PM
     -- EST fell off Inventory's "Day" view onto tomorrow (caught by inventory-search-date
@@ -2167,7 +2177,9 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
                AND coalesce(i.name, '')          NOT ILIKE tok
                AND coalesce(i.upc, '')           NOT ILIKE tok
                AND coalesce(i.colorway, '')      NOT ILIKE tok
-               AND coalesce(i.location_code, '') NOT ILIKE tok))
+               AND coalesce(i.location_code, '') NOT ILIKE tok
+               AND coalesce(b.batch_code, '')    NOT ILIKE tok
+               AND coalesce(bb.tracking_number, b.tracking_number, '') NOT ILIKE tok))
     ORDER BY i.vin
     LIMIT ${lim}
   `;
@@ -3501,6 +3513,89 @@ export async function savePlatformQuotes(rows, consigned) {
       SET alias_ask = EXCLUDED.alias_ask, stockx_ask = EXCLUDED.stockx_ask,
           stockx_inexact = EXCLUDED.stockx_inexact, fetched_at = EXCLUDED.fetched_at`;
   return list.length;
+}
+
+// ---- Payout at receiving (docs/context/inbound-payout.md) --------------------------------
+// Received pairs the worker has not priced yet, or should try again. Only real receiving
+// (not rescale / in-store / existing-stock intake — those are not purchases arriving), only
+// pairs scanned in the last `sinceHours` (so switching this on never walks the whole shelf
+// through the StockX quota), and only pairs with a style code and a size to ask about.
+export async function listItemsNeedingPayoutSnapshot({ sinceHours = 48, limit = 400 } = {}) {
+  const hrs = Math.max(1, Number(sinceHours) || 48);
+  const lim = Math.min(2000, Math.max(1, Number(limit) || 400));
+  return await db()`
+    SELECT i.id, upper(trim(i.sku)) AS sku, trim(i.size) AS size, coalesce(s.attempts, 0) AS attempts
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      LEFT JOIN item_payout_snapshots s ON s.item_id = i.id
+     WHERE (b.kind IS NULL OR b.kind = 'receiving')
+       AND i.created_at > now() - (${hrs} * interval '1 hour')
+       AND coalesce(trim(i.sku), '') <> '' AND coalesce(trim(i.size), '') <> ''
+       AND (s.item_id IS NULL
+            OR (s.status = 'retry' AND s.updated_at < now() - interval '10 minutes')
+            -- The pair's style code or size was corrected AFTER it was priced: the row is
+            -- about a different shoe now, so it is priced again as what it really is.
+            OR s.sku <> upper(trim(i.sku)) OR s.size <> trim(i.size))
+     ORDER BY i.created_at, i.id
+     LIMIT ${lim}`;
+}
+
+// One row per pair. `rows`: [{ itemId, sku, size, alias, aliasBasis, stockx, stockxInexact,
+// status, note }]. An upsert, because a 'retry' row is written again when it is tried again;
+// a row that is already 'priced' is never overwritten — the snapshot is of the day the pair
+// arrived, and a second pass must not quietly replace it with a later market.
+export async function savePayoutSnapshots(rows) {
+  const list = (rows || []).filter((r) => r && Number(r.itemId) > 0 && r.sku && r.size);
+  if (!list.length) return 0;
+  const n = (v) => (v == null || !(Number(v) > 0) ? null : Number(v));
+  await db()`
+    INSERT INTO item_payout_snapshots
+      (item_id, sku, size, alias_price, alias_basis, stockx_ask, stockx_inexact, status, attempts, note, priced_at, updated_at)
+    SELECT u.item_id, u.sku, u.size, u.alias_price, u.alias_basis, u.stockx_ask, u.inexact, u.status, 1, u.note,
+           CASE WHEN u.status = 'priced' THEN now() ELSE NULL END, now()
+      FROM unnest(${list.map((r) => Number(r.itemId))}::bigint[],
+                  ${list.map((r) => String(r.sku).toUpperCase())}::text[],
+                  ${list.map((r) => String(r.size))}::text[],
+                  ${list.map((r) => n(r.alias))}::numeric[],
+                  ${list.map((r) => r.aliasBasis || null)}::text[],
+                  ${list.map((r) => n(r.stockx))}::numeric[],
+                  ${list.map((r) => !!r.stockxInexact)}::boolean[],
+                  ${list.map((r) => (['priced', 'retry', 'failed'].includes(r.status) ? r.status : 'priced'))}::text[],
+                  ${list.map((r) => (r.note ? String(r.note).slice(0, 200) : null))}::text[])
+           AS u(item_id, sku, size, alias_price, alias_basis, stockx_ask, inexact, status, note)
+     WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = u.item_id)
+    ON CONFLICT (item_id) DO UPDATE
+      SET sku = EXCLUDED.sku, size = EXCLUDED.size,
+          alias_price = EXCLUDED.alias_price, alias_basis = EXCLUDED.alias_basis,
+          stockx_ask = EXCLUDED.stockx_ask, stockx_inexact = EXCLUDED.stockx_inexact,
+          status = EXCLUDED.status, note = EXCLUDED.note, priced_at = EXCLUDED.priced_at,
+          attempts = CASE WHEN item_payout_snapshots.sku <> EXCLUDED.sku OR item_payout_snapshots.size <> EXCLUDED.size
+                          THEN 1 ELSE item_payout_snapshots.attempts + 1 END,
+          updated_at = now()
+      -- …except a row priced as a DIFFERENT shoe or size (the pair was corrected since).
+      WHERE item_payout_snapshots.status <> 'priced'
+         OR item_payout_snapshots.sku <> EXCLUDED.sku OR item_payout_snapshots.size <> EXCLUDED.size`;
+  return list.length;
+}
+
+// The snapshots of a batch's pairs / of one pair, for the Batch page and the pair's card.
+// Their own queries (not a join on the item reads) so a server that is ahead of db:setup
+// still opens the batch — the callers catch and carry on without the payout block.
+export async function payoutSnapshotsForBatch(batchId) {
+  return await db()`
+    SELECT s.item_id, s.alias_price, s.alias_basis, s.stockx_ask, s.stockx_inexact, s.status, s.priced_at
+      FROM item_payout_snapshots s JOIN items i ON i.id = s.item_id
+     WHERE i.batch_id = ${batchId}
+       -- Only a snapshot of the shoe + size the pair IS. One taken before its code or size
+       -- was corrected is another shoe's market, and grading on it would be a confident lie.
+       AND s.sku = upper(trim(i.sku)) AND s.size = trim(i.size)`;
+}
+export async function payoutSnapshotForItem(itemId) {
+  const rows = await db()`
+    SELECT s.item_id, s.alias_price, s.alias_basis, s.stockx_ask, s.stockx_inexact, s.status, s.priced_at
+      FROM item_payout_snapshots s JOIN items i ON i.id = s.item_id
+     WHERE s.item_id = ${itemId} AND s.sku = upper(trim(i.sku)) AND s.size = trim(i.size)`;
+  return rows[0] || null;
 }
 
 // Quotes younger than `maxAgeHours` for these styles. An older one is not returned at
@@ -9668,8 +9763,20 @@ export async function askBuyCart(cartId, actor) {
 // `submitted` on the way (a desk-entered list the buyer never asked about is asked about
 // now); anything further along keeps its status, since closing changes no decision.
 // Returns null when there was nothing to close (already closed, or finished).
+//
+// CLOSING ANSWERS WHAT WAS STILL WAITING (owner, 2026-12-08). A buyer closed a request with
+// one pair still pending; the gift-card desk records nothing while a line is pending, so
+// the request sat until somebody went back and approved or turned down a pair the buyer
+// had already stopped waiting for. Now the close itself turns down every pair still
+// pending — recorded as an automatic decision (`decided_role = 'system'`), never under the
+// buyer's name or an approver's — and the request moves on. An approver can still reverse
+// one ("Change") until the cards are out, and the buyer can re-open and ask again.
+// NOT on a draft: there the close IS the ask (nobody has been asked yet), so its lines stay
+// pending. Returns the cart with `autoDeclined` = the lines it turned down.
+export const AUTO_DECLINE_REASON = 'Not answered before the request was closed — turned down automatically';
 export async function closeBuyCartList(cartId, actor) {
   const sql = db();
+  const [before] = await sql`SELECT status FROM buy_carts WHERE id = ${cartId}`;
   const rows = await sql`
     UPDATE buy_carts SET
       list_closed_at = now(),
@@ -9686,7 +9793,16 @@ export async function closeBuyCartList(cartId, actor) {
     cartId, kind: 'list_closed', actor,
     body: `${rows[0].line_count} line${Number(rows[0].line_count) === 1 ? '' : 's'} · ${rows[0].pending_count} still to decide`,
   });
-  return getBuyCartFull(cartId);
+  let autoDeclined = [];
+  if (before?.status !== 'draft' && Number(rows[0].pending_count) > 0) {
+    const out = await decideBuyCartLines({
+      cartId, action: 'reject', reason: AUTO_DECLINE_REASON, pendingOnly: true,
+      actor: { name: 'Automatic', username: 'system', role: 'system' },
+    });
+    autoDeclined = out.lines || [];
+  }
+  const full = await getBuyCartFull(cartId);
+  return full ? { ...full, autoDeclined } : full;
 }
 
 // …AND CAN OPEN IT AGAIN, until the receipt is in. A buyer who closed the list and then
@@ -10243,6 +10359,9 @@ export async function decideBuyCartLines({
         updated_at = now()
       WHERE id = ${t.id} AND cart_id = ${cartId}
         AND NOT (status = ${status} AND qty IS NOT DISTINCT FROM ${qty ?? null})
+        -- pendingOnly is enforced HERE too, not only in the read above: the automatic
+        -- turn-down at close must never land on a pair an approver answered in between.
+        AND (NOT ${pendingOnly}::boolean OR status = 'pending')
       RETURNING *`;
     if (row) rows.push(row);
   }
@@ -12759,6 +12878,71 @@ export async function releaseWaitlist({ vins, by }) {
 // every pair WAITLISTED in that range — still held or not — with `state` saying where it
 // is now (On hold / Back on Pending / Sold), so "what did we park last week, and did it
 // come back" is answerable. No range = what's on hold right now (the daily report).
+// ── Pulled after listing (ph-report.md → "Pulled after listing") ───────────────────────────
+// A pair that was REMOVED from inventory, or declared NOT SELLABLE, after PH had already
+// ticked it as listed somewhere (II / Alias / StockX / Shopify). It is gone from New
+// Inventory either way — which is exactly the problem: the platforms still offer it. These
+// are the pairs PH has to take off the platforms; each stays on the list until somebody
+// says "Delisted". Only from the day this shipped: older removals were handled by hand.
+const PULLED_SINCE = '2026-12-08T00:00:00-05:00';
+export async function listPulledPairs() {
+  const held = await db()`
+    SELECT i.vin, i.sku, i.size, i.name, i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify,
+           'not_sellable' AS why, c.id AS case_id, c.description AS note, c.reported_by AS by, c.created_at AS at
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      JOIN LATERAL (SELECT ii.id, ii.description, ii.reported_by, ii.created_at FROM inbound_issues ii
+                     WHERE ii.item_id = i.id AND ii.not_sellable AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable')
+                     ORDER BY ii.id DESC LIMIT 1) c ON true
+     WHERE i.status = 'issue'
+       AND (i.added_to_intel_inv OR i.synced_alias OR i.synced_stockx OR i.synced_shopify)
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT i.pre_sell
+     ORDER BY c.created_at DESC LIMIT 500`;
+  const gone = await db()`
+    SELECT d.vin, d.sku, d.size, d.name,
+           (d.item_json->'added_to_intel_inv' = 'true'::jsonb) AS added_to_intel_inv,
+           (d.item_json->'synced_alias' = 'true'::jsonb) AS synced_alias,
+           (d.item_json->'synced_stockx' = 'true'::jsonb) AS synced_stockx,
+           (d.item_json->'synced_shopify' = 'true'::jsonb) AS synced_shopify,
+           'removed' AS why, NULL::bigint AS case_id, d.reason AS note, d.deleted_by AS by, d.deleted_at AS at
+      FROM deleted_items d
+      LEFT JOIN batches b ON b.id = d.batch_id
+     WHERE d.delisted_at IS NULL
+       AND d.deleted_at >= ${PULLED_SINCE}::timestamptz AND d.deleted_at > now() - interval '90 days'
+       AND ((d.item_json->'added_to_intel_inv' = 'true'::jsonb) OR (d.item_json->'synced_alias' = 'true'::jsonb)
+            OR (d.item_json->'synced_stockx' = 'true'::jsonb) OR (d.item_json->'synced_shopify' = 'true'::jsonb))
+       AND coalesce(d.status, '') NOT IN ('sold', 'shipped')
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT (d.item_json->'pre_sell' = 'true'::jsonb)
+     ORDER BY d.deleted_at DESC LIMIT 500`;
+  return [...held, ...gone].map((r) => ({ ...r, case_id: r.case_id == null ? null : Number(r.case_id) }));
+}
+/**
+ * "Delisted": PH took these pairs off the platforms. A held pair has its store ticks
+ * cleared (it is no longer offered anywhere — and so leaves the list); a removed pair's
+ * tombstone is stamped. Returns how many of each were closed.
+ */
+export async function markPulledDelisted(vins, by) {
+  const list = [...new Set((vins || []).map((v) => String(v || '').trim().toUpperCase()).filter(Boolean))];
+  if (!list.length) return { held: 0, removed: 0 };
+  const held = await db()`
+    WITH up AS (
+      UPDATE items SET added_to_intel_inv = false, synced_alias = false, synced_stockx = false, synced_shopify = false, updated_at = now()
+       WHERE vin = ANY(${list}) AND status = 'issue'
+         AND (added_to_intel_inv OR synced_alias OR synced_stockx OR synced_shopify)
+         -- only a pair that is ON the list: held as NOT SELLABLE (an ordinary held pair keeps its ticks)
+         AND EXISTS (SELECT 1 FROM inbound_issues ii WHERE ii.item_id = items.id AND ii.not_sellable
+                        AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable'))
+       RETURNING id)
+    INSERT INTO item_events (item_id, type, details, created_by)
+    SELECT id, 'ph_update', ${JSON.stringify({ text: 'Delisted from the platforms — not sellable', delisted: true })}::jsonb, ${by || null} FROM up
+    RETURNING item_id`;
+  const removed = await db()`UPDATE deleted_items SET delisted_at = now(), delisted_by = ${by || null}
+                              WHERE upper(vin) = ANY(${list}) AND delisted_at IS NULL RETURNING id`;
+  return { held: held.length, removed: removed.length };
+}
+
 export async function listWaitlist({ from = null, to = null } = {}) {
   const ranged = !!(from || to);
   return await db()`
@@ -15301,9 +15485,55 @@ export async function listCancellationsForDay(ymd) {
 // so the reads that use them go through rawQuery with positional parameters.
 const rawQuery = (text, values = []) => new Query(text, values);
 
+// Whose order the case is about (owner, 2026-12-05: online orders and supplier orders are
+// worked apart): 'online' = a parcel from a store we bought from ourselves, 'supplier' =
+// a delivery from one of our suppliers. A hand report says which it is; otherwise the
+// parcel is an online order's when one is on file for it (INBOUND_ISSUE_FROM's `oo`).
+const INBOUND_ISSUE_SOURCE = `CASE
+    WHEN ii.type = 'online_order' THEN 'online'
+    WHEN ii.manifest->>'origin' IN ('online', 'supplier') THEN ii.manifest->>'origin'
+    WHEN oo.id IS NOT NULL THEN 'online'
+    ELSE 'supplier' END`;
+// The name a case is filed under on the Supplier orders pile — the one its card shows
+// (`caseSupplier` in src/lib/manifestReports.js, same rule): a hand report's own supplier /
+// store, else the delivery's supplier.
+// The WHOLE name (a supplier name may be 200 characters; two that differ only at the end are two).
+const INBOUND_ISSUE_SUPPLIER = `btrim(regexp_replace(coalesce(
+    CASE WHEN ii.manifest IS NOT NULL THEN coalesce(nullif(btrim(ii.manifest->>'store'), ''), nullif(btrim(oo.store), '')) END,
+    b.supplier_name, ii.supplier, ''), '\\s+', ' ', 'g'))`;
+// What the page's search box reads on a case, as one text — the SAME fields, by the same rules, as
+// the filter in src/screens/InboundIssues.jsx (so the search can be done BEFORE the row limit and
+// nothing the page would then drop can take a matching case's place): the shown supplier / PO /
+// tracking # / batch / SKU / shoe (not their fallbacks too), Details only for a manifest-type case,
+// a report's store, order #, note and shoe rows. Fields are joined by a character nobody types,
+// so a term never matches across two fields. (The problem's NAME is matched by kind, in JS.)
+const INBOUND_ISSUE_HAY = `concat_ws(chr(31), '#' || ii.id, coalesce(b.supplier_name, ii.supplier), coalesce(po.po_code, ii.po_code),
+    coalesce(bx.tracking_number, b.tracking_number, ii.tracking_number), coalesce(b.batch_code, ii.batch_code), ii.vin,
+    coalesce(i.sku, ii.sku), coalesce(i.name, ii.product), ii.owner, ii.reported_by, oo.store, oo.order_number, ii.supplier_ref,
+    CASE WHEN ii.type IN ('manifest', 'online_order') THEN ii.description END,
+    ii.manifest->>'store', ii.manifest->>'orderNumber', ii.manifest->>'note',
+    (SELECT string_agg(l->>'shoe', chr(31)) FROM jsonb_array_elements(
+       CASE WHEN jsonb_typeof(ii.manifest->'lines') = 'array' THEN ii.manifest->'lines' ELSE '[]'::jsonb END) l))`;
+// Case-blind matching, the browser's way. The page compares with JavaScript's toUpperCase(),
+// which turns some single letters into SEVERAL ("ß" -> "SS", "ﬁ" -> "FI"); the database's upper()
+// leaves those alone. So both the text and the search term have those letters spelled out first
+// (the same list JavaScript uses, worked out once here), and then BOTH go through the database's
+// upper() — "Straße", "STRASSE" and "strasse" all find each other.
+const UPPER_EXPANSIONS = (() => {
+  const out = [];
+  for (let cp = 0x80; cp < 0xFFFF; cp += 1) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const ch = String.fromCharCode(cp); const up = ch.toUpperCase();
+    if (up.length > 1) out.push([ch, up]);
+  }
+  return out;
+})();
+const sqlText = (v) => `'${String(v).replace(/'/g, "''")}'`;
+const foldSql = (expr) => `upper(${UPPER_EXPANSIONS.reduce((e, [from, to]) => `replace(${e}, ${sqlText(from)}, ${sqlText(to)})`, expr)})`;
+const foldTerm = (t) => [...String(t)].map((c) => { const u = c.toUpperCase(); return c.length === 1 && u.length > 1 ? u : c; }).join('');
 const INBOUND_ISSUE_COLS = `
   ii.id, ii.scope, ii.type, ii.description, ii.expected_count, ii.received_count, ii.photos,
-  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status,
+  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status, ii.not_sellable,
   ii.status, ii.owner_user_id, ii.owner, ii.claimed_at, ii.supplier_ref,
   ii.warehouse_task, ii.warehouse_task_by, ii.warehouse_task_at, ii.warehouse_done_by, ii.warehouse_done_at,
   ii.outcome, ii.claim_amount, ii.refund_amount, ii.disposition, ii.resolution_note, ii.resolved_by, ii.resolved_at,
@@ -15320,7 +15550,9 @@ const INBOUND_ISSUE_COLS = `
   b.date_received, b.buyer_name, b.kind AS batch_kind, b.no_tracking,
   po.date_of_purchase AS po_date, po.tag_code AS po_tag,
   i.status AS item_status, i.image_url, i.location_code,
-  oo.id AS online_order_id, oo.store AS online_store, oo.order_number AS online_order_number`;
+  oo.id AS online_order_id, oo.store AS online_store, oo.order_number AS online_order_number,
+  ${INBOUND_ISSUE_SOURCE} AS order_source,
+  ${INBOUND_ISSUE_SUPPLIER} AS case_supplier`;
 // The FROM every read shares. The online order is the one the batch was linked to by hand
 // (Batch page), else matched by the parcel's tracking number — the same key receiving
 // uses to say "this box is that online order".
@@ -15363,7 +15595,8 @@ export async function logInboundIssueEvent(issueId, action, actor, detail = null
  *                supplier?, trackingNumber?, manifest? }] — the last three are a manifest
  *                discrepancy report's own facts (manifest-reports.md): it can be filed before
  *                the parcel is received, when no batch exists to copy them from.
- *   pairs:    [{ itemId, type, note, photos }]
+ *   pairs:    [{ itemId, type, note, photos, notSellable }] — notSellable: the reporter declared
+ *                the pair not sellable; it is held like any flagged pair and marked on the case
  * Returns the created rows (full, with the live joins) for the alert.
  */
 export async function openInboundIssues({ batchId = null, boxId = null, shipment = [], pairs = [], by = null, byUid = null, source = 'receiving' }) {
@@ -15405,17 +15638,17 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
     const rows = await sql`
       INSERT INTO inbound_issues (scope, type, description, photos, batch_id, box_id, item_id, vin,
              supplier, tracking_number, po_id, po_code, batch_code, box_number, sku, size, product, cost,
-             source, reported_by, reported_by_user_id)
+             source, reported_by, reported_by_user_id, not_sellable)
       VALUES ('pair', ${p.type || 'other'}, ${p.note || null}, ${cleanPhotoUrls(p.photos)}::text[],
              ${it.batch_id}, ${it.box_id}, ${it.id}, ${it.vin},
              ${it.supplier_name || null}, ${it.box_tracking || it.tracking_number || null},
              ${it.po_id ?? null}, ${it.po_code || null}, ${it.batch_code || null}, ${it.box_number ?? null},
              ${it.sku || null}, ${it.size || null}, ${it.name || null}, ${it.cost ?? null},
-             ${source}, ${by}, ${byUid})
+             ${source}, ${by}, ${byUid}, ${p.notSellable === true})
       RETURNING id`;
     const id = Number(rows[0].id);
     ids.push(id);
-    await holdPairForIssue(id, it, by);
+    await holdPairForIssue(id, it, by, p.notSellable === true);
   }
   for (const id of ids) await logInboundIssueEvent(id, 'reported', by, source === 'receiving' ? 'at receiving'
     : source === 'manifest' ? 'manifest discrepancy report' : 'reported on the Inbound Issues page');
@@ -15426,7 +15659,7 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
 // shelved) until the case closes. What it was is kept on the case, so "keep it" puts it
 // back exactly. A pair already held by another open case stays held (and that earlier
 // status is the one to restore); a sold/shipped pair is never touched.
-async function holdPairForIssue(issueId, it, by) {
+async function holdPairForIssue(issueId, it, by, notSellable = false) {
   if (TERMINAL_STATUSES.includes(it.status)) return;
   let was = it.status;
   if (it.status === 'issue') {
@@ -15440,7 +15673,7 @@ async function holdPairForIssue(issueId, it, by) {
         UPDATE items SET status = 'issue', updated_at = now()
          WHERE id = ${it.id} AND status = ${it.status} RETURNING id)
       INSERT INTO item_events (item_id, type, details, created_by)
-      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId })}::jsonb, ${by || null} FROM up
+      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId, ...(notSellable ? { notSellable: true } : {}) })}::jsonb, ${by || null} FROM up
       RETURNING item_id`;
     if (!up.length) return;
   }
@@ -15462,13 +15695,30 @@ export async function getInboundIssue(id) {
 
 /**
  * The page's list. view: open | in_progress | waiting | mine | warehouse | resolved | all.
- * Open work shows whatever its age; `days` only trims resolved cases.
+ * source: 'supplier' | 'online' | null (both) — whose order the case is about.
+ * Open work shows whatever its age; `days` only trims resolved cases. On New the urgent
+ * cases (a parcel that does not match its paper) are first, before the row limit applies.
+ * supplier (Supplier pile only): one supplier's cases, by the name on the card.
+ * counts = the tabs' numbers for the chosen source; sources = cases not resolved, per source;
+ * suppliers = the names the picker offers (Supplier pile).
  */
-export async function listInboundIssues({ view = 'open', days = null, uid = null } = {}) {
+export async function listInboundIssues({ view = 'open', days = null, uid = null, source = null, supplier = null, search = null, labelOf = null } = {}) {
   const d = Number.isInteger(Number(days)) && Number(days) > 0 ? Number(days) : null;
-  const rows = await rawQuery(`
-    SELECT ${INBOUND_ISSUE_COLS} ${INBOUND_ISSUE_FROM}
-     WHERE (  $1 = 'all'
+  const src = source === 'supplier' || source === 'online' ? source : null;
+  // One supplier's cases (Supplier orders pile only), asked of the DATABASE, before the row
+  // limit: a supplier whose cases sit behind 1,500 others is still found.
+  const sup = src === 'supplier' && String(supplier || '').trim() ? String(supplier).trim() : null;
+  // The search box, asked of the database too (before the row limit). The page searches the
+  // problem's NAME as well ("Shoe boxes damaged"), which is not stored: the kinds whose name
+  // matches are worked out here and matched by kind.
+  const typed = String(search || '').trim();
+  const term = typed ? foldTerm(typed) : null;
+  let kinds = [];
+  if (term && typeof labelOf === 'function') {
+    const all = await db()`SELECT DISTINCT scope, type FROM inbound_issues`;
+    kinds = all.filter((k) => String(labelOf(k.scope, k.type) || '').toUpperCase().includes(typed.toUpperCase())).map((k) => `${k.scope}:${k.type}`);
+  }
+  const where = `(  $1 = 'all'
            OR ($1 = 'open' AND ii.status = 'open')
            OR ($1 = 'in_progress' AND ii.status = 'in_progress')
            OR ($1 = 'waiting' AND ii.status = 'waiting')
@@ -15476,41 +15726,36 @@ export async function listInboundIssues({ view = 'open', days = null, uid = null
            OR ($1 = 'warehouse' AND ii.status <> 'resolved' AND ii.warehouse_task IS NOT NULL AND ii.warehouse_done_at IS NULL)
            OR ($1 = 'resolved' AND ii.status = 'resolved'))
        AND ($3::int IS NULL OR ii.status <> 'resolved' OR ii.resolved_at > now() - make_interval(days => $3::int))
-     ORDER BY CASE WHEN ii.status = 'resolved' THEN 1 ELSE 0 END, ii.created_at ${view === 'resolved' || view === 'all' ? 'DESC' : 'ASC'}, ii.id
-     LIMIT 1500`, [view, uid, d]);
-  const [c] = await db()`
-    SELECT count(*) FILTER (WHERE status = 'open')::int AS open,
-           count(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
-           count(*) FILTER (WHERE status = 'waiting')::int AS waiting,
-           count(*) FILTER (WHERE status <> 'resolved' AND owner_user_id = ${uid}::bigint)::int AS mine,
-           count(*) FILTER (WHERE status <> 'resolved' AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL)::int AS warehouse
-      FROM inbound_issues`;
-  return { rows: rows.map(inboundRow), counts: c };
-}
-
-/**
- * The Manifest Discrepancies page (manifest-reports.md): the cases about a parcel that does
- * not match its paperwork — reported by hand (`manifest`) or found against a recorded online
- * order (`online_order`). view: open | working | resolved | all. Resolved ones from the last
- * `days` only; open work whatever its age.
- */
-export async function listManifestReports({ view = 'open', days = 90 } = {}) {
+       AND ($4::text IS NULL OR ${INBOUND_ISSUE_SOURCE} = $4::text)`;
   const rows = await rawQuery(`
     SELECT ${INBOUND_ISSUE_COLS} ${INBOUND_ISSUE_FROM}
-     WHERE ii.type = ANY($2::text[])
-       AND (  $1 = 'all'
-           OR ($1 = 'open' AND ii.status = 'open')
-           OR ($1 = 'working' AND ii.status IN ('in_progress', 'waiting'))
-           OR ($1 = 'resolved' AND ii.status = 'resolved'))
-       AND (ii.status <> 'resolved' OR ii.resolved_at > now() - make_interval(days => $3::int))
+     WHERE ${where}
+       AND ($6::text IS NULL OR ${INBOUND_ISSUE_SUPPLIER} = $6::text)
+       AND ($7::text IS NULL OR position(upper($7::text) in ${foldSql(INBOUND_ISSUE_HAY)}) > 0 OR (ii.scope || ':' || ii.type) = ANY($8::text[]))
      ORDER BY CASE WHEN ii.status = 'resolved' THEN 1 ELSE 0 END,
-              CASE WHEN ii.status = 'open' THEN 0 ELSE 1 END, ii.created_at DESC, ii.id DESC
-     LIMIT 1000`, [view, MANIFEST_CASE_TYPES, days]);
-  const [c] = await db()`
-    SELECT count(*) FILTER (WHERE status = 'open')::int AS open,
-           count(*) FILTER (WHERE status IN ('in_progress', 'waiting'))::int AS working
-      FROM inbound_issues WHERE type = ANY(${MANIFEST_CASE_TYPES})`;
-  return { rows: rows.map(inboundRow), counts: c };
+              ${view === 'open' ? `CASE WHEN ii.type = ANY($5::text[]) THEN 0 ELSE 1 END,` : `$5::text[] IS NULL,`}
+              ii.created_at ${view === 'resolved' || view === 'all' ? 'DESC' : 'ASC'}, ii.id
+     LIMIT 1500`, [view, uid, d, src, MANIFEST_CASE_TYPES, sup, term, kinds]);
+  // The picker: every supplier with a case on this tab of the Supplier pile, not only those
+  // among the rows returned.
+  const suppliers = src !== 'supplier' ? [] : (await rawQuery(`
+    SELECT DISTINCT ${INBOUND_ISSUE_SUPPLIER} AS name ${INBOUND_ISSUE_FROM}
+     WHERE ${where} ORDER BY 1`, [view, uid, d, src])).map((r) => r.name).filter(Boolean);
+  // Open work only, so the source of each case (one lookup per row) is asked of few rows.
+  const open = await rawQuery(`
+    SELECT ii.status, ii.owner_user_id, ii.warehouse_task, ii.warehouse_done_at, ${INBOUND_ISSUE_SOURCE} AS order_source
+      ${INBOUND_ISSUE_FROM}
+     WHERE ii.status <> 'resolved'`, []);
+  const counts = { open: 0, in_progress: 0, waiting: 0, mine: 0, warehouse: 0 };
+  const sources = { supplier: 0, online: 0 };
+  for (const r of open) {
+    sources[r.order_source] = (sources[r.order_source] || 0) + 1;
+    if (src && r.order_source !== src) continue;
+    counts[r.status] = (counts[r.status] || 0) + 1;
+    if (uid != null && r.owner_user_id != null && Number(r.owner_user_id) === Number(uid)) counts.mine += 1;
+    if (r.warehouse_task && !r.warehouse_done_at) counts.warehouse += 1;
+  }
+  return { rows: rows.map(inboundRow), counts, sources, suppliers };
 }
 const MANIFEST_CASE_TYPES = ['manifest', 'online_order'];
 
@@ -15690,10 +15935,16 @@ export async function setInboundWarehouseTask(id, { actor, task }) {
   await logInboundIssueEvent(id, 'warehouse_task', actor, task);
   return getInboundIssue(id);
 }
-export async function doneInboundWarehouseTask(id, { actor, note = null }) {
+// `taskAt`: when the job the worker is confirming was asked (the page sends what it showed).
+// A job that was REPLACED since then is not this one: nothing is marked, the caller says so.
+export async function doneInboundWarehouseTask(id, { actor, note = null, taskAt = null }) {
   const rows = await db()`UPDATE inbound_issues SET warehouse_done_by = ${actor}, warehouse_done_at = now(),
                             updated_at = now(), last_activity_at = now()
-                           WHERE id = ${id} AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL RETURNING id`;
+                           WHERE id = ${id} AND warehouse_task IS NOT NULL AND warehouse_done_at IS NULL
+                             AND status <> 'resolved'          -- a closed case has no job left to confirm
+                             AND (${taskAt}::timestamptz IS NULL
+                                  OR date_trunc('milliseconds', warehouse_task_at) = date_trunc('milliseconds', ${taskAt}::timestamptz))
+                           RETURNING id`;
   if (!rows.length) return null;
   await logInboundIssueEvent(id, 'warehouse_done', actor, note);
   return getInboundIssue(id);
@@ -15703,9 +15954,12 @@ export async function doneInboundWarehouseTask(id, { actor, note = null }) {
  * Close a case. For a PAIR, `disposition` says what becomes of it:
  *   keep     → the hold is lifted (back to the status it had) — unless another open case
  *              still holds the same pair
+ *   unsellable → we keep it but it is NOT sellable: it stays on status 'issue' (off listing,
+ *              off PH's New Inventory) with no case holding it. A later "keep" on another
+ *              case of the same pair does not undo that.
  *   returned → removed from inventory through the normal archive (Deleted page), reason
  *              "Returned to the supplier — inbound issue #N"
- * Returns { row, pair: { released | removed | stillHeld | blocked } } or null on a race.
+ * Returns { row, pair: { released | removed | stillHeld | unsellable | blocked } } or null on a race.
  */
 export async function resolveInboundIssue(id, { actor, actorUid, outcome, refundAmount = null, disposition = null, note = null }) {
   const cur = await getInboundIssue(id);
@@ -15723,6 +15977,11 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
     if (disposition === 'returned') {
       const r = await deleteItems([cur.vin], `Returned to the supplier — inbound issue #${id}`, actor);
       pair = r.blocked?.length ? { blocked: cur.vin } : { removed: cur.vin };
+    } else if (disposition === 'unsellable') {
+      // Nothing moves: 'issue' already keeps it off every listing path. Say so on the pair.
+      await db()`INSERT INTO item_events (item_id, type, details, created_by)
+                 VALUES (${cur.item_id}, 'note', ${JSON.stringify({ text: `Not sellable — kept off listing (inbound issue #${id})`, inboundIssue: id, notSellable: true })}::jsonb, ${actor || null})`;
+      pair = { unsellable: cur.vin };
     } else {
       const back = cur.held_from_status || 'needs_shelf';
       const up = await db()`
@@ -15730,18 +15989,63 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
           UPDATE items SET status = ${back}, updated_at = now()
            WHERE id = ${cur.item_id} AND status = 'issue'
              AND NOT EXISTS (SELECT 1 FROM inbound_issues o
-                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved')
+                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id}
+                                AND (o.status <> 'resolved' OR o.disposition = 'unsellable'))
            RETURNING id)
         INSERT INTO item_events (item_id, type, details, created_by)
         SELECT id, 'status_change', ${JSON.stringify({ status: back, from: 'issue', inboundIssue: id, released: true })}::jsonb, ${actor || null} FROM up
         RETURNING item_id`;
-      pair = up.length ? { released: cur.vin, status: back } : (cur.item_status === 'issue' ? { stillHeld: cur.vin } : null);
+      if (up.length) pair = { released: cur.vin, status: back };
+      else if (cur.item_status === 'issue') {
+        const open = await db()`SELECT 1 FROM inbound_issues o WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved' LIMIT 1`;
+        pair = open.length ? { stillHeld: cur.vin } : { unsellable: cur.vin };
+      }
     }
   }
   const words = [outcome, refundAmount != null ? `$${Number(refundAmount).toFixed(2)}` : null,
     disposition ? `pair: ${disposition}` : null, note].filter(Boolean).join(' · ');
   await logInboundIssueEvent(id, 'resolved', actor, words);
   return { row: await getInboundIssue(id), pair };
+}
+
+/**
+ * PH (or an admin) says a case is about pairs that are NOT sellable (owner, 2026-12-09).
+ *   a PAIR case     → its own flag, on or off
+ *   a SHIPMENT case → flagged "has not sellable pairs"; the pairs themselves are named by
+ *                     the caller (openInboundIssues, one held pair case each)
+ * Only an open case. Returns the row, or null when it was resolved meanwhile.
+ */
+export async function setInboundNotSellable(id, { actor, on = true, detail = null }) {
+  const rows = await db()`UPDATE inbound_issues SET not_sellable = ${on === true}, updated_at = now(), last_activity_at = now()
+                           WHERE id = ${id} AND status <> 'resolved' RETURNING id`;
+  if (!rows.length) return null;
+  await logInboundIssueEvent(id, on ? 'not_sellable' : 'sellable_again', actor, detail);
+  return getInboundIssue(id);
+}
+
+/**
+ * The pairs a SHIPMENT case could be about: everything received in its box (or in its batch
+ * when the case names no box), so PH can tick the ones that are not sellable. `held` = already
+ * held by an open case; `flagged` = an open case already says it is not sellable.
+ */
+export async function inboundIssuePairs(row) {
+  if (!row?.batch_id) return [];
+  const rows = await db()`
+    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, bx.box_number,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved') AS held,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved' AND o.not_sellable) AS flagged
+      FROM items i LEFT JOIN batch_boxes bx ON bx.id = i.box_id
+     WHERE i.batch_id = ${row.batch_id}
+       AND (${row.box_id ?? null}::bigint IS NULL OR i.box_id = ${row.box_id ?? null}::bigint)
+     ORDER BY bx.box_number NULLS FIRST, i.sku, i.size, i.vin
+     LIMIT 600`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+
+/** The open cases about one pair (ids, oldest first). */
+export async function openInboundIssueIdsForItem(itemId) {
+  const rows = await db()`SELECT id FROM inbound_issues WHERE item_id = ${itemId} AND status <> 'resolved' ORDER BY id`;
+  return rows.map((r) => Number(r.id));
 }
 
 /** Back to work after a close that was wrong. The pair is NOT re-held (it may be sold by now). */
@@ -17990,4 +18294,877 @@ export async function recentKcSendLines(minutes = 60, now = Date.now()) {
     WHERE dry_run = false AND created_at > now() - make_interval(mins => ${minutes + KC_SEND_ROW_MARGIN_MIN})`;
   const lines = rows.flatMap((r) => (Array.isArray(r.lines) ? r.lines : []));
   return lines.filter((l) => { const t = Date.parse(l?.at); return !Number.isFinite(t) || now - t < minutes * 60_000; });
+}
+
+// ── Restock (docs/context/restock.md) ────────────────────────────────────────────────
+// What the restock job reads from OUR database (sales come from Shopify), and the two tables
+// it writes: `restock_rows` (the list the page shows, replaced whole by every run) and
+// `restock_alerted` (what the Telegram group has already been told).
+
+/** Shopify's copy of every size, for the styles that have a style code. */
+export async function restockVariants() {
+  return db()`
+    SELECT style, size, qty, product_title, image, status
+      FROM shopify_listing_variants
+     WHERE coalesce(btrim(style), '') <> ''`;
+}
+
+/**
+ * Pairs waiting to be listed: ours, in the building, not on Shopify yet (`synced_shopify`
+ * false), per code + size. ONLY pairs the PH team will list — the same four exclusions as
+ * every PH path, because /ph/restock shows this number: PH_EXCLUDED_KINDS (in-store,
+ * existing stock, empty boxes), pre-sell holds, the waitlist, and the held statuses
+ * (no box, box swap, issue). A held pair is not a reason to stop buying.
+ */
+export async function restockNotListed() {
+  return db()`
+    SELECT upper(btrim(i.sku)) AS sku, btrim(coalesce(i.size, '')) AS size, count(*)::int AS qty
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND i.status NOT IN ('sold', 'shipped', 'missing', 'issue', 'pre_sold', 'no_box', 'box_swap')
+       AND NOT coalesce(i.synced_shopify, false)
+       AND NOT coalesce(i.pre_sell, false)
+       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+       AND coalesce(btrim(i.sku), '') <> ''
+     GROUP BY 1, 2`;
+}
+
+/**
+ * Pre-sell stock, one entry per row (docs/context/presell-listings.md): listed on Alias +
+ * StockX from its own stock, never on Shopify.
+ *   remaining     still for sale AND still pre-sell's: qty − sold − released_qty. A pair that
+ *                 arrived and was RELEASED to ordinary inventory (claimPresellArrival) is an
+ *                 `items` pair from then on — in "here, not listed" until PH lists it, in
+ *                 Shopify's stock after, gone when it sells. Counting it here too is how a
+ *                 shoe with nothing left read as covered.
+ *   links         per order still on its way: `qty` = pairs of this row pre-listed against it
+ *                 (presell_stock_po), `sold` = sales recorded against it (presell_sales.po_id,
+ *                 cancelled ones left out). Those are the SAME pairs as that order's, so
+ *                 src/lib/restock.js netSupply counts them once, order by order.
+ *   unattributed  sales of this row with no order on record.
+ */
+export async function restockPresell(draftDays = 45) {
+  return db()`
+    SELECT upper(btrim(s.sku)) AS sku, btrim(coalesce(s.size, '')) AS size,
+           greatest(s.qty - s.sold - coalesce(s.released_qty, 0), 0)::int AS remaining,
+           greatest(s.sold - coalesce(att.n, 0), 0)::int                  AS unattributed,
+           coalesce(li.links, '[]'::jsonb)                                AS links
+      FROM presell_stock s
+      LEFT JOIN LATERAL (
+        SELECT count(*)::int AS n FROM presell_sales ps
+         WHERE ps.stock_id = s.id AND ps.po_id IS NOT NULL AND coalesce(ps.ship_state, '') <> 'cancelled'
+      ) att ON true
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('po_id', x.po_id, 'qty', x.qty, 'sold',
+                 (SELECT count(*) FROM presell_sales ps
+                   WHERE ps.stock_id = s.id AND ps.po_id = x.po_id AND coalesce(ps.ship_state, '') <> 'cancelled'))
+               ORDER BY p.created_at, x.po_id) AS links
+          FROM presell_stock_po x
+          JOIN purchase_orders p ON p.id = x.po_id
+         WHERE x.stock_id = s.id AND x.qty > 0 AND p.order_kind = 'shoes'
+           AND (p.status = 'shipped' OR (p.status = 'draft' AND p.created_at > now() - make_interval(days => ${draftDays})))
+      ) li ON true
+     WHERE coalesce(btrim(s.sku), '') <> ''`;
+}
+
+/**
+ * Pairs on shoe orders that have not started arriving: shipped, or a draft made in the last
+ * `draftDays` (an older draft is an order nobody finished, not stock on its way).
+ *
+ * An order can carry TWO lists of the same pairs (purchase-orders.md "TWO lists on one
+ * order"): the order-level list (`po_box_id IS NULL`, what we paid for) and the per-box
+ * packing list. Each order is read ONE way — its order-level list when it has one, else what
+ * its labels declare (never a replacement label) — the same rule as poExpectedByKey.
+ * One row per order + code + size: netSupply needs to know WHICH order a pair is on.
+ */
+export async function restockIncoming(draftDays = 45) {
+  return db()`
+    WITH l AS (
+      SELECT l.po_id, l.sku, l.size, l.qty_expected, l.po_box_id, b.kind AS box_kind,
+             bool_or(l.po_box_id IS NULL) OVER (PARTITION BY l.po_id) AS has_order_list
+        FROM po_lines l
+        JOIN purchase_orders p ON p.id = l.po_id
+        LEFT JOIN po_boxes b ON b.id = l.po_box_id
+       WHERE p.order_kind = 'shoes' AND l.dimensions IS NULL
+         AND (p.status = 'shipped' OR (p.status = 'draft' AND p.created_at > now() - make_interval(days => ${draftDays})))
+    )
+    SELECT po_id, upper(btrim(sku)) AS sku, btrim(coalesce(size, '')) AS size, sum(qty_expected)::int AS qty
+      FROM l
+     WHERE coalesce(btrim(sku), '') <> '' AND qty_expected > 0
+       AND ((has_order_list AND po_box_id IS NULL)
+         OR (NOT has_order_list AND box_kind IS DISTINCT FROM 'replacement'))
+     GROUP BY 1, 2, 3`;
+}
+
+/**
+ * Pairs approved on buying requests still being bought (approved or funded, no order raised
+ * yet, touched in the last `days`). Shown beside the stock, never added to it: an approval
+ * is a plan, and the shop may not have the size.
+ */
+export async function restockApproved(days = 21) {
+  return db()`
+    SELECT upper(btrim(l.sku)) AS sku, btrim(coalesce(l.size, '')) AS size, sum(coalesce(l.qty, 1))::int AS qty
+      FROM buy_cart_lines l
+      JOIN buy_carts c ON c.id = l.cart_id
+     WHERE l.status = 'approved' AND c.status IN ('approved', 'funded') AND c.po_id IS NULL
+       AND greatest(l.updated_at, c.created_at) > now() - make_interval(days => ${days})
+       AND coalesce(btrim(l.sku), '') <> ''
+     GROUP BY 1, 2`;
+}
+
+export const RESTOCK_SNAPSHOT_KEY = 'restock_snapshot';
+const restockNote = (value) => {
+  if (value == null) return null;
+  const o = JSON.parse(value);                    // an unreadable note is an error, never "no note"
+  return o && typeof o === 'object' ? o : null;
+};
+/**
+ * Replace the whole list with this run's rows — ONE transaction: every row, the removal of
+ * what the run no longer has, and the snapshot note (the settings and counts these rows were
+ * worked out with). A reader sees the old list or the new one, never half of each; a failure
+ * anywhere leaves the old list and its note exactly as they were.
+ *
+ * Saves are taken one at a time across every server instance (an advisory lock held for the
+ * transaction), and a run that STARTED before the list now saved is turned away: an older
+ * run finishing late must not put back the list — and the window — a newer one replaced.
+ * @returns {{ saved: true } | { superseded: true, by: string }}
+ */
+export async function saveRestockRows(rows, at, snapshot = {}) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('restock_rows_save'))`);
+    // A note that cannot be parsed must not stop the very save that would replace it.
+    let cur = null;
+    try { cur = restockNote((await client.query('SELECT value FROM app_settings WHERE key = $1', [RESTOCK_SNAPSHOT_KEY])).rows[0]?.value); } catch { cur = null; }
+    // `gen` names the publication. Two runs can start in the same millisecond, so the time
+    // alone cannot tell their rows apart; what is not of THIS publication goes.
+    const gen = String(snapshot.gen || at);
+    // ONE order for every run, shared with the run status (restockRunOrder): the start time,
+    // and the run's id to break a tie. A run that is EARLIER in that order than the list now
+    // saved is turned away — so the list and the status always describe the same run.
+    if (cur?.at && restockRunOrder(cur.at, cur.gen) > restockRunOrder(at, gen)) {
+      await client.query('ROLLBACK');
+      return { superseded: true, by: cur.at };
+    }
+    for (let i = 0; i < rows.length; i += 400) {
+      const chunk = JSON.stringify(rows.slice(i, i + 400).map((r) => ({
+        style: r.style, codes: (Array.isArray(r.codes) ? r.codes : []).join('/'), name: r.name || '', image: r.image || null, sold: r.sold, stock: r.stock,
+        days_left: r.days_left, state: r.state, good: !!r.good, covered: !!r.covered, not_listed: r.not_listed, presell: r.presell || 0,
+        incoming: r.incoming, approved: r.approved, suggest: r.suggest, last_sold: r.last_sold || null,
+        on_shopify: !!r.on_shopify, sizes: r.sizes,
+      })));
+      await client.query(`
+        INSERT INTO restock_rows (style, codes, name, image, sold, stock, days_left, state, good, covered, not_listed, presell, incoming, approved, suggest, last_sold, on_shopify, sizes, computed_at, gen)
+        SELECT x.style, x.codes, x.name, x.image, x.sold, x.stock, x.days_left, x.state, x.good, x.covered, x.not_listed, x.presell, x.incoming, x.approved, x.suggest, x.last_sold, x.on_shopify, x.sizes, $2::timestamptz, $3
+          FROM jsonb_to_recordset($1::jsonb) AS x(style text, codes text, name text, image text, sold int, stock int, days_left numeric, state text,
+               good boolean, covered boolean, not_listed int, presell int, incoming int, approved int, suggest int, last_sold text, on_shopify boolean, sizes jsonb)
+        ON CONFLICT (style) DO UPDATE SET
+          codes = EXCLUDED.codes, name = EXCLUDED.name, image = EXCLUDED.image, sold = EXCLUDED.sold, stock = EXCLUDED.stock, days_left = EXCLUDED.days_left,
+          state = EXCLUDED.state, good = EXCLUDED.good, covered = EXCLUDED.covered, not_listed = EXCLUDED.not_listed, presell = EXCLUDED.presell,
+          incoming = EXCLUDED.incoming, approved = EXCLUDED.approved, suggest = EXCLUDED.suggest, last_sold = EXCLUDED.last_sold,
+          on_shopify = EXCLUDED.on_shopify, sizes = EXCLUDED.sizes, computed_at = EXCLUDED.computed_at, gen = EXCLUDED.gen`, [chunk, at, gen]);
+    }
+    await client.query('DELETE FROM restock_rows WHERE gen IS DISTINCT FROM $1', [gen]);
+    await client.query(`
+      INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ($1, $2, 'restock', now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [RESTOCK_SNAPSHOT_KEY, JSON.stringify({ ...snapshot, at, gen })]);
+    await client.query('COMMIT');
+    return { saved: true };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * ONE order for every restock run, used by BOTH the saved list and the run status: when the
+ * run started, and — two runs can start in the same millisecond — its id. Comparable as a
+ * string. (An unreadable time sorts first: anything real replaces it.)
+ */
+export function restockRunOrder(startedAt, runId) {
+  const t = Date.parse(startedAt);
+  return `${String(Number.isFinite(t) ? t : 0).padStart(15, '0')}|${runId ?? ''}`;
+}
+
+/**
+ * ONE alert pass at a time, across every server instance — a Postgres SESSION advisory lock
+ * on its own connection, held for as long as `fn` runs. It has no lease to run out while a
+ * send waits on Telegram, it cannot be released by anyone else, and if the process dies the
+ * connection goes and Postgres frees it. → fn's result, or `{ busy: true }` when another
+ * pass holds it (that pass is doing this work).
+ */
+export async function withRestockAlertLock(fn) {
+  const client = await pool().connect();
+  let held = false;
+  try {
+    held = (await client.query(`SELECT pg_try_advisory_lock(hashtext('restock_alert_pass')) AS ok`)).rows[0]?.ok === true;
+    if (!held) return { busy: true };
+    return await fn();
+  } finally {
+    if (held) { try { await client.query(`SELECT pg_advisory_unlock(hashtext('restock_alert_pass'))`); } catch { /* the connection is gone, and the lock with it */ } }
+    client.release();
+  }
+}
+
+/**
+ * The run's status (app_settings.restock_run), written only when it is not OLDER news than
+ * what is there: a run that started earlier and reports late — "running" after a newer run is
+ * done, or "error" after a newer run published — must not replace the newer run's status.
+ * One writer at a time (advisory lock), compared on `startedAt`.
+ * @returns {boolean} written
+ */
+export async function setRestockRun(state, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('restock_run_state'))`);
+    let cur = null;
+    try { cur = JSON.parse((await client.query(`SELECT value FROM app_settings WHERE key = 'restock_run'`)).rows[0]?.value || 'null'); } catch { cur = null; }
+    // The same order as the saved list's (restockRunOrder): start time, then the run's id.
+    const newer = cur?.startedAt && state?.startedAt && restockRunOrder(cur.startedAt, cur.runId) > restockRunOrder(state.startedAt, state.runId);
+    if (!newer) {
+      await client.query(`
+        INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ('restock_run', $1, $2, now())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`, [JSON.stringify(state), by || null]);
+    }
+    await client.query('COMMIT');
+    return !newer;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+const RESTOCK_JOB = `good AND state IN ('sold_out', 'low', 'sizes_out')`;
+const RESTOCK_ORDER = `CASE state WHEN 'sold_out' THEN 0 WHEN 'low' THEN 1 WHEN 'sizes_out' THEN 2 WHEN 'unknown' THEN 3 ELSE 4 END, sold DESC, style`;
+// Several reads that must describe ONE saved list: run in a single REPEATABLE READ
+// transaction, so a refresh that commits between two of them is not seen by the later one.
+// (READ COMMITTED — the default — takes a new snapshot per statement: the rows of one list
+// could come back with the note, and so the sales window, of the next.)
+async function restockRead(fn) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const out = await fn((text, values) => client.query(text, values).then((r) => r.rows));
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+const readNote = async (q) => restockNote((await q('SELECT value FROM app_settings WHERE key = $1', [RESTOCK_SNAPSHOT_KEY]))[0]?.value);
+
+/**
+ * The page's read — rows, counts and the note they were made with, all of ONE saved list.
+ * No search = the restock jobs (good seller, low or out), `covered` ones only when asked.
+ * A search looks at EVERY shoe, good seller or not, by name or by any of the codes typed
+ * ("A / B" finds a shoe saved under either). `more` = there are rows past `limit`.
+ */
+export async function readRestockView({ q = '', state = '', covered = false, limit = 200, _between = null } = {}) {
+  const term = String(q || '').trim();
+  // No ceiling a list could outgrow: "Show more" must reach the last shoe, and the table
+  // holds one row per shoe we carry (about 1,400), so the whole of it is a bounded answer.
+  const lim = Math.max(1, Math.min(1_000_000, Math.round(Number(limit)) || 200));
+  return restockRead(async (query) => {
+    let rows;
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const codes = term.split(/[/,|]/).map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean).map((c) => `%${c}%`);
+      // `codes` = every code the shoe goes by (it is shown under one; an order, a box or the
+      // sales may name another).
+      rows = await query(`
+        SELECT * FROM restock_rows
+         WHERE name ILIKE $1 OR coalesce(nullif(codes, ''), regexp_replace(upper(style), '[^A-Z0-9]', '', 'g')) LIKE ANY($2::text[])
+         ORDER BY ${RESTOCK_ORDER} LIMIT $3`, [like, codes, lim + 1]);
+    } else {
+      rows = await query(`
+        SELECT * FROM restock_rows
+         WHERE ${RESTOCK_JOB} AND ($1::boolean OR NOT covered) AND ($2 = '' OR state = $2)
+         ORDER BY ${RESTOCK_ORDER} LIMIT $3`, [!!covered, state || '', lim + 1]);
+    }
+    // Test seam only: something that happens between two of this read's statements.
+    if (_between) await _between();
+    const [c] = await query(`
+      SELECT count(*) FILTER (WHERE NOT covered AND state = 'sold_out')::int  AS sold_out,
+             count(*) FILTER (WHERE NOT covered AND state = 'low')::int       AS low,
+             count(*) FILTER (WHERE NOT covered AND state = 'sizes_out')::int AS sizes_out,
+             count(*) FILTER (WHERE covered)::int                             AS covered
+        FROM restock_rows WHERE ${RESTOCK_JOB}`);
+    const [all] = await query('SELECT count(*)::int AS n, max(computed_at) AS at FROM restock_rows');
+    return { rows: rows.slice(0, lim), more: rows.length > lim, counts: { ...c, shoes: all.n, at: all.at }, snapshot: await readNote(query) };
+  });
+}
+
+/** The alert pass's read: the jobs the group is told about, and the note of the SAME list. */
+export async function readRestockJobs() {
+  return restockRead(async (query) => ({
+    jobs: await query(`SELECT * FROM restock_rows WHERE ${RESTOCK_JOB} AND NOT covered ORDER BY ${RESTOCK_ORDER}`),
+    snapshot: await readNote(query),
+  }));
+}
+
+export async function listRestockAlerted() {
+  return db()`SELECT style, state, daily_state, sizes_out, sold_out_sent_at, daily_at FROM restock_alerted`;
+}
+/**
+ * Remember what a shoe looked like. `state` moves with every pass; `daily_state` and
+ * `sizes_out` move ONLY when a daily list carried the shoe (`daily`), because "new since the
+ * last list" has to be measured against the last list and not against half an hour ago.
+ */
+export async function upsertRestockAlerted(rows) {
+  if (!rows.length) return;
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.style, state: r.state, sizes_out: r.sizes_out || [], sold_out_sent: !!r.sold_out_sent, daily: !!r.daily })));
+  await db()`
+    INSERT INTO restock_alerted (style, state, daily_state, sizes_out, sold_out_sent_at, daily_at)
+    SELECT x.style, x.state, CASE WHEN x.daily THEN x.state END,
+           CASE WHEN x.daily THEN ARRAY(SELECT jsonb_array_elements_text(x.sizes_out)) ELSE '{}'::text[] END,
+           CASE WHEN x.sold_out_sent THEN now() END, CASE WHEN x.daily THEN now() END
+      FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, state text, sizes_out jsonb, sold_out_sent boolean, daily boolean)
+    ON CONFLICT (style) DO UPDATE SET
+      state = EXCLUDED.state,
+      daily_state = coalesce(EXCLUDED.daily_state, restock_alerted.daily_state),
+      sizes_out = CASE WHEN EXCLUDED.daily_at IS NOT NULL THEN EXCLUDED.sizes_out ELSE restock_alerted.sizes_out END,
+      sold_out_sent_at = coalesce(EXCLUDED.sold_out_sent_at, restock_alerted.sold_out_sent_at),
+      daily_at = coalesce(EXCLUDED.daily_at, restock_alerted.daily_at),
+      updated_at = now()`;
+}
+/**
+ * Take these sold-out shoes for THIS pass: each one's `sold_out_sent_at` is set only where it
+ * was empty, in one statement, and only the shoes this call actually took come back. Two
+ * passes running at once — on two instances, or one outliving the other's patience — cannot
+ * both take the same shoe, so a sellout is sent by at most one of them. A send that is then
+ * refused gives the shoes back (clearRestockSoldOut).
+ */
+export async function claimRestockSoldOut(rows) {
+  if (!rows.length) return [];
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.style, state: r.state })));
+  const out = await db()`
+    INSERT INTO restock_alerted (style, state, sold_out_sent_at)
+    SELECT x.style, x.state, now() FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, state text)
+    ON CONFLICT (style) DO UPDATE SET sold_out_sent_at = now(), state = EXCLUDED.state, updated_at = now()
+     WHERE restock_alerted.sold_out_sent_at IS NULL
+    RETURNING style`;
+  return out.map((r) => r.style);
+}
+// "Only while the list I read is still the saved one" — the guard on a pass's CLEAN-UP. A pass
+// that was held up (a slow send) may finish after a newer list was saved and a newer pass
+// recorded things against it; its clean-up is then stale and must do nothing. One statement,
+// so the check and the write cannot be split.
+/**
+ * These shoes left the list (restocked, covered, no longer a good seller): forget them, so a
+ * later sellout is news again. ONLY the shoes named — never "everything I did not see", which
+ * would delete what a newer pass has just recorded — and only while `gen` is still the saved list.
+ */
+export async function forgetRestockAlerted(styles, gen) {
+  if (!styles.length) return;
+  await db()`DELETE FROM restock_alerted WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
+}
+/** Everything not on the first list ever seen (the seeding pass; nothing can be newer yet). */
+export async function pruneRestockAlerted(keepStyles) {
+  await db()`DELETE FROM restock_alerted WHERE NOT (style = ANY(${keepStyles}::text[]))`;
+}
+/**
+ * The "sold out" message may be sent again. With `gen`: back above zero on THAT list, and only
+ * while it is still the saved one. Without: a refused send giving back its own claim.
+ */
+export async function clearRestockSoldOut(styles, gen = null) {
+  if (!styles.length) return;
+  if (gen == null) {
+    await db()`UPDATE restock_alerted SET sold_out_sent_at = NULL, updated_at = now() WHERE style = ANY(${styles}::text[])`;
+  } else {
+    await db()`UPDATE restock_alerted SET sold_out_sent_at = NULL, updated_at = now()
+                WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
+  }
+}
+
+// ── Full warehouse recount (docs/context/recount.md, src/lib/recount.js) ────────────────
+// Scan the shelf, then every pair on it: sticker, then box. A pair is counted the moment
+// it is scanned (one small transaction per pair — nothing waits on a "save" that a dead
+// phone battery can lose). Closing the count takes every live pair nobody scanned out of
+// live stock, and keeps what each one was so the close can be undone.
+
+const RECOUNT_COLS = `id, name, status, batch_id, started_by, started_at, closed_by, closed_at, close_summary`;
+const recountRow = (r) => (r ? { ...r, id: Number(r.id), batch_id: r.batch_id == null ? null : Number(r.batch_id) } : null);
+
+export async function getOpenRecount() {
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE status = 'open' ORDER BY id DESC LIMIT 1`);
+  return recountRow(rows[0]);
+}
+export async function getRecount(id) {
+  if (!Number.isInteger(Number(id)) || Number(id) <= 0) return null;
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE id = $1`, [Number(id)]);
+  return recountRow(rows[0]);
+}
+/** The open count, else the newest one (so the page can still show a closed count's result). */
+export async function currentRecount() {
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts ORDER BY (status = 'open') DESC, id DESC LIMIT 1`);
+  return recountRow(rows[0]);
+}
+/** Start a count. Returns null when one is already open (the unique index decides, not a read). */
+export async function startRecount(name, by) {
+  try {
+    const rows = await rawQuery(
+      `INSERT INTO recounts (name, started_by) VALUES ($1, $2) RETURNING ${RECOUNT_COLS}`, [name, by || null]);
+    return recountRow(rows[0]);
+  } catch (e) {
+    if (e.code === '23505') return null;
+    throw e;
+  }
+}
+
+const RECOUNT_ITEM_SQL = `
+  SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.image_url, i.status, i.with_box, i.cost, i.gender,
+         i.location_id, i.location_code, i.recount_id, i.recounted_at, i.recounted_by, i.recount_missing_id,
+         b.kind, l.label AS location_label
+    FROM items i
+    LEFT JOIN batches b ON b.id = i.batch_id
+    LEFT JOIN locations l ON l.id = i.location_id`;
+/** The pair a sticker belongs to, with what the count needs to know about it. */
+export async function recountItemByVin(vin) {
+  const rows = await rawQuery(`${RECOUNT_ITEM_SQL} WHERE i.vin = $1 LIMIT 1`, [String(vin || '').trim().toUpperCase()]);
+  return rows[0] || null;
+}
+
+/**
+ * Which shoe and size a box barcode is, from pairs we already hold with that barcode. Asked
+ * BEFORE any catalogue: it is one indexed read, and a count scans the same box codes all day.
+ * Returns null when we hold none, or when our own pairs disagree about it (then the
+ * catalogue is asked).
+ */
+export async function recountBoxFromStock(upc) {
+  const d = String(upc || '').replace(/\D/g, '');
+  if (d.length < 8) return null;
+  const bare = d.replace(/^0+/, '');
+  const forms = [...new Set([d, bare, bare.padStart(12, '0'), bare.padStart(13, '0'), bare.padStart(14, '0')])];
+  const rows = await rawQuery(`
+    SELECT i.sku, i.size, i.name, i.image_url, i.gender
+      FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.upc = ANY($1::text[]) AND coalesce(i.sku, '') <> '' AND coalesce(i.size, '') <> ''
+       AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
+     ORDER BY i.created_at DESC LIMIT 12`, [forms, RECOUNT_SKIP_KINDS]);
+  if (!rows.length) return null;
+  const key = (r) => `${String(r.sku).toUpperCase()}|${String(r.size).toUpperCase().replace(/\s+/g, '')}`;
+  if (new Set(rows.map(key)).size > 1) return null;
+  const r = rows[0];
+  return { sku: r.sku, size: r.size, name: r.name || null, image: r.image_url || null, gender: r.gender || null };
+}
+
+/** One row of the scan log. Never throws: the log must not undo the scan it describes. */
+export async function recountLogScan(s) {
+  try {
+    await rawQuery(`
+      INSERT INTO recount_scans (recount_id, result, reason, checked_by, vin, item_id, sku, size, name, upc,
+                                 replaced_vin, location_id, location_code, note, username, user_name)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+    [s.recountId, s.result, s.reason || null, s.checkedBy || null, s.vin || null, s.itemId ?? null, s.sku || null,
+      s.size || null, s.name || null, s.upc || null, s.replacedVin || null, s.locationId ?? null,
+      s.locationCode || null, s.note ? String(s.note).slice(0, 400) : null, s.username || null, s.userName || null]);
+  } catch (e) { console.error('[recount] scan not logged:', e.message); }
+}
+
+/**
+ * Count a pair on a shelf. `move` = it was already counted and is being scanned again on
+ * another shelf (the shelf follows the pair). One transaction; the WHERE on recount_id is
+ * what makes two phones scanning the same sticker count it once.
+ * @returns {{ counted: boolean, already?: boolean, shelved: boolean, status: string }}
+ */
+export async function recountCountItem({ recount, item, location, checkedBy, who, note = null, upc = null, move = false }) {
+  const after = statusAfterCount(item);
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const up = await client.query(`
+      UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2, recount_missing_id = NULL,
+             status = $3,
+             location_id = CASE WHEN $4 THEN $5::bigint ELSE location_id END,
+             location_code = CASE WHEN $4 THEN $6 ELSE location_code END,
+             updated_at = now()
+       WHERE id = $7 AND status NOT IN ('sold','shipped','used')
+         AND (${move ? 'recount_id = $1' : 'recount_id IS DISTINCT FROM $1'})
+      RETURNING id`,
+    [recount.id, who.userName || who.username || null, after.status, after.shelve, location.id, location.code, item.id]);
+    if (!up.rowCount) { await client.query('ROLLBACK'); return { counted: false, already: true, shelved: false, status: item.status }; }
+    const by = who.userName || who.username || null;
+    const placed = after.shelve && (String(item.location_id ?? '') !== String(location.id) || item.status !== after.status);
+    if (placed) {
+      await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'shelved', $2::jsonb, $3)`,
+        [item.id, JSON.stringify({ locationCode: location.code, label: location.label, from: item.status, gotBox: false, shelved: true, recount: recount.id }), by]);
+    }
+    if (!move) {
+      await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
+        [item.id, JSON.stringify({ recount: recount.id, name: recount.name, label: after.shelve ? (location.label || location.code) : null, checkedBy, wasMissing: item.status === 'missing' }), by]);
+    }
+    await client.query(`
+      INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, location_id, location_code, note, username, user_name)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    [recount.id, move ? 'moved' : 'counted', checkedBy || null, item.vin, item.id, item.sku, item.size, item.name, upc || item.upc || null,
+      location.id, location.code, note, who.username || null, who.userName || null]);
+    await client.query('COMMIT');
+    return { counted: true, shelved: after.shelve, status: after.status };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/** The batch every new-sticker pair of this count is filed under — made on first use, once. */
+async function recountBatchId(recount, by) {
+  if (recount.batch_id) return recount.batch_id;
+  const batch = await createBatch({ kind: 'existing', origin: `Recount: ${recount.name}`.slice(0, 80) }, by);
+  const took = await rawQuery(`UPDATE recounts SET batch_id = $1 WHERE id = $2 AND batch_id IS NULL RETURNING batch_id`, [batch.id, recount.id]);
+  if (took.length) return Number(batch.id);
+  // Another phone made it first: ours is empty, take it back out and use theirs.
+  await dropEmptyBatch(batch.id).catch(() => {});
+  const cur = await getRecount(recount.id);
+  return cur.batch_id;
+}
+
+/**
+ * A pair gets a NEW sticker and is counted under it. The new pair goes in FIRST — a sticker
+ * already on another shoe fails there (unique VIN) before anything else is touched — and
+ * only then is the old sticker's record retired (`wrong_sticker` only; never a sold or
+ * shipped one: that money already happened).
+ * @returns {{ vin, itemId, retired: string|null, retireBlocked: boolean }}
+ */
+export async function recountAddPair({ recount, location, newVin, shoe, reason, oldItem = null, who }) {
+  const by = who.userName || who.username || '';
+  // CLAIM the old sticker before anything else: two phones replacing the same wrong sticker
+  // (or one counting it while the other replaces it) must not both win. The claim marks it
+  // counted in this count, which is exactly what every other action refuses on.
+  const retiring = retiresOldSticker(reason) && !!oldItem;
+  if (retiring) {
+    const claim = await rawQuery(`
+      UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2
+       WHERE id = $3 AND recount_id IS DISTINCT FROM $1 AND status NOT IN ('sold','shipped','used')
+      RETURNING id`, [recount.id, by, oldItem.id]);
+    if (!claim.length) { const e = new Error('claimed'); e.claimed = true; throw e; }
+  }
+  const unclaim = () => (retiring
+    ? rawQuery(`UPDATE items SET recount_id = $1, recounted_at = $2, recounted_by = $3 WHERE id = $4`,
+      [oldItem.recount_id ?? null, oldItem.recounted_at ?? null, oldItem.recounted_by ?? null, oldItem.id]).catch(() => {})
+    : null);
+  let batchId; let created;
+  try {
+    batchId = await recountBatchId(recount, by);
+  } catch (e) { await unclaim(); throw e; }
+  // A replacement of the same shoe (only the size was wrong) keeps what that pair cost.
+  const cost = reason === 'wrong_sticker' && oldItem && oldItem.cost != null && shoe.sameSkuAsOld ? oldItem.cost : null;
+  try {
+    [created] = await insertItems(batchId, [{
+      vin: newVin, name: shoe.name || shoe.sku, sku: shoe.sku, size: shoe.size, upc: shoe.upc || null,
+      image: shoe.image || null, gender: shoe.gender || null, cost, source: 'manual', withBox: true,
+    }], by);
+  } catch (e) { await unclaim(); throw e; }   // e.g. the new sticker is already on another pair
+  await insertIntakeEvents([created.id], by, 'existing');
+  await rawQuery(`
+    WITH up AS (
+      UPDATE items SET status = 'in_stock', location_id = $1, location_code = $2,
+             recount_id = $3, recounted_at = now(), recounted_by = $4, updated_at = now()
+       WHERE id = $5 RETURNING id
+    ), ev AS (
+      INSERT INTO item_events (item_id, type, details, created_by)
+      SELECT id, 'shelved', $6::jsonb, $4 FROM up
+    )
+    INSERT INTO item_events (item_id, type, details, created_by)
+    SELECT id, 'recounted', $7::jsonb, $4 FROM up`,
+  [location.id, location.code, recount.id, by, created.id,
+    JSON.stringify({ locationCode: location.code, label: location.label, from: 'needs_shelf', gotBox: false, shelved: true, recount: recount.id }),
+    JSON.stringify({ recount: recount.id, name: recount.name, label: location.label || location.code, newSticker: reason, replaced: oldItem?.vin || null })]);
+
+  let retired = null; let retireBlocked = false;
+  if (retiring) {
+    const r = await deleteItems([oldItem.vin], `Wrong sticker at recount (${recount.name}) — pair now wears ${created.vin}`, by);
+    if (r.deleted.length) retired = oldItem.vin; else retireBlocked = true;
+  }
+  const base = { recountId: recount.id, locationId: location.id, locationCode: location.code, username: who.username, userName: who.userName };
+  await recountLogScan({ ...base, result: 'new_sticker', reason, vin: created.vin, itemId: created.id, sku: shoe.sku, size: shoe.size,
+    name: shoe.name, upc: shoe.upc, replacedVin: oldItem?.vin || shoe.oldVin || null });
+  if (retired) {
+    await recountLogScan({ ...base, result: 'retired', reason, vin: retired, itemId: oldItem.id, sku: oldItem.sku, size: oldItem.size,
+      name: oldItem.name, replacedVin: created.vin, note: `record said ${oldItem.sku || '—'} size ${oldItem.size || '—'}` });
+  }
+  return { vin: created.vin, itemId: Number(created.id), retired, retireBlocked };
+}
+
+// "Should have been scanned": a live pair, one that wears a sticker, that was in the system
+// before the count started. $1 = recount id, $2 = started_at.
+const RECOUNT_SCOPE = `
+      i.status <> ALL($3::text[])
+  AND (b.kind IS NULL OR b.kind <> ALL($4::text[]))
+  AND i.no_sticker = false
+  AND i.created_at < $2::timestamptz`;
+const scopeArgs = (rc) => [rc.id, rc.started_at, RECOUNT_CLOSE_SKIP_STATUSES, RECOUNT_SKIP_KINDS];
+
+/** The numbers on the Progress tab. `username` adds that person's own tally. */
+export async function recountProgress(rc, username = null) {
+  const [[tot], [scans], people, mine, shelves] = await Promise.all([
+    rawQuery(`
+      SELECT count(*) FILTER (WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used'))::int AS counted,
+             count(*) FILTER (WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE})::int AS remaining
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id`, scopeArgs(rc)),
+    rawQuery(`
+      SELECT count(*) FILTER (WHERE result = 'new_sticker')::int AS new_stickers,
+             count(*) FILTER (WHERE result = 'new_sticker' AND reason = 'no_sticker')::int AS no_sticker,
+             count(*) FILTER (WHERE result = 'retired')::int AS retired,
+             count(*) FILTER (WHERE result = 'refused')::int AS refused
+        FROM recount_scans WHERE recount_id = $1`, [rc.id]),
+    rawQuery(`
+      SELECT coalesce(user_name, username, '—') AS who,
+             count(*) FILTER (WHERE result IN ('counted','new_sticker'))::int AS pairs,
+             count(*) FILTER (WHERE result = 'new_sticker')::int AS new_stickers,
+             max(created_at) AS last_at
+        FROM recount_scans WHERE recount_id = $1 GROUP BY 1 ORDER BY 2 DESC`, [rc.id]),
+    username ? rawQuery(`
+      SELECT id, result, reason, vin, sku, size, name, replaced_vin, location_code, note, created_at
+        FROM recount_scans WHERE recount_id = $1 AND username = $2 ORDER BY id DESC LIMIT 25`, [rc.id, username]) : [],
+    rawQuery(`
+      SELECT (SELECT count(*)::int FROM locations WHERE active) AS total,
+             (SELECT count(DISTINCT location_id)::int FROM recount_scans
+               WHERE recount_id = $1 AND location_id IS NOT NULL AND result IN ('counted','moved','new_sticker')) AS scanned`, [rc.id]),
+  ]);
+  return {
+    counted: tot.counted, remaining: tot.remaining, ...scans,
+    shelves: shelves[0], people, mine,
+  };
+}
+
+/**
+ * The lists behind the numbers, uncapped (they become CSV files):
+ *   remaining   live pairs nobody has scanned yet — what closing would take out
+ *   changes     every new sticker and every retired one
+ *   refused     scans that were not counted, and why
+ *   shelves     pairs counted per shelf
+ *   not_found   what a CLOSED count took out
+ * `withCost` = admins only.
+ */
+export async function recountReport(rc, list, { withCost = false } = {}) {
+  const cost = withCost ? 'i.cost' : 'NULL::numeric AS cost';
+  if (list === 'remaining') {
+    return await rawQuery(`
+      SELECT i.vin, i.sku, i.size, i.name, i.status, i.location_code, ${cost}, b.batch_code, b.supplier_name,
+             coalesce(b.date_received::text, to_char(i.created_at AT TIME ZONE 'America/New_York', 'YYYY-MM-DD')) AS received
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}
+       ORDER BY i.location_code NULLS LAST, upper(coalesce(i.sku, '')), i.size, i.vin`, scopeArgs(rc));
+  }
+  if (list === 'not_found') {
+    return await rawQuery(`
+      SELECT n.vin, n.sku, n.size, n.name, n.prev_status AS status, n.prev_location_code AS location_code,
+             ${withCost ? 'n.cost' : 'NULL::numeric AS cost'}, n.restored_at
+        FROM recount_not_found n WHERE n.recount_id = $1
+       ORDER BY n.prev_location_code NULLS LAST, upper(coalesce(n.sku, '')), n.size, n.vin`, [rc.id]);
+  }
+  if (list === 'shelves') {
+    return await rawQuery(`
+      SELECT i.location_code, l.label, l.warehouse, l.area, count(*)::int AS pairs,
+             max(i.recounted_at) AS last_at, string_agg(DISTINCT i.recounted_by, ', ') AS people
+        FROM items i LEFT JOIN locations l ON l.id = i.location_id
+       WHERE i.recount_id = $1 AND i.location_code IS NOT NULL
+       GROUP BY 1, 2, 3, 4 ORDER BY 1`, [rc.id]);
+  }
+  const results = list === 'refused' ? ['refused'] : ['new_sticker', 'retired'];
+  return await rawQuery(`
+    SELECT result, reason, vin, replaced_vin, sku, size, name, upc, location_code, note,
+           coalesce(user_name, username) AS who, created_at
+      FROM recount_scans WHERE recount_id = $1 AND result = ANY($2::text[]) ORDER BY id`, [rc.id, results]);
+}
+
+/**
+ * Close the count: every live pair nobody scanned becomes Missing ("not found at the
+ * recount") and leaves its shelf; what it was is kept in recount_not_found. One transaction,
+ * set-based — it is thousands of rows. `Missing` and not `Sold`: there is no order behind
+ * these pairs, and marking them sold would put sales in the reports that never happened.
+ * A pair that turns up later is put back by scanning it onto a shelf, like any Missing pair.
+ * @returns the summary stored on the count, or null when it was not open any more.
+ */
+export async function closeRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'open' FOR UPDATE`, [rc.id]);
+    if (!lock.rowCount) { await client.query('ROLLBACK'); return null; }
+    // A close after an Undo makes a fresh list: nothing of the earlier one is carried over.
+    await client.query(`DELETE FROM recount_not_found WHERE recount_id = $1`, [rc.id]);
+    const gone = await client.query(`
+      INSERT INTO recount_not_found (recount_id, item_id, vin, sku, size, name, cost, prev_status, prev_location_id, prev_location_code)
+      SELECT $1, i.id, i.vin, i.sku, i.size, i.name, i.cost, i.status, i.location_id, i.location_code
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}
+      ON CONFLICT (recount_id, item_id) DO UPDATE SET restored_at = NULL, prev_status = EXCLUDED.prev_status,
+             prev_location_id = EXCLUDED.prev_location_id, prev_location_code = EXCLUDED.prev_location_code
+      RETURNING item_id`, scopeArgs(rc));
+    const ids = gone.rows.map((r) => r.item_id);
+    if (ids.length) {
+      await client.query(`
+        INSERT INTO item_events (item_id, type, details, created_by)
+        SELECT n.item_id, 'recount_not_found', jsonb_build_object('recount', $1::bigint, 'name', $2::text, 'from', n.prev_status, 'shelf', n.prev_location_code), $3
+          FROM recount_not_found n WHERE n.recount_id = $1 AND n.item_id = ANY($4::bigint[])`, [rc.id, rc.name, by || null, ids]);
+      await client.query(`
+        UPDATE items SET status = 'missing', recount_missing_id = $1, location_id = NULL, updated_at = now()
+         WHERE id = ANY($2::bigint[])`, [rc.id, ids]);
+    }
+    const { rows: [sum] } = await client.query(`
+      SELECT count(*)::int AS counted,
+             coalesce(sum(i.cost), 0)::numeric(14,2) AS counted_cost,
+             count(*) FILTER (WHERE i.cost IS NULL)::int AS counted_no_cost
+        FROM items i WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used')`, [rc.id]);
+    const { rows: [nf] } = await client.query(`
+      SELECT coalesce(sum(cost), 0)::numeric(14,2) AS cost, count(*) FILTER (WHERE cost IS NULL)::int AS no_cost
+        FROM recount_not_found WHERE recount_id = $1 AND restored_at IS NULL`, [rc.id]);
+    const summary = {
+      counted: sum.counted, countedCost: Number(sum.counted_cost), countedNoCost: sum.counted_no_cost,
+      notFound: ids.length, notFoundCost: Number(nf.cost), notFoundNoCost: nf.no_cost,
+    };
+    await client.query(`UPDATE recounts SET status = 'closed', closed_by = $2, closed_at = now(), close_summary = $3::jsonb WHERE id = $1`,
+      [rc.id, by || null, JSON.stringify(summary)]);
+    await client.query('COMMIT');
+    return summary;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Undo a close: the count is open again and every pair it took out goes back to what it
+ * was — but only a pair that is STILL as the close left it (Missing, by this count). One
+ * that has since been found, sold or changed by hand is left alone.
+ * @returns {{ restored: number } | null} null when another count is open, or this one is not closed.
+ */
+export async function reopenRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'closed' FOR UPDATE`, [rc.id]);
+    const other = await client.query(`SELECT 1 FROM recounts WHERE status = 'open'`);
+    if (!lock.rowCount || other.rowCount) { await client.query('ROLLBACK'); return null; }
+    const back = await client.query(`
+      UPDATE items i SET recount_missing_id = NULL, updated_at = now(),
+             -- In Stock means "on a shelf": a pair whose shelf is gone comes back as needs-shelf.
+             status = CASE WHEN n.prev_status = 'in_stock' AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id)
+                           THEN 'needs_shelf' ELSE n.prev_status END,
+             location_id = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_id ELSE NULL END,
+             location_code = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_code ELSE NULL END
+        FROM recount_not_found n
+       WHERE n.recount_id = $1 AND n.restored_at IS NULL AND i.id = n.item_id
+         AND i.status = 'missing' AND i.recount_missing_id = $1
+      RETURNING i.id`, [rc.id]);
+    const ids = back.rows.map((r) => r.id);
+    if (ids.length) {
+      await client.query(`UPDATE recount_not_found SET restored_at = now() WHERE recount_id = $1 AND item_id = ANY($2::bigint[])`, [rc.id, ids]);
+      await client.query(`
+        INSERT INTO item_events (item_id, type, details, created_by)
+        SELECT unnest($2::bigint[]), 'recount_reopened', jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null]);
+    }
+    await client.query(`UPDATE recounts SET status = 'open', closed_by = NULL, closed_at = NULL, close_summary = NULL WHERE id = $1`, [rc.id]);
+    await client.query('COMMIT');
+    return { restored: ids.length };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mailboxes read by our own server (docs/context/mailboxes.md). pass_enc never leaves the server:
+// listMailAccounts leaves it out, and only mailAccountWithSecret (the IMAP login) returns it.
+// ---------------------------------------------------------------------------------------------
+export async function listMailAccounts() {
+  const rows = await db()`
+    SELECT a.id, a.provider, a.username, a.mailbox, a.host, a.folders, a.enabled, a.last_ok_at, a.last_error, a.last_error_at,
+           a.created_by, a.created_at, a.updated_by, a.updated_at,
+           coalesce((SELECT json_agg(json_build_object('folder', f.folder, 'read_count', f.read_count, 'checked_at', f.checked_at, 'error', f.error) ORDER BY f.folder)
+                       FROM mail_account_folders f WHERE f.account_id = a.id), '[]'::json) AS positions
+      FROM mail_accounts a ORDER BY a.id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function mailAccountWithSecret(id) {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE id = ${id}`;
+  return rows[0] ? { ...rows[0], id: Number(rows[0].id) } : null;
+}
+export async function enabledMailAccountsWithSecret() {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE enabled ORDER BY id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function countEnabledMailAccounts() {
+  const rows = await db()`SELECT count(*)::int AS n, count(*) FILTER (WHERE provider = 'gmail')::int AS gmail FROM mail_accounts WHERE enabled`;
+  return { n: rows[0].n, gmail: rows[0].gmail };
+}
+// A new mailbox, or the same address connected again (a new app password, new folders).
+export async function saveMailAccount({ provider, username, mailbox, host, folders, passEnc, by }) {
+  const rows = await db()`
+    INSERT INTO mail_accounts (provider, username, mailbox, host, folders, pass_enc, created_by, updated_by, last_ok_at)
+    VALUES (${provider}, ${username}, ${mailbox}, ${host}, ${JSON.stringify(folders)}::jsonb, ${passEnc}, ${by || null}, ${by || null}, now())
+    ON CONFLICT (mailbox) DO UPDATE
+       SET provider = EXCLUDED.provider, username = EXCLUDED.username, host = EXCLUDED.host, pass_enc = EXCLUDED.pass_enc,
+           enabled = true, last_ok_at = now(), last_error = NULL, last_error_at = NULL, updated_by = EXCLUDED.updated_by, updated_at = now()
+    RETURNING id`;
+  return Number(rows[0].id);
+}
+export async function setMailAccountFolders(id, folders, by) {
+  await db()`UPDATE mail_accounts SET folders = ${JSON.stringify(folders)}::jsonb, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function setMailAccountEnabled(id, enabled, by) {
+  await db()`UPDATE mail_accounts SET enabled = ${!!enabled}, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function deleteMailAccount(id) {
+  const rows = await db()`DELETE FROM mail_accounts WHERE id = ${id} RETURNING mailbox`;
+  return rows[0]?.mailbox || null;
+}
+export async function noteMailAccountOk(id) {
+  await db()`UPDATE mail_accounts SET last_ok_at = now(), last_error = NULL, last_error_at = NULL WHERE id = ${id}`;
+}
+export async function noteMailAccountError(id, error) {
+  await db()`UPDATE mail_accounts SET last_error = ${String(error || '').slice(0, 300)}, last_error_at = now() WHERE id = ${id}`;
+}
+export async function getMailFolderPosition(accountId, folder) {
+  const rows = await db()`SELECT uidvalidity, last_uid FROM mail_account_folders WHERE account_id = ${accountId} AND folder = ${folder}`;
+  return rows[0] && rows[0].uidvalidity != null ? { uidvalidity: Number(rows[0].uidvalidity), lastUid: Number(rows[0].last_uid) } : null;
+}
+// Where the reader is in a folder. The position never moves back within one uidvalidity.
+export async function setMailFolderPosition({ accountId, folder, uidvalidity, lastUid, added = 0 }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, uidvalidity, last_uid, read_count, checked_at, error)
+    VALUES (${accountId}, ${folder}, ${uidvalidity}, ${lastUid}, ${added}, now(), NULL)
+    ON CONFLICT (account_id, folder) DO UPDATE
+       SET last_uid = CASE WHEN mail_account_folders.uidvalidity = EXCLUDED.uidvalidity
+                           THEN greatest(mail_account_folders.last_uid, EXCLUDED.last_uid) ELSE EXCLUDED.last_uid END,
+           uidvalidity = EXCLUDED.uidvalidity,
+           read_count = mail_account_folders.read_count + EXCLUDED.read_count, checked_at = now(), error = NULL`;
+}
+export async function noteMailFolderError({ accountId, folder, error }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, checked_at, error)
+    VALUES (${accountId}, ${folder}, now(), ${String(error || '').slice(0, 300)})
+    ON CONFLICT (account_id, folder) DO UPDATE SET checked_at = now(), error = EXCLUDED.error`;
+}
+// Emails stored and not read yet: the fetch waits when the readers fall behind.
+export async function rawReceiptQueueDepth() {
+  const rows = await db()`SELECT count(*)::int AS n FROM receipt_raw_queue WHERE status IN ('queued', 'working')`;
+  return rows[0].n;
+}
+
+// A shoe's receipt name → its style code, remembered (api/_lib/receipt-parser/lookups.js).
+export async function getReceiptNameStyle(key) {
+  const rows = await db()`SELECT style_sku, product_name, colorway, brand, confidence, source_url, reason FROM receipt_name_styles WHERE name_key = ${key}`;
+  return rows[0] || null;
+}
+export async function saveReceiptNameStyle(r) {
+  await db()`
+    INSERT INTO receipt_name_styles (name_key, receipt_name, store, style_sku, product_name, colorway, brand, confidence, source_url, reason)
+    VALUES (${r.key}, ${r.receiptName}, ${r.store || null}, ${r.style_sku}, ${r.product_name || null}, ${r.colorway || null},
+            ${r.brand || null}, ${r.confidence || null}, ${r.source_url || null}, ${String(r.reason || '').slice(0, 500) || null})
+    ON CONFLICT (name_key) DO UPDATE
+       SET style_sku = EXCLUDED.style_sku, product_name = EXCLUDED.product_name, colorway = EXCLUDED.colorway, brand = EXCLUDED.brand,
+           confidence = EXCLUDED.confidence, source_url = EXCLUDED.source_url, reason = EXCLUDED.reason, store = EXCLUDED.store, cached_at = now()`;
 }

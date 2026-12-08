@@ -358,7 +358,8 @@ const ROUTES = {
   newinv:    { main: '/report',        ph: '/ph/new-inventory' },
   cancellations: { main: '/cancellations', ph: '/ph/cancellations' },
   inboundissues: { main: '/inbound-issues', ph: '/ph/inbound-issues' },
-  manifestreports: { main: '/manifest-reports', ph: '/ph/manifest-reports' },
+  // The Manifest Discrepancies page is part of Inbound Issues (2026-12-05).
+  manifestreports: { main: '/inbound-issues', ph: '/ph/inbound-issues' },
   expected:  { main: '/expected',      ph: '/ph/expected' },
   postatus:  { main: '/reconcile',     ph: '/ph/po-status' },
   ebaysync:  { main: '/ebay?tab=sync', ph: '/ph/ebay-listings?tab=sync' },
@@ -692,7 +693,7 @@ export function alertListReopened(cartId, actor) {
   });
 }
 
-export function alertListReclosed(cartId, actor) {
+export function alertListReclosed(cartId, actor, { autoDeclined = 0 } = {}) {
   fireAlert(async () => {
     const cart = await getBuyCart(cartId);
     if (!cart?.list_reopened_at || !deskInPlay(cart)) return null;
@@ -720,6 +721,9 @@ export function alertListReclosed(cartId, actor) {
       code: cart.cart_code,
       body: `${cart.buyer_name || 'The buyer'} closed ${cart.cart_code} again `
         + (what.length ? `— ${what.join('; ')}.` : 'with no changes.')
+        // The close turns down what nobody had answered (closeBuyCartList) — the desk is
+        // funding a total that those pairs are NOT part of, so it is said outright.
+        + (autoDeclined > 0 ? `\n${autoDeclined} pair${autoDeclined === 1 ? '' : 's'} had no answer yet and ${autoDeclined === 1 ? 'was' : 'were'} turned down automatically.` : '')
         + `\n${next}`,
       path: at('buying', `request=${Number(cart.id)}`),
     });
@@ -893,6 +897,7 @@ export function alertInboundIssueResolved(row, pair, by) {
   if (!row?.reported_by_user_id) return;
   const pairWord = pair?.removed ? ` The pair ${pair.removed} was returned and is off the inventory.`
     : pair?.released ? ` The pair ${pair.released} is back in stock — shelve it.`
+    : pair?.unsellable ? ` The pair ${pair.unsellable} stays with us but is NOT sellable — keep it aside, it will not be listed.`
     : pair?.stillHeld ? ` The pair ${pair.stillHeld} is still held by another open case.` : '';
   fireAlert(() => alertUsers('inbound.issue_resolved', {
     pick: (u) => String(u.id) === String(row.reported_by_user_id),

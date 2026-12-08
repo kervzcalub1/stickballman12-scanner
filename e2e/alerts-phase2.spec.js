@@ -294,14 +294,16 @@ test('the gift card desk hears when a request is re-opened, and when it closes a
   await expect.poll(() => issuerSays(t).length).toBe(1);
   expect(issuerSays(t)[0]).toContain(`closed ${code} again with no changes.\nNothing more to issue — $100.00 on cards covers the $100.00 to fund.`);
 
-  // 3. Re-opened, a pair added, closed again → what was added, and that it needs approving first.
+  // 3. Re-opened, a pair added, closed again with it still unanswered → the close turns it
+  //    down (2026-12-08), and the desk is told what was added and that it is not being funded.
   expect((await post(request, 'buyer', 'cart/submit', { cartId, reopen: true })).status).toBe(200);
   expect((await post(request, 'buyer', 'cart/line', { cartId, line: { sku: 'E2E-AL2-R2', size: '10', shelfPrice: 60 } })).status).toBe(200);
   t = calls.length;
-  expect((await post(request, 'buyer', 'cart/submit', { cartId })).status).toBe(200);
-  await expect.poll(() => issuerSays(t).filter((x) => /closed again/i.test(x)).length).toBe(1);
-  expect(issuerSays(t).find((x) => /closed again/i.test(x)))
-    .toContain(`again — added 1: E2E-AL2-R2 10.\n1 line still needs approving — you will get “Gift cards needed” with any top-up once they are decided.`);
+  expect((await post(request, 'buyer', 'cart/submit', { cartId })).status).toBe(409);   // must be said knowingly
+  expect((await post(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).status).toBe(200);
+  await expect.poll(() => issuerSays(t).filter((x) => /closed .* again/i.test(x)).length).toBe(1);
+  expect(issuerSays(t).find((x) => /closed .* again/i.test(x)))
+    .toContain(`again — added 1: E2E-AL2-R2 10.\n1 pair had no answer yet and was turned down automatically.\nNothing more to issue — $100.00 on cards covers the $100.00 to fund.`);
 });
 
 test('a request the desk has nothing to do with yet stays quiet on re-open', async ({ request }) => {

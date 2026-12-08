@@ -209,6 +209,12 @@ import('./api/_lib/waitlist-worker.js')
   .then((m) => m.startWaitlistWorker())
   .catch((e) => console.error('[waitlist-worker] failed to start:', e.message));
 
+// Restock — which good sellers are low or sold out, and the Telegram group that is told
+// (docs/context/restock.md). Production only by default.
+import('./api/_lib/restock.js')
+  .then((m) => m.startRestockWorker())
+  .catch((e) => console.error('[restock-worker] failed to start:', e.message));
+
 // Inbound issues — the daily oversight summary (docs/context/inbound-issues.md).
 // Production only by default: dev and prod share one Telegram bot.
 // Online tracking registration + the morning "these haven't moved in a week" alert.
@@ -225,6 +231,12 @@ import('./api/_lib/tracking-recheck-worker.js')
 import('./api/_lib/inbound-issues-worker.js')
   .then((m) => m.startInboundIssuesWorker())
   .catch((e) => console.error('[inbound-issues-worker] failed to start:', e.message));
+
+// Payout at receiving: every newly received pair gets the day's Alias + StockX prices
+// attached, in the background (docs/context/inbound-payout.md).
+import('./api/_lib/payout-snapshot-worker.js')
+  .then((m) => m.startPayoutSnapshotWorker())
+  .catch((e) => console.error('[payout-snapshot-worker] failed to start:', e.message));
 
 // The Shopify order index — the marketplace's own order number for every recent Shopify order,
 // which is how the cancellations bot confirms a photographed number and learns its platform
@@ -270,6 +282,12 @@ import('./api/_lib/gc-read-worker.js')
 import('./api/_lib/receipt-queue.js')
   .then((m) => m.startReceiptQueueWorker())
   .catch((e) => console.error('[receipt-queue] failed to start:', e.message));
+
+// Mailboxes read by our own server (Settings → Mailboxes, docs/context/mailboxes.md): the
+// optional automatic check. Off unless an admin picks an interval; the button works without it.
+import('./api/_lib/mailboxes.js')
+  .then((m) => m.startMailboxWorker())
+  .catch((e) => console.error('[mailboxes] failed to start:', e.message));
 
 // Lost Package Tracker — Phase 2 asks FedEx / EasyPost about a month's Lost orders, one at a
 // time, on the server; a restart carries on where it stopped (docs/context/lost-packages.md).

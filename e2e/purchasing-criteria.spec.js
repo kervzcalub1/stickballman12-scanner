@@ -221,7 +221,7 @@ test.describe('Purchasing criteria — /api/payout/criteria', () => {
   test.beforeAll(async () => { before = await snapshot(); captured = true; });
   test.afterAll(async () => { if (captured) await restore(before); await pool.end(); });
 
-  test('everyone who uses the calculator can read the rule; only an admin can change it', async ({ request }) => {
+  test('everyone who uses the calculator can read the rule; without admin permission nobody can change it', async ({ request }) => {
     expect((await request.get('/api/payout/criteria')).status()).toBe(401);
     for (const role of ['warehouse', 'ph_team', 'supplier', 'admin']) {
       const r = await request.get('/api/payout/criteria', { headers: bearer(role) });
@@ -234,6 +234,84 @@ test.describe('Purchasing criteria — /api/payout/criteria', () => {
       expect((await request.post('/api/payout/criteria', { headers: bearer(role), data: { criteria: { minRoi: 1, minProfit: 0, minSalesMonth: 0 } } })).status(), role).toBe(403);
     }
     expect((await request.put('/api/payout/criteria', { headers: bearer('admin'), data: {} })).status()).toBe(405);
+  });
+
+  // Owner, 2026-12-08: "those who have admin permissions … not only the admin account".
+  test('a PH account holding the admin-level “Manage user access” privilege can change the rule; taking it away stops them at once', async ({ request }) => {
+    const stamp = Date.now();
+    const mk = async (tag, privileges) => Number((await q(
+      `INSERT INTO users (name, username, pass_hash, role, status, privileges) VALUES ($1,$2,'x','ph_team','approved',$3) RETURNING id`,
+      [`E2E Criteria ${tag}`, `e2e_crit_${tag}_${stamp}`, privileges]))[0].id);
+    const mgr = await mk('mgr', ['manage_access']);
+    const other = await mk('other', ['connect_integrations', 'approve_buying']);   // other privileges are not this one
+    const as = (uid, tag) => ({ Authorization: `Bearer ${signToken({ uid, username: `e2e_crit_${tag}_${stamp}`, name: `E2E Criteria ${tag}`, role: 'ph_team' })}` });
+    const want = { minRoi: 22, minProfit: 12, minSalesMonth: 4 };
+    try {
+      const no = await request.post('/api/payout/criteria', { headers: as(other, 'other'), data: { criteria: want } });
+      expect(no.status()).toBe(403);
+      expect((await no.json()).error).toMatch(/needs an admin, or the “Manage user access” privilege/);
+
+      const ok = await request.post('/api/payout/criteria', { headers: as(mgr, 'mgr'), data: { criteria: want } });
+      expect(ok.status()).toBe(200);
+      expect(await (await request.get('/api/payout/criteria', { headers: bearer('warehouse') })).json())
+        .toMatchObject({ criteria: want, saved: true, by: 'E2E Criteria mgr' });
+      // A wrong value is still refused for them, like for an admin.
+      expect((await request.post('/api/payout/criteria', { headers: as(mgr, 'mgr'), data: { criteria: { ...want, minRoi: -1 } } })).status()).toBe(400);
+
+      // Read from the database on every call, not from the token.
+      await q(`UPDATE users SET privileges = '{}' WHERE id = $1`, [mgr]);
+      expect((await request.post('/api/payout/criteria', { headers: as(mgr, 'mgr'), data: { criteria: { ...want, minRoi: 30 } } })).status()).toBe(403);
+      expect((await (await request.get('/api/payout/criteria', { headers: bearer('warehouse') })).json()).criteria).toEqual(want);
+    } finally {
+      await q('DELETE FROM users WHERE id = ANY($1::bigint[])', [[mgr, other]]);
+    }
+  });
+
+  test('the edges: who is still refused, and a refused call never reaches the body or the save', async ({ request }) => {
+    const stamp = Date.now();
+    const mk = async (tag, role, privileges, status = 'approved') => Number((await q(
+      `INSERT INTO users (name, username, pass_hash, role, status, privileges) VALUES ($1,$2,'x',$3,$4,$5) RETURNING id`,
+      [`E2E Criteria ${tag}`, `e2e_crit_${tag}_${stamp}`, role, status, privileges]))[0].id);
+    const tok = (uid, tag, role, extra = {}) => ({ Authorization: `Bearer ${signToken({ uid, username: `e2e_crit_${tag}_${stamp}`, name: `E2E Criteria ${tag}`, role, ...extra })}` });
+    const wh = await mk('wh', 'warehouse', ['manage_access']);
+    const plainWh = await mk('plainwh', 'warehouse', []);
+    const sup = await mk('sup', 'supplier', ['manage_access']);
+    const mustChange = await mk('mc', 'ph_team', ['manage_access']);
+    const want = { minRoi: 21, minProfit: 11, minSalesMonth: 5 };
+    const saveWith = (headers, criteria = want) => request.post('/api/payout/criteria', { headers, data: { criteria } });
+    const mark = { minRoi: 77, minProfit: 77, minSalesMonth: 7 };
+    try {
+      await q("DELETE FROM app_settings WHERE key = 'purchasing_criteria'");
+      // 401: no token; garbage token
+      expect((await request.post('/api/payout/criteria', { data: { criteria: want } })).status()).toBe(401);
+      expect((await request.post('/api/payout/criteria', { headers: { Authorization: 'Bearer nope.nope' }, data: { criteria: want } })).status()).toBe(401);
+      // 403: plain warehouse, supplier that lists the privilege, no privilege
+      expect((await saveWith(tok(plainWh, 'plainwh', 'warehouse'))).status()).toBe(403);
+      expect((await saveWith(tok(sup, 'sup', 'supplier'))).status()).toBe(403);
+      // a refused call must not read the body: an invalid/huge body still answers 403, not 400/413
+      expect((await request.post('/api/payout/criteria', { headers: tok(plainWh, 'plainwh', 'warehouse'), data: { criteria: { minRoi: -5 } } })).status()).toBe(403);
+      // must change password -> 428, nothing saved
+      expect((await saveWith(tok(mustChange, 'mc', 'ph_team', { mustChange: true }))).status()).toBe(428);
+      // env-style accounts: non-numeric uid
+      expect((await saveWith(bearer('ph_team'))).status()).toBe(403);       // non-numeric uid, not admin
+      expect((await saveWith(bearer('warehouse'))).status()).toBe(403);
+      expect((await saveWith(bearer('supplier'))).status()).toBe(403);
+      expect((await q("SELECT 1 FROM app_settings WHERE key = 'purchasing_criteria'")).length).toBe(0);   // none of that saved
+      // allowed: warehouse + privilege, admin, superadmin
+      expect((await saveWith(tok(wh, 'wh', 'warehouse'))).status()).toBe(200);
+      expect((await (await request.get('/api/payout/criteria', { headers: bearer('supplier') })).json())).toMatchObject({ criteria: want, by: 'E2E Criteria wh' });   // suppliers still read
+      expect((await saveWith(bearer('superadmin'), mark)).status()).toBe(200);
+      expect((await saveWith(bearer('admin'))).status()).toBe(200);
+      // OBSERVATION (pre-existing, same for every privilege gate): the privilege check does not look at users.status.
+      await q("UPDATE users SET status = 'rejected' WHERE id = $1", [wh]);
+      const rej = await saveWith(tok(wh, 'wh', 'warehouse'), mark);
+      test.info().annotations.push({ type: 'rejected-account-with-live-token', description: `POST -> ${rej.status()}` });
+      // a deleted account (row gone) is refused
+      await q('DELETE FROM users WHERE id = $1', [wh]);
+      expect((await saveWith(tok(wh, 'wh', 'warehouse'), want)).status()).toBe(403);
+    } finally {
+      await q('DELETE FROM users WHERE id = ANY($1::bigint[])', [[wh, plainWh, sup, mustChange]]);
+    }
   });
 
   test('never saved = the defaults; an admin’s save is what everyone then reads; a wrong value is refused and nothing changes', async ({ request }) => {
@@ -264,16 +342,18 @@ const ALIAS_ROW = { size: '10', global_indicator: 100, price: 120, lowest_listin
 const SUMMARY = { source: 'alias', sold_7d: 5, sold_30d: 18, sold_90d: 54, avg_days: 90, per_week: 4.2, per_month: 18, capped: false, avg_30d: 259, high_30d: 326, low_30d: 236, last: [{ at: '2026-12-01T10:00:00Z', price: 250 }] };
 const field = (page, label) => page.locator('.pc-field', { hasText: label }).first().locator('input');
 
-async function openCalc(page, { role = 'warehouse', marketSales, criteria = DEFAULT_CRITERIA, onSave, quote } = {}) {
+async function openCalc(page, { role = 'warehouse', marketSales, criteria = DEFAULT_CRITERIA, onSave, quote, privileges } = {}) {
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (r) => (quote ? quote(r) : r.fulfill({ json: { ok: true, configured: true, results: [ALIAS_ROW], stockx: { configured: false, results: [] }, velocity: null, criteria,
     ...(marketSales === undefined ? {} : { marketSales: { 10: marketSales } }) } })));
   await page.route('**/api/payout/criteria', (r) => {
     if (r.request().method() === 'POST') { const body = r.request().postDataJSON(); onSave?.(body); return r.fulfill({ json: { ok: true, criteria: cleanCriteria(body.criteria) } }); }
     return r.fulfill({ json: { ok: true, criteria, saved: true, by: 'Alex', when: '2026-12-03T10:00:00Z', defaults: DEFAULT_CRITERIA } });
   });
-  await loginAs(page, role);
-  await page.goto('/payout');
+  const u = await loginAs(page, role);
+  if (privileges) await page.addInitScript(([user]) => sessionStorage.setItem('sb_user', user), [JSON.stringify({ username: u.username, name: u.name, role: u.role, privileges })]);
+  await page.goto(role === 'ph_team' ? '/ph/payout' : '/payout');
   await expect(page.locator('.topbar .brand')).toContainText('Payout Calculator');
 }
 async function priceSize10(page, shelf = '100') {
@@ -397,6 +477,7 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     // the settings GET fails; the quote says the owner requires 40% ROI
     await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
     await page.route('**/api/payout/criteria', (r) => r.fulfill({ status: 503, json: { ok: false, error: 'The purchasing criteria couldn’t be read just now.' } }));
+    await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
     await page.route('**/api/payout/quote', (r) => r.fulfill({ json: { ok: true, configured: true, results: [ALIAS_ROW], stockx: { configured: false, results: [] }, velocity: null,
       marketSales: { 10: SUMMARY }, criteria: { minRoi: 40, minProfit: 0, minSalesMonth: 3 } } }));
     await loginAs(page, 'warehouse');
@@ -481,6 +562,24 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     await expect(page.locator('[data-criteria]')).toContainText('6+ market sales a month · 15% ROI. “Buy”');
     await expect(page.locator('.pc-verdict-call')).toHaveText('Watch');                          // 4 sold, the rule is now 6+
     await expect(page.locator('[data-criteria-checks] li').last()).toContainText('4 sold (needs 6+)');
+  });
+
+  test('a PH or warehouse account holding Manage user access sees Change criteria and can save; one holding other privileges does not', async ({ page, context }) => {
+    let saved = null;
+    await openCalc(page, { role: 'ph_team', privileges: ['manage_access'], marketSales: SUMMARY, onSave: (b) => { saved = b; } });
+    await priceSize10(page);
+    await page.getByRole('button', { name: 'Change criteria' }).click();
+    const form = page.getByRole('dialog');
+    await form.getByLabel('Minimum market sales a month').fill('20');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(form).toHaveCount(0);
+    expect(saved).toMatchObject({ criteria: { minSalesMonth: 20 } });
+    await expect(page.locator('.pc-verdict-call')).toHaveText('Watch');                     // 18 sold, rule now 20+
+    const other = await context.newPage();
+    await openCalc(other, { role: 'warehouse', privileges: ['connect_integrations', 'approve_buying'], marketSales: SUMMARY });
+    await priceSize10(other);
+    await expect(other.locator('[data-criteria]')).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Change criteria' })).toHaveCount(0);
   });
 
   // Label left / value right across a wide column put each figure nearer the NEXT label

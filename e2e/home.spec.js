@@ -70,8 +70,13 @@ test('warehouse home: tools grouped by job, title-only cards, sentence in the ca
   await expect(receive.locator('.home-card-sub')).toBeHidden();
   const tip = wrap.locator('.home-card-tip');
   await expect(tip).toBeHidden();
-  await receive.hover();
-  await expect(tip).toBeVisible();
+  // The "Expected today" and "Needs attention" blocks arrive after the first paint and push
+  // the cards down; a hover made before that lands on whatever slid under the mouse (this
+  // failed 5 runs in 12 on a database with work waiting). So: hover again until it holds.
+  await expect(async () => {
+    await receive.hover();
+    await expect(tip).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 15_000 });
   await expect(tip).toHaveText('Scan a new shipment into a batch');
   // Admin-only sections stay admin-only.
   await expect(page.locator('.home-section-title', { hasText: 'Administration' })).toHaveCount(0);

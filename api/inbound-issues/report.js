@@ -1,5 +1,5 @@
 // POST /api/inbound-issues/report
-//   { scope:'pair', vin, type, description?, photos? }
+//   { scope:'pair', vin, type, description?, photos?, notSellable? }
 //   { scope:'shipment', code (tracking # or batch code), type, description?, expectedCount?, receivedCount?, photos? }
 //   -> { ok, row }
 // A problem found AFTER receiving (a pair opened at shelving, a short count noticed the
@@ -46,8 +46,9 @@ export default async function handler(req, res) {
       // Already an open case about this? Add to it rather than opening a twin.
       const dupe = await findOpenInboundIssue({ itemId: it.id, type });
       if (dupe) return send(res, 409, { ok: false, caseId: dupe, error: `That’s already case #${dupe} — add your photos or a note there.` });
-      await insertIssueEvents([{ itemId: it.id, type, note: description || '', photos }], by);
-      rows = await openInboundIssues({ batchId: it.batch_id, boxId: it.box_id, pairs: [{ itemId: it.id, type, note: description, photos }], by, byUid, source: 'page' });
+      const notSellable = b.notSellable === true;
+      await insertIssueEvents([{ itemId: it.id, type, note: description || '', photos, notSellable }], by);
+      rows = await openInboundIssues({ batchId: it.batch_id, boxId: it.box_id, pairs: [{ itemId: it.id, type, note: description, photos, notSellable }], by, byUid, source: 'page' });
     } else if (b.scope === 'shipment') {
       if (!SHIPMENT_TYPES.some(([k]) => k === type)) return send(res, 400, { ok: false, error: 'Pick what is wrong with the delivery.' });
       const found = await findShipmentForIssue(b.code);

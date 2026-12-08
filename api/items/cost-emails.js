@@ -11,6 +11,7 @@
 // warehouse + PH. A run only READS until 'apply'; apply fills blanks, never overwrites.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, costEmailScope, getCostEmailRun, createCostEmailRun, costEmailRunBusy, setCostEmailRunStatus, touchCostEmailRun } from '../_lib/db.js';
+import { mail } from '../_lib/mail-reader.js';
 import { runCostEmails, applyCostEmailRun, costEmailsConfigured, runIsStale } from '../_lib/cost-emails.js';
 
 const ymd = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
@@ -24,6 +25,7 @@ export default async function handler(req, res) {
   if (!rateLimit(req, { windowMs: 60_000, max: 120 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   const by = user.name || user.username || null;
+  await mail.status();   // is our own mailbox connection on? (remembered for the configured checks below)
 
   try {
     if (req.method === 'GET') {
@@ -39,7 +41,7 @@ export default async function handler(req, res) {
     const action = String(body.action || '');
 
     if (action === 'start') {
-      if (!costEmailsConfigured()) return send(res, 503, { ok: false, error: 'The mailbox search is not set up on this server (MAKE_ORDER_EMAILS_URL).' });
+      if (!costEmailsConfigured()) return send(res, 503, { ok: false, error: 'The mailbox search is not set up on this server (Settings → Mailboxes, or MAKE_ORDER_EMAILS_URL).' });
       const busy = await costEmailRunBusy();
       if (busy) return send(res, 409, { ok: false, error: 'A run is already reading the emails. Wait for it to finish, or stop it.' });
       const supplier = String(body.supplier ?? '').trim().slice(0, 200) || null;
@@ -56,7 +58,7 @@ export default async function handler(req, res) {
     if (!id) return send(res, 400, { ok: false, error: 'Which run?' });
 
     if (action === 'continue') {
-      if (!costEmailsConfigured()) return send(res, 503, { ok: false, error: 'The mailbox search is not set up on this server (MAKE_ORDER_EMAILS_URL).' });
+      if (!costEmailsConfigured()) return send(res, 503, { ok: false, error: 'The mailbox search is not set up on this server (Settings → Mailboxes, or MAKE_ORDER_EMAILS_URL).' });
       const run = await getCostEmailRun(id);
       if (!run) return send(res, 404, { ok: false, error: 'That run no longer exists.' });
       if (run.status !== 'running' || !run.stalled) return send(res, 409, { ok: false, error: 'That run is not waiting to be continued.' });

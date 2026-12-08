@@ -27,6 +27,7 @@ import { loadPrefs, savePrefs } from '../prefs.js';
 import { useAdvisorContext } from '../lib/advisorContext.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { estDate } from '../lib/format.js';
+import { hasPriv } from '../lib/constants.js';
 
 // The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -416,7 +417,6 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // another screen re-judges the pair on this one.
   const [criteria, criteriaInfo, setCriteriaNow, criteriaReady] = useCriteria({ onSignOut });
   const [editCriteria, setEditCriteria] = useState(false);
-  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   // Each size tap / lookup / clear takes the next number; an answer that comes back for an older
   // one is dropped. Without it a slow reply for size 9 lands under "size 10" — and now decides a buy.
   const quoteSeq = useRef(0);
@@ -856,34 +856,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           </div>
         )}
 
-        {market && market._empty && (
-          <p className="muted mt">Alias has no live prices for size {size} — type the sale price below.</p>
-        )}
-
-        {hasMarket && (
-          <MarketStrip
-            title={`Size ${market.size} · live Alias market · ${basis === 'with_you' ? 'With You' : 'Consigned'} — lowest ask is filled in below; tap another to use it instead`}
-            cols={MARKET_COLS} row={market} activeValue={sale.alias}
-            onUse={(v) => setSale((s) => ({ ...s, alias: v }))} />
-        )}
-
-        {sxRow && (
-          <MarketStrip
-            title={`Size ${size} · live StockX market — lowest ask is filled in below; tap another to use it instead`}
-            cols={SX_MARKET_COLS} row={sxRow} activeValue={sale.stockx}
-            onUse={(v) => setSale((s) => ({ ...s, stockx: v }))}
-            // A near-miss on the catalogue is usually the right shoe in the wrong
-            // colourway. Better to say so than to price the wrong pair silently.
-            note={sxRow.inexact
-              ? `StockX matched “${sxRow.title || 'a different listing'}” rather than this exact style — check before trusting it.`
-              : null} />
-        )}
-        {sx?.error && <div className="notice mt">{sx.error}</div>}
-        {sx && sx.configured && !sxRow && !sx.error && (
-          <p className="muted mt">StockX has no market for size {size}.</p>
-        )}
-
-        {/* 2 — what it costs at the register */}
+        {/* 2 — what it costs at the register. Sits right under the SKU and the size (owner,
+            2026-12-09): cost first, so every number under it — the call, the size table,
+            the market, the payouts — already has it. */}
         <h3 className="pc-h">Store cost</h3>
         {/* Who's buying it. One tap fills the whole stack below — four numbers nobody
             should be retyping per pair, on a phone, in a shop. */}
@@ -968,6 +943,180 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           </table>
         </details>
 
+        {/* 4 — the call. Straight under the cost (owner, 2026-12-09): size → cost → the
+            decision → the quick view. The verdict leads; what feeds it follows. */}
+        <h3 className="pc-h">The call</h3>
+        {verdict ? (
+          <div className={`pc-verdict ${verdict.call}${markupMovedCall ? ' markup-moved' : ''}`}>
+            <div className="pc-verdict-top">
+              <span className="pc-verdict-call">{CALL_LABEL[verdict.call]}</span>
+              <span className="muted sm">best on {verdict.best.label}</span>
+            </div>
+            <div className="pc-verdict-rows">
+              <div><span className="muted sm">Payout</span><span>{money(verdict.best.payout)}</span></div>
+              <div><span className="muted sm">Profit / pair</span><span className={verdict.best.profit >= 0 ? 'up' : 'down'}>{money(verdict.best.profit)}</span></div>
+              <div><span className="muted sm">ROI</span><span className={verdict.best.profit >= 0 ? 'up' : 'down'}>{pct(verdict.best.roi)}</span></div>
+              <div><span className="muted sm">Risk</span><span className={`pc-risk ${verdict.risk}`}>{RISK_LABEL[verdict.risk]}</span></div>
+              {verdict.spread != null && (
+                <div><span className="muted sm">Platform spread</span><span>{money(verdict.spread)}</span></div>
+              )}
+            </div>
+            <p className="pc-verdict-note">{verdict.note}</p>
+            {/* Which purchasing criterion it met, missed, or couldn't be checked against. */}
+            <ul className="pc-checks" data-criteria-checks="">
+              {verdict.checks.map((c) => (
+                <li key={c.key} className={c.pass === true ? 'ok' : c.pass === false ? 'no' : 'unknown'}>
+                  <span className="pc-check-mark" aria-hidden="true">{c.pass === true ? '✓' : c.pass === false ? '✕' : '?'}</span>
+                  <span>{c.label}: <b>{c.key === 'sales' && c.pass === null ? (!size ? 'not checked — pick a size' : pricing ? 'reading…' : 'not read') : c.have}</b> <span className="muted">(needs {c.need})</span></span>
+                </li>
+              ))}
+            </ul>
+            {/* The one thing on this screen worth interrupting someone over: the call
+                they're reading is their markup's, not the market's. Loud, specific, and
+                it names what the answer would be without it — a warning that doesn't say
+                what changed just makes people distrust the whole panel. */}
+            {markupMovedCall && (
+              <div className="pc-markup-alert" role="status">
+                <span className="pc-markup-alert-flag">Markup changed this call</span>
+                <p>
+                  This is a <b>{CALL_LABEL[verdict.call]}</b> because of the markup you set.
+                  At the market price it’s a <b>{CALL_LABEL[marketVerdict.call]}</b> —
+                  {' '}{money(marketVerdict.best.profit)} a pair at {pct(marketVerdict.best.roi)} ROI,
+                  against {money(verdict.best.profit)} at {pct(verdict.best.roi)} if it sells at your price.
+                  A markup is a price you hope to get, not one anyone has offered yet.
+                </p>
+              </div>
+            )}
+            {anyMarkup && !markupMovedCall && (
+              <p className="pc-verdict-note muted sm">
+                Judged with your markup — the call is the same at the market price.
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="muted mt">Enter a shelf price above and tap a size (or type a sale price below) to get a call.</p>
+        )}
+        <p className="pc-note muted sm" data-criteria="">
+          <b>Purchasing criteria:</b> {criteriaSentence(criteria)}. “Buy” (the green light) needs all of them{criteria.minSalesMonth > 0 ? '; making the money without the market sales — or before they are read — is a “Watch”' : ''}.
+          {!criteriaReady ? ' (Loading the saved criteria…)' : ''}
+          {criteriaInfo && !criteriaInfo.saved ? ' These are the starting values.' : ''}
+          {criteriaInfo?.saved && criteriaInfo.by ? ` Set by ${criteriaInfo.by}.` : ''}
+          {/* Admin permission, not only the admin role: an account holding the admin-level
+              "Manage user access" privilege may set the rule too (the server checks again). */}
+          {hasPriv(user, 'manage_access') && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
+        </p>
+        {editCriteria && (
+          <FormModal title="Purchasing criteria" submitLabel="Save"
+            message="What a pair must meet to get a green light (Buy) — here, on buying requests, and for the advisor. Market sales are that size’s sales on GOAT/Alias in the last 30 days. 0 switches a criterion off."
+            fields={[
+              { name: 'minSalesMonth', label: 'Minimum market sales a month', type: 'number', value: String(criteria.minSalesMonth), min: CRITERIA_LIMITS.minSalesMonth[0], max: CRITERIA_LIMITS.minSalesMonth[1], required: true },
+              { name: 'minRoi', label: 'Minimum ROI (%)', type: 'number', step: '0.1', value: String(criteria.minRoi), min: CRITERIA_LIMITS.minRoi[0], max: CRITERIA_LIMITS.minRoi[1], required: true },
+              { name: 'minProfit', label: 'Minimum profit a pair ($)', type: 'number', step: '0.01', value: String(criteria.minProfit), min: CRITERIA_LIMITS.minProfit[0], max: CRITERIA_LIMITS.minProfit[1], required: true, hint: '0 = judge on ROI and sales only.' },
+            ]}
+            onSubmit={async (v) => {
+              const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit) });
+              setCriteriaNow(r.criteria, { saved: true, by: user?.name || user?.username || 'you', when: new Date().toISOString() });
+              setEditCriteria(false);
+            }}
+            onClose={() => setEditCriteria(false)} />
+        )}
+
+        <div className="pc-liq mt">
+          <span className="pc-field-label">How often does it sell?</span>
+          <div className="seg">
+            {LIQUIDITY.map((l) => (
+              <button type="button" key={l.key} className={`seg-btn ${liquidity === l.key ? 'on' : ''}`}
+                aria-pressed={liquidity === l.key}
+                onClick={() => { setLiquidityTouched(true); setLiquidity(liquidity === l.key ? '' : l.key); }}>{l.label}</button>
+            ))}
+          </div>
+          {/* Say WHERE the answer came from. A picker that fills itself and doesn't
+              explain why is a number nobody trusts — and this one drives the risk band. */}
+          {velocity && velocity.sold > 0 ? (
+            <span className="pc-liq-why muted sm">
+              <strong>{velocity.sold}</strong> sold in {velocity.days} days · {velocity.per_week}/week
+              {Object.keys(velocity.channels || {}).length
+                ? ` · ${Object.entries(velocity.channels).sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c} ${n}`).join(', ')}`
+                : ''}
+              {liquidityTouched ? ' — you overrode this' : ''}
+            </span>
+          ) : velocity ? (
+            <span className="pc-liq-why muted sm">no sales in the last {velocity.days} days — pick one</span>
+          ) : null}
+        </div>
+
+        {/* How often this SIZE sells on the market (GOAT/Alias) — the number the purchasing
+            criteria judge. Ours above is how fast WE sell the style; this is everybody. */}
+        {size && mktSales !== undefined && (
+          <div className="pc-mkt" data-market-sales="">
+            <span className="pc-mkt-h">Market sales · size {size} <span className="muted">(GOAT / Alias)</span></span>
+            {mktSales ? (
+              <>
+                <div className="pc-mkt-rows">
+                  <div><span className="muted sm">Last 30 days</span><span><b>{mktSales.sold_30d}{mktSales.capped ? '+' : ''}</b> sold</span></div>
+                  <div><span className="muted sm">Last 7 days</span><span>{mktSales.sold_7d} sold</span></div>
+                  <div><span className="muted sm">Average a week</span><span>{mktSales.per_week}</span></div>
+                  <div><span className="muted sm">Average a month</span><span>{mktSales.per_month}</span></div>
+                  {mktSales.avg_30d != null && <div><span className="muted sm">Sold for (30 days)</span><span>{money(mktSales.avg_30d)} avg · {money(mktSales.low_30d)}–{money(mktSales.high_30d)}</span></div>}
+                </div>
+                <p className="muted sm pc-mkt-foot">
+                  Averages over the last {mktSales.avg_days} days.
+                  {mktSales.capped ? ' Selling faster than the 200 sales Alias returns at once, so these are floors.' : ''}
+                  {!mktSales.sold_30d && mktSales.last?.[0] ? ` Last sold ${estDate(mktSales.last[0].at)} EST for ${money(mktSales.last[0].price)}.` : ''}
+                  {!mktSales.sold_30d && !mktSales.last?.length ? ' No sales on record for this size.' : ''}
+                </p>
+              </>
+            ) : (
+              <p className="muted sm pc-mkt-foot">Couldn’t be read from Alias just now.{criteria.minSalesMonth > 0 ? ' Until it is, this pair can’t get a green light.' : ''}{' '}
+                <button type="button" className="btn ghost sm" disabled={pricing} onClick={() => tapSize(size, basis, { salesOnly: true })}>{pricing ? 'Reading…' : 'Try again'}</button></p>
+            )}
+          </div>
+        )}
+
+        {/* 1½ — Quick view, every size (Alex, 2026-12-08): the whole run priced as soon as
+            the shoe is looked up — ask and payout on both platforms, the best one, profit a
+            pair, and each row tinted by its own buy call. The cost is the one above (the
+            shelf price doesn't change with the size); tap a row for that size's full call. */}
+        <PlatformBySize
+          quick auto title="Quick view — all sizes"
+          criteria={criteria} criteriaReady={criteriaReady}
+          sku={product?.sku || ''}
+          sizes={sizeRows}
+          basis={basis}
+          finalCost={breakdown.finalCost}
+          fees={fees}
+          currentSize={size}
+          onSignOut={onSignOut}
+          onPickSize={(sz) => { if (String(sz) !== String(size)) tapSize(sz); }}
+        />
+
+        {market && market._empty && (
+          <p className="muted mt">Alias has no live prices for size {size} — type the sale price below.</p>
+        )}
+
+        {hasMarket && (
+          <MarketStrip
+            title={`Size ${market.size} · live Alias market · ${basis === 'with_you' ? 'With You' : 'Consigned'} — lowest ask is filled in below; tap another to use it instead`}
+            cols={MARKET_COLS} row={market} activeValue={sale.alias}
+            onUse={(v) => setSale((s) => ({ ...s, alias: v }))} />
+        )}
+
+        {sxRow && (
+          <MarketStrip
+            title={`Size ${size} · live StockX market — lowest ask is filled in below; tap another to use it instead`}
+            cols={SX_MARKET_COLS} row={sxRow} activeValue={sale.stockx}
+            onUse={(v) => setSale((s) => ({ ...s, stockx: v }))}
+            // A near-miss on the catalogue is usually the right shoe in the wrong
+            // colourway. Better to say so than to price the wrong pair silently.
+            note={sxRow.inexact
+              ? `StockX matched “${sxRow.title || 'a different listing'}” rather than this exact style — check before trusting it.`
+              : null} />
+        )}
+        {sx?.error && <div className="notice mt">{sx.error}</div>}
+        {sx && sx.configured && !sxRow && !sx.error && (
+          <p className="muted mt">StockX has no market for size {size}.</p>
+        )}
+
         {/* 3 — what each platform pays */}
         <div className="pc-h-row">
           <h3 className="pc-h">Expected payouts</h3>
@@ -983,7 +1132,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         </div>
         {markupOn && (
           <p className="muted sm pc-markup-help">
-            List above the ask. The call below is made on the marked-up prices while this is on.
+            List above the ask. The call above is made on the marked-up prices while this is on.
           </p>
         )}
         <div className="pc-payouts">
@@ -1037,150 +1186,6 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             </div>
           ))}
         </div>
-
-        {/* 4 — the call */}
-        <h3 className="pc-h">The call</h3>
-        <div className="pc-liq">
-          <span className="pc-field-label">How often does it sell?</span>
-          <div className="seg">
-            {LIQUIDITY.map((l) => (
-              <button type="button" key={l.key} className={`seg-btn ${liquidity === l.key ? 'on' : ''}`}
-                aria-pressed={liquidity === l.key}
-                onClick={() => { setLiquidityTouched(true); setLiquidity(liquidity === l.key ? '' : l.key); }}>{l.label}</button>
-            ))}
-          </div>
-          {/* Say WHERE the answer came from. A picker that fills itself and doesn't
-              explain why is a number nobody trusts — and this one drives the risk band. */}
-          {velocity && velocity.sold > 0 ? (
-            <span className="pc-liq-why muted sm">
-              <strong>{velocity.sold}</strong> sold in {velocity.days} days · {velocity.per_week}/week
-              {Object.keys(velocity.channels || {}).length
-                ? ` · ${Object.entries(velocity.channels).sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c} ${n}`).join(', ')}`
-                : ''}
-              {liquidityTouched ? ' — you overrode this' : ''}
-            </span>
-          ) : velocity ? (
-            <span className="pc-liq-why muted sm">no sales in the last {velocity.days} days — pick one</span>
-          ) : null}
-        </div>
-
-        {/* How often this SIZE sells on the market (GOAT/Alias) — the number the purchasing
-            criteria judge. Ours above is how fast WE sell the style; this is everybody. */}
-        {size && mktSales !== undefined && (
-          <div className="pc-mkt" data-market-sales="">
-            <span className="pc-mkt-h">Market sales · size {size} <span className="muted">(GOAT / Alias)</span></span>
-            {mktSales ? (
-              <>
-                <div className="pc-mkt-rows">
-                  <div><span className="muted sm">Last 30 days</span><span><b>{mktSales.sold_30d}{mktSales.capped ? '+' : ''}</b> sold</span></div>
-                  <div><span className="muted sm">Last 7 days</span><span>{mktSales.sold_7d} sold</span></div>
-                  <div><span className="muted sm">Average a week</span><span>{mktSales.per_week}</span></div>
-                  <div><span className="muted sm">Average a month</span><span>{mktSales.per_month}</span></div>
-                  {mktSales.avg_30d != null && <div><span className="muted sm">Sold for (30 days)</span><span>{money(mktSales.avg_30d)} avg · {money(mktSales.low_30d)}–{money(mktSales.high_30d)}</span></div>}
-                </div>
-                <p className="muted sm pc-mkt-foot">
-                  Averages over the last {mktSales.avg_days} days.
-                  {mktSales.capped ? ' Selling faster than the 200 sales Alias returns at once, so these are floors.' : ''}
-                  {!mktSales.sold_30d && mktSales.last?.[0] ? ` Last sold ${estDate(mktSales.last[0].at)} EST for ${money(mktSales.last[0].price)}.` : ''}
-                  {!mktSales.sold_30d && !mktSales.last?.length ? ' No sales on record for this size.' : ''}
-                </p>
-              </>
-            ) : (
-              <p className="muted sm pc-mkt-foot">Couldn’t be read from Alias just now.{criteria.minSalesMonth > 0 ? ' Until it is, this pair can’t get a green light.' : ''}{' '}
-                <button type="button" className="btn ghost sm" disabled={pricing} onClick={() => tapSize(size, basis, { salesOnly: true })}>{pricing ? 'Reading…' : 'Try again'}</button></p>
-            )}
-          </div>
-        )}
-
-        {verdict ? (
-          <div className={`pc-verdict ${verdict.call}${markupMovedCall ? ' markup-moved' : ''}`}>
-            <div className="pc-verdict-top">
-              <span className="pc-verdict-call">{CALL_LABEL[verdict.call]}</span>
-              <span className="muted sm">best on {verdict.best.label}</span>
-            </div>
-            <div className="pc-verdict-rows">
-              <div><span className="muted sm">Payout</span><span>{money(verdict.best.payout)}</span></div>
-              <div><span className="muted sm">Profit / pair</span><span className={verdict.best.profit >= 0 ? 'up' : 'down'}>{money(verdict.best.profit)}</span></div>
-              <div><span className="muted sm">ROI</span><span className={verdict.best.profit >= 0 ? 'up' : 'down'}>{pct(verdict.best.roi)}</span></div>
-              <div><span className="muted sm">Risk</span><span className={`pc-risk ${verdict.risk}`}>{RISK_LABEL[verdict.risk]}</span></div>
-              {verdict.spread != null && (
-                <div><span className="muted sm">Platform spread</span><span>{money(verdict.spread)}</span></div>
-              )}
-            </div>
-            <p className="pc-verdict-note">{verdict.note}</p>
-            {/* Which purchasing criterion it met, missed, or couldn't be checked against. */}
-            <ul className="pc-checks" data-criteria-checks="">
-              {verdict.checks.map((c) => (
-                <li key={c.key} className={c.pass === true ? 'ok' : c.pass === false ? 'no' : 'unknown'}>
-                  <span className="pc-check-mark" aria-hidden="true">{c.pass === true ? '✓' : c.pass === false ? '✕' : '?'}</span>
-                  <span>{c.label}: <b>{c.key === 'sales' && c.pass === null ? (!size ? 'not checked — pick a size' : pricing ? 'reading…' : 'not read') : c.have}</b> <span className="muted">(needs {c.need})</span></span>
-                </li>
-              ))}
-            </ul>
-            {/* The one thing on this screen worth interrupting someone over: the call
-                they're reading is their markup's, not the market's. Loud, specific, and
-                it names what the answer would be without it — a warning that doesn't say
-                what changed just makes people distrust the whole panel. */}
-            {markupMovedCall && (
-              <div className="pc-markup-alert" role="status">
-                <span className="pc-markup-alert-flag">Markup changed this call</span>
-                <p>
-                  This is a <b>{CALL_LABEL[verdict.call]}</b> because of the markup you set.
-                  At the market price it’s a <b>{CALL_LABEL[marketVerdict.call]}</b> —
-                  {' '}{money(marketVerdict.best.profit)} a pair at {pct(marketVerdict.best.roi)} ROI,
-                  against {money(verdict.best.profit)} at {pct(verdict.best.roi)} if it sells at your price.
-                  A markup is a price you hope to get, not one anyone has offered yet.
-                </p>
-              </div>
-            )}
-            {anyMarkup && !markupMovedCall && (
-              <p className="pc-verdict-note muted sm">
-                Judged with your markup — the call is the same at the market price.
-              </p>
-            )}
-          </div>
-        ) : (
-          <p className="muted mt">Enter a shelf price and at least one sale price to get a call.</p>
-        )}
-        <p className="pc-note muted sm" data-criteria="">
-          <b>Purchasing criteria:</b> {criteriaSentence(criteria)}. “Buy” (the green light) needs all of them{criteria.minSalesMonth > 0 ? '; making the money without the market sales — or before they are read — is a “Watch”' : ''}.
-          {!criteriaReady ? ' (Loading the saved criteria…)' : ''}
-          {criteriaInfo && !criteriaInfo.saved ? ' These are the starting values.' : ''}
-          {criteriaInfo?.saved && criteriaInfo.by ? ` Set by ${criteriaInfo.by}.` : ''}
-          {isAdmin && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
-        </p>
-        {editCriteria && (
-          <FormModal title="Purchasing criteria" submitLabel="Save"
-            message="What a pair must meet to get a green light (Buy) — here, on buying requests, and for the advisor. Market sales are that size’s sales on GOAT/Alias in the last 30 days. 0 switches a criterion off."
-            fields={[
-              { name: 'minSalesMonth', label: 'Minimum market sales a month', type: 'number', value: String(criteria.minSalesMonth), min: CRITERIA_LIMITS.minSalesMonth[0], max: CRITERIA_LIMITS.minSalesMonth[1], required: true },
-              { name: 'minRoi', label: 'Minimum ROI (%)', type: 'number', step: '0.1', value: String(criteria.minRoi), min: CRITERIA_LIMITS.minRoi[0], max: CRITERIA_LIMITS.minRoi[1], required: true },
-              { name: 'minProfit', label: 'Minimum profit a pair ($)', type: 'number', step: '0.01', value: String(criteria.minProfit), min: CRITERIA_LIMITS.minProfit[0], max: CRITERIA_LIMITS.minProfit[1], required: true, hint: '0 = judge on ROI and sales only.' },
-            ]}
-            onSubmit={async (v) => {
-              const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit) });
-              setCriteriaNow(r.criteria, { saved: true, by: user?.name || user?.username || 'you', when: new Date().toISOString() });
-              setEditCriteria(false);
-            }}
-            onClose={() => setEditCriteria(false)} />
-        )}
-
-        {/* 4½ — the same shoe, every size: which platform each one sells best on. The
-            cost is the one above (the shelf price doesn't change with the size); only
-            the asks do, and they don't move together across a size run. */}
-        <PlatformBySize
-          sku={product?.sku || ''}
-          sizes={sizeRows}
-          basis={basis}
-          finalCost={breakdown.finalCost}
-          fees={fees}
-          currentSize={size}
-          onSignOut={onSignOut}
-          onPickSize={(sz) => {
-            if (String(sz) !== String(size)) tapSize(sz);
-            document.querySelector('.pi-sizes')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-        />
 
         {/* 5 — the same question, asked about a whole list. It lives DOWN HERE, under the
             cost stack, on purpose: every pasted price is run through the register above,

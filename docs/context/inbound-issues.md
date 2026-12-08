@@ -44,6 +44,62 @@ The two places the floor already recorded problems now OPEN CASES:
 (label · boxes · packing slip) before the submit; they are kept on the batch / box and every
 case about that delivery shows them as "Photos taken at receiving" → `receiving-evidence.md`.
 
+## "Not sellable" — declared by the warehouse (2026-12-09)
+Owner: *"Issues with damage or any other issue that is not sellable, please do not send it to
+the PH team [for listing]… add a checkbox to pairs with issues… it is the user who declared
+that it is not sellable."* Owner's two calls the same day: the **case still goes to PH** (the
+claim), and a pair with an issue that is **not** ticked keeps today's hold.
+- **The tick** — one per PAIR, under its defects in the Review step's Defects dialog
+  ("Not sellable — do not list this pair"), and on **+ Report a problem → One pair**. Sent as
+  `notSellable` on each of the VIN's `unitIssues` (`parseUnitIssues`, now used by `commit.js`
+  too); a tick on any of a pair's issues marks every case of that VIN (`openCasesForIntake`).
+- **Stored** on `inbound_issues.not_sellable` (+ `notSellable` in the pair's `issue` and
+  `status_change` events → "NOT SELLABLE" in its History). No new item column and no new
+  status: the pair sits on `issue`, which every listing path already excludes.
+- **PH sees** a red **Not sellable** chip + a "Sellable?" fact on the card, "— NOT SELLABLE"
+  in the Telegram line (`issueHeadline`), a line in Copy for supplier, a CSV column.
+- **Resolve** has a third answer for the pair, `unsellable` ("Keep it — NOT sellable, never
+  list it"), preselected on a ticked case (`defaultDisposition`). It moves nothing: the pair
+  stays on `issue` with no open case (a note event says why), so it is never on PH's New
+  Inventory. `keep` on a ticked case is still allowed — the closer's own deliberate call.
+  A later `keep` on ANOTHER case of the same pair does not undo an `unsellable`
+  (`resolveInboundIssue` → `pair.unsellable`). Any pair case may be closed `unsellable`,
+  ticked or not.
+- **PH marks it too, and the warehouse is told** (owner, same day — prod cases #43 / #44 were
+  Step 4 *shipment* issues, "mismatched", so no pair was held and all 24 pairs of the two
+  boxes sat on New Inventory). Action `not_sellable {on?, vins?, note?}` (PH / admin):
+  - a **pair** case — **🚫 Not sellable…** sets the flag and a warehouse job "NOT SELLABLE —
+    pull <VIN> aside…" (`inbound.warehouse_task`, Warehouse to-do tab); **Sellable after
+    all** (`on:false`) takes the flag back, the hold stays until Resolve.
+  - a **shipment** case with a batch — **🚫 Not sellable pairs…** (`UnsellablePairs`) lists
+    the pairs of the case's box (the batch when it names no box; `get?pairs=1` →
+    `inboundIssuePairs`). Each ticked VIN becomes its own held, flagged pair case (type
+    `pairTypeFor`: mismatched → wrong_item, boxes_damaged → damaged_box, else other; note
+    "From case #N…"; PH is not alerted about its own cases), the shipment case shows a
+    **Not sellable pairs** chip, and the warehouse job names the VINs. No VIN ticked = the
+    job asks the floor to find them and report each by VIN — until then they are listable.
+  - The job REPLACES an open warehouse job on that case (the old one stays in History).
+- **Step 4 "which pairs?"** (owner, 2026-12-09: "step 4 should be able to select which pair
+  has the problem and which is not sellable"). Each Step 4 issue row can name pairs of the
+  box (`issues[].vins`, `issues[].notSellable`): REQUIRED for the shoe-level types
+  (`NEEDS_PAIRS` = `mismatched`, new `damaged_pair`) when the cart has 1IDs, optional for
+  the rest ("Is it about certain pairs? Pick them…"); never for in-store / rescale.
+  `openCasesForIntake({ issuesIn })` then opens ONE held pair case per named VIN (type
+  `pairTypeFor`, the issue's description + photos, + an `issue` event on the pair) and NO
+  shipment case for that issue — the `shipment_issues` row is still written. The rest of
+  the box goes to listing. Matched by position with `insertIssues`' rows; a length mismatch
+  falls back to plain shipment cases.
+- **Inventory → 🚫 Not sellable** beside Remove pairs (ticked pairs, or the row's only pair):
+  `POST /api/inbound-issues/unsellable {vins, note}` (warehouse + PH). Unlike Remove pairs
+  the pair is NOT deleted — its PO's received count and reconciliation do not move; it is
+  held with a flagged pair case (an open case on the pair is flagged instead of a twin; PH is
+  alerted about new cases; said by PH/admin → the warehouse gets the pull-aside job).
+  Supplier deliveries only (in-store / existing refused per VIN).
+- **Not guarded:** once no case is open, an Inventory status edit can still move the pair
+  off `issue` by hand (the "legacy issue" rule below) — that is the only way back.
+- A `no_box` defect opens no case, so the tick is NOT offered while "No box" is a pair's only
+  defect (`canBeUnsellable` in Receiving; the dialog says to add another defect first).
+
 ## The HOLD (a flagged pair is not listable until its case closes)
 A pair case sets **`items.status = 'issue'`** (status_change event, `inboundIssue` id) and
 keeps what it was in `inbound_issues.held_from_status` (`holdPairForIssue`). `issue` was
@@ -76,7 +132,7 @@ Statuses: `open` (New, nobody owns) → `in_progress` → `waiting` (on the supp
 | `waiting {supplierRef?, note?}` / `working` | PH/admin | in_progress ⇄ waiting |
 | `ask_warehouse {task}` | PH/admin | `warehouse_task` → Warehouse to-do tab + `inbound.warehouse_task` |
 | `warehouse_done {note?}` | anyone | the floor did it |
-| `resolve {outcome, refundAmount?, disposition?, note?}` | PH/admin | outcomes `OUTCOMES`; refund/partial/credit REQUIRE an amount; a pair case REQUIRES `keep` or `returned` |
+| `resolve {outcome, refundAmount?, disposition?, note?}` | PH/admin | outcomes `OUTCOMES`; refund/partial/credit REQUIRE an amount; a pair case REQUIRES `keep`, `unsellable` or `returned` |
 | `reopen {why}` | PH/admin | resolved → in_progress; the pair is NOT re-held |
 | `note {text, supplierRef?}`, `photos {photos}` | anyone | trail / more pictures |
 **Resolve, pair:** `keep` → status back to `held_from_status` unless another open case holds
@@ -133,11 +189,73 @@ open it twice; `claim_amount` added 2026-10-25), `inbound_issue_events` (the tra
 `e2e/inbound-issues.spec.js` — commit with a shortfall + 3 per-pair flags (one no_box) →
 3 cases, pairs held, warehouse 403 on claim, double-claim 409, waiting/ask/done, refund needs
 an amount, keep → needs_shelf, returned → removed, trail order, page renders the claim facts;
-report-by-VIN and report-by-tracking after receiving.
+report-by-VIN and report-by-tracking after receiving; a pair ticked Not sellable (marked per
+VIN, off PH's list before and after the close, `unsellable` not undone by a later `keep`).
+
+## One page, two piles (2026-12-05)
+Owner: *"Consolidate them. But separate the online orders issue and the orders from suppliers
+like Andrew, Joey, Esteban, Steve, Chris, Council, or any supplier account that we have."*
+- **One page.** Manifest Discrepancies is folded in (`manifest-reports.md`): two report buttons
+  on top (**+ Report a problem**, **+ Report a manifest discrepancy**), and a manifest case is
+  worked right on its card.
+- **Two piles**, a switch above the status tabs: **All · Supplier orders · Online orders**
+  (`?from=supplier|online`; the number = cases not resolved). On **All** the list is in two
+  headed sections, never mixed. Every card carries a "Supplier order" / "Online order" chip; the
+  CSV has an **Order type** column.
+- **Which pile** (`order_source`, computed in SQL: `INBOUND_ISSUE_SOURCE` in `db.js`, no schema
+  change): an `online_order` case → online; a manifest hand report → what the reporter picked
+  (Online order / Supplier); any other case → online when an online order is on file for the
+  batch or its tracking number, else supplier.
+- `GET /api/inbound-issues/list?from=` narrows the rows AND the tab counts; `sources:{supplier,
+  online}` comes back either way.
+- **Supplier orders → a supplier picker** ("All suppliers" + the suppliers that have a case on
+  the tab, `?sup=`), so one supplier's cases can be read alone. The name is the one on the card
+  (`caseSupplier`: a hand report's own supplier, else the delivery's). A chosen supplier with
+  no case on the tab shows an empty list, never the others'.
+  The server does the picking: `list?from=supplier&sup=` filters by that name BEFORE the 1,500-row
+  limit (`INBOUND_ISSUE_SUPPLIER`, also returned per row as `case_supplier`), and `suppliers` =
+  every supplier with a case on the tab, not only those among the rows returned.
+- **A card never crosses the piles** (`issueCards` in `src/lib/manifestReports.js`): the same
+  name + order # on both piles is two cards, and Take all only takes its own pile's parcels.
+- **One claim at a time on the page**: a single Take it and Take all share one lock (`gate`),
+  and the list is read again before the next may start.
+- Search also reads a manifest report's shoe rows and note. The box filters the screen at once and,
+  350 ms after typing stops, the list is asked of the server with `q` (`INBOUND_ISSUE_HAY` + the
+  problem's name by kind), so a match behind the 1,500-row limit is found. `INBOUND_ISSUE_HAY` reads exactly the
+  fields the page's own filter reads (keep the two in step), so nothing the page would drop can
+  take a match's place in the capped list. Search text is never cut (400 past 1,000
+  characters), and letter case follows the browser (`foldSql` / `foldTerm`: "Straße" = "STRASSE").
+- **New: urgent first, on the server** (`listInboundIssues`, before its 1,500-row limit), so an
+  untaken manifest / online-order case is never cut off by older ordinary ones.
+- A refused single Take is said by number on its own line (`claimErr`), and the list is read
+  again before any Take is back on. Copy for supplier and the CSV name the supplier on the card.
+- A hand report whose parcel is on file under ANOTHER store / order # also shows **Order on file
+  for this parcel** (both facts are needed for the claim); an order # taken from that order is
+  labelled as that store's on the card and in Copy for supplier (`orderNumberOwner`; an older
+  report that never recorded where its number came from says "may be <store>'s").
+- **A case's dialogs belong to the page** (`CaseDialogs`: Note, Resolve, Waiting, Ask the
+  warehouse, Hand to, Reopen, job done, **＋ Photos** — now a dialog, not a panel in the card).
+  The list re-reads itself on every live change and a card may move, regroup or leave the tab;
+  an open dialog and what is typed in it stay until it is sent or closed. Whose History is open
+  is the page's too.
+  A dialog on a case that left the list keeps reading that case on every refresh, so it shows it as
+  it is now. **Job done** sends the job's `warehouse_task_at` (`taskAt`): a job that was replaced
+  meanwhile is refused (409) and nothing is marked; so is a job on a case that was RESOLVED
+  meanwhile (the open dialog then says "Case #N was resolved…" instead of offering the action). A photo that could not be saved on the case is
+  said on the page's own line ("Photo NOT added to #N"), even after the dialog is closed — whether
+  the upload itself failed (`DefectPhotos` `onError`) or the save on the case did.
+- A case joining or leaving an order's card (another parcel taken, a new one reported) does not
+  close a dialog open on it: lone cases and grouped ones share one wrapper (`OrderGroup`,
+  `ii-solo`) keyed by the order, so the open Note / Resolve form and its text stay.
+  Same when a case changes pile on All: the two sections are ONE flat keyed list (headings and
+  cards are siblings; `data-pile` is on each card's wrapper).
+- Live: the page also re-reads on `batches`, `batch_boxes`, `online_orders` (a link or tracking
+  change there can move a case to the other pile).
+- PH Home's Inbound Issues card shows **New** and **Urgent**.
 
 ## Manifest discrepancy reports (2026-11-20)
 A parcel whose own paper does not match the box is a case of type **`manifest`** (source
-`manifest`), filed from its own page and alerted on its own urgent event. It can have **no
+`manifest`), filed with **Inbound Issues → + Report a manifest discrepancy** and alerted on its own urgent event. It can have **no
 batch** (reported before receiving): supplier / tracking number are then the report's own.
 Everything else here (take, waiting, resolve, daily summary) applies. `docs/context/manifest-reports.md`.
 

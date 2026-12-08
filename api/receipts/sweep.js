@@ -21,9 +21,10 @@
 //
 // RECEIPT_SWEEP_HOOK_URL = the scenario's webhook. RECEIPT_INGEST_KEY rides along in the call so
 // the scenario can post back without the key ever being pasted into Make.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
 import { dbConfigured, getSetting, setSetting, sweepFoldersNearCap, sweepRunFolders } from '../_lib/db.js';
 import { estToday } from '../../src/lib/format.js';
+import { mail } from '../_lib/mail-reader.js';
 
 const KEY = 'receipt_sweep_last';
 const OVERLAP_MS = 60 * 60 * 1000;          // re-read the hour before the last check
@@ -60,9 +61,14 @@ export default async function handler(req, res) {
   if (!rateLimit(req, { windowMs: 60_000, max: 20 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
+  // Our own connection to the mailboxes (Settings → Mailboxes, api/_lib/mailboxes.js): when it
+  // is on, the check reads the mail itself and Make is not called.
+  const direct = (await mail.status()).on;
+
   if (req.method === 'GET') {
     const last = await readLast();
-    const nearCap = await sweepFoldersNearCap(last?.at, NEAR_CAP).catch(() => []);
+    // Make's per-folder cap does not exist when we read the mail ourselves.
+    const nearCap = last?.via === 'direct' ? [] : await sweepFoldersNearCap(last?.at, NEAR_CAP).catch(() => []);
     // What the last run handed us, per folder, and what became of it — the only place a run
     // that filed nothing can be explained (Make's history says SUCCESS whatever we answered).
     const folders = await sweepRunFolders(last?.at).catch(() => []);
@@ -70,10 +76,20 @@ export default async function handler(req, res) {
     let rejected = null;
     try { rejected = JSON.parse((await getSetting('receipt_ingest_rejected')) || 'null'); } catch { /* none */ }
     if (rejected && last?.at && Date.parse(rejected.at) < Date.parse(last.at)) rejected = null;
-    return send(res, 200, { ok: true, configured: configured(), last, nearCap, folders, rejected });
+    if (last?.via === 'direct') rejected = null;
+    let done = null;
+    try { done = JSON.parse((await getSetting('mail_check_done')) || 'null'); } catch { /* none */ }
+    if (done && done.run !== last?.at) done = null;
+    // What the mail server said (and which address) is for an admin; staff are told that it failed.
+    if (done?.errors?.length && !isPrivileged(user.role)) done = { ...done, errors: [`${done.errors.length} mailbox problem${done.errors.length === 1 ? '' : 's'}`] };
+    const run = mail.checkState();
+    return send(res, 200, {
+      ok: true, configured: direct || configured(), direct, last, nearCap, folders, rejected,
+      running: !!run.running, reading: run.running && isPrivileged(user.role) ? run.at || null : null, done,
+    });
   }
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  if (!configured()) return send(res, 503, { ok: false, error: 'Mailbox checks are not set up on this server (RECEIPT_SWEEP_HOOK_URL).' });
+  if (!direct && !configured()) return send(res, 503, { ok: false, error: 'Mailbox checks are not set up on this server (RECEIPT_SWEEP_HOOK_URL).' });
 
   const body = await getJsonBody(req);
   const now = Date.now();
@@ -81,13 +97,15 @@ export default async function handler(req, res) {
 
   let since;
   let resumed = [];
+  let picked = null;
   if (body.since) {
     const ymd = String(body.since);
     const d = /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? estMidnight(ymd) : null;
     if (!d || ymd > estToday()) return send(res, 400, { ok: false, error: 'Pick a day on or before today.' });
     if (now - d.getTime() > MAX_BACK_DAYS * 86_400_000) return send(res, 400, { ok: false, error: `Go back at most ${MAX_BACK_DAYS} days.` });
     since = d;
-  } else {
+    picked = d;
+  } else if (!direct) {
     since = new Date(last?.at ? Date.parse(last.at) - OVERLAP_MS : now - FIRST_RUN_MS);
     // A folder the last run may have cut off: start from the newest email it reached instead.
     resumed = (await sweepFoldersNearCap(last?.at, NEAR_CAP).catch(() => [])).filter((f) => f.newest);
@@ -104,6 +122,12 @@ export default async function handler(req, res) {
   }
 
   const by = user.name || user.username || '';
+  if (direct) {
+    // Each folder carries on after the last email it read; a picked day is a catch-up from there.
+    const r = await mail.check({ by, since: picked });
+    if (!r.started) return send(res, 409, { ok: false, error: r.why });
+    return send(res, 200, { ok: true, at: r.at, since: r.since, direct: true, resumed: [] });
+  }
   const form = new URLSearchParams({
     since_iso: since.toISOString(),
     since_epoch: String(Math.floor(since.getTime() / 1000)),

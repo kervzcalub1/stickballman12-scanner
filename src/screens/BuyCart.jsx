@@ -26,11 +26,14 @@ import { BuyCartPack } from '../components/BuyCartPack.jsx';
 import { BuyCartTasks } from '../components/BuyCartTasks.jsx';
 import { estDate, estTime, PH_DATE, estClock } from '../lib/format.js';
 import { PLATFORMS } from '../lib/payout.js';
+import { downloadCSV } from '../lib/csv.js';
+import { buyCartCsv, buyCartCsvName } from '../lib/buycartCsv.js';
 import { hasPriv } from '../lib/constants.js';
 import { notHereLines } from '../lib/notHere.js';
-import { auditTarget, fundingBreakdown, LIST_ADDABLE, decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, buyerCanAdd, buyerCanClose, buyerCanReopen, reopenRefusedBecause, listOpen, cardsIssuable, nextStep, linesByDecision, pairTally, pairTallyText } from '../lib/buycartRules.js';
+import { auditTarget, fundingBreakdown, LIST_ADDABLE, decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, buyerCanAdd, buyerCanClose, closeDeclines, buyerCanReopen, reopenRefusedBecause, listOpen, cardsIssuable, nextStep, linesByDecision, pairTally, pairTallyText } from '../lib/buycartRules.js';
 import { qtyChangeOpen, qtyChangeMoney } from '../lib/buycartRules.js';
 import { NudgeButton } from '../components/NudgeButton.jsx';
+import { buySizeLabel } from '../lib/codes.js';
 import { GIFT_CARD_MERCHANTS, merchantLabel, merchantEditable } from '../lib/giftCardMerchants.js';
 
 const money = (n) => (n == null ? '—' : `$${(Number(n) || 0).toFixed(2)}`);
@@ -1060,7 +1063,7 @@ function Lines({ cart, canDecide, canTip = false, whyNoDecide, canEditLines, can
                     )}
                   </td>
                   <td data-label="Size">
-                    {l.size || '—'}
+                    {buySizeLabel(l.size, l.gender, l.name) || l.size || '—'}
                     {/* What the BUYER counted on the shelf. Sits under the size because
                         it is a fact about this size, and because the quantity box beside
                         it is the decision it informs. Absent means they didn't count —
@@ -1652,7 +1655,7 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
           {isBuyer && listOpen(cart) && ['draft', 'submitted', 'approved', 'denied', 'funded'].includes(cart.status) && (
             <button className="btn primary" disabled={busy === 'sub' || !buyerCanClose(cart)}
               title={buyerCanClose(cart) ? 'Nothing more to add — send it for the gift cards' : 'Add at least one pair first'}
-              onClick={() => act(() => api.cartCloseList(cart.id), 'sub')}>
+              onClick={() => (closeDeclines(cart) > 0 ? setAsking('close') : act(() => api.cartCloseList(cart.id), 'sub'))}>
               {busy === 'sub' ? 'Closing…' : 'Close the request'}
             </button>
           )}
@@ -1707,6 +1710,13 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
             <button className="btn danger" disabled={busy === 'cx'}
               onClick={() => setAsking('cancel')}>Cancel</button>
           )}
+          {/* The request's pairs as a spreadsheet: one row per shoe + size, from the copy
+              this viewer already holds (a buyer's has no buy call, so no such columns). */}
+          <button type="button" className="btn ghost" disabled={!(cart.lines || []).length}
+            title={(cart.lines || []).length ? 'One row per shoe and size on this request' : 'No pairs on this request yet'}
+            onClick={() => downloadCSV(buyCartCsvName(cart), buyCartCsv(cart, { buyer: isBuyer }))}>
+            Download CSV
+          </button>
           {/* Delete, as distinct from cancel: the record goes (archived server-side).
               Open to everyone who can reach the request, with one exception the server
               enforces and the button says out loud — once cards have been issued the
@@ -1765,6 +1775,22 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
               options: linkOptions.map((o) => ({ value: String(o.id), label: linkPoLabel(o) })),
               hint: 'Newest first. “Drop-off receipt” = the supplier already handed boxes to the courier on that order.' }]} />
         ))}
+
+        {/* Closing with pairs still unanswered turns them down (owner, 2026-12-08) — so the
+            request can go on to the gift cards instead of waiting on a pair the buyer has
+            stopped waiting for. Said BEFORE it happens, with the count. */}
+        {asking === 'close' && (() => { const k = closeDeclines(cart); return (
+          <FormModal
+            title={`Close with ${k} pair${k === 1 ? '' : 's'} still waiting?`}
+            message={`${k} pair${k === 1 ? ' has' : 's have'} no answer yet. Closing the request turns ${k === 1 ? 'it' : 'them'} down, and the gift cards go ahead for the approved pairs only. If you still want ${k === 1 ? 'it' : 'them'}, wait for the answer before closing.`}
+            submitLabel={`Close and turn ${k === 1 ? 'it' : 'them'} down`}
+            onClose={() => setAsking(null)}
+            onSubmit={async () => {
+              await api.cartCloseList(cart.id, { declinePending: true });
+              setAsking(null); await load();
+            }}
+            fields={[]} />
+        ); })()}
 
         {asking === 'reopen' && (
           <FormModal

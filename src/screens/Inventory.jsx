@@ -7,7 +7,7 @@ import { api } from '../api.js';
 import { useQueryParam, readParam, writeParam } from '../lib/urlstate.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { STATUSES, statusLabel } from '../statuses.js';
-import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance } from '../components/common.jsx';
+import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance, FormModal } from '../components/common.jsx';
 import { PreSellChip } from '../components/PreSellChip.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
@@ -19,8 +19,58 @@ import { isCameraReread, isLocationCode, isRollVin, isUpcCode, isVinCode } from 
 import UpcCheck from '../components/UpcCheck.jsx';
 import { toCSV, downloadCSV } from '../lib/csv.js';
 import { ymd, periodRange, periodLabel, shiftAnchor, estToday, estCivil, estCivilFromYmd, estDate, PH_DATETIME } from '../lib/format.js';
+import { useCriteria } from '../lib/useCriteria.js';
+import { ThenAndNow } from '../components/PayoutAtReceiving.jsx';
 import { SUPPLIERS } from '../lib/constants.js';
 import { beepOk, beepErr } from '../lib/beep.js';
+
+// When a pair arrived. Receiving stamps the row when the box is scanned in, so that is
+// the pair's own day (EST); a rescale / in-store / existing-stock row has no such moment
+// and keeps its batch's date. The batch date is a DATE ('YYYY-MM-DD…'), never re-zoned.
+const batchDay = (r) => String(r?.date_received || '').slice(0, 10);
+const pairReceived = (r) => {
+  const own = (!r?.kind || r.kind === 'receiving') && r?.created_at ? estDate(r.created_at) : '';
+  return own || batchDay(r);
+};
+const receivedSpan = (rows) => {
+  const days = [...new Set(rows.map(pairReceived).filter(Boolean))].sort();
+  return days.length <= 1 ? (days[0] || '') : `${days[0]} → ${days[days.length - 1]}`;
+};
+
+// Is this search about a SHIPMENT? Yes when one of its keywords is found in the tracking
+// number (8+ characters, so "10" or a SKU fragment can't qualify) or the batch code of
+// EVERY row that came back — i.e. the keyword is what selected them.
+function shipmentSearch(q, rows) {
+  if (!rows.length) return false;
+  const toks = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return toks.some((t) => (t.length >= 8 && rows.every((r) => String(r.tracking_number || '').toLowerCase().includes(t)))
+    || (/^b-\d{3,}/.test(t) && rows.every((r) => String(r.batch_code || '').toLowerCase().includes(t))));
+}
+// Rows → one section per batch + box, oldest arrival first.
+function batchSections(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const key = `${r.batch_code || ''}#${r.box_number ?? ''}`;
+    if (!map.has(key)) map.set(key, { key, batch_code: r.batch_code || null, box_number: r.box_number ?? null, supplier_name: r.supplier_name || null, tracking_number: r.tracking_number || null, rows: [] });
+    map.get(key).rows.push(r);
+  }
+  const first = (sec) => sec.rows.reduce((m, r) => (String(r.created_at) < m ? String(r.created_at) : m), '9');
+  return [...map.values()].sort((a, b) => first(a).localeCompare(first(b)) || a.key.localeCompare(b.key));
+}
+// The line above a section: which batch and box, who sent it, when it was scanned in.
+function BatchHead({ sec }) {
+  const n = sec.rows.length;
+  return (
+    <div className="inv-batch-head" data-batch={sec.batch_code || ''}>
+      <b>{sec.batch_code || 'No batch'}</b>
+      {sec.box_number != null ? <span>box {sec.box_number}</span> : null}
+      {sec.supplier_name ? <span>{sec.supplier_name}</span> : null}
+      <span>received {receivedSpan(sec.rows) || '—'}</span>
+      <span>{n} pair{n === 1 ? '' : 's'}</span>
+      {sec.tracking_number ? <CopyText text={sec.tracking_number} className="muted sm">{sec.tracking_number}</CopyText> : null}
+    </div>
+  );
+}
 
 // Lazy-loaded so the barcode library only downloads when the camera is opened.
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -172,6 +222,7 @@ function StickerResult({ info, onOpenItem }) {
 // Move to shelf. Those endpoints stay warehouse-only server-side, so this flag hides
 // buttons that would 403 rather than granting anything (docs/context/inventory.md).
 export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome, onSignOut, canEditStock = true }) {
+  const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const today = estToday();
   const [mode, setMode] = useState('list'); // 'list' | 'detail'
 
@@ -414,7 +465,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   }, { mount: false, minGap: 5000, paused: mode !== 'list' || listBusy });
   // The open unit's detail (status, shelf, history) — held while a status is staged or
   // the SKU/size correction is open, so a draft is never replaced under the person.
-  useLive(['items', 'item_events', 'locations', 'batches'], async () => {
+  useLive(['items', 'item_events', 'locations', 'batches', 'item_payout_snapshots'], async () => {
     const v = detail?.item?.vin;
     if (!v) return;
     const d = await api.itemLookup(v);
@@ -589,6 +640,25 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setSavingStatusVin(null); }
   }
+  // 🚫 Not sellable (inbound-issues.md): the pair stays in inventory — still counted as
+  // received on its PO, so reconciliation does not move — but is held off listing, and PH
+  // gets a case to claim it with. The other choice here, Remove pairs, DELETES it.
+  const [unsell, setUnsell] = useState(null);       // the pairs being marked, or null
+  async function markUnsellable(units, note) {
+    const r = await api.markNotSellable(units.map((u) => u.vin), note);
+    const good = (r.results || []).filter((x) => x.ok);
+    const bad = (r.results || []).filter((x) => !x.ok);
+    setNotice(`${good.length} pair${good.length === 1 ? '' : 's'} marked NOT sellable${good.length ? ` (case ${good.map((x) => `#${x.caseId}`).join(', ')}) — held off listing, PH was told` : ''}.`
+      + (bad.length ? ` Not marked: ${bad.map((x) => `${x.vin} — ${x.error}`).join('; ')}.` : ''));
+    setUnsell(null); setSel(new Set()); load();
+  }
+  const unsellModal = unsell && (
+          <FormModal title={`Mark ${unsell.length === 1 ? unsell[0].vin : `${unsell.length} pairs`} NOT sellable`}
+            message={`${unsell.length === 1 ? 'This pair stays' : 'These pairs stay'} in inventory and still count${unsell.length === 1 ? 's' : ''} as received on the PO (reconciliation does not change), but will NOT be listed. The PH team gets a case to claim ${unsell.length === 1 ? 'it' : 'them'} from the supplier.${unsell.length > 1 ? ` Pairs: ${unsell.map((u) => u.vin).join(', ')}.` : ''}`}
+            submitLabel="Mark not sellable" fields={[{ name: 'note', label: 'What is wrong', type: 'textarea', required: true, maxLength: 300, placeholder: 'e.g. two left shoes, one discoloured' }]}
+            onClose={() => setUnsell(null)}
+            onSubmit={async (v) => { try { await markUnsellable(unsell, v.note); } catch (e) { if (e.unauthorized) return onSignOut(); throw e; } }} />
+  );
   // A removal deletes rows, so nothing local can be patched — reload from the server
   // and say what happened, including anything the server refused (sold/shipped).
   function onRemoved(res) {
@@ -861,8 +931,20 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       : it.kind === 'instore' ? `In-store${it.origin ? ` (${it.origin})` : ''}`
                         : it.kind === 'existing' ? `Existing stock${it.origin ? ` (${it.origin})` : ''}` : 'Received'}</dd></div>
                     <div><dt>Supplier</dt><dd>{it.supplier_name || '—'}</dd></div>
-                    <div><dt>Received</dt><dd>{(it.date_received || '').slice(0, 10) || '—'}</dd></div>
+                    {/* The day THIS pair was scanned in (EST). A batch can stay open for
+                        weeks — opened Nov 20, this box scanned Dec 5 — so the batch's date
+                        is shown beside it only when the two differ. */}
+                    <div><dt>Received</dt><dd>{pairReceived(it) || '—'}
+                      {batchDay(it) && batchDay(it) !== pairReceived(it)
+                        ? <span className="muted sm"> · batch {it.batch_code || ''} dated {batchDay(it)}</span> : null}</dd></div>
                     <div><dt>Price</dt><dd>{it.price != null ? `$${Number(it.price).toFixed(2)}` : '—'}</dd></div>
+                    {/* Was this a good buy? (inbound-payout.md) — TWO ratings: the record of the day
+                        the pair arrived, and today's, so a market that moved since is seen
+                        without rewriting what the purchase was. Only real receiving, and only
+                        when the server sent the block (undefined = an older server). */}
+                    {detail.payout !== undefined && (!it.kind || it.kind === 'receiving') ? (
+                      <ThenAndNow item={it} snap={detail.payout} criteria={criteria} ready={criteriaReady} onSignOut={onSignOut} />
+                    ) : null}
                     <div><dt>Listed</dt><dd><SyncBadges item={it} /> <ShopifyCheckButton sku={it.sku} size={it.size} /></dd></div>
                   </dl>
                 </div>
@@ -946,6 +1028,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
         )}
         {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
         {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
+        {unsellModal}
         {shelveModal}
         <PhotoLightbox photos={lightbox} onClose={() => setLightbox(null)} />
         {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onClose={() => setShowPrefs(false)} />}
@@ -956,7 +1039,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   /* ----- list view ----- */
   const rows = data?.rows || [];
   // Merge by SKU + status (sizes aggregated), same as the PH report.
-  const groups = groupPhRows(rows);
+  //
+  // A TRACKING NUMBER (or a batch code) is a question about a shipment, not about a shoe,
+  // so its answer is laid out by where the pairs came in: one section per batch + box,
+  // each with its own SKU rows. The same tracking number received twice then reads as two
+  // sections side by side instead of one row with the pair count doubled. Keys carry the
+  // section so a SKU in two batches keeps two independent rows (expand, size pick, status).
+  const shipment = shipmentSearch(lastParams.current?.q, rows);
+  const groups = !shipment ? groupPhRows(rows) : batchSections(rows).flatMap((sec) =>
+    groupPhRows(sec.rows).map((g, i) => ({ ...g, key: `${sec.key}|${g.key}`, _head: i === 0 ? sec : null })));
   const groupItems = (g) => rows.filter((r) => g.vins.includes(r.vin));
   // Compact shelf summary for a merged row: one code, "N shelves", or null.
   const groupLoc = (g) => {
@@ -968,6 +1059,13 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const groupChecked = (g) => g.vins.every((v) => sel.has(v));
   const toggleGroup = (g) => setSel((s) => { const n = new Set(s); const all = g.vins.every((v) => n.has(v)); g.vins.forEach((v) => (all ? n.delete(v) : n.add(v))); return n; });
   const selectedItems = rows.filter((r) => sel.has(r.vin));
+  const toggleUnit = (vin) => setSel((s) => { const n = new Set(s); if (n.has(vin)) n.delete(vin); else n.add(vin); return n; });
+  // Remove exactly the ticked pairs — the modal lists them and counts nothing down.
+  const removePicked = (units) => setRemoving({
+    title: `${units.length} ticked pair${units.length === 1 ? '' : 's'}`,
+    sku: [...new Set(units.map((u) => u.sku).filter(Boolean))].length === 1 ? units[0].sku : null,
+    units, exact: true,
+  });
 
   // Status change over a SKU group via bulk-status — every VIN, or only the picked
   // size's when the detail is narrowed (the label beside the control says which).
@@ -1005,10 +1103,13 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const locs = [...new Set(gItems.map((r) => r.location_code).filter(Boolean))];
     const locLabel = locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} shelves`;
     const unshelved = gItems.filter(shelvable);
+    const ticked = gItems.filter((r) => sel.has(r.vin));
+    const batches = [...new Set(gItems.map((r) => r.batch_code).filter(Boolean))];
+    const suppliers = [...new Set(gItems.map((r) => r.supplier_name).filter(Boolean))];
     return (
     <div className="inv-detail">
       <dl className="inv-metrics">
-        <div><dt>Date received</dt><dd>{(g.date_received || '').slice(0, 10) || '—'}</dd></div>
+        <div><dt>Date received</dt><dd>{receivedSpan(gItems) || '—'}</dd></div>
         <div><dt>Location</dt><dd>{locLabel ? <span className="loc-chip" title={locs.join(', ')}><Icon name="pin" /> {locLabel}</span> : <span className="muted">Not shelved</span>}</dd></div>
         <div><dt>Cost</dt><dd>
           {g.cost != null ? `${g.costMixed ? '~' : ''}$${Number(g.cost).toFixed(2)}` : <span className="muted">no cost</span>}
@@ -1017,7 +1118,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               onClick={() => onOpenCosts(g.sku)}><Icon name="pencil" /></button>
           )}
         </dd></div>
-        <div><dt>Supplier / Buyer</dt><dd>{g.supplier_name || '—'}{g.buyer_name ? ` / ${g.buyer_name}` : ''}</dd></div>
+        <div><dt>Supplier / Buyer</dt><dd>{suppliers.length > 1 ? suppliers.join(', ') : <>{g.supplier_name || '—'}{g.buyer_name ? ` / ${g.buyer_name}` : ''}</>}</dd></div>
+        {/* A row here is every pair of the SKU in one status, so it can hold several
+            batches. Saying so beats showing the first pair's batch as if it were all. */}
+        <div><dt>Batches</dt><dd>{batches.length === 0 ? '—' : batches.length <= 3 ? batches.join(', ') : `${batches.length} batches`}</dd></div>
         <div><dt>Total units</dt><dd>{size ? <>{n} <span className="muted">of {g.qty} · size {size}</span></> : g.qty}</dd></div>
         <div className="inv-metrics-wide"><dt>Sizes</dt><dd><SizesQty sizes={g.sizes} active={size} onPick={(sz) => pickSize(g, sz)} /></dd></div>
         <div><dt>Price</dt><dd>{g.price != null ? `${g.priceMixed ? '~' : ''}$${Number(g.price).toFixed(2)}` : '—'}</dd></div>
@@ -1042,10 +1146,29 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
           </>
         )}
         <button className="btn sm ghost" onClick={() => setLabels(gItems)}><Icon name="print" /> Print labels ({n})</button>
-        <button className="btn sm ghost danger" title="Correct the count — deletes pairs and files them under Deleted"
-          onClick={() => setRemoving({ title: g.name || g.sku || 'Unknown shoe', sku: g.sku, units: gItems })}>
-          Remove pairs…
-        </button>
+        {/* Ticked some of these pairs? Then those are the ones to remove — by VIN, not by
+            count. With none ticked it is the old "keep N of each size" (newest go first). */}
+        {ticked.length > 0 ? (
+          <button className="btn sm ghost danger" title="Deletes exactly the ticked pairs and files them under Deleted"
+            onClick={() => removePicked(ticked)}>
+            Remove ticked ({ticked.length})…
+          </button>
+        ) : (
+          <button className="btn sm ghost danger" title="Correct the count — deletes pairs and files them under Deleted. To choose the exact VINs, tick them below first."
+            onClick={() => setRemoving({ title: g.name || g.sku || 'Unknown shoe', sku: g.sku, units: gItems })}>
+            Remove pairs…
+          </button>
+        )}
+        {/* Not a delete: the pair stays counted on its PO, but is never listed. Ticked pairs,
+            or the only pair when the row has one. */}
+        {(ticked.length > 0 || gItems.length === 1) ? (
+          <button className="btn sm ghost inv-unsell" title="Keeps the pair in inventory (still counted as received on its PO) but holds it off listing and opens a case for the PH team"
+            onClick={() => setUnsell(ticked.length ? ticked : gItems)}>
+            🚫 Not sellable{ticked.length ? ` (${ticked.length})` : ''}…
+          </button>
+        ) : (
+          <button className="btn sm ghost inv-unsell" disabled title="Tick the pair(s) below first">🚫 Not sellable — tick the pairs first</button>
+        )}
       </div>
       <div className="inv-units">
         <div className="inv-history-title">
@@ -1053,11 +1176,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             <button type="button" className="btn sm ghost inv-size-clear" onClick={() => pickSize(g, size)}>Show all {g.qty}</button></>}
         </div>
         {gItems.map((r) => (
-          <div className="inv-unit-row" key={r.vin}>
+          <div className={`inv-unit-row${sel.has(r.vin) ? ' ticked' : ''}`} key={r.vin}>
+            <input type="checkbox" className="inv-unit-tick" checked={sel.has(r.vin)} onChange={() => toggleUnit(r.vin)} aria-label={`Select ${r.vin}`} />
             <CopyText text={r.vin} className="vin">{r.vin}</CopyText>
             <span className="muted sm">{r.size ? `US ${r.size}` : '—'}</span>
             {/* UPC lives on the UNIT, not the SKU group — it's per size. */}
             {r.upc ? <CopyText text={r.upc} className="muted sm" title={`Copy UPC ${r.upc}`}>UPC {r.upc}</CopyText> : null}
+            {/* Which shipment this pair is from — the group mixes batches. */}
+            {r.batch_code ? <span className="muted sm" title={r.tracking_number ? `Tracking ${r.tracking_number}` : undefined}>
+              {r.batch_code}{r.box_number != null ? ` · box ${r.box_number}` : ''}{pairReceived(r) ? ` · ${pairReceived(r)}` : ''}</span> : null}
             {r.location_code ? <span className="loc-chip sm" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
             {canEditStock && shelvable(r) && <button className="btn sm ghost" onClick={() => openShelve([r], r.name || g.name)} title="Place this unit on a shelf"><Icon name="pin" /> Shelve</button>}
             <button className="btn sm ghost" onClick={() => openDetail(r.vin)}>Details →</button>
@@ -1076,7 +1203,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       <div className="card">
         {/* One box: scan a VIN (gun or camera) to open it, or type to search. */}
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-          <input ref={searchRef} placeholder="Scan a VIN or shelf — or search by keywords: name, SKU, UPC, shelf…" value={q}
+          <input ref={searchRef} placeholder="Scan a VIN or shelf — or search by keywords: name, SKU, UPC, shelf, batch, tracking #…" value={q}
             onChange={(e) => setQ(e.target.value)} autoCapitalize="characters" />
           <button className="btn primary" disabled={loading}>Go</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}</button>
@@ -1172,6 +1299,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                 </button>
               ); })()}
               <button className="btn sm primary" disabled={!sel.size} onClick={() => setLabels(selectedItems)}><Icon name="print" /> Print {sel.size || ''} label{sel.size === 1 ? '' : 's'}</button>
+              {/* Counted from the pairs still ON SCREEN, not from the tick set: a pair someone
+                  else removed since stays in the set, and this number must be what is sent. */}
+              <button className="btn sm ghost danger" disabled={!selectedItems.length} title="Deletes exactly the ticked pairs and files them under Deleted"
+                onClick={() => removePicked(selectedItems)}>Remove ticked{selectedItems.length ? ` (${selectedItems.length})` : ''}…</button>
               <button className="btn sm ghost" disabled={!rows.length} onClick={() => downloadCSV(`inventory_${from || 'all'}_${to || ''}.csv`, toCSV(rows))}>Export CSV</button>
             </span>
           </div>
@@ -1193,7 +1324,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                 {groups.map((g) => {
                   const open = expanded.has(g.key);
                   return (
-                    <div className={`dcard ${open ? 'open' : ''}`} key={g.key}>
+                    <React.Fragment key={g.key}>
+                    {g._head && <BatchHead sec={g._head} />}
+                    <div className={`dcard ${open ? 'open' : ''}`}>
                       <div className="dcard-top">
                         <label onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={groupChecked(g)} onChange={() => toggleGroup(g)} /> <ShoeThumb url={g.photo_url} size={34} /> <CopyText text={g.name} className="dcard-name">{g.name}</CopyText></label>
                         <button className="btn icon ghost sm" onClick={() => toggleRow(g.key)} aria-expanded={open}>{open ? '▾' : '▸'}</button>
@@ -1206,6 +1339,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       </button>
                       {open && invDetail(g)}
                     </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -1229,6 +1363,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                     const open = expanded.has(g.key);
                     return (
                       <React.Fragment key={g.key}>
+                        {g._head && <tr className="inv-batch-row"><td colSpan={6}><BatchHead sec={g._head} /></td></tr>}
                         <tr className={`inv-trow ${open ? 'open' : ''}`} onClick={() => toggleRow(g.key)}>
                           <td className="inv-col-check" onClick={(e) => e.stopPropagation()}>
                             <input type="checkbox" checked={groupChecked(g)} onChange={() => toggleGroup(g)} aria-label={`Select ${g.sku}`} />
@@ -1277,6 +1412,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
 
       {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
       {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
+      {unsellModal}
       {shelveModal}
       {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onClose={() => setShowPrefs(false)} />}
     </div>

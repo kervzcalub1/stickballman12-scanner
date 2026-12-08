@@ -212,6 +212,7 @@ const PRODUCT = { name: 'Nike Dunk Low Panda', sku: 'DD1391-100', colorway: 'Whi
 async function stubLookup(page, quote) {
   await page.route('**/api/sku-search', (route) =>
     route.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (route) => route.fulfill({ json: quote }));
 }
 
@@ -268,6 +269,9 @@ test('a typed sale price wins, and no cell claims to be the one in use', async (
     stockx: { configured: true, results: [{ size: '10', lowest_ask: 145, highest_bid: 101 }] },
   });
   await pickSize(page);
+  // Wait for the quote's auto-fill first: typing before it lands gets overwritten by it,
+  // which is the look-up doing its job, not the thing under test (was a 1-in-3 flake).
+  await expect(saleBox(page, 'Alias')).toHaveValue('130');
   await saleBox(page, 'Alias').fill('177');
   await expect(page.locator('.pc-market').first().locator('.pc-market-cell.on')).toHaveCount(0);
 });
@@ -327,6 +331,7 @@ test('the calculator asks Alias for "With You" pricing by default', async ({ pag
   await openCalc(page);
   const sent = [];
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (route) => {
     sent.push(route.request().postDataJSON());
     return route.fulfill({ json: { ok: true, configured: true, results: [ALIAS_ROW], stockx: { configured: false, results: [] } } });
@@ -340,6 +345,7 @@ test('switching basis re-prices the size instead of relabelling a stale number',
   await openCalc(page);
   const sent = [];
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
   await page.route('**/api/payout/quote', (route) => {
     const body = route.request().postDataJSON();
     sent.push(body);
@@ -556,6 +562,7 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
     const asked = { upc: [], sku: [] };
     await page.route('**/api/upc-search', (r) => { const b = r.request().postDataJSON(); asked.upc.push(b.upc); return upc(r, b.upc); });
     await page.route('**/api/sku-search', (r) => { asked.sku.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, product: SHOE } }); });
+    await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
     await page.route('**/api/payout/quote', (r) => {
       const b = r.request().postDataJSON(); quoteSeen.push(b);
       return r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
@@ -603,6 +610,7 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
   test('a scanned shoe takes ITS OWN measured liquidity, not the one chosen by hand for the shoe before it', async ({ page }) => {
     await page.route('**/api/upc-search', (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: '10' } } }));
     await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: SHOE } }));
+    await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
     await page.route('**/api/payout/quote', (r) => r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
       velocity: { sold: 16, days: 30, per_week: 4, liquidity: 'weekly', channels: {} },
       results: [{ size: '10', lowest_listing: 120, highest_offer: 100, last_sold: 110, global_indicator: 115 }] } }));
@@ -619,6 +627,7 @@ test.describe('Payout Calculator — scanning a box UPC', () => {
   test('a liquidity picked while the scan is still out wins; and the box does not take the focus back from the shelf price', async ({ page }) => {
     let release;
     await page.route('**/api/upc-search', (r) => r.fulfill({ json: { ok: true, product: { ...SHOE, scannedSize: '10' } } }));
+    await page.route('**/api/payout/batch', (r) => r.fulfill({ json: { ok: true, quotes: {} } }));   // the quick view prices the run on look-up; not this test's subject
     await page.route('**/api/payout/quote', (r) => new Promise((done) => { release = () => done(r.fulfill({ json: { ok: true, configured: true, stockx: { configured: false, results: [] },
       velocity: { sold: 16, days: 30, per_week: 4, liquidity: 'weekly', channels: {} },
       results: [{ size: '10', lowest_listing: 120, highest_offer: 100, last_sold: 110, global_indicator: 115 }] } })); }));

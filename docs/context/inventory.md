@@ -134,6 +134,33 @@ its history over one character.
   both spell the same rank. Every size list — the PH grid rows and per-size drawer, the
   Costs page, `SizesQty` — goes through `compareSizes` rather than its own `sizeNum`
   sort, so one rule orders them all. Pinned by `e2e/sku-search-fallback.spec.js`.
+- **A batch code or a tracking number is a search too** (`queryItems` joins `batch_boxes`):
+  a tracking number lists every pair that came in on it, in whichever batches — the way to
+  see a box that was received twice (two batches, two sets of VINs, one tracking number).
+- **A tracking-number (or batch-code) search is laid out BY BATCH** (owner, 2026-12-08): one
+  section per batch + box — a head line with the batch, box, supplier, received day(s), pair
+  count and tracking number (`BatchHead`) — then that section's own SKU rows. So a box
+  received twice reads as two sections, not one row with the count doubled. `shipmentSearch`
+  decides: a keyword of 8+ characters found in EVERY returned row's tracking number, or a
+  `B-…` keyword in every row's batch code. Row keys carry the section (`batch#box|sku|status`)
+  so the same SKU under two batches expands, picks a size and changes status independently.
+  A SKU / name search is unchanged: one merged row. Pinned by `e2e/inventory-received-date.spec.js`.
+- **Remove pairs BY VIN** (owner, 2026-12-08 — a box received twice: the pairs to delete are
+  the ones whose sticker is not on a shoe). Every unit line in an expanded row has a tick
+  (the same `sel` set as the row checkboxes, so ticked pairs also print / shelve / change
+  status from the bar). With pairs ticked, the row's button reads **Remove ticked (n)…** and
+  the bar has the same button for everything ticked across rows. `RemoveUnitsModal exact`
+  then lists exactly those VINs (with batch · box) and deletes them — no "keep N of each
+  size", no newest-first. With nothing ticked, **Remove pairs…** is the old count-down.
+  Same endpoint (`api/items/delete.js`), same Deleted archive, sold/shipped still refused.
+- **"Received" is the pair's own scan day (EST), not the batch's date.** A batch can stay
+  open for weeks (B-102717: opened Nov 20, seven of eight boxes scanned Dec 5), so
+  `batches.date_received` alone made a Dec 5 pair read "Nov 20". The pair detail prints the
+  scan day and adds "batch … dated …" only when they differ; rescale / in-store / existing
+  rows keep the batch date. A list row is every pair of a SKU in one status, so its expanded
+  panel shows the date SPAN, the batches it holds, and batch · box · day on every unit line
+  (it used to show the first VIN's batch as if it covered them all). The date FILTER still
+  goes by the batch date — unchanged.
 - **Keyword search, not phrase search.** The query is split on whitespace
   (`searchTokens` in `db.js`) and **every** token must match somewhere — any of
   vin / sku / name / upc / colorway / location_code — so "Kobe Air Force" (or

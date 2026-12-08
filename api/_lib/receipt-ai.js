@@ -14,6 +14,7 @@
 // localhost, so a test run never spends OpenAI money). Same contract as CANCEL_AI_URL.
 import { checkReceiptRead } from '../../src/lib/receiptCheck.js';
 import { gtinValid, upcDigits } from '../../src/lib/gtin.js';
+import { cleanOrderNumber } from '../../src/lib/receiptOrderNumber.js';
 import { resolveUpc } from '../upc-search.js';
 
 // What the UPC step reaches out to — swappable in tests.
@@ -34,7 +35,7 @@ const aiUrl = () => process.env.RECEIPT_AI_URL || OPENAI_URL;
 // No example codes in here: given "e.g. HJ5996-001" the model copied it onto a receipt that
 // never printed a style code at all.
 export const RECEIPT_PROMPT = `Read this shop receipt and return JSON only, in this exact shape:
-{"rows":[{"name":"","upc":"","sku":"","size":"","qty":0,"totalPrice":0}],"subtotal":0,"tax":0,"statedTotal":0,"itemsSold":0}
+{"rows":[{"name":"","upc":"","sku":"","size":"","qty":0,"totalPrice":0}],"subtotal":0,"tax":0,"statedTotal":0,"itemsSold":0,"orderNumber":""}
 
 - One row per item line, in the order printed.
 - "name" is the item name as printed.
@@ -46,6 +47,10 @@ export const RECEIPT_PROMPT = `Read this shop receipt and return JSON only, in t
 - "qty" is the quantity for that line (1 when not printed).
 - "totalPrice" is what was ACTUALLY CHARGED for that line. When a line shows a gross
   price, then discounts, then a "Final Price" / "Net Price", use that final one. Never the gross.
+- "orderNumber" is the order / transaction / confirmation number, ONLY when the receipt prints
+  one with such a label (Order #, Order Number, Transaction #, Trans ID, Confirmation #). Copy
+  it exactly. null when there is none. It is never a store number, register, cashier, item
+  barcode, card number, date or phone number.
 - "subtotal", "tax", "statedTotal" and "itemsSold" are the receipt's OWN printed figures.
   Use null for any the receipt does not print — never a calculated stand-in, because
   they are what the lines get checked against.
@@ -180,7 +185,7 @@ export async function readReceiptOnce({ b64, mime }) {
   const tax = num(out.tax);
   const itemsSold = Number.isFinite(Number(out.itemsSold)) ? Number(out.itemsSold) : null;
   const check = checkReceiptRead({ rows, subtotal, itemsSold, statedTotal, tax });
-  return { rows, subtotal, tax, statedTotal, itemsSold, check, model: RECEIPT_MODEL, usage: payload?.usage || null };
+  return { rows, subtotal, tax, statedTotal, itemsSold, check, orderNumber: cleanOrderNumber(out.orderNumber), model: RECEIPT_MODEL, usage: payload?.usage || null };
 }
 
 /**
@@ -198,7 +203,10 @@ export async function readReceiptTwice(buf) {
   if (!agreed && a.statedTotal != null && b.statedTotal != null)
     check.problems.push(`The two readings disagree on the total ($${a.statedTotal.toFixed(2)} vs $${b.statedTotal.toFixed(2)}) — check it against the paper.`);
   check.ok = check.problems.length === 0;
-  return { ...a, rows, check, agreed, totals: [a.statedTotal, b.statedTotal] };
+  // The number a mailbox is then searched for: kept when the two readings agree on it (or only
+  // one saw it). Two different numbers is no number — nothing is searched on a guess.
+  const orderNumber = a.orderNumber && b.orderNumber && a.orderNumber !== b.orderNumber ? null : a.orderNumber || b.orderNumber || null;
+  return { ...a, rows, check, agreed, orderNumber, totals: [a.statedTotal, b.statedTotal] };
 }
 
 // ---------------------------------------------------------------- UPCs → style codes
@@ -223,8 +231,8 @@ export const sizesAgree = (printed, scanned) => {
   return n(printed) === n(scanned);
 };
 
-async function lookUp(upc, cache) {
-  if (!cache.has(upc)) cache.set(upc, IO.resolveUpc(upc).catch(() => null));
+async function lookUp(upc, cache, ask = IO.resolveUpc) {
+  if (!cache.has(upc)) cache.set(upc, Promise.resolve().then(() => ask(upc)).catch(() => null));
   return cache.get(upc);
 }
 
@@ -233,8 +241,7 @@ async function lookUp(upc, cache) {
  * with `sku` filled from the UPC, `size` from the UPC when it agrees (it carries the W/Y/C),
  * and `note` on any row a person must look at.
  */
-export async function resolveReceiptUpcs(rows, other = []) {
-  const cache = new Map();
+export async function resolveReceiptUpcs(rows, other = [], { cache = new Map() } = {}) {
   // UPCs from EITHER read that pass the check digit — a misread one in this read is often
   // read right in the other (or on another line of the same shoe).
   const pool = [...rows, ...other].filter((r) => r.upc && gtinValid(r.upc));

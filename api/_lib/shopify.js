@@ -227,6 +227,10 @@ export async function shopifySales({ days = 7 } = {}) {
   let revenue = 0;
   let orders = 0; let units = 0; let unmatched = 0;
   let after = null; let truncated = false;
+  // A page that answered 200 without a readable orders list. The loop below already stops
+  // there; `complete` (in the answer) is how a caller that REPLACES stored data with this
+  // one (Restock) tells "that is every sale" from "that is where reading stopped".
+  let unreadable = false;
 
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const r = await gql(ORDERS_QUERY, { q: `created_at:>=${estDaysAgo(d)}`, after });
@@ -240,7 +244,13 @@ export async function shopifySales({ days = 7 } = {}) {
       };
     }
     const conn = r.data?.orders;
+    // Readable = the list of orders, a page marker that SAYS whether there is more, and for
+    // every order its line items (an order whose lines did not come back would count as an
+    // order that sold nothing).
+    if (!conn || !Array.isArray(conn.edges) || typeof conn.pageInfo?.hasNextPage !== 'boolean'
+      || conn.edges.some((e) => !e?.node || !Array.isArray(e.node.lineItems?.edges))) unreadable = true;
     for (const { node } of conn?.edges || []) {
+      if (!node) continue;             // an edge with no order in it (the page is already marked unreadable)
       orders += 1;
       const channel = node.channelInformation?.channelDefinition?.channelName || node.app?.name || 'unknown';
       byChannel[channel] = (byChannel[channel] || 0) + 1;
@@ -321,6 +331,8 @@ export async function shopifySales({ days = 7 } = {}) {
     months: monthRows,
     months_note: 'Calendar months inside the window. The oldest and newest are PART months — the window is a rolling number of days, so neither is a full month of trading.',
     truncated,
+    // true only when every page of the window was read to its end.
+    complete: !truncated && !unreadable,
     styles: [...byStyle.values()].map((e) => ({
       ...e,
       avg_price: e.prices.length ? Math.round((e.prices.reduce((a, b) => a + b, 0) / e.prices.length) * 100) / 100 : null,

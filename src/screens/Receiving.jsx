@@ -22,10 +22,14 @@ import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
+import { opensCase, needsPairs } from '../lib/inboundIssues.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
 import { estToday } from '../lib/format.js';
+import { useCriteria } from '../lib/useCriteria.js';
+import { batchPayoutSummary } from '../lib/payout.js';
+import { BatchPayoutCard, LivePayoutChip, useTodayQuotes, liveGrade } from '../components/PayoutAtReceiving.jsx';
 import { declaresPerBox, trackKey } from '../lib/postatus.js';
 
 // Lazy-loaded so the barcode library only downloads when the camera is opened.
@@ -102,7 +106,7 @@ function OnlineMismatchAlert({ check }) {
         count the order in so a missing pair becomes a refund to chase.
       </p>
       <ShortParcelTell order={order} summary={check.summary} />
-      <a className="btn sm" href={`/online-orders?o=${order.id}`}>Open the order on Online Orders</a>
+      <a className="btn sm" href={`${typeof window !== 'undefined' && window.location.pathname.startsWith('/ph/') ? '/ph/online-orders' : '/online-orders'}?o=${order.id}`}>Open the order on Online Orders</a>
     </div>
   );
 }
@@ -152,6 +156,7 @@ function asMens(it, r) {
 export function Receiving({ mode = 'receiving', navBack, batchContext = null, onBatchDone, onOpenItem, onOpenReconcile, onHome, onSignOut }) {
   const isRescale = mode === 'rescale';
   const isInstore = mode === 'instore';
+  const [payCriteria, , , payCriteriaReady] = useCriteria({ onSignOut });
   // No-shipment intake (rescale OR in-store buying): no supplier/buyer/tracking and
   // no Review/Issues steps — a 2-step Details → Items flow. `isRescale` alone still
   // gates the VIN-rescan behaviour; in-store is fresh stock, scanned like receiving.
@@ -870,7 +875,15 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const getIssues = (vin) => unitIssues[vin] || [];
   const issueCount = (vin) => (unitIssues[vin] || []).length;
   const hasIssue = (vin) => issueCount(vin) > 0;
-  const addUnitIssue = (vin) => setUnitIssues((m) => ({ ...m, [vin]: [...(m[vin] || []), { key: cartKey++, type: DEFECT_TYPES[0][0], note: '', photos: [] }] }));
+  // "Not sellable" is said about the PAIR (one tick per VIN), so it rides on every defect of
+  // that VIN — a defect added after the tick carries it too. Sent with the submit: the pair
+  // is kept off listing and its case tells PH so (inbound-issues.md).
+  // Only a defect that opens a case can carry the tick: "No box" alone belongs to the No Box
+  // queue (no case, nothing to mark), so the tick is not offered until a real defect is added.
+  const canBeUnsellable = (vin) => (unitIssues[vin] || []).some((x) => opensCase(x.type));
+  const isUnsellable = (vin) => canBeUnsellable(vin) && (unitIssues[vin] || []).some((x) => x.notSellable);
+  const setUnsellable = (vin, on) => setUnitIssues((m) => ({ ...m, [vin]: (m[vin] || []).map((x) => ({ ...x, notSellable: !!on })) }));
+  const addUnitIssue = (vin) => setUnitIssues((m) => ({ ...m, [vin]: [...(m[vin] || []), { key: cartKey++, type: DEFECT_TYPES[0][0], note: '', photos: [], notSellable: (m[vin] || []).some((x) => x.notSellable) }] }));
   const updateUnitIssue = (vin, key, patch) => setUnitIssues((m) => ({ ...m, [vin]: (m[vin] || []).map((x) => (x.key === key ? { ...x, ...patch } : x)) }));
   const removeUnitIssue = (vin, key) => setUnitIssues((m) => {
     const arr = (m[vin] || []).filter((x) => x.key !== key);
@@ -2252,7 +2265,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     } finally { setOcrBusy(false); }
   }
 
-  const addIssue = () => setIssues((is) => [...is, { key: cartKey++, type: ISSUE_TYPES[0][0], description: '', expectedCount: '', receivedCount: '', photos: [] }]);
+  const addIssue = () => setIssues((is) => [...is, { key: cartKey++, type: ISSUE_TYPES[0][0], description: '', expectedCount: '', receivedCount: '', photos: [], vins: [], notSellable: false, pickOpen: false }]);
   // A shipment's photos (the parcel, the label, the inside) have no VIN to file under.
   const signShipmentPhoto = (type) => api.inboundIssuePhotoSign(type);
   // SHORT against the online order: the three photos a claim needs, taken before the box can
@@ -2272,6 +2285,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     }] : []),
     ...issues.map((i) => ({
       type: i.type, description: i.description, photos: i.photos || [],
+      // Step 4 "which pairs?": only these are held; the rest of the box goes to listing.
+      ...(issuePairsApply && pickedVins(i).length ? { vins: pickedVins(i), notSellable: i.notSellable === true } : {}),
       expectedCount: i.expectedCount === '' ? null : Number(i.expectedCount),
       receivedCount: i.receivedCount === '' ? null : Number(i.receivedCount),
     })),
@@ -2478,6 +2493,36 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Pairs about to land with NO cost — said out loud on the confirm, so a skipped box
   // is a choice rather than a surprise on the Costs backlog next month.
   const uncostedUnits = items.reduce((sum, it) => sum + it.sizes.reduce((a, s) => a + (sizeCost(it, s) == null ? Math.max(0, Number(s.qty) || 0) : 0), 0), 0);
+  // "Was this a good buy?" on the Review step (owner, 2026-12-09; inbound-payout.md): today's
+  // prices for every shoe + size in the box, against the cost each pair is about to be saved
+  // with. Shoes only, on a real receive — never rescale (already ours), in-store /
+  // existing-stock counts, or an empty-shoe-box order.
+  const rateHere = mode === 'receiving' && !isBoxesPo && step === 3;
+  const rateRows = rateHere ? items.flatMap((it) => (it.pending ? [] : it.sizes.map((s) => {
+    const m = asMens(it, s);
+    return { it, s, sku: String(m.sku || it.sku || '').trim(), size: String(m.size || s.size || '').trim(), qty: Math.max(0, Number(s.qty) || 0), cost: sizeCost(it, s) };
+  }))).filter((r) => r.sku && r.size && r.qty > 0) : [];
+  const [quoteFor, retryQuotes] = useTodayQuotes(rateRows, { enabled: rateHere, onSignOut });
+  const gradeFor = (it, s) => {
+    const r = rateRows.find((x) => x.it === it && x.s === s);
+    return r ? liveGrade(quoteFor(r.sku, r.size), r.cost, payCriteria) : null;
+  };
+  // The same summary the Batch page draws, over one line per PAIR about to be saved.
+  const rateSummary = (() => {
+    if (!rateRows.length) return null;
+    const pairs = []; const snaps = [];
+    const nowIso = new Date().toISOString();
+    rateRows.forEach((r, ri) => {
+      const q = quoteFor(r.sku, r.size);
+      for (let i = 0; i < r.qty; i++) {
+        const id = `${ri}:${i}`;
+        pairs.push({ id, sku: r.sku, size: r.size, cost: r.cost, created_at: nowIso });
+        if (q === null) snaps.push({ item_id: id, status: 'failed' });
+        else if (q) snaps.push({ item_id: id, status: 'priced', alias_price: q.alias, stockx_ask: q.stockx, stockx_inexact: q.stockxInexact, priced_at: q.at });
+      }
+    });
+    return batchPayoutSummary(pairs, snaps, { criteria: payCriteria });
+  })();
   const rescaledCount = rescanned.length; // existing units re-scanned by VIN (rescale only)
 
   // Rescale finish: allow new stock and/or rescanned VINs, and require a status
@@ -2518,6 +2563,17 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const claimNeeded = evidenceWhy.length > 0;
   // Nothing was sent with it: there may be no paper to photograph, so the slip is not demanded.
   const claimLeft = claimNeeded ? evidenceLeft(claimPhotos, { noSlip, slipOptional: noManifest }) : [];
+  // Step 4 "which pairs?" (inbound-issues.md): every pair in this box that already has its 1ID.
+  // A shoe-level problem (mismatched, damaged pair) must name its pair(s), so ONLY those are
+  // held and the rest of the box goes to the PH team as normal. Supplier deliveries only.
+  const cartUnits = items.flatMap((it) => it.sizes.flatMap((s) => (s.vins || []).slice(0, Math.max(0, Number(s.qty) || 0)).filter(Boolean)
+    .map((vin) => ({ vin, sku: it.sku, size: s.size, name: it.name }))));
+  const issuePairsApply = !isInstore && !isRescale && cartUnits.length > 0;
+  const pickedVins = (i) => (i.vins || []).filter((v) => cartUnits.some((u) => u.vin === v));
+  const toggleIssueVin = (key, vin) => setIssues((is) => is.map((i) => (i.key !== key ? i
+    : { ...i, vins: (i.vins || []).includes(vin) ? i.vins.filter((v) => v !== vin) : [...(i.vins || []), vin] })));
+  const pairsMissing = issuePairsApply && issues.some((i) => needsPairs(i.type) && !pickedVins(i).length)
+    ? 'Tick which pair(s) have the problem (under the issue). Only those are held — the other pairs go to listing as normal.' : '';
   const claimMissing = claimLeft.length ? `Something is off with this parcel (${evidenceWhy[0]}). Take the photo${claimLeft.length === 1 ? '' : 's'} for the claim first: ${claimLeft.map((c) => c.label.toLowerCase()).join('; ')}.` : '';
   // What rides with the submit: kept on the batch / box, shown on every case about this delivery.
   const evidencePayload = () => (evidenceApplies && CLAIM_PHOTOS.some((c) => (claimPhotos[c.key] || []).length)
@@ -2715,7 +2771,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         }
       }
       const flatUnitIssues = Object.entries(unitIssues)
-        .flatMap(([vin, arr]) => arr.map((x) => ({ vin, type: x.type, note: x.note, photos: x.photos })));
+        .flatMap(([vin, arr]) => arr.map((x) => ({ vin, type: x.type, note: x.note, photos: x.photos, notSellable: isUnsellable(vin) })));
 
       // --- Multi-box (V6 Feature 7): commit a BOX, not a whole batch ---------
       if (isBoxMode || isMultiBoxNew) {
@@ -3601,6 +3657,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                 <ManifestSummary summary={onlineCheck} showHow={false} against="the online order" notOn="Not on order" notOnStat="not on order"
                   title={`Box against online order ${onlineOrderCode(activeOnlineOrder.id)} · ${activeOnlineOrder.store}`} />
               )}
+              {rateSummary && (
+                <BatchPayoutCard live summary={rateSummary} ready={payCriteriaReady} criteria={payCriteria}>
+                  {rateSummary.failed > 0 && (
+                    <p className="muted sm">Some prices could not be read. <button type="button" className="btn ghost sm" onClick={retryQuotes}>Check again</button></p>
+                  )}
+                </BatchPayoutCard>
+              )}
               <div className="card">
                 <div className="step-head">
                   <h3 className="rows-title">Review <span className="muted">({totalItems} unit{totalItems === 1 ? '' : 's'} · {items.length} shoe{items.length === 1 ? '' : 's'})</span></h3>
@@ -3672,6 +3735,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                     <span className="qty-val">{s.qty}</span>
                                     <button type="button" className="btn icon ghost step" onClick={() => bumpSizeQty(it.key, s.key, 1)}>+</button>
                                   </div>
+                                  {gradeFor(it, s) && <LivePayoutChip grade={gradeFor(it, s)} ready={payCriteriaReady} />}
                                   <button type="button" className="btn icon ghost remove sm" title="Remove size" onClick={() => removeSizeRow(it.key, s.key)}>×</button>
                                 </div>
                                 {open && (
@@ -3688,7 +3752,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                             <button type="button" className={`recv-unit-issue ${hasIssue(vin) ? 'flagged' : ''}`}
                                               onClick={() => setIssueEditorVin(vin)}
                                               title={hasIssue(vin) ? 'Edit defects' : 'Flag a defect'}>
-                                              {hasIssue(vin) ? `⚠ ${issueCount(vin)} issue${issueCount(vin) === 1 ? '' : 's'}` : '＋ Issue'}
+                                              {hasIssue(vin) ? `⚠ ${issueCount(vin)} issue${issueCount(vin) === 1 ? '' : 's'}${isUnsellable(vin) ? ' · not sellable' : ''}` : '＋ Issue'}
                                             </button>
                                           )}
                                         </div>
@@ -3774,7 +3838,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <div className="card">
                 <h3 className="rows-title">{isInstore ? 'Issues' : 'Shipment issues'} <span className="muted">(optional)</span></h3>
                 {evidenceApplies && issues.some((i) => needsEvidence(i.type)) && <p className="warn-line sm">A reported problem needs the three claim photos above before this can be saved.</p>}
-                <p className="muted sm">Anything wrong with the package as it arrived — damage, tampering, a short count, bad packing. Pick the closest problem, describe it and <b>take photos: the outside of the parcel, the shipping label (tracking #) and what is inside</b>.{!isInstore && <> Each one is sent to the PH team as a case on <b>Inbound Issues</b> — they take it and sort it out with the supplier. A pair with a problem is flagged on the Review step (＋ Issue on its VIN).</>}</p>
+                <p className="muted sm">Anything wrong with the package as it arrived — damage, tampering, a short count, bad packing. Pick the closest problem, describe it and <b>take photos: the outside of the parcel, the shipping label (tracking #) and what is inside</b>.{!isInstore && <> Each one is sent to the PH team as a case on <b>Inbound Issues</b> — they take it and sort it out with the supplier. If the problem is about certain pairs (mismatched, damaged, discoloured), <b>tick those pairs under the issue</b>: only they are held, the rest go to listing.</>}</p>
                 {autoIssues.length > 0 && (
                   <div className="auto-issues">
                     <div className="muted sm">Auto-added — shoes received without a box:</div>
@@ -3798,6 +3862,31 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       <DefectPhotos photos={i.photos || []} max={6} sign={signShipmentPhoto}
                         onChange={(photos) => updateIssue(i.key, { photos })} onSignOut={onSignOut} />
                     </div>
+                    {issuePairsApply && (needsPairs(i.type) || i.pickOpen || pickedVins(i).length > 0 ? (
+                      <div className={`issue-pairs ${needsPairs(i.type) && !pickedVins(i).length ? 'needs' : ''}`} data-issue-pairs>
+                        <div className="issue-pairs-head"><b>Which pair(s) have this problem?</b> <span className="muted sm">{needsPairs(i.type) ? 'Required' : 'Optional'}</span></div>
+                        <div className="muted sm">Only the ticked pairs are held. Every other pair in this box goes to the PH team for listing as normal.</div>
+                        <div className="ii-pairpick" role="group" aria-label="Pairs in this box">
+                          {cartUnits.map((u) => (
+                            <label key={u.vin} className={`ii-pairpick-row ${pickedVins(i).includes(u.vin) ? 'on' : ''}`}>
+                              <input type="checkbox" checked={pickedVins(i).includes(u.vin)} onChange={() => toggleIssueVin(i.key, u.vin)} />
+                              <span><span className="vin">{u.vin}</span> · {u.sku} · size {u.size}</span>
+                            </label>
+                          ))}
+                        </div>
+                        {pickedVins(i).length > 0 && (
+                          <label className={`defect-unsellable ${i.notSellable ? 'on' : ''}`}>
+                            <input type="checkbox" checked={i.notSellable === true} onChange={(e) => updateIssue(i.key, { notSellable: e.target.checked })} />
+                            <span>
+                              <b>Not sellable — do not list {pickedVins(i).length === 1 ? 'this pair' : `these ${pickedVins(i).length} pairs`}</b>
+                              <small>Tick this when the ticked pair{pickedVins(i).length === 1 ? '' : 's'} cannot be sold as {pickedVins(i).length === 1 ? 'it is' : 'they are'}. The PH team still gets the problem, so they can claim it from the supplier.</small>
+                            </span>
+                          </label>
+                        )}
+                      </div>
+                    ) : (
+                      <button type="button" className="btn sm ghost issue-pairs-open" onClick={() => updateIssue(i.key, { pickOpen: true })}>Is it about certain pairs? Pick them…</button>
+                    ))}
                   </div>
                 ))}
                 <button type="button" className="btn add-size" onClick={addIssue}>+ Add issue</button>
@@ -3811,7 +3900,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <div className="batch-bar">
                 <button className="btn ghost" onClick={() => setStep(3)}>← Back</button>
                 <div className="batch-totals"><b>{totalItems}</b> units · <b>${totalCost.toFixed(2)}</b></div>
-                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } { const m = noHoldMsg(); if (m) { setError(m); return; } } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
+                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (pairsMissing) { setError(pairsMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } { const m = noHoldMsg(); if (m) { setError(m); return; } } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
                   {isBoxMode || isMultiBoxNew ? 'Submit box' : isInstore ? 'Save trip' : 'Finish batch'}
                 </button>
               </div>
@@ -4094,7 +4183,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <button type="button" className="btn icon ghost" onClick={closeIssueEditor}>×</button>
             </div>
             {getIssues(issueEditorVin).length === 0 && (
-              <p className="muted sm">No defects yet. Add one — pick a type, add a note and photos if useful.</p>
+              <p className="muted sm">No defects yet. Add one — pick a type, add a note and photos if useful. If the pair cannot be sold, tick “Not sellable” after adding it.</p>
             )}
             {getIssues(issueEditorVin).map((iss) => (
               <div className="defect-issue" key={iss.key}>
@@ -4114,6 +4203,18 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               </div>
             ))}
             <button type="button" className="btn add-size" onClick={() => addUnitIssue(issueEditorVin)}>+ Add defect</button>
+            {getIssues(issueEditorVin).length > 0 && !canBeUnsellable(issueEditorVin) && (
+              <p className="muted sm">“No box” alone goes to the No Box queue. If this pair also cannot be sold, add another defect (for example “Other”) — then you can tick Not sellable.</p>
+            )}
+            {canBeUnsellable(issueEditorVin) && (
+              <label className={`defect-unsellable ${isUnsellable(issueEditorVin) ? 'on' : ''}`}>
+                <input type="checkbox" checked={isUnsellable(issueEditorVin)} onChange={(e) => setUnsellable(issueEditorVin, e.target.checked)} />
+                <span>
+                  <b>Not sellable — do not list this pair</b>
+                  <small>Tick this when the pair cannot be sold as it is (damaged, wrong pair, badly stained…). It will not go to the PH team for listing. They still get the problem, so they can claim it from the supplier.</small>
+                </span>
+              </label>
+            )}
             <div className="modal-actions">
               <button type="button" className="btn primary wide" onClick={closeIssueEditor}>Done</button>
             </div>

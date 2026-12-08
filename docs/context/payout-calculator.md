@@ -25,6 +25,13 @@ and AI advisor were **not** ported: we already have all of those, or don't
 want them. Their **bulk/batch analyser** was, on 2026-08-26 — see below.
 
 ## The steps down the page
+**Order on screen (owner, 2026-12-09):** SKU / UPC look-up → size chips → **Store cost**
+(step 2) → **The call** (step 4: the verdict box first, then the criteria line, the "How
+often does it sell?" picker and the market sales) → **Quick view, all sizes** → the two
+market strips → Expected payouts. Cost comes first so everything under it already has it;
+the decision follows the cost; the market strips sit with the Expected payouts they fill.
+The numbering below is the older order and is kept for the anchors.
+
 1. **Shoe** (optional) — SKU → Alias catalogue (`api/sku-search.js`, shared with PH's
    Price Inquiry) → tap the size you're holding → **one call** (`api/payout/quote.js`)
    returns that size's live market on **both** platforms, as two tappable strips:
@@ -85,6 +92,29 @@ want them. Their **bulk/batch analyser** was, on 2026-08-26 — see below.
      would put a measurement on screen that nothing measured.
 4. **Expected payouts → The call** — per-platform **markup** and **fees** → payout /
    profit / ROI, then a **Buy / Watch / Pass** verdict with risk and platform spread.
+
+## Quick view — all sizes (2026-12-08, Alex's ask)
+On the calculator the by-size table below is now the **quick view**, sitting under the
+Store cost boxes and The call (since 2026-12-09; it was right under the size chips) and **priced by itself on look-up** (`quick auto` on `PlatformBySize`;
+`QuickTable` in the same file). The PH grid and the Platform Profit report keep the older
+`BySizeTable`.
+
+- **Columns:** Size · Alias ask · StockX ask · Alias payout · StockX payout · Best · Profit / pair
+  (the tool this was copied from also had "Est. eBay" and "20 % SG" — left out on purpose).
+  On a phone each size takes two lines (asks over payouts, best over profit).
+- **Each row is tinted by ITS OWN buy call** — green Buy · amber Watch · red Pass — from
+  `judgeNumbers` on the best platform's profit and ROI against the purchasing criteria. It is
+  the MONEY half only, at the market price: market sales are read per size and only for the
+  size picked, and markup is not applied. So a row can be green and the full call for that
+  size (tap the row, or scan a UPC that names the size) still read Watch on sales. No cost
+  yet → no colour and Profit reads "—". Criteria not loaded yet → a Buy is held at Watch.
+- **Auto-pricing reverses the "on a tap" decision below, for this screen only.** Cost: one
+  StockX call per size per look-up (market data cached 10 min) against the 25,000/day
+  account quota that the StockX reprice and pre-sell competition also use. `api/payout/batch`
+  went from 6 to 20 requests a minute for it. If the quota ever runs short, drop `auto` and
+  the button comes back. A slow answer for the previous shoe is discarded (`keyRef`).
+- Any spec that looks a shoe up must stub `**/api/payout/batch`, or it prices the run against
+  the real APIs. Pinned by `e2e/payout-quick-view.spec.js`.
 
 ## Best platform by size (2026-09-29)
 `src/components/PlatformBySize.jsx` + `platformBySize()` in `src/lib/payout.js`, under
@@ -506,7 +536,7 @@ screen, cost stack and verdict, judged against a rule that is now a setting.
 - **On the calculator**: a **Market sales · size N** strip (30 days, 7 days, average a
   week, average a month, sold-for average and range, the window the averages are over),
   the per-criterion checks under the call, the rule in one line (`criteriaSentence`) with
-  who set it, and — admin only — **Change criteria**. **The calculator always passes the
+  who set it, and — with admin permission — **Change criteria** (an admin account, or a PH / warehouse account holding the admin-level `manage_access` privilege; owner 2026-12-08. `api/payout/criteria.js` checks it with `requirePrivilege`, read from the DB on every call). **The calculator always passes the
   `market` key**: sales are known only for a size that was picked AND read, so prices
   typed by hand with no size, a read still in flight, or a failed quote are all "unknown"
   → the money shows, the call waits at Watch ("not checked — pick a size" / "reading…" /

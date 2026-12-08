@@ -11,7 +11,7 @@
 import { toCsv } from './manifestCsv.js';
 import { estDate, estTime } from './format.js';
 import { ISSUE_TYPES, DEFECT_TYPES } from './constants.js';
-import { gapWords } from './manifestReports.js';
+import { gapWords, caseSupplier } from './manifestReports.js';
 
 // open        → nobody owns it yet (the alert went out; somebody has to take it)
 // in_progress → an owner is on it (contacting the supplier, starting a return …)
@@ -19,6 +19,11 @@ import { gapWords } from './manifestReports.js';
 // resolved    → done, with an outcome
 export const STATUSES = { open: 'New', in_progress: 'In progress', waiting: 'Waiting on supplier', resolved: 'Resolved' };
 export const OPEN_STATUSES = ['open', 'in_progress', 'waiting'];
+
+// Whose order a case is about (`order_source`, set by the server): the page keeps the two
+// apart, because an online order is chased with a store and a supplier order with a supplier.
+export const SOURCES = [['supplier', 'Supplier orders'], ['online', 'Online orders']];
+export const sourceLabel = (k) => (k === 'online' ? 'Online order' : 'Supplier order');
 
 // What the supplier gave us — the money side of the case.
 export const OUTCOMES = [
@@ -35,12 +40,17 @@ export const outcomeLabel = (k) => (OUTCOMES.find(([v]) => v === k) || [])[1] ||
 export const MONEY_OUTCOMES = ['refund', 'partial_refund', 'credit'];
 
 // What happens to a held PAIR when its case closes. Only a pair case has one.
-//   keep     → back to stock: the hold is lifted (status back to what it was)
-//   returned → it went back to the supplier: removed from inventory (Deleted archive)
+//   keep       → back to stock: the hold is lifted (status back to what it was), PH can list it
+//   unsellable → we keep it, but it can NOT be sold: it stays on "Issue", never listed
+//   returned   → it went back to the supplier: removed from inventory (Deleted archive)
 export const DISPOSITIONS = [
-  ['keep', 'Keep it — back to stock'],
+  ['keep', 'Keep it — sellable, back to stock'],
+  ['unsellable', 'Keep it — NOT sellable, never list it'],
   ['returned', 'Returned to the supplier — remove from inventory'],
 ];
+/** What the Resolve form starts on: a pair the warehouse declared not sellable stays that way
+ *  unless the person closing the case deliberately says otherwise. */
+export const defaultDisposition = (r) => (r?.not_sellable ? 'unsellable' : 'keep');
 export const dispositionLabel = (k) => (DISPOSITIONS.find(([v]) => v === k) || [])[1] || '';
 
 // Which recorded issues open a case. Not every row in shipment_issues is a problem:
@@ -59,6 +69,15 @@ export function typeLabel(scope, type) {
   if (type === 'manifest') return 'Manifest doesn’t match the box';
   return (scope === 'pair' ? PAIR[type] : SHIPMENT[type]) || SHIPMENT[type] || PAIR[type] || String(type || 'Issue');
 }
+/** The pair-level problem a SHIPMENT case's type turns into when PH names its bad pairs. */
+export const pairTypeFor = (shipmentType) => (shipmentType === 'mismatched' ? 'wrong_item'
+  : shipmentType === 'boxes_damaged' ? 'damaged_box' : shipmentType === 'damaged_pair' ? 'dirty' : 'other');
+// Step 4 problems that are about particular SHOES, not about the parcel: the inbounder must
+// say which pair(s), so only those are held and the rest of the box goes to listing. (Prod
+// cases #43 / #44, 2026-12-08: "Mismatched shoe" on a 12-pair box named no pair, so nothing
+// was held and all of it was listable.)
+export const NEEDS_PAIRS = ['mismatched', 'damaged_pair'];
+export const needsPairs = (type) => NEEDS_PAIRS.includes(String(type || ''));
 /** The types a person can pick when reporting by hand on the page. */
 export const SHIPMENT_TYPES = ISSUE_TYPES;
 export const PAIR_TYPES = DEFECT_TYPES.filter(([k]) => k !== 'no_box');
@@ -118,13 +137,13 @@ export function issueHeadline(r) {
   const pair = r.scope === 'pair' ? [r.sku, r.size ? `size ${r.size}` : '', r.vin].filter(Boolean).join(' · ') : '';
   const counts = r.expected_count != null || r.received_count != null
     ? ` (expected ${r.expected_count ?? '?'}, got ${r.received_count ?? '?'})` : '';
-  return `${what}${counts}${pair ? ` — ${pair}` : ''}`;
+  return `${what}${counts}${pair ? ` — ${pair}` : ''}${r.not_sellable ? ' — NOT SELLABLE' : ''}`;
 }
 
 const CSV_COLS = [
-  ['id', 'Case'], ['status', 'Status'], ['scope', 'Shipment / pair'], ['what', 'Problem'], ['description', 'Details'],
+  ['id', 'Case'], ['status', 'Status'], ['order_type', 'Order type'], ['scope', 'Shipment / pair'], ['what', 'Problem'], ['description', 'Details'],
   ['supplier', 'Supplier'], ['po_code', 'PO'], ['tracking_number', 'Tracking #'], ['batch_code', 'Batch'], ['box_number', 'Box'],
-  ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['product', 'Shoe'], ['cost', 'Cost'],
+  ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['product', 'Shoe'], ['cost', 'Cost'], ['not_sellable', 'Not sellable'],
   ['reported_by', 'Reported by'], ['reported', 'Reported (EST)'], ['owner', 'Owner'],
   ['supplier_ref', 'Supplier ref / RMA'], ['claim_amount', 'Amount claimed'], ['outcome', 'Outcome'], ['refund_amount', 'Amount back'],
   ['short', 'Still owed'],
@@ -136,9 +155,12 @@ export function inboundIssuesCsv(rows) {
     ...r,
     id: `#${r.id}`,
     status: STATUSES[r.status] || r.status,
+    order_type: sourceLabel(r.order_source),
+    supplier: caseSupplier(r),          // the name on the card (a hand report's own supplier / store)
     scope: r.scope === 'pair' ? 'Pair' : 'Shipment',
     what: typeLabel(r.scope, r.type),
     cost: money(r.cost),
+    not_sellable: r.not_sellable ? 'Yes' : '',
     refund_amount: money(r.refund_amount),
     claim_amount: money(r.claim_amount),
     short: money(shortfallOf(r)),

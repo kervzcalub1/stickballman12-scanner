@@ -637,7 +637,7 @@ export async function notifyLineQtyChanged(cartId, line, actor, { from, ask = nu
  * @param {'buying_request_closed'|'buying_request_reopened'} event
  * @param {object} [actor]  who pressed it (the caption names the buyer off the request)
  */
-export async function notifyRequestEvent(cartId, event, actor = null) {
+export async function notifyRequestEvent(cartId, event, actor = null, { autoDeclined = 0 } = {}) {
   const direct = telegramConfigured();
   const url = String(process.env.MAKE_WEBHOOK_URL || '').trim();
   if (!direct && !url) {
@@ -658,6 +658,10 @@ export async function notifyRequestEvent(cartId, event, actor = null) {
         ? `${cart.cart_code} — ${cart.buyer_name} closed the request`
         : `${cart.cart_code} — ${cart.buyer_name} re-opened the request and is adding more pairs`,
       `${pairs(n(cart.line_count))} asked · ${n(cart.approved_count)} approved · ${n(cart.pending_count)} still waiting${rejected > 0 ? ` · ${rejected} turned down` : ''}${skipped > 0 ? ` · ${skipped} not buying` : ''}`,
+      // Said in words: nobody pressed "turn down" on these — the close did.
+      ...(closed && autoDeclined > 0
+        ? [`${pairs(autoDeclined)} had no answer yet — turned down automatically when the request was closed. To buy ${autoDeclined === 1 ? 'it' : 'them'} after all, change the decision on the request.`]
+        : []),
       closed
         ? `Approved: ${fundingWords(cart)}${n(cart.gc_total) > 0 ? ` · ${dollars(cart.gc_total)} in cards already issued` : ''}`
         : n(cart.gc_total) > 0

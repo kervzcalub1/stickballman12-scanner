@@ -4346,6 +4346,285 @@ test.describe('the list stays open until the buyer closes it', () => {
     expect(r.body.error).toMatch(/receipt is already in/i);
   });
 
+  // Owner, 2026-12-08 (JK's report): a buyer closed with one pair still pending, and the desk
+  // could not issue cards until somebody went back and approved or denied it.
+  test('closing with pairs still waiting turns them down — knowingly — and the desk can go on', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    const { body: b } = await read_(request, 'buyer', `cart/get?id=${cartId}`);
+    const [first] = b.cart.lines.map((l) => Number(l.id));
+    expect((await call(request, 'approver', 'cart/decide', { cartId, lineIds: [first], action: 'approve', qty: { [first]: 1 } })).status).toBe(200);
+
+    // Not silently: without the buyer saying so, the close is refused and says how many.
+    const ask = await call(request, 'buyer', 'cart/submit', { cartId });
+    expect(ask.status).toBe(409);
+    expect(ask.body).toMatchObject({ needsConfirm: 'declinePending', pending: 2 });
+    expect(ask.body.error).toMatch(/2 pairs are still waiting for approval/);
+    const rows = (await pool.query('SELECT status FROM buy_cart_lines WHERE cart_id = $1', [cartId])).rows.map((r) => r.status).sort();
+    expect(rows).toEqual(['approved', 'pending', 'pending']);
+    expect((await pool.query('SELECT list_closed_at FROM buy_carts WHERE id = $1', [cartId])).rows[0].list_closed_at).toBeNull();
+
+    const closed = await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+    expect(closed.status).toBe(200);
+    expect(closed.body.autoDeclined).toBe(2);
+    expect(closed.body.cart).toMatchObject({ status: 'approved' });
+    expect(Number(closed.body.cart.pending_count)).toBe(0);
+    const lines = (await pool.query('SELECT id, status, qty, decided_by, decided_role, decided_reason FROM buy_cart_lines WHERE cart_id = $1 ORDER BY id', [cartId])).rows;
+    expect(lines.map((l) => l.status).sort()).toEqual(['approved', 'rejected', 'rejected']);
+    expect(lines.find((l) => Number(l.id) === first).status).toBe('approved');   // the answered pair is untouched
+    // Recorded as the system's doing — not the buyer's "no", and not an approver's.
+    for (const l of lines.filter((x) => Number(x.id) !== first)) {
+      expect(l).toMatchObject({ decided_by: 'Automatic', decided_role: 'system', qty: null });
+      expect(l.decided_reason).toMatch(/Not answered before the request was closed/);
+    }
+    const trail = (await pool.query(`SELECT kind, actor_name, actor_role FROM buy_cart_events WHERE cart_id = $1 AND kind = 'line_rejected'`, [cartId])).rows;
+    expect(trail).toHaveLength(2);
+    expect(trail[0]).toMatchObject({ actor_name: 'Automatic', actor_role: 'system' });
+
+    // The whole point: the gift-card desk is no longer blocked.
+    const card = await call(request, 'issuer', 'cart/gift-card', { cartId, card: { code: '3434343434343434', balance: 500 } });
+    expect(card.status).toBe(200);
+  });
+
+  test('an approver can still reverse an automatic turn-down before the cards go out', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    const { body: b } = await read_(request, 'buyer', `cart/get?id=${cartId}`);
+    const [first, second] = b.cart.lines.map((l) => Number(l.id));
+    await call(request, 'approver', 'cart/decide', { cartId, lineIds: [first], action: 'approve', qty: { [first]: 1 } });
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).status).toBe(200);
+    const back = await call(request, 'approver', 'cart/decide', { cartId, lineIds: [second], action: 'approve', qty: { [second]: 2 } });
+    expect(back.status).toBe(200);
+    const row = (await pool.query('SELECT status, qty, overrode_by, overrode_status FROM buy_cart_lines WHERE id = $1', [second])).rows[0];
+    expect(row).toMatchObject({ status: 'approved', qty: 2, overrode_by: 'Automatic', overrode_status: 'rejected' });
+  });
+
+  test('closing a DRAFT is the ask itself — its pairs stay pending, and nothing with no pending needs a confirm', async ({ request }) => {
+    // Desk-added lines on a draft: nobody has been asked yet, so the close sends them.
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    const closed = await call(request, 'buyer', 'cart/submit', { cartId });
+    expect(closed.status).toBe(200);
+    expect(closed.body.autoDeclined).toBe(0);
+    expect(closed.body.cart.status).toBe('submitted');
+    const rows = (await pool.query('SELECT status FROM buy_cart_lines WHERE cart_id = $1', [cartId])).rows.map((r) => r.status);
+    expect(rows).toEqual(['pending', 'pending']);
+  });
+
+  // ---- QA additions (close turns down pending) -----------------------------------------
+  const lineRows = async (cartId) => (await pool.query(
+    'SELECT id, status, qty, decided_by, decided_role, overrode_by, overrode_status FROM buy_cart_lines WHERE cart_id = $1 ORDER BY id', [cartId])).rows;
+
+  test('QA: ALL pending, nothing approved -> closes as denied, buyer can re-open, add, and close again', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });   // -> submitted
+    const closed = await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+    expect(closed.status).toBe(200);
+    expect(closed.body.autoDeclined).toBe(3);
+    expect(closed.body.cart.status).toBe('denied');
+    expect((await lineRows(cartId)).every((l) => l.status === 'rejected' && l.decided_role === 'system')).toBe(true);
+    expect((await call(request, 'issuer', 'cart/gift-card', { cartId, card: { code: '1212121212121212', balance: 5 } })).status).toBe(409);
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, reopen: true })).status).toBe(200);
+    const add = await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '9', shelfPrice: 50 } });
+    expect(add.status).toBe(200);
+    const mid = (await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart;
+    expect(mid.status).toBe('submitted');
+    expect(mid.pending_count).toBe(1);
+    const again = await call(request, 'buyer', 'cart/submit', { cartId });
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ needsConfirm: 'declinePending', pending: 1 });
+    expect((await lineRows(cartId)).filter((l) => l.status === 'rejected')).toHaveLength(3);
+  });
+
+  test('QA: funded request re-opened, pair added, closed again -> stays funded, approvals frozen, new pair declined, target unchanged', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE] });
+    await call(request, 'approver', 'cart/decide', { cartId, all: true, action: 'approve', qtyAll: LINE.qty });
+    await call(request, 'issuer', 'cart/gift-card', { cartId, card: { code: '5656565656565656', balance: 108.25 } });
+    expect((await call(request, 'issuer', 'cart/gift-card', { cartId, fund: true })).body.cart.status).toBe('funded');
+    const before = (await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart;
+    await call(request, 'buyer', 'cart/submit', { cartId, reopen: true });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '8', shelfPrice: 50 } });
+    expect((await call(request, 'buyer', 'cart/submit', { cartId })).status).toBe(409);
+    const closed = await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+    expect(closed.status).toBe(200);
+    expect(closed.body.autoDeclined).toBe(1);
+    const after = (await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart;
+    expect(after.status).toBe('funded');
+    expect(after.funding_target).toBe(before.funding_target);
+    expect(after.approved_amount).toBe(before.approved_amount);
+    expect(after.pending_count).toBe(0);
+    const rows = await lineRows(cartId);
+    expect(rows.map((l) => l.status).sort()).toEqual(['approved', 'rejected']);
+    expect(rows.find((l) => l.status === 'approved').overrode_by).toBeNull();
+    const rejId = Number(rows.find((l) => l.status === 'rejected').id);
+    const rev = await call(request, 'approver', 'cart/decide', { cartId, lineIds: [rejId], action: 'approve', qty: { [rejId]: 1 } });
+    expect(rev.status).toBe(409);
+  });
+
+  test('QA: skipped ("not buying") pairs are never turned down, and are not counted as waiting', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '10' }] });
+    const ids = (await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart.lines.map((l) => Number(l.id));
+    await call(request, 'approver', 'cart/decide', { cartId, lineIds: [ids[1]], action: 'approve', qty: { [ids[1]]: 1 } });
+    expect((await call(request, 'buyer', 'cart/line', { cartId, lineId: ids[1], skip: true })).status).toBe(200);
+    await call(request, 'buyer', 'cart/submit', { cartId, reopen: true });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '11', shelfPrice: 50 } });
+    const ask = await call(request, 'buyer', 'cart/submit', { cartId });
+    expect(ask.body.pending).toBe(2);
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).body.autoDeclined).toBe(2);
+    expect((await lineRows(cartId)).find((l) => Number(l.id) === ids[1]).status).toBe('skipped');
+  });
+
+  test('QA: a pending premium pair with a proposed tip is turned down, and no money is left behind', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [{ ...LINE, premium: true, tipProposed: 10 }, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).status).toBe(200);
+    const c = (await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart;
+    expect(c.status).toBe('denied');
+    expect(c.pending_count).toBe(0);
+    expect(c.approved_amount).toBe(0);
+    expect(Number(c.funding_target) || 0).toBe(0);
+  });
+
+  test('QA: two closes at once -> exactly one 200, one trail entry per pair', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    const [a, b] = await Promise.all([
+      call(request, 'buyer', 'cart/submit', { cartId, declinePending: true }),
+      call(request, 'buyer', 'cart/submit', { cartId, declinePending: true }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const ev = (await pool.query(`SELECT kind FROM buy_cart_events WHERE cart_id = $1 AND kind IN ('line_rejected','list_closed')`, [cartId])).rows;
+    expect(ev.filter((e) => e.kind === 'list_closed')).toHaveLength(1);
+    expect(ev.filter((e) => e.kind === 'line_rejected')).toHaveLength(3);
+  });
+
+  test('QA: the buyer sees an automatic turn-down worded, with no buy call in it', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+    const mine = (await read_(request, 'buyer', `cart/get?id=${cartId}`)).body.cart;
+    for (const l of mine.lines) {
+      expect(l.status).toBe('rejected');
+      expect(l.decided_reason).toMatch(/turned down automatically/);
+      expect(l.verdict ?? null).toBeNull();
+      expect(l.profit ?? null).toBeNull();
+    }
+    expect(mine.events.filter((e) => e.kind === 'line_rejected').length).toBeGreaterThan(0);
+  });
+
+  test('QA: an approval after the close overrides Automatic (recorded) and the request goes on', async ({ request }) => {
+    const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+    const [r0] = await lineRows(cartId);
+    const ok = await call(request, 'approver', 'cart/decide', { cartId, lineIds: [Number(r0.id)], action: 'approve', qty: { [Number(r0.id)]: 1 } });
+    expect(ok.status).toBe(200);
+    const row = (await lineRows(cartId)).find((l) => l.id === r0.id);
+    expect(row).toMatchObject({ status: 'approved', overrode_by: 'Automatic', overrode_status: 'rejected' });
+    expect((await read_(request, 'approver', `cart/get?id=${cartId}`)).body.cart.status).toBe('approved');
+  });
+
+  test('QA: approve racing the close — an approval that returned 200 must never end up rejected', async ({ request }) => {
+    const bad = [];
+    for (let i = 0; i < 12; i++) {
+      const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+      await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+      const ids = (await lineRows(cartId)).map((l) => Number(l.id));
+      const [ap] = await Promise.all([
+        call(request, 'approver', 'cart/decide', { cartId, lineIds: ids, action: 'approve', qtyAll: 1 }),
+        call(request, 'buyer', 'cart/submit', { cartId, declinePending: true }),
+      ]);
+      const rows = await lineRows(cartId);
+      if (rows.some((l) => l.status === 'pending')) bad.push({ i, why: 'pending left', rows });
+      if (ap.status === 200 && rows.some((l) => l.status === 'rejected' && l.overrode_status === 'approved' && l.decided_role === 'system'))
+        bad.push({ i, why: 'approval overwritten by Automatic', rows });
+    }
+    expect(bad).toEqual([]);
+  });
+
+  test('QA: a stale Telegram approve tap on an auto-declined pair — recorded as override before funding, refused after', async ({ request }) => {
+    test.skip(!process.env.BUYING_API_KEY, 'BUYING_API_KEY is not set — telegram-decide answers 503');
+    const TG = 771009911;
+    await pool.query('UPDATE users SET telegram_user_id = $1 WHERE id = $2', [TG, people.approver.uid]);
+    try {
+      const tap = (body) => request.post('/api/cart/telegram-decide', { headers: { 'x-api-key': process.env.BUYING_API_KEY }, data: body })
+        .then(async (r) => ({ status: r.status(), body: await r.json() }));
+      const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+      await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+      const rows0 = await lineRows(cartId);
+      await call(request, 'approver', 'cart/decide', { cartId, lineIds: [Number(rows0[0].id)], action: 'approve', qty: { [Number(rows0[0].id)]: 1 } });
+      await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true });
+      const late = Number(rows0[1].id);
+      const t1 = await tap({ telegramUserId: TG, cartId, lineIds: [late], action: 'approve', qty: 1 });
+      expect(t1.status).toBe(200);
+      expect((await lineRows(cartId)).find((l) => Number(l.id) === late)).toMatchObject({ status: 'approved', overrode_by: 'Automatic' });
+      // Cards out -> the same stale tap on another auto-declined pair is refused.
+      const other = Number(rows0[2].id);
+      await call(request, 'issuer', 'cart/gift-card', { cartId, card: { code: '5656565656565656', balance: 500 } });
+      expect((await call(request, 'issuer', 'cart/gift-card', { cartId, fund: true })).body.cart.status).toBe('funded');
+      const t2 = await tap({ telegramUserId: TG, cartId, lineIds: [other], action: 'approve', qty: 1 });
+      expect(t2.status).toBe(409);
+      expect((await lineRows(cartId)).find((l) => Number(l.id) === other).status).toBe('rejected');
+      console.log('QA stale-tap-after-funded message:', t2.body.error);
+    } finally {
+      await pool.query('UPDATE users SET telegram_user_id = NULL WHERE id = $1', [people.approver.uid]);
+    }
+  });
+
+  for (const [w, h] of [[360, 640], [390, 844]]) {
+    test(`QA: on screen at ${w}px — confirm opens only with pairs waiting, Cancel changes nothing, confirm closes, nothing pending = one click`, async ({ page, request }) => {
+      await page.setViewportSize({ width: w, height: h });
+      const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
+      await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+      const ids = (await lineRows(cartId)).map((l) => Number(l.id));
+      await call(request, 'approver', 'cart/decide', { cartId, lineIds: [ids[0]], action: 'approve', qty: { [ids[0]]: 1 } });
+      await as(page, 'buyer');
+      await page.goto(`/buying?request=${cartId}`);
+      await page.getByRole('button', { name: 'Close the request' }).click();
+      const dlg = page.getByText('Close with 2 pairs still waiting?');
+      await expect(dlg).toBeVisible();
+      const confirmBtn = page.getByRole('button', { name: 'Close and turn them down' });
+      const cancelBtn = page.getByRole('button', { name: /^cancel$/i });
+      for (const b of [confirmBtn, cancelBtn]) {
+        await expect(b).toBeVisible();
+        const box = await b.boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(w);
+        expect(box.y + box.height).toBeLessThanOrEqual(h);
+      }
+      await cancelBtn.click();
+      await expect(dlg).toHaveCount(0);
+      expect((await pool.query('SELECT list_closed_at FROM buy_carts WHERE id = $1', [cartId])).rows[0].list_closed_at).toBeNull();
+      expect((await lineRows(cartId)).filter((l) => l.status === 'pending')).toHaveLength(2);
+      await page.getByRole('button', { name: 'Close the request' }).click();
+      await confirmBtn.click();
+      await expect(page.locator('.bc-head-chips')).toContainText('List closed');
+      expect((await lineRows(cartId)).filter((l) => l.status === 'pending')).toHaveLength(0);
+    });
+  }
+
+  test('QA: on screen — an error inside the confirm modal is shown (list closed elsewhere meanwhile)', async ({ page, request }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    const cartId = await newRequest(request, { lines: [LINE], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    await as(page, 'buyer');
+    await page.goto(`/buying?request=${cartId}`);
+    await page.getByRole('button', { name: 'Close the request' }).click();
+    await expect(page.getByText('Close with 2 pairs still waiting?')).toBeVisible();
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).status).toBe(200);
+    await page.getByRole('button', { name: 'Close and turn them down' }).click();
+    await expect(page.getByText(/already closed/i)).toBeVisible();
+  });
+
+  test('QA: on screen — nothing pending, the old one-click close', async ({ page, request }) => {
+    const cartId = await newRequest(request, { lines: [LINE], submit: false });
+    await call(request, 'buyer', 'cart/line', { cartId, line: { sku: LINE.sku, size: '7', shelfPrice: 50 } });
+    await call(request, 'approver', 'cart/decide', { cartId, all: true, action: 'approve', qtyAll: 1 });
+    await as(page, 'buyer');
+    await page.goto(`/buying?request=${cartId}`);
+    await page.getByRole('button', { name: 'Close the request' }).click();
+    await expect(page.locator('.bc-head-chips')).toContainText('List closed');
+  });
+
   test('a pending pair is the buyer’s to withdraw while the list is open; a decided one is not', async ({ request }) => {
     const cartId = await newRequest(request, { lines: [LINE, { ...LINE, size: '8' }], submit: false });
     const { body: b } = await read_(request, 'buyer', `cart/get?id=${cartId}`);
@@ -4359,13 +4638,15 @@ test.describe('the list stays open until the buyer closes it', () => {
     expect(noGo.body.error).toMatch(/already been approved/);
     const ok = await call(request, 'buyer', 'cart/line', { cartId, lineId: second, remove: true });
     expect(ok.status).toBe(200);
-    // Closed list: withdrawing is refused until it is re-opened.
-    await call(request, 'buyer', 'cart/submit', { cartId });
+    // Closed list: the pair nobody had answered is turned down by the close (2026-12-08),
+    // so there is nothing pending left to withdraw — and a decided pair is never removable.
+    const { body: o } = await read_(request, 'buyer', `cart/get?id=${cartId}`);
+    const pendingId = Number(o.cart.lines.find((l) => l.status === 'pending').id);
+    expect((await call(request, 'buyer', 'cart/submit', { cartId, declinePending: true })).status).toBe(200);
     const { body: c } = await read_(request, 'buyer', `cart/get?id=${cartId}`);
-    const pendingId = Number(c.cart.lines.find((l) => l.status === 'pending').id);
+    expect(c.cart.lines.filter((l) => l.status === 'pending')).toHaveLength(0);
     const closedNoGo = await call(request, 'buyer', 'cart/line', { cartId, lineId: pendingId, remove: true });
     expect(closedNoGo.status).toBe(409);
-    expect(closedNoGo.body.error).toMatch(/re-open/i);
   });
 
   test('lines come back grouped by the shoe in the order it was first asked about, sizes small to large', async ({ request }) => {
@@ -6116,4 +6397,185 @@ test.describe('linking a request to an order that already shipped', () => {
     await page.getByRole('button', { name: 'Unlink' }).click();
     await expect(page.getByRole('button', { name: 'Already shipped — link to a purchase order' })).toBeVisible();
   });
+});
+
+// Owner, 2026-12-09: a women's shoe on a buying request showed its sizes bare ("8"), so a
+// buyer could not tell they were women's sizes. The chips now read as the box prints them
+// ("8 W"), as Inventory and the PH grid do — and a men's shoe stays bare. Display only: the
+// size that is stored, priced and sent to the desk is still the catalogue's "8".
+test.describe('women’s sizes carry a W on the size selector', () => {
+  const stub = (page, product) => page.route('**/api/sku-search', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, product }),
+  }));
+
+  test('a women’s shoe shows 8 W, stores 8; a men’s shoe shows no letter', async ({ page, request }) => {
+    const cartId = await newRequest(request, { lines: [], submit: false });
+    await shoePhotos(cartId, ['HV0823-101']);
+    await stub(page, { sku: 'HV0823-101', name: "Air Jordan Wmns 4 Retro 'Birds Of Paradise'", gender: 'Women', sizes: ['7.5', '8', '8.5'] });
+
+    await as(page, 'buyer');
+    await page.goto('/buying');
+    await page.locator('.bc-row', { hasText: `BC-${cartId}` }).first().click();
+    await page.getByPlaceholder('SKU or style code').fill('HV0823-101');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['7.5 W', '8 W', '8.5 W']);
+
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8 W$/ }).click();
+    // Typing "8W" by hand is the chip that already says "8 W" — no second, identical chip.
+    await page.getByLabel('Type a size').fill('8W');
+    await page.getByRole('button', { name: 'Add size' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveCount(3);
+    await expect(page.locator('.bc-sizes .size-chip.on')).toHaveText(['8 W']);
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8\.5 W$/ }).click();
+    await page.locator('.bc-add-row .ph-price').fill('120');
+    await expect(page.locator('.bc-size-prices .bc-size-price-sz')).toHaveText(['8 W', '8.5 W']);
+    await page.getByRole('button', { name: 'Ask about 2 sizes' }).click();
+    await expect(page.locator('.bc-add-body')).toHaveCount(0);
+
+    // Stored bare, with the gender beside it; shown with the letter on the request.
+    const { rows: lines } = await pool.query('SELECT size, gender FROM buy_cart_lines WHERE cart_id = $1 ORDER BY size', [cartId]);
+    expect(lines.map((l) => l.size)).toEqual(['8', '8.5']);
+    expect(lines.every((l) => l.gender === 'Women')).toBeTruthy();
+    await expect(page.locator('.bc-lines td[data-label="Size"]').first()).toContainText('8 W');
+
+    // A men's shoe: no letter at all (not "10 M").
+    await page.unroute('**/api/sku-search');
+    await stub(page, { sku: 'IX8180-001', name: "Air Jordan 4 Retro OG 'Bred' 2026", gender: 'Men', sizes: ['9.5', '10'] });
+    await page.getByPlaceholder('SKU or style code').fill('IX8180-001');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['9.5', '10']);
+  });
+});
+
+// ---- The receipt finds its own email (2026-12-09, docs/context/buy-cart.md) -------------------
+async function autoCart(purpose) {
+  return Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store',$3,'funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name, purpose])).rows[0].id);
+}
+const dropCart = async (cartId) => {
+  await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+  await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+};
+
+test('a receipt that prints its order number finds the shop’s email by itself; one tap puts the upload’s reading back', async ({ page }) => {
+  const cartId = await autoCart('E2E: finds its own email');
+  const asked = [];
+  await page.route('**/api/cart/receipt-email', (route) => {
+    asked.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, found: true, transactionId: 'W998877', store: 'E2E Store', email: { subject: 'Your E2E order W998877' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: ['the 1 lines add up to the printed subtotal of $80.00'] } } });
+  });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'finds its own email' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W998877');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    // Nobody typed the number or pressed "Find it in the email".
+    await expect(card.locator('.bc-auto-find')).toContainText('The shop’s email for order W998877 was found');
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await expect(card.getByLabel('Total charged')).toHaveValue('80');
+    await expect(card).toContainText('Read from the email Your E2E order W998877');
+    expect(asked.map((b) => ({ ...b, cartId: Number(b.cartId) }))).toEqual([{ cartId, transactionId: 'W998877', auto: true }]);
+    // The upload's own reading is one tap away, whole.
+    await card.getByRole('button', { name: 'Use the upload’s reading instead' }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('DD1391-100');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await expect(card).not.toContainText('Read from the email');
+    await expect(card.locator('.bc-auto-find')).toContainText('These lines are from the upload');
+    expect(asked).toHaveLength(1);
+  } finally { await dropCart(cartId); }
+});
+
+test('no email for the printed order number: the upload’s reading stays, and the page says so', async ({ page }) => {
+  const cartId = await autoCart('E2E: no email for it');
+  await page.route('**/api/cart/receipt-email', (route) => route.fulfill({ json: { ok: true, found: false, transactionId: 'W112233', error: 'No email with that number in the ordering mailboxes.' } }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'no email for it' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await card.locator('.bc-paste-box').fill('Order Number: W112233\nITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect(card.locator('.bc-auto-find')).toContainText('no email for it is in the mailboxes');
+    await expect(card.locator('.bc-review-table tbody tr').nth(0).locator('input').first()).toHaveValue('DD1391-100');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await expect(card.locator('.error')).toHaveCount(0);
+  } finally { await dropCart(cartId); }
+});
+
+test('an order number that is typed and left is searched without pressing the button, once', async ({ page }) => {
+  const cartId = await autoCart('E2E: typed and left');
+  let calls = 0;
+  await page.route('**/api/cart/receipt-email', (route) => { calls += 1; return route.fulfill({ json: { ok: true, found: false, transactionId: 'W445566', error: 'No email with that number in the ordering mailboxes.' } }); });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'typed and left' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const field = card.getByPlaceholder(/Order \/ transaction number/);
+    await field.fill('W445566');
+    await card.locator('.bc-paste-box').click();                 // left the field
+    await expect(card.locator('.error')).toContainText('No email with that number');
+    expect(calls).toBe(1);
+    await field.click();
+    await card.locator('.bc-paste-box').click();                 // same number: not asked again
+    await page.waitForTimeout(300);
+    expect(calls).toBe(1);
+    await field.fill('W12');                                     // too short to search by itself
+    await card.locator('.bc-paste-box').click();
+    await page.waitForTimeout(300);
+    expect(calls).toBe(1);
+  } finally { await dropCart(cartId); }
+});
+
+test('rows the person already worked on are never overwritten by a late email: it is offered instead', async ({ page }) => {
+  const cartId = await autoCart('E2E: late email is offered');
+  let answer = null;
+  await page.route('**/api/cart/receipt-email', (route) => new Promise((done) => {
+    answer = () => done(route.fulfill({ json: { ok: true, found: true, transactionId: 'W778899', store: 'E2E Store', email: { subject: 'Your E2E order W778899' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: [] } } }));
+  }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'late email is offered' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W778899');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect.poll(() => typeof answer).toBe('function');
+    await rows.nth(0).locator('input').first().fill('MYEDIT-1');           // the person is working on it
+    answer();
+    await expect(card.locator('.bc-auto-find')).toContainText('Your rows are unchanged');
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('MYEDIT-1');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await card.getByRole('button', { name: 'Use the email’s lines instead' }).click();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await card.getByRole('button', { name: 'Use the upload’s reading instead' }).click();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('MYEDIT-1');
+  } finally { await dropCart(cartId); }
+});
+
+test('an email that carries the number but no lines is not used, and the page says that (not "no email")', async ({ page }) => {
+  const cartId = await autoCart('E2E: email with no lines');
+  await page.route('**/api/cart/receipt-email', (route) => route.fulfill({ json: { ok: true, found: true, transactionId: 'W334455', email: { subject: 'Shipping update W334455' }, rows: [] } }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'email with no lines' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W334455');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect(card.locator('.bc-auto-find')).toContainText('nothing on it read as a purchased item');
+    await expect(card.locator('.bc-auto-find')).toContainText('Shipping update W334455');
+    await expect(card.locator('.bc-review-table tbody tr').nth(0).locator('input').first()).toHaveValue('DD1391-100');
+  } finally { await dropCart(cartId); }
 });

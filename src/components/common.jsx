@@ -509,7 +509,9 @@ export function DateRangeBar({ mode, anchor, onChange, right }) {
 // Sizes as discrete chips (clearer than a run-on string when there are many).
 // With `onPick`, each chip is a button that narrows the group to that size (Inventory);
 // `active` marks the size currently picked. Without it the chips are plain text (PH).
-export function SizesQty({ sizes, onPick = null, active = null }) {
+// `minus`: { [size]: n } — pairs of that size pulled AFTER they were listed (removed or not
+// sellable): shown as a red "−n" beside the count, so PH sees what to take off the platforms.
+export function SizesQty({ sizes, onPick = null, active = null, minus = null }) {
   if (!sizes || !sizes.length) return <span className="muted">—</span>;
   return (
     <span className="szq">
@@ -520,7 +522,7 @@ export function SizesQty({ sizes, onPick = null, active = null }) {
           <span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>
         </button>
       ) : (
-        <span className="szq-chip" key={s.size}><span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span></span>
+        <span className="szq-chip" key={s.size}><span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>{minus?.[s.size] ? <span className="szq-minus" title={`${minus[s.size]} pair${minus[s.size] === 1 ? '' : 's'} of this size removed or not sellable after listing — take ${minus[s.size] === 1 ? 'it' : 'them'} off the platforms`}>−{minus[s.size]}</span> : null}</span>
       ))}
     </span>
   );
@@ -891,7 +893,11 @@ export function ShelfLabelSheet({ locations, onClose }) {
 // therefore ours to choose, and we pick the NEWEST first: the most recently scanned
 // pairs are the least likely to be shelved, priced or already listed. We then name
 // them outright before anything happens, because this cannot be undone from the UI.
-export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
+// `exact` (Inventory, 2026-12-08): the caller has already picked the VINs — ticked on the
+// unit lines — so there is nothing to count down. Every pair passed in goes, the whole list
+// is shown, and "newest first" is not applied: when a box was received twice, WHICH sticker
+// is not on a shoe is the entire question, and only a person holding the pairs knows.
+export function RemoveUnitsModal({ title, sku, units, exact = false, onClose, onDone }) {
   const sizes = React.useMemo(() => {
     const m = new Map();
     for (const u of units || []) {
@@ -920,7 +926,7 @@ export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, busy]);
 
-  const doomed = sizes.flatMap((s) => {
+  const doomed = exact ? (units || []) : sizes.flatMap((s) => {
     const k = Math.max(0, Math.min(s.qty, Number(keep[s.size] ?? s.qty)));
     return s.units.slice(0, s.qty - k);
   });
@@ -929,7 +935,7 @@ export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
   // Zeroing 13 sizes by hand to clear one shoe is the wrong amount of work, so the
   // whole row goes in one action. It's still the SAME confirm — the VINs are listed
   // and the button says outright that the row is what's leaving.
-  const wholeRow = totalQty > 0 && doomed.length === totalQty;
+  const wholeRow = !exact && totalQty > 0 && doomed.length === totalQty;
   const removeAll = () => setKeep(Object.fromEntries(sizes.map((s) => [s.size, 0])));
   const resetAll = () => setKeep(Object.fromEntries(sizes.map((s) => [s.size, s.qty])));
 
@@ -951,16 +957,30 @@ export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
         <h3 className="modal-title">Remove pairs</h3>
         <p className="modal-msg">{title}{sku ? <> · <span className="mono">{sku}</span></> : null}</p>
 
-        <div className="rm-quick">
+        {exact && (
+          <div className="rm-doomed rm-exact">
+            <div className="muted sm">Only the {doomed.length} pair{doomed.length === 1 ? '' : 's'} you ticked will be deleted. Check the VINs against the stickers:</div>
+            <ul>
+              {doomed.map((u) => (
+                <li key={u.vin}>
+                  <span className="mono">{u.vin}</span>
+                  <span className="muted sm"> · {u.sku || '—'} · US {u.size || '—'}{u.batch_code ? ` · ${u.batch_code}${u.box_number != null ? ` box ${u.box_number}` : ''}` : ''}{u.location_code ? ` · ${u.location_code}` : ''}{u.status ? ` · ${statusLabel(u.status)}` : ''}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {!exact && <div className="rm-quick">
           <button type="button" className="btn sm ghost danger" onClick={removeAll} disabled={wholeRow}>
             Delete entire row ({totalQty})
           </button>
           <button type="button" className="btn sm ghost" onClick={resetAll} disabled={!doomed.length}>
             Reset
           </button>
-        </div>
+        </div>}
 
-        <div className="rm-sizes">
+        {!exact && <div className="rm-sizes">
           {sizes.map((s) => {
             const k = Math.max(0, Math.min(s.qty, Number(keep[s.size] ?? s.qty)));
             const going = s.qty - k;
@@ -979,7 +999,7 @@ export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
               </div>
             );
           })}
-        </div>
+        </div>}
 
         {wholeRow && (
           <p className="rm-whole">
@@ -989,7 +1009,7 @@ export function RemoveUnitsModal({ title, sku, units, onClose, onDone }) {
           </p>
         )}
 
-        {doomed.length > 0 && (
+        {!exact && doomed.length > 0 && (
           <div className="rm-doomed">
             <div className="muted sm">These {doomed.length} pair{doomed.length === 1 ? '' : 's'} will be deleted — newest scanned first:</div>
             <ul>

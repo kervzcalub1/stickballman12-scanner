@@ -54,10 +54,12 @@ import { Expected } from './screens/Expected.jsx';
 import { TrackingDuplicates } from './screens/TrackingDuplicates.jsx';
 import { Undelivered } from './screens/Undelivered.jsx';
 import { IiExport } from './screens/IiExport.jsx';
+import { Recount } from './screens/Recount.jsx';
+import { Restock } from './screens/Restock.jsx';
 import { LostPackages } from './screens/LostPackages.jsx';
 import { Cancellations } from './screens/Cancellations.jsx';
 import { InboundIssues } from './screens/InboundIssues.jsx';
-import { ManifestReports } from './screens/ManifestReports.jsx';
+import { movedManifestUrl } from './lib/manifestReports.js';
 import { Receipts } from './screens/Receipts.jsx';
 import { PresellListings } from './screens/PresellListings.jsx';
 import { AliasCross } from './screens/AliasCross.jsx';
@@ -220,6 +222,7 @@ export default function App() {
   if (view === 'receiving') return withAdvisor(<Receiving user={user} navBack={navBack} batchContext={batchContext} onBatchDone={() => { setBatchContext(null); go('batches'); }} onOpenItem={openItem} onOpenReconcile={openReconcile} onHome={() => { setBatchContext(null); go('home'); }} onSignOut={signOut} />);
   // Pre-sell lives with the warehouse, not PH: the team holding the shipment is the one
   // that knows which pairs an order covers. PH's part comes after freeing, on New Inventory.
+  if (view === 'restock') return withAdvisor(<Restock onHome={() => go('home')} onSignOut={signOut} buyingPath="/buy-carts" />);
   if (view === 'expected') return withAdvisor(<Expected onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'inbound') return withAdvisor(<Inbound onHome={() => go('home')} onSignOut={signOut}
     onOpenPo={openReconcile} />);
@@ -257,8 +260,8 @@ export default function App() {
     : <Home user={user} onPick={go} onSignOut={signOut} />;
   if (view === 'cancellations') return withAdvisor(<Cancellations onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'inbound-issues') return withAdvisor(<InboundIssues onHome={() => go('home')} onSignOut={signOut} />);
-  // A parcel whose own manifest does not match the box (manifest-reports.md).
-  if (view === 'manifest-reports') return withAdvisor(<ManifestReports onHome={() => go('home')} onSignOut={signOut} />);
+  // The Manifest Discrepancies page is part of Inbound Issues now: an old link lands there.
+  if (view === 'manifest-reports') { window.location.replace(movedManifestUrl(window.location.pathname, window.location.search)); return null; }
   if (view === 'dup-tracking') return withAdvisor(<TrackingDuplicates user={user} onHome={() => go('home')} onSignOut={signOut} />);
   // Store receipts the mailbox sweep filed (receipts.md).
   if (view === 'receipts') return withAdvisor(<Receipts user={user} onHome={() => go('home')} onSignOut={signOut} />);
@@ -290,6 +293,7 @@ export default function App() {
   if (view === 'sold') return withAdvisor(<StatusScanPage target="sold" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'shipped') return withAdvisor(<StatusScanPage target="shipped" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'rescalereq') return withAdvisor(<RescaleRequestsReport canAudit showPricing={user.role !== 'warehouse'} onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'recount') return withAdvisor(<Recount user={user} navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'shelve') return withAdvisor(<ShelvePage navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'locations') return withAdvisor(<Locations onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'reconcile') return withAdvisor(<Reconciliation canReconcile={user.role === 'warehouse' || isPrivilegedRole(user.role)} showDropoff={isPrivilegedRole(user.role)} onHome={() => go('home')} onSignOut={signOut} />);

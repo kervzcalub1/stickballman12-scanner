@@ -2,7 +2,7 @@
 // Batch Page view: the batch row + its boxes (with received item counts) + every
 // item (grouped by box on the client, VIN → history). (Feature 7)
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { getBatchWithBoxes, getBatchOnlineOrder, dbConfigured, PH_EXCLUDED_KINDS } from '../_lib/db.js';
+import { getBatchWithBoxes, getBatchOnlineOrder, payoutSnapshotsForBatch, dbConfigured, PH_EXCLUDED_KINDS } from '../_lib/db.js';
 import { auditTakeFor } from '../_lib/buycart.js';
 import { orderCode } from '../../src/lib/onlineOrders.js';
 
@@ -32,7 +32,13 @@ export default async function handler(req, res) {
       const o = await getBatchOnlineOrder(id);
       if (o) onlineOrder = { ...o, code: orderCode(o.id) };
     } catch (e) { console.warn('[batches/full] online order:', e.message); }
-    return send(res, 200, { ok: true, batch: auditTakeFor(found.batch, user), boxes: found.boxes, items: found.items, issues: found.issues || [], onlineOrder });
+    // Payout at receiving (inbound-payout.md): what the market said when each pair arrived.
+    // Its own try — before db:setup adds the table the page must still open; `null` then
+    // means "not available here", which the page shows as nothing rather than as zeros.
+    let payout = null;
+    try { payout = await payoutSnapshotsForBatch(id); }
+    catch (e) { console.warn('[batches/full] payout snapshots:', e.message); }
+    return send(res, 200, { ok: true, batch: auditTakeFor(found.batch, user), boxes: found.boxes, items: found.items, issues: found.issues || [], onlineOrder, payout });
   } catch (e) {
     console.error('[batches/full]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load the batch.' });

@@ -119,6 +119,8 @@ export function orderKey(v) {
  * The flags a row's CURRENT fields earn. `ai` adds the reader's own doubts (confidence,
  * fields it said were unclear) — those are dropped as soon as a person edits the row.
  */
+// A number whose shape is one platform's own (function declaration below is hoisted).
+const shapedPlatform = (num) => platformFromNumber(num);
 export function flagsFor(row, ai = null) {
   const f = [];
   const num = cleanOrderNo(row?.order_number);
@@ -128,6 +130,9 @@ export function flagsFor(row, ai = null) {
   if (!isPlatform(row?.platform)) f.push('no_platform');
   const p = BY_KEY[row?.platform];
   if (key && p?.pattern && !p.pattern.test(num)) f.push('format');
+  // …or it is plainly ANOTHER platform's number (a Temu "PO-211-…" on a row named Stadium
+  // Goods, live 2026-12-04) — also where this platform has no known shape of its own.
+  else if (key && p && !p.pattern && shapedPlatform(num) && shapedPlatform(num) !== row.platform) f.push('format');
   if (ai) {
     if (ai.unreadable) f.push('unreadable');
     if (Number(ai.confidence) < 0.95 && key) f.push('low_confidence');

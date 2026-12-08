@@ -5,7 +5,7 @@ import { CARD_WORDS } from './sheinWords.js';
 
 // Top-level pages are reflected in the URL path so a refresh restores the page
 // (and pages are linkable). Sub-state (open item, wizard step) stays in memory.
-export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export'];
+export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount'];
 // No Box lives at /no-box (and /no-box/box-swap, /no-box/print-box-labels — no-box.md);
 // the old /nobox still opens it.
 const PATH_ALIAS = { nobox: 'no-box' };
@@ -60,6 +60,8 @@ export const ISSUE_TYPES = [
   ['shortfall', 'Short count (expected vs received)'],
   ['improperly_packed', 'Supplier packed it improperly'],
   ['mismatched', 'Mismatched shoe'],
+  // A pair that is itself bad — Step 4 then asks WHICH pair (inbound-issues.md, 2026-12-09).
+  ['damaged_pair', 'Damaged / stained / discoloured pair'],
   ['stolen', 'Stolen package'],
   ['other', 'Other'],
 ];
@@ -129,9 +131,7 @@ export function homeCardBadges(key, c) {
   if (key === 'dup-tracking') return [['Open', c.dup_tracking_open]];
   // Inbound issues: amber = nobody has taken it / the floor has a job on it; the rest is
   // PH's work in progress, neutral.
-  // Manifest discrepancies nobody has taken: urgent, so it is the one red-amber number.
-  if (key === 'manifest-reports') return [['Not taken', c.manifest_reports_new]];
-  if (key === 'inbound-issues') return [['New', c.inbound_issues_new], ['Warehouse to-do', c.inbound_issues_warehouse], ['Open', c.inbound_issues_open, 'info']];
+  if (key === 'inbound-issues') return [['New', c.inbound_issues_new], ['Urgent', c.manifest_reports_new], ['Warehouse to-do', c.inbound_issues_warehouse], ['Open', c.inbound_issues_open, 'info']];
   // Empty shoe boxes. "On hand" is stock, not a chore, so it reads as neutral info; only
   // the ones still to put away are amber. Both hide at 0, which is most days.
   if (key === 'box-stock') return [['On hand', c.boxes_on_hand, 'info'], ['To shelve', c.boxes_needs_shelf]];
@@ -159,13 +159,14 @@ export const HOME_SECTIONS = [
     // A problem recorded at receiving is a CASE the PH team owns until it's resolved
     // (inbound-issues.md) — here so the floor can report one later and see its jobs.
     // The parcel's own paper says 4 pairs, the box holds 2: reported with photos, PH told at once.
-    { key: 'manifest-reports', icon: '📋', title: 'Manifest Discrepancies', sub: 'The packing slip or manifest in a parcel doesn’t match the box — report it with photos, the PH team is told at once' },
-    { key: 'inbound-issues', icon: '⚠️', title: 'Inbound Issues', sub: 'Damaged, short or wrong deliveries — each one a case PH works with the supplier until it is resolved' },
+    { key: 'inbound-issues', icon: '⚠️', title: 'Inbound Issues', sub: 'Damaged, short or wrong deliveries, or a manifest that doesn’t match the box — report it here; supplier orders and online orders are kept apart' },
     { key: 'costs', icon: '💵', title: 'Costs', sub: 'Fill in what a pair cost when the supplier left it off the manifest' },
   ] },
   { title: 'Shelves & Stock', accent: 'orders', cards: [
     { key: 'shelve', icon: '📍', title: 'Shelve / Put-away', sub: 'Scan a shelf, then scan shoes onto it' },
     { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which shelf a shoe is on' },
+    // The full warehouse count (recount.md): shelf, then every pair's sticker and box.
+    { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: scan the shelf, then the sticker and the box of every pair on it' },
     { key: 'inventory', icon: '🔎', title: 'Inventory', sub: 'Search, scan & print labels' },
     // Admin only: the file carries every pair's cost and re-lists the whole warehouse (ii-export.md).
     { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },
@@ -200,6 +201,8 @@ export const HOME_SECTIONS = [
   { title: 'Buying & In-Store', accent: 'inventory', cards: [
     { key: 'instore', icon: '🛍️', title: 'In-Store Buying', sub: 'Scan pairs as you buy them at the store' },
     { key: 'instore-listing', icon: '🏷️', title: 'In-Store Listing', sub: 'Mark in-store buys listed to Alias/StockX/Shopify' },
+    // Good sellers that are low or sold out, with what is already on the way (restock.md).
+    { key: 'restock', icon: '🔁', title: 'Restock', sub: 'Shoes that sell well and are low or sold out — stock and sales per size, what is already on the way, and a list to buy' },
     { key: 'payout', icon: '🧮', title: 'Payout Calculator', sub: 'Cost after discounts vs. what Alias/StockX pay out — is this pair a buy?' },
     // `priv` = only drawn for an account holding one of the buying privileges.
     // NOT "Gift Card Buying", which named the funding and not the process: nobody
@@ -268,7 +271,7 @@ export const PRIVILEGES = [
   { key: 'audit_po', label: 'Audit store orders', hint: 'Check a store order’s pairs, receipts and card charges, then mark it audited', notBuying: true },
   // ADMIN TOOLS on top of a job (2026-10-27): the role — and so the dashboard — stays theirs.
   // Only a real admin grants or removes these two (`adminLevel`).
-  { key: 'manage_access', label: 'Manage user access', hint: 'Open Check Access: approve sign-ups, change roles and privileges, link Telegram, reset passwords — on non-admin accounts', notBuying: true, adminLevel: true },
+  { key: 'manage_access', label: 'Manage user access', hint: 'Open Check Access: approve sign-ups, change roles and privileges, link Telegram, reset passwords — on non-admin accounts; also change the purchasing criteria on the Payout Calculator', notBuying: true, adminLevel: true },
   { key: 'connect_integrations', label: 'Connect integrations', hint: 'Connect or disconnect SHEIN and eBay, and switch the SHEIN live sync', notBuying: true, adminLevel: true },
   // Not a permission — a call: @-mentioned on every PREMIUM shoe's card in the buying chat.
   { key: 'premium_ping', label: 'Tagged on premium shoes', hint: 'Mentioned by name on every premium shoe’s card in the buying Telegram chat (their Telegram must be linked)', notBuying: true },
@@ -309,8 +312,6 @@ export const HOME_ATTENTION = [
   // shelve it), and — for the oversight — problems nobody has taken yet.
   { id: 'inbound-task', key: 'inbound-issues', label: 'Inbound issue jobs', count: 'inbound_issues_warehouse', query: { view: 'warehouse' }, tier: 'now' },
   // `adminOnly`: the warehouse can't take a case, so for them it's not a to-do.
-  // Manifest discrepancies are urgent and have their own page; admins see the untaken ones.
-  { id: 'manifest-new', key: 'manifest-reports', label: 'Manifest discrepancies not taken', count: 'manifest_reports_new', query: { view: 'open' }, tier: 'now', adminOnly: true },
   { id: 'inbound-new', key: 'inbound-issues', label: 'Inbound issues not taken', count: 'inbound_issues_new', query: { view: 'open' }, tier: 'now', adminOnly: true },
   // Shipments received without a manifest and not yet signed off. `query` opens the
   // Batches page already filtered to them (Home writes it after go()).

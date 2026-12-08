@@ -7,9 +7,12 @@
 // has looked at them.
 //
 // Four ways to get the lines out, in the order they cost anything:
-//   · email  — the buyer types the order / transaction number and a Make scenario finds
-//              the shop's own email in the ordering mailboxes and parses it. Exact, and
-//              the email itself is filed as the receipt. (`api/cart/receipt-email`)
+//   · email  — the buyer types the order / transaction number and the server finds the shop's
+//              own email in the ordering mailboxes and parses it. Exact, and the email itself
+//              is filed as the receipt. (`api/cart/receipt-email`)
+//              It also happens BY ITSELF: an uploaded or pasted receipt that prints an order
+//              number is looked up by it (`autoFind`), and when the shop's email is there its
+//              lines take the place of the photo's reading — one tap puts the upload's back.
 //   · paste  — the buyer copies the order email or the web receipt. Free, exact.
 //   · PDF    — pdfjs pulls the text layer out, the same machinery the PO manifest
 //              import already uses. Free, exact when the PDF isn't a scan.
@@ -26,6 +29,7 @@ import { textFromPdf } from '../lib/pdfText.js';
 import { PriceInput, copyToClipboard } from './common.jsx';
 import { parseReceipt, compareReceiptToApproved, RECEIPT_CHATGPT_PROMPT } from '../lib/receiptParse.js';
 import { receiptCheckSentence, checkReceiptRead } from '../lib/receiptCheck.js';
+import { AUTO_FIND_MIN } from '../lib/receiptOrderNumber.js';
 import { receiptAfterRemoval } from '../lib/buycartRules.js';
 import { estDate, estClock } from '../lib/format.js';
 
@@ -237,7 +241,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
 
   function read(t, source) {
     if (saving) return;      // a save is on its way: what is on screen is what is being saved
-    newRead();
+    const mine = newRead();
     setEmailHit(null);          // this reading is not from an email, whatever the last one was
     // Clearing it matters: a note left over from a previous AI read would sit above a
     // hand-pasted table claiming its figures had been checked.
@@ -253,6 +257,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     // Written in the paste format (receiptParse.js): it states its own subtotal and tax, it
     // can be checked against itself, and its UPC-only lines still need their style codes.
     if (parsed.format) { readFormat(parsed); return; }
+    // The receipt prints its order number: look for the shop's own email by it.
+    autoFind(parsed.orderNumber, mine);
     if (!parsed.rows.length) {
       setErr(source === 'ocr'
         // Naming the cause, because the fix is in the photographer's hands and no amount
@@ -289,7 +295,63 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // own NOTE. Its own line, not `err`: any later message (an email that found nothing, a failed
   // lookup) would overwrite it there, and it must stay for as long as these rows do.
   const [readSaid, setReadSaid] = useState('');
-  const newRead = () => { readNo.current += 1; setLooking(false); setReadSaid(''); return readNo.current; };
+  const newRead = () => { readNo.current += 1; touched.current = false; setLooking(false); setReadSaid(''); setAuto(null); return readNo.current; };
+  // The person has worked on the rows on screen (edited, ticked, added, removed). An email that
+  // turns up after that is OFFERED, never laid over their work.
+  const touched = useRef(false);
+  const savingNow = useRef(false); savingNow.current = saving;
+  // The receipt found its own email: { number, state: 'searching' | 'used' | 'ready' | 'none' | 'empty' | 'failed' | 'kept', from?, email? }.
+  // 'ready' = found, with lines, but the person was already working on the rows: `email` waits for a tap.
+  // `from` is the upload's own reading, kept so one tap puts it back.
+  const [auto, setAuto] = useState(null);
+  const shown = useRef({}); shown.current = { rows, statedTotal, subtotal, tax, note, readSaid };
+  /**
+   * An uploaded / pasted receipt printed an order number: look for the shop's email by it, without
+   * being asked. The email is exact where a photo is a reading, so when it is there and has lines
+   * it becomes the receipt on screen — said plainly, with the upload's reading one tap away. No
+   * email, or one with nothing on it, changes nothing on screen. `mine` is the read that asked: if
+   * the person has read, saved or cancelled since, the answer is dropped.
+   */
+  async function autoFind(number, mine) {
+    const id = String(number || '').trim();
+    if (!canEdit || id.length < AUTO_FIND_MIN || mine !== readNo.current) return;
+    lastTxn.current = id;
+    setTxn(id);
+    setAuto({ number: id, state: 'searching' });
+    try {
+      const r = await api.cartReceiptEmail(cart.id, id, { auto: true });
+      if (r.file) onChanged();                       // the email is now on file beside the upload
+      if (mine !== readNo.current) return;
+      if (!r.found) { setAuto({ number: id, state: 'none' }); return; }
+      if (!r.rows?.length) { setAuto({ number: id, state: 'empty', subject: r.email?.subject || '' }); return; }
+      // Rows already edited or ticked, or a save on its way: the email waits to be asked for.
+      if (touched.current || savingNow.current) { setAuto({ number: id, state: 'ready', email: r }); return; }
+      useEmail(id, r);
+    } catch (ex) {
+      if (ex.unauthorized) return onSignOut();
+      if (mine !== readNo.current) return;
+      // No mailbox search on this server is not a problem to report: the upload was read as before.
+      setAuto(/not configured/i.test(ex.message) ? null : { number: id, state: 'failed' });
+    }
+  }
+  function useEmail(id, r) {
+    if (savingNow.current) return;
+    const from = { ...shown.current };
+    applyEmailReading(r, id);                        // a new read: clears `auto`, so it is set after
+    setAuto({ number: id, state: 'used', from });
+  }
+  function useUploadInstead() {
+    const a = auto;
+    if (!a?.from || held) return;
+    newRead();
+    setEmailHit(null); setErr('');
+    setRows(a.from.rows); setStatedTotal(a.from.statedTotal); setSubtotal(a.from.subtotal); setTax(a.from.tax);
+    setNote(a.from.note); setReadSaid(a.from.readSaid);
+    setAuto({ number: a.number, state: 'kept' });
+  }
+  // The number last searched for: typing it again (or leaving the field twice) searches once.
+  const lastTxn = useRef('');
+  const finding = useRef(false);   // a typed search is out: leaving the field and pressing the button are one search
   async function readFormat(parsed) {
     const mine = newRead();
     const keyed = parsed.rows.map((r, i) => ({ ...r, fk: `${mine}:${i}` }));
@@ -311,7 +373,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     const say = (list) => setNote(receiptCheckSentence(checkReceiptRead({ rows: list, subtotal: given(parsed.subtotal), tax: given(parsed.tax), statedTotal: given(parsed.statedTotal), itemsSold: given(parsed.itemsSold) })));
     say(keyed);
     setErr('');
-    if (!keyed.some((r) => r.upc && !r.sku)) return;
+    if (!keyed.some((r) => r.upc && !r.sku)) { autoFind(parsed.orderNumber, mine); return; }
     setLooking(true);
     try {
       const r = await api.cartReceiptUpcs(cart.id, keyed.map(({ fk, ok, ...row }) => row));
@@ -332,6 +394,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       // what to do), and must outlast any other message for as long as they are on screen.
       if (mine === readNo.current) setReadSaid(`${said} The UPCs could not be looked up (${ex.message}). The lines are below with their prices: type each style code and size, or Cancel and read it again.`.trim());
     } finally { if (mine === readNo.current) setLooking(false); }
+    // After the style codes are in: the table is unlocked, and the email (if there is one) may replace it.
+    autoFind(parsed.orderNumber, mine);
   }
 
   async function upload(e) {
@@ -404,7 +468,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     try {
       const r = await api.cartReceiptRead(cart.id, fileId);
       if (!r.rows?.length) return false;
-      newRead();
+      const mine = newRead();
       setRows(unchecked(r.rows));
       // The receipt's OWN total, never a sum of what was read — that gap is the whole
       // point of showing both.
@@ -413,6 +477,8 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       setTax(r.tax != null ? String(r.tax) : '');
       setNote(receiptCheckSentence(r.check));
       setErr('');
+      // The photo printed its order number: look for the shop's own email by it.
+      autoFind(r.orderNumber, mine);
       return true;
     } catch (ex) {
       if (ex.unauthorized) { onSignOut(); return true; }
@@ -427,9 +493,10 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
    * rather than shown as an empty table: no email matched, and an email matched that
    * parsed to nothing (an unrelated mail containing the same digits).
    */
-  async function findInEmail() {
-    const id = txn.trim();
-    if (!id || held) return;
+  async function findInEmail(value = txn) {
+    const id = String(value || '').trim();
+    if (!id || held || finding.current) return;
+    lastTxn.current = id; finding.current = true;
     setBusy('email'); setErr(''); setNote(''); setEmailHit(null);
     try {
       const r = await api.cartReceiptEmail(cart.id, id);
@@ -438,7 +505,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     } catch (ex) {
       if (ex.unauthorized) return onSignOut();
       setErr(ex.message);
-    } finally { setBusy(''); }
+    } finally { finding.current = false; setBusy(''); }
   }
 
   // The email already filed on the request: no number to type, no mailbox search.
@@ -480,12 +547,12 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       if (r.file) onChanged();
   }
 
-  function editRow(i, patch) { setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r))); }
-  function dropRow(i) { setRows((rs) => rs.filter((_, j) => j !== i)); }
-  function addRow() { setRows((rs) => [...(rs || []), { sku: '', size: '', qty: 1, unitPrice: null, totalPrice: null, source: 'manual', ok: true }]); }
+  function editRow(i, patch) { touched.current = true; setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r))); }
+  function dropRow(i) { touched.current = true; setRows((rs) => rs.filter((_, j) => j !== i)); }
+  function addRow() { touched.current = true; setRows((rs) => [...(rs || []), { sku: '', size: '', qty: 1, unitPrice: null, totalPrice: null, source: 'manual', ok: true }]); }
   // The tick is the person's, so it is explicit: editing a field does not check the row
   // — somebody who fixed the size may not have looked at the price beside it.
-  const toggleRow = (i) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ok: !r.ok } : r)));
+  const toggleRow = (i) => { touched.current = true; setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ok: !r.ok } : r))); };
   const uncheckedCount = (rows || []).filter((r) => !r.ok).length;
 
   async function commit() {
@@ -689,6 +756,10 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               for the number. Enter submits; on a phone that is the keyboard's Go. */}
           <form className="bc-email-find" onSubmit={(e) => { e.preventDefault(); findInEmail(); }}>
             <input className="input" value={txn} onChange={(e) => setTxn(e.target.value)}
+              // Entered = searched: a pasted number, or one typed and left, is looked up without
+              // pressing the button (once per number). Enter and the button still work.
+              onPaste={(e) => { const v = (e.clipboardData?.getData('text') || '').trim(); if (!txn.trim() && v.length >= AUTO_FIND_MIN && v.length <= 80 && !/\s/.test(v)) { e.preventDefault(); setTxn(v); findInEmail(v); } }}
+              onBlur={() => { const v = txn.trim(); if (v.length >= AUTO_FIND_MIN && v !== lastTxn.current) findInEmail(v); }}
               placeholder="Order / transaction number from the shop’s email"
               autoComplete="off" inputMode="text" maxLength={80} />
             <button type="submit" className="btn" disabled={busy === 'email' || held || txn.trim().length < 4}>
@@ -722,6 +793,27 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
           {committed.length > 0 && (
             <p className="bc-till-warn">
               Saving replaces the {committed.length} saved row{committed.length === 1 ? '' : 's'} and the {money(cart.receipt_total)} total. Cancel keeps them.
+            </p>
+          )}
+          {auto && (
+            <p className={`sm bc-auto-find ${['used', 'ready'].includes(auto.state) ? 'bc-auto-used' : 'muted'}`} role="status">
+              {auto.state === 'searching' && <>Order number <b>{auto.number}</b> is printed on this receipt. Looking for the shop’s email in the mailboxes…</>}
+              {auto.state === 'used' && (
+                <>
+                  The shop’s email for order <b>{auto.number}</b> was found, so the lines below come from the email, not from the upload. An email is exact; a photo is a reading.{' '}
+                  <button type="button" className="btn xs" disabled={held} onClick={useUploadInstead}>Use the upload’s reading instead</button>
+                </>
+              )}
+              {auto.state === 'ready' && (
+                <>
+                  The shop’s email for order <b>{auto.number}</b> was found. Your rows are unchanged.{' '}
+                  <button type="button" className="btn xs" disabled={held} onClick={() => useEmail(auto.number, auto.email)}>Use the email’s lines instead</button>
+                </>
+              )}
+              {auto.state === 'empty' && <>An email with order number <b>{auto.number}</b> was found{auto.subject ? <> (“{auto.subject}”)</> : null}, but nothing on it read as a purchased item, so it was not used. The lines below are from the upload.</>}
+              {auto.state === 'none' && <>Order number <b>{auto.number}</b> is printed on this receipt, but no email for it is in the mailboxes. The lines below are from the upload.</>}
+              {auto.state === 'failed' && <>The mailboxes could not be searched for order <b>{auto.number}</b> just now. The lines below are from the upload.</>}
+              {auto.state === 'kept' && <>These lines are from the upload. The shop’s email for order <b>{auto.number}</b> is on file as well.</>}
             </p>
           )}
           {emailHit && (

@@ -147,6 +147,30 @@ row order from the server is free. A month is ~750 B/pair of JSON (~4 MB at 5,60
   per-size drawer is pinned left** (`.ph-drow > td { position: sticky; left: 0 }`) so
   it stays under the frozen columns instead of drifting with the middle scroll.
 
+## Pulled after listing (2026-12-09)
+Owner: a pair removed from inventory, or declared not sellable, AFTER PH ticked it as listed
+just vanished from New Inventory (a removal deletes the row; a not-sellable pair is held on
+`status='issue'`), so the platforms went on offering it. *"Size 6 ×8 and we remove 1, so it
+should be 6 ×8 −1… make the −1 red."* The count is however many were pulled (−3, not always −1).
+- **What counts** (`listPulledPairs`, `GET /api/ph/pulled`, PH + admin): a pair with ANY store
+  tick (II / AL / SX / SH) that is (a) held with a not-sellable case (open and flagged, or
+  closed `unsellable` — `inbound-issues.md`), or (b) in `deleted_items` (the ticks are read
+  from `item_json`) since 2026-12-08, not older than 90 days, not yet `delisted_at`. Same
+  exclusions as the grid: `PH_EXCLUDED_KINDS`, `pre_sell`; sold / shipped removals never.
+- **On New Inventory** (`kind='receiving'` only): a red box **Take these off the platforms** —
+  one line per SKU + size with the red **−n**, each 1ID, why (removed / not sellable), by whom
+  and which platforms it was listed on — and the same red **−n** on that size's chip
+  (`SizesQty minus`) and in the per-size drawer, on rows of that SKU that are NOT pending (a
+  pending row of the same SKU is new stock). The box is the reliable one: when the pulled pair
+  was the last of its row there is no row left to carry the −n.
+- **✓ Delisted (n)** (`POST {action:'delisted', vins}`, `markPulledDelisted`; PH / superadmin
+  button): a held pair's four ticks are cleared (+ a `ph_update` event "Delisted from the
+  platforms — not sellable"), a removed pair's tombstone gets `delisted_at / delisted_by`.
+  Either way it leaves the list. Nothing is sent to any platform — PH lowers the quantity
+  there by hand first.
+- Live: re-read on `items`, `deleted_items`, `inbound_issues` (+ every 60 s).
+- Schema: `deleted_items.delisted_at`, `delisted_by` (needs `db:setup`). Test: `e2e/ph-pulled.spec.js`.
+
 ## Tabs
 Pending / In-Progress / Done, plus **⟳ Rescale** (2026-08-27) — a fourth BUCKET, not a
 fourth listing status. `phListingStatus` stays three-valued and the filter keys on

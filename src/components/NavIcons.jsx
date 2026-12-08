@@ -83,6 +83,12 @@ const PATHS = {
     <path d="M3 9.5h18M3 15h18" />
     <path d="M7 20.5v1.5M17 20.5v1.5" />
   </>),
+  // Recount — a clipboard with a tick: every pair checked off
+  recount: (<>
+    <rect x="5" y="4" width="14" height="17" rx="1.5" />
+    <path d="M9 4V3h6v1" />
+    <path d="M8.5 13l2.5 2.5 4.5-5" />
+  </>),
   // Report — bar chart
   report: (<>
     <path d="M3 20h18" />

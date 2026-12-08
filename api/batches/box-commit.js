@@ -67,7 +67,7 @@ export default async function handler(req, res) {
     if (unitIssues.length) {
       const idByVin = new Map(created.map((r) => [r.vin, r.id]));
       const entries = unitIssues.filter((u) => idByVin.has(u.vin))
-        .map((u) => ({ itemId: idByVin.get(u.vin), type: u.type, note: u.note, photos: u.photos }));
+        .map((u) => ({ itemId: idByVin.get(u.vin), type: u.type, note: u.note, photos: u.photos, notSellable: u.notSellable }));
       if (entries.length) await insertIssueEvents(entries, createdBy);
     }
     // Batch-level shipment issues (no-box auto-list + manual) — recorded on the batch.
@@ -78,7 +78,7 @@ export default async function handler(req, res) {
     const recordedIssues = issues.length ? await insertIssues(batchId, issues, createdBy) : [];
     // Each real problem → a case the PH team owns, flagged pairs held (inbound-issues.md).
     const cases = found.batch.kind === 'receiving'
-      ? await openCasesForIntake({ batchId, boxId, recorded: recordedIssues, unitIssues, created, user })
+      ? await openCasesForIntake({ batchId, boxId, recorded: recordedIssues, unitIssues, created, issuesIn: issues, user })
       : [];
 
     // Last box in → the batch just auto-completed, so the PO can be settled: clean closes

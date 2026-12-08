@@ -26,6 +26,9 @@ import { photoKey, PHOTO_SKIP_MAX } from '../../src/lib/sheinPublish.js';
 import { styleIn } from '../../src/lib/cancellations.js';
 import { skuCodes } from '../../src/lib/sku.js';
 import { sizeMatchKey } from '../../src/lib/iiExport.js';
+import {
+  RECOUNT_CLOSE_SKIP_STATUSES, RECOUNT_SKIP_KINDS, statusAfterCount, retiresOldSticker,
+} from '../../src/lib/recount.js';
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
@@ -1314,7 +1317,7 @@ export async function insertIssueEvents(entries, createdBy) {
   const queries = entries.map((e) => sql`
     INSERT INTO item_events (item_id, type, details, created_by)
     VALUES (${e.itemId}, 'issue',
-      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [] })}::jsonb,
+      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [], ...(e.notSellable ? { notSellable: true } : {}) })}::jsonb,
       ${createdBy || null})
   `);
   await sql.transaction(queries);
@@ -12700,6 +12703,71 @@ export async function releaseWaitlist({ vins, by }) {
 // every pair WAITLISTED in that range — still held or not — with `state` saying where it
 // is now (On hold / Back on Pending / Sold), so "what did we park last week, and did it
 // come back" is answerable. No range = what's on hold right now (the daily report).
+// ── Pulled after listing (ph-report.md → "Pulled after listing") ───────────────────────────
+// A pair that was REMOVED from inventory, or declared NOT SELLABLE, after PH had already
+// ticked it as listed somewhere (II / Alias / StockX / Shopify). It is gone from New
+// Inventory either way — which is exactly the problem: the platforms still offer it. These
+// are the pairs PH has to take off the platforms; each stays on the list until somebody
+// says "Delisted". Only from the day this shipped: older removals were handled by hand.
+const PULLED_SINCE = '2026-12-08T00:00:00-05:00';
+export async function listPulledPairs() {
+  const held = await db()`
+    SELECT i.vin, i.sku, i.size, i.name, i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify,
+           'not_sellable' AS why, c.id AS case_id, c.description AS note, c.reported_by AS by, c.created_at AS at
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+      JOIN LATERAL (SELECT ii.id, ii.description, ii.reported_by, ii.created_at FROM inbound_issues ii
+                     WHERE ii.item_id = i.id AND ii.not_sellable AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable')
+                     ORDER BY ii.id DESC LIMIT 1) c ON true
+     WHERE i.status = 'issue'
+       AND (i.added_to_intel_inv OR i.synced_alias OR i.synced_stockx OR i.synced_shopify)
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT i.pre_sell
+     ORDER BY c.created_at DESC LIMIT 500`;
+  const gone = await db()`
+    SELECT d.vin, d.sku, d.size, d.name,
+           (d.item_json->'added_to_intel_inv' = 'true'::jsonb) AS added_to_intel_inv,
+           (d.item_json->'synced_alias' = 'true'::jsonb) AS synced_alias,
+           (d.item_json->'synced_stockx' = 'true'::jsonb) AS synced_stockx,
+           (d.item_json->'synced_shopify' = 'true'::jsonb) AS synced_shopify,
+           'removed' AS why, NULL::bigint AS case_id, d.reason AS note, d.deleted_by AS by, d.deleted_at AS at
+      FROM deleted_items d
+      LEFT JOIN batches b ON b.id = d.batch_id
+     WHERE d.delisted_at IS NULL
+       AND d.deleted_at >= ${PULLED_SINCE}::timestamptz AND d.deleted_at > now() - interval '90 days'
+       AND ((d.item_json->'added_to_intel_inv' = 'true'::jsonb) OR (d.item_json->'synced_alias' = 'true'::jsonb)
+            OR (d.item_json->'synced_stockx' = 'true'::jsonb) OR (d.item_json->'synced_shopify' = 'true'::jsonb))
+       AND coalesce(d.status, '') NOT IN ('sold', 'shipped')
+       AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+       AND NOT (d.item_json->'pre_sell' = 'true'::jsonb)
+     ORDER BY d.deleted_at DESC LIMIT 500`;
+  return [...held, ...gone].map((r) => ({ ...r, case_id: r.case_id == null ? null : Number(r.case_id) }));
+}
+/**
+ * "Delisted": PH took these pairs off the platforms. A held pair has its store ticks
+ * cleared (it is no longer offered anywhere — and so leaves the list); a removed pair's
+ * tombstone is stamped. Returns how many of each were closed.
+ */
+export async function markPulledDelisted(vins, by) {
+  const list = [...new Set((vins || []).map((v) => String(v || '').trim().toUpperCase()).filter(Boolean))];
+  if (!list.length) return { held: 0, removed: 0 };
+  const held = await db()`
+    WITH up AS (
+      UPDATE items SET added_to_intel_inv = false, synced_alias = false, synced_stockx = false, synced_shopify = false, updated_at = now()
+       WHERE vin = ANY(${list}) AND status = 'issue'
+         AND (added_to_intel_inv OR synced_alias OR synced_stockx OR synced_shopify)
+         -- only a pair that is ON the list: held as NOT SELLABLE (an ordinary held pair keeps its ticks)
+         AND EXISTS (SELECT 1 FROM inbound_issues ii WHERE ii.item_id = items.id AND ii.not_sellable
+                        AND (ii.status <> 'resolved' OR ii.disposition = 'unsellable'))
+       RETURNING id)
+    INSERT INTO item_events (item_id, type, details, created_by)
+    SELECT id, 'ph_update', ${JSON.stringify({ text: 'Delisted from the platforms — not sellable', delisted: true })}::jsonb, ${by || null} FROM up
+    RETURNING item_id`;
+  const removed = await db()`UPDATE deleted_items SET delisted_at = now(), delisted_by = ${by || null}
+                              WHERE upper(vin) = ANY(${list}) AND delisted_at IS NULL RETURNING id`;
+  return { held: held.length, removed: removed.length };
+}
+
 export async function listWaitlist({ from = null, to = null } = {}) {
   const ranged = !!(from || to);
   return await db()`
@@ -15290,7 +15358,7 @@ const foldSql = (expr) => `upper(${UPPER_EXPANSIONS.reduce((e, [from, to]) => `r
 const foldTerm = (t) => [...String(t)].map((c) => { const u = c.toUpperCase(); return c.length === 1 && u.length > 1 ? u : c; }).join('');
 const INBOUND_ISSUE_COLS = `
   ii.id, ii.scope, ii.type, ii.description, ii.expected_count, ii.received_count, ii.photos,
-  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status,
+  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status, ii.not_sellable,
   ii.status, ii.owner_user_id, ii.owner, ii.claimed_at, ii.supplier_ref,
   ii.warehouse_task, ii.warehouse_task_by, ii.warehouse_task_at, ii.warehouse_done_by, ii.warehouse_done_at,
   ii.outcome, ii.claim_amount, ii.refund_amount, ii.disposition, ii.resolution_note, ii.resolved_by, ii.resolved_at,
@@ -15352,7 +15420,8 @@ export async function logInboundIssueEvent(issueId, action, actor, detail = null
  *                supplier?, trackingNumber?, manifest? }] — the last three are a manifest
  *                discrepancy report's own facts (manifest-reports.md): it can be filed before
  *                the parcel is received, when no batch exists to copy them from.
- *   pairs:    [{ itemId, type, note, photos }]
+ *   pairs:    [{ itemId, type, note, photos, notSellable }] — notSellable: the reporter declared
+ *                the pair not sellable; it is held like any flagged pair and marked on the case
  * Returns the created rows (full, with the live joins) for the alert.
  */
 export async function openInboundIssues({ batchId = null, boxId = null, shipment = [], pairs = [], by = null, byUid = null, source = 'receiving' }) {
@@ -15394,17 +15463,17 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
     const rows = await sql`
       INSERT INTO inbound_issues (scope, type, description, photos, batch_id, box_id, item_id, vin,
              supplier, tracking_number, po_id, po_code, batch_code, box_number, sku, size, product, cost,
-             source, reported_by, reported_by_user_id)
+             source, reported_by, reported_by_user_id, not_sellable)
       VALUES ('pair', ${p.type || 'other'}, ${p.note || null}, ${cleanPhotoUrls(p.photos)}::text[],
              ${it.batch_id}, ${it.box_id}, ${it.id}, ${it.vin},
              ${it.supplier_name || null}, ${it.box_tracking || it.tracking_number || null},
              ${it.po_id ?? null}, ${it.po_code || null}, ${it.batch_code || null}, ${it.box_number ?? null},
              ${it.sku || null}, ${it.size || null}, ${it.name || null}, ${it.cost ?? null},
-             ${source}, ${by}, ${byUid})
+             ${source}, ${by}, ${byUid}, ${p.notSellable === true})
       RETURNING id`;
     const id = Number(rows[0].id);
     ids.push(id);
-    await holdPairForIssue(id, it, by);
+    await holdPairForIssue(id, it, by, p.notSellable === true);
   }
   for (const id of ids) await logInboundIssueEvent(id, 'reported', by, source === 'receiving' ? 'at receiving'
     : source === 'manifest' ? 'manifest discrepancy report' : 'reported on the Inbound Issues page');
@@ -15415,7 +15484,7 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
 // shelved) until the case closes. What it was is kept on the case, so "keep it" puts it
 // back exactly. A pair already held by another open case stays held (and that earlier
 // status is the one to restore); a sold/shipped pair is never touched.
-async function holdPairForIssue(issueId, it, by) {
+async function holdPairForIssue(issueId, it, by, notSellable = false) {
   if (TERMINAL_STATUSES.includes(it.status)) return;
   let was = it.status;
   if (it.status === 'issue') {
@@ -15429,7 +15498,7 @@ async function holdPairForIssue(issueId, it, by) {
         UPDATE items SET status = 'issue', updated_at = now()
          WHERE id = ${it.id} AND status = ${it.status} RETURNING id)
       INSERT INTO item_events (item_id, type, details, created_by)
-      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId })}::jsonb, ${by || null} FROM up
+      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId, ...(notSellable ? { notSellable: true } : {}) })}::jsonb, ${by || null} FROM up
       RETURNING item_id`;
     if (!up.length) return;
   }
@@ -15710,9 +15779,12 @@ export async function doneInboundWarehouseTask(id, { actor, note = null, taskAt 
  * Close a case. For a PAIR, `disposition` says what becomes of it:
  *   keep     → the hold is lifted (back to the status it had) — unless another open case
  *              still holds the same pair
+ *   unsellable → we keep it but it is NOT sellable: it stays on status 'issue' (off listing,
+ *              off PH's New Inventory) with no case holding it. A later "keep" on another
+ *              case of the same pair does not undo that.
  *   returned → removed from inventory through the normal archive (Deleted page), reason
  *              "Returned to the supplier — inbound issue #N"
- * Returns { row, pair: { released | removed | stillHeld | blocked } } or null on a race.
+ * Returns { row, pair: { released | removed | stillHeld | unsellable | blocked } } or null on a race.
  */
 export async function resolveInboundIssue(id, { actor, actorUid, outcome, refundAmount = null, disposition = null, note = null }) {
   const cur = await getInboundIssue(id);
@@ -15730,6 +15802,11 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
     if (disposition === 'returned') {
       const r = await deleteItems([cur.vin], `Returned to the supplier — inbound issue #${id}`, actor);
       pair = r.blocked?.length ? { blocked: cur.vin } : { removed: cur.vin };
+    } else if (disposition === 'unsellable') {
+      // Nothing moves: 'issue' already keeps it off every listing path. Say so on the pair.
+      await db()`INSERT INTO item_events (item_id, type, details, created_by)
+                 VALUES (${cur.item_id}, 'note', ${JSON.stringify({ text: `Not sellable — kept off listing (inbound issue #${id})`, inboundIssue: id, notSellable: true })}::jsonb, ${actor || null})`;
+      pair = { unsellable: cur.vin };
     } else {
       const back = cur.held_from_status || 'needs_shelf';
       const up = await db()`
@@ -15737,18 +15814,63 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
           UPDATE items SET status = ${back}, updated_at = now()
            WHERE id = ${cur.item_id} AND status = 'issue'
              AND NOT EXISTS (SELECT 1 FROM inbound_issues o
-                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved')
+                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id}
+                                AND (o.status <> 'resolved' OR o.disposition = 'unsellable'))
            RETURNING id)
         INSERT INTO item_events (item_id, type, details, created_by)
         SELECT id, 'status_change', ${JSON.stringify({ status: back, from: 'issue', inboundIssue: id, released: true })}::jsonb, ${actor || null} FROM up
         RETURNING item_id`;
-      pair = up.length ? { released: cur.vin, status: back } : (cur.item_status === 'issue' ? { stillHeld: cur.vin } : null);
+      if (up.length) pair = { released: cur.vin, status: back };
+      else if (cur.item_status === 'issue') {
+        const open = await db()`SELECT 1 FROM inbound_issues o WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved' LIMIT 1`;
+        pair = open.length ? { stillHeld: cur.vin } : { unsellable: cur.vin };
+      }
     }
   }
   const words = [outcome, refundAmount != null ? `$${Number(refundAmount).toFixed(2)}` : null,
     disposition ? `pair: ${disposition}` : null, note].filter(Boolean).join(' · ');
   await logInboundIssueEvent(id, 'resolved', actor, words);
   return { row: await getInboundIssue(id), pair };
+}
+
+/**
+ * PH (or an admin) says a case is about pairs that are NOT sellable (owner, 2026-12-09).
+ *   a PAIR case     → its own flag, on or off
+ *   a SHIPMENT case → flagged "has not sellable pairs"; the pairs themselves are named by
+ *                     the caller (openInboundIssues, one held pair case each)
+ * Only an open case. Returns the row, or null when it was resolved meanwhile.
+ */
+export async function setInboundNotSellable(id, { actor, on = true, detail = null }) {
+  const rows = await db()`UPDATE inbound_issues SET not_sellable = ${on === true}, updated_at = now(), last_activity_at = now()
+                           WHERE id = ${id} AND status <> 'resolved' RETURNING id`;
+  if (!rows.length) return null;
+  await logInboundIssueEvent(id, on ? 'not_sellable' : 'sellable_again', actor, detail);
+  return getInboundIssue(id);
+}
+
+/**
+ * The pairs a SHIPMENT case could be about: everything received in its box (or in its batch
+ * when the case names no box), so PH can tick the ones that are not sellable. `held` = already
+ * held by an open case; `flagged` = an open case already says it is not sellable.
+ */
+export async function inboundIssuePairs(row) {
+  if (!row?.batch_id) return [];
+  const rows = await db()`
+    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, bx.box_number,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved') AS held,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved' AND o.not_sellable) AS flagged
+      FROM items i LEFT JOIN batch_boxes bx ON bx.id = i.box_id
+     WHERE i.batch_id = ${row.batch_id}
+       AND (${row.box_id ?? null}::bigint IS NULL OR i.box_id = ${row.box_id ?? null}::bigint)
+     ORDER BY bx.box_number NULLS FIRST, i.sku, i.size, i.vin
+     LIMIT 600`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+
+/** The open cases about one pair (ids, oldest first). */
+export async function openInboundIssueIdsForItem(itemId) {
+  const rows = await db()`SELECT id FROM inbound_issues WHERE item_id = ${itemId} AND status <> 'resolved' ORDER BY id`;
+  return rows.map((r) => Number(r.id));
 }
 
 /** Back to work after a close that was wrong. The pair is NOT re-held (it may be sold by now). */
@@ -18388,4 +18510,471 @@ export async function clearRestockSoldOut(styles, gen = null) {
     await db()`UPDATE restock_alerted SET sold_out_sent_at = NULL, updated_at = now()
                 WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
   }
+}
+
+// ── Full warehouse recount (docs/context/recount.md, src/lib/recount.js) ────────────────
+// Scan the shelf, then every pair on it: sticker, then box. A pair is counted the moment
+// it is scanned (one small transaction per pair — nothing waits on a "save" that a dead
+// phone battery can lose). Closing the count takes every live pair nobody scanned out of
+// live stock, and keeps what each one was so the close can be undone.
+
+const RECOUNT_COLS = `id, name, status, batch_id, started_by, started_at, closed_by, closed_at, close_summary`;
+const recountRow = (r) => (r ? { ...r, id: Number(r.id), batch_id: r.batch_id == null ? null : Number(r.batch_id) } : null);
+
+export async function getOpenRecount() {
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE status = 'open' ORDER BY id DESC LIMIT 1`);
+  return recountRow(rows[0]);
+}
+export async function getRecount(id) {
+  if (!Number.isInteger(Number(id)) || Number(id) <= 0) return null;
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE id = $1`, [Number(id)]);
+  return recountRow(rows[0]);
+}
+/** The open count, else the newest one (so the page can still show a closed count's result). */
+export async function currentRecount() {
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts ORDER BY (status = 'open') DESC, id DESC LIMIT 1`);
+  return recountRow(rows[0]);
+}
+/** Start a count. Returns null when one is already open (the unique index decides, not a read). */
+export async function startRecount(name, by) {
+  try {
+    const rows = await rawQuery(
+      `INSERT INTO recounts (name, started_by) VALUES ($1, $2) RETURNING ${RECOUNT_COLS}`, [name, by || null]);
+    return recountRow(rows[0]);
+  } catch (e) {
+    if (e.code === '23505') return null;
+    throw e;
+  }
+}
+
+const RECOUNT_ITEM_SQL = `
+  SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.image_url, i.status, i.with_box, i.cost, i.gender,
+         i.location_id, i.location_code, i.recount_id, i.recounted_at, i.recounted_by, i.recount_missing_id,
+         b.kind, l.label AS location_label
+    FROM items i
+    LEFT JOIN batches b ON b.id = i.batch_id
+    LEFT JOIN locations l ON l.id = i.location_id`;
+/** The pair a sticker belongs to, with what the count needs to know about it. */
+export async function recountItemByVin(vin) {
+  const rows = await rawQuery(`${RECOUNT_ITEM_SQL} WHERE i.vin = $1 LIMIT 1`, [String(vin || '').trim().toUpperCase()]);
+  return rows[0] || null;
+}
+
+/**
+ * Which shoe and size a box barcode is, from pairs we already hold with that barcode. Asked
+ * BEFORE any catalogue: it is one indexed read, and a count scans the same box codes all day.
+ * Returns null when we hold none, or when our own pairs disagree about it (then the
+ * catalogue is asked).
+ */
+export async function recountBoxFromStock(upc) {
+  const d = String(upc || '').replace(/\D/g, '');
+  if (d.length < 8) return null;
+  const bare = d.replace(/^0+/, '');
+  const forms = [...new Set([d, bare, bare.padStart(12, '0'), bare.padStart(13, '0'), bare.padStart(14, '0')])];
+  const rows = await rawQuery(`
+    SELECT i.sku, i.size, i.name, i.image_url, i.gender
+      FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.upc = ANY($1::text[]) AND coalesce(i.sku, '') <> '' AND coalesce(i.size, '') <> ''
+       AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
+     ORDER BY i.created_at DESC LIMIT 12`, [forms, RECOUNT_SKIP_KINDS]);
+  if (!rows.length) return null;
+  const key = (r) => `${String(r.sku).toUpperCase()}|${String(r.size).toUpperCase().replace(/\s+/g, '')}`;
+  if (new Set(rows.map(key)).size > 1) return null;
+  const r = rows[0];
+  return { sku: r.sku, size: r.size, name: r.name || null, image: r.image_url || null, gender: r.gender || null };
+}
+
+/** One row of the scan log. Never throws: the log must not undo the scan it describes. */
+export async function recountLogScan(s) {
+  try {
+    await rawQuery(`
+      INSERT INTO recount_scans (recount_id, result, reason, checked_by, vin, item_id, sku, size, name, upc,
+                                 replaced_vin, location_id, location_code, note, username, user_name)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+    [s.recountId, s.result, s.reason || null, s.checkedBy || null, s.vin || null, s.itemId ?? null, s.sku || null,
+      s.size || null, s.name || null, s.upc || null, s.replacedVin || null, s.locationId ?? null,
+      s.locationCode || null, s.note ? String(s.note).slice(0, 400) : null, s.username || null, s.userName || null]);
+  } catch (e) { console.error('[recount] scan not logged:', e.message); }
+}
+
+/**
+ * Count a pair on a shelf. `move` = it was already counted and is being scanned again on
+ * another shelf (the shelf follows the pair). One transaction; the WHERE on recount_id is
+ * what makes two phones scanning the same sticker count it once.
+ * @returns {{ counted: boolean, already?: boolean, shelved: boolean, status: string }}
+ */
+export async function recountCountItem({ recount, item, location, checkedBy, who, note = null, upc = null, move = false }) {
+  const after = statusAfterCount(item);
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const up = await client.query(`
+      UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2, recount_missing_id = NULL,
+             status = $3,
+             location_id = CASE WHEN $4 THEN $5::bigint ELSE location_id END,
+             location_code = CASE WHEN $4 THEN $6 ELSE location_code END,
+             updated_at = now()
+       WHERE id = $7 AND status NOT IN ('sold','shipped','used')
+         AND (${move ? 'recount_id = $1' : 'recount_id IS DISTINCT FROM $1'})
+      RETURNING id`,
+    [recount.id, who.userName || who.username || null, after.status, after.shelve, location.id, location.code, item.id]);
+    if (!up.rowCount) { await client.query('ROLLBACK'); return { counted: false, already: true, shelved: false, status: item.status }; }
+    const by = who.userName || who.username || null;
+    const placed = after.shelve && (String(item.location_id ?? '') !== String(location.id) || item.status !== after.status);
+    if (placed) {
+      await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'shelved', $2::jsonb, $3)`,
+        [item.id, JSON.stringify({ locationCode: location.code, label: location.label, from: item.status, gotBox: false, shelved: true, recount: recount.id }), by]);
+    }
+    if (!move) {
+      await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
+        [item.id, JSON.stringify({ recount: recount.id, name: recount.name, label: after.shelve ? (location.label || location.code) : null, checkedBy, wasMissing: item.status === 'missing' }), by]);
+    }
+    await client.query(`
+      INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, location_id, location_code, note, username, user_name)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    [recount.id, move ? 'moved' : 'counted', checkedBy || null, item.vin, item.id, item.sku, item.size, item.name, upc || item.upc || null,
+      location.id, location.code, note, who.username || null, who.userName || null]);
+    await client.query('COMMIT');
+    return { counted: true, shelved: after.shelve, status: after.status };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/** The batch every new-sticker pair of this count is filed under — made on first use, once. */
+async function recountBatchId(recount, by) {
+  if (recount.batch_id) return recount.batch_id;
+  const batch = await createBatch({ kind: 'existing', origin: `Recount: ${recount.name}`.slice(0, 80) }, by);
+  const took = await rawQuery(`UPDATE recounts SET batch_id = $1 WHERE id = $2 AND batch_id IS NULL RETURNING batch_id`, [batch.id, recount.id]);
+  if (took.length) return Number(batch.id);
+  // Another phone made it first: ours is empty, take it back out and use theirs.
+  await dropEmptyBatch(batch.id).catch(() => {});
+  const cur = await getRecount(recount.id);
+  return cur.batch_id;
+}
+
+/**
+ * A pair gets a NEW sticker and is counted under it. The new pair goes in FIRST — a sticker
+ * already on another shoe fails there (unique VIN) before anything else is touched — and
+ * only then is the old sticker's record retired (`wrong_sticker` only; never a sold or
+ * shipped one: that money already happened).
+ * @returns {{ vin, itemId, retired: string|null, retireBlocked: boolean }}
+ */
+export async function recountAddPair({ recount, location, newVin, shoe, reason, oldItem = null, who }) {
+  const by = who.userName || who.username || '';
+  // CLAIM the old sticker before anything else: two phones replacing the same wrong sticker
+  // (or one counting it while the other replaces it) must not both win. The claim marks it
+  // counted in this count, which is exactly what every other action refuses on.
+  const retiring = retiresOldSticker(reason) && !!oldItem;
+  if (retiring) {
+    const claim = await rawQuery(`
+      UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2
+       WHERE id = $3 AND recount_id IS DISTINCT FROM $1 AND status NOT IN ('sold','shipped','used')
+      RETURNING id`, [recount.id, by, oldItem.id]);
+    if (!claim.length) { const e = new Error('claimed'); e.claimed = true; throw e; }
+  }
+  const unclaim = () => (retiring
+    ? rawQuery(`UPDATE items SET recount_id = $1, recounted_at = $2, recounted_by = $3 WHERE id = $4`,
+      [oldItem.recount_id ?? null, oldItem.recounted_at ?? null, oldItem.recounted_by ?? null, oldItem.id]).catch(() => {})
+    : null);
+  let batchId; let created;
+  try {
+    batchId = await recountBatchId(recount, by);
+  } catch (e) { await unclaim(); throw e; }
+  // A replacement of the same shoe (only the size was wrong) keeps what that pair cost.
+  const cost = reason === 'wrong_sticker' && oldItem && oldItem.cost != null && shoe.sameSkuAsOld ? oldItem.cost : null;
+  try {
+    [created] = await insertItems(batchId, [{
+      vin: newVin, name: shoe.name || shoe.sku, sku: shoe.sku, size: shoe.size, upc: shoe.upc || null,
+      image: shoe.image || null, gender: shoe.gender || null, cost, source: 'manual', withBox: true,
+    }], by);
+  } catch (e) { await unclaim(); throw e; }   // e.g. the new sticker is already on another pair
+  await insertIntakeEvents([created.id], by, 'existing');
+  await rawQuery(`
+    WITH up AS (
+      UPDATE items SET status = 'in_stock', location_id = $1, location_code = $2,
+             recount_id = $3, recounted_at = now(), recounted_by = $4, updated_at = now()
+       WHERE id = $5 RETURNING id
+    ), ev AS (
+      INSERT INTO item_events (item_id, type, details, created_by)
+      SELECT id, 'shelved', $6::jsonb, $4 FROM up
+    )
+    INSERT INTO item_events (item_id, type, details, created_by)
+    SELECT id, 'recounted', $7::jsonb, $4 FROM up`,
+  [location.id, location.code, recount.id, by, created.id,
+    JSON.stringify({ locationCode: location.code, label: location.label, from: 'needs_shelf', gotBox: false, shelved: true, recount: recount.id }),
+    JSON.stringify({ recount: recount.id, name: recount.name, label: location.label || location.code, newSticker: reason, replaced: oldItem?.vin || null })]);
+
+  let retired = null; let retireBlocked = false;
+  if (retiring) {
+    const r = await deleteItems([oldItem.vin], `Wrong sticker at recount (${recount.name}) — pair now wears ${created.vin}`, by);
+    if (r.deleted.length) retired = oldItem.vin; else retireBlocked = true;
+  }
+  const base = { recountId: recount.id, locationId: location.id, locationCode: location.code, username: who.username, userName: who.userName };
+  await recountLogScan({ ...base, result: 'new_sticker', reason, vin: created.vin, itemId: created.id, sku: shoe.sku, size: shoe.size,
+    name: shoe.name, upc: shoe.upc, replacedVin: oldItem?.vin || shoe.oldVin || null });
+  if (retired) {
+    await recountLogScan({ ...base, result: 'retired', reason, vin: retired, itemId: oldItem.id, sku: oldItem.sku, size: oldItem.size,
+      name: oldItem.name, replacedVin: created.vin, note: `record said ${oldItem.sku || '—'} size ${oldItem.size || '—'}` });
+  }
+  return { vin: created.vin, itemId: Number(created.id), retired, retireBlocked };
+}
+
+// "Should have been scanned": a live pair, one that wears a sticker, that was in the system
+// before the count started. $1 = recount id, $2 = started_at.
+const RECOUNT_SCOPE = `
+      i.status <> ALL($3::text[])
+  AND (b.kind IS NULL OR b.kind <> ALL($4::text[]))
+  AND i.no_sticker = false
+  AND i.created_at < $2::timestamptz`;
+const scopeArgs = (rc) => [rc.id, rc.started_at, RECOUNT_CLOSE_SKIP_STATUSES, RECOUNT_SKIP_KINDS];
+
+/** The numbers on the Progress tab. `username` adds that person's own tally. */
+export async function recountProgress(rc, username = null) {
+  const [[tot], [scans], people, mine, shelves] = await Promise.all([
+    rawQuery(`
+      SELECT count(*) FILTER (WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used'))::int AS counted,
+             count(*) FILTER (WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE})::int AS remaining
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id`, scopeArgs(rc)),
+    rawQuery(`
+      SELECT count(*) FILTER (WHERE result = 'new_sticker')::int AS new_stickers,
+             count(*) FILTER (WHERE result = 'new_sticker' AND reason = 'no_sticker')::int AS no_sticker,
+             count(*) FILTER (WHERE result = 'retired')::int AS retired,
+             count(*) FILTER (WHERE result = 'refused')::int AS refused
+        FROM recount_scans WHERE recount_id = $1`, [rc.id]),
+    rawQuery(`
+      SELECT coalesce(user_name, username, '—') AS who,
+             count(*) FILTER (WHERE result IN ('counted','new_sticker'))::int AS pairs,
+             count(*) FILTER (WHERE result = 'new_sticker')::int AS new_stickers,
+             max(created_at) AS last_at
+        FROM recount_scans WHERE recount_id = $1 GROUP BY 1 ORDER BY 2 DESC`, [rc.id]),
+    username ? rawQuery(`
+      SELECT id, result, reason, vin, sku, size, name, replaced_vin, location_code, note, created_at
+        FROM recount_scans WHERE recount_id = $1 AND username = $2 ORDER BY id DESC LIMIT 25`, [rc.id, username]) : [],
+    rawQuery(`
+      SELECT (SELECT count(*)::int FROM locations WHERE active) AS total,
+             (SELECT count(DISTINCT location_id)::int FROM recount_scans
+               WHERE recount_id = $1 AND location_id IS NOT NULL AND result IN ('counted','moved','new_sticker')) AS scanned`, [rc.id]),
+  ]);
+  return {
+    counted: tot.counted, remaining: tot.remaining, ...scans,
+    shelves: shelves[0], people, mine,
+  };
+}
+
+/**
+ * The lists behind the numbers, uncapped (they become CSV files):
+ *   remaining   live pairs nobody has scanned yet — what closing would take out
+ *   changes     every new sticker and every retired one
+ *   refused     scans that were not counted, and why
+ *   shelves     pairs counted per shelf
+ *   not_found   what a CLOSED count took out
+ * `withCost` = admins only.
+ */
+export async function recountReport(rc, list, { withCost = false } = {}) {
+  const cost = withCost ? 'i.cost' : 'NULL::numeric AS cost';
+  if (list === 'remaining') {
+    return await rawQuery(`
+      SELECT i.vin, i.sku, i.size, i.name, i.status, i.location_code, ${cost}, b.batch_code, b.supplier_name,
+             coalesce(b.date_received::text, to_char(i.created_at AT TIME ZONE 'America/New_York', 'YYYY-MM-DD')) AS received
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}
+       ORDER BY i.location_code NULLS LAST, upper(coalesce(i.sku, '')), i.size, i.vin`, scopeArgs(rc));
+  }
+  if (list === 'not_found') {
+    return await rawQuery(`
+      SELECT n.vin, n.sku, n.size, n.name, n.prev_status AS status, n.prev_location_code AS location_code,
+             ${withCost ? 'n.cost' : 'NULL::numeric AS cost'}, n.restored_at
+        FROM recount_not_found n WHERE n.recount_id = $1
+       ORDER BY n.prev_location_code NULLS LAST, upper(coalesce(n.sku, '')), n.size, n.vin`, [rc.id]);
+  }
+  if (list === 'shelves') {
+    return await rawQuery(`
+      SELECT i.location_code, l.label, l.warehouse, l.area, count(*)::int AS pairs,
+             max(i.recounted_at) AS last_at, string_agg(DISTINCT i.recounted_by, ', ') AS people
+        FROM items i LEFT JOIN locations l ON l.id = i.location_id
+       WHERE i.recount_id = $1 AND i.location_code IS NOT NULL
+       GROUP BY 1, 2, 3, 4 ORDER BY 1`, [rc.id]);
+  }
+  const results = list === 'refused' ? ['refused'] : ['new_sticker', 'retired'];
+  return await rawQuery(`
+    SELECT result, reason, vin, replaced_vin, sku, size, name, upc, location_code, note,
+           coalesce(user_name, username) AS who, created_at
+      FROM recount_scans WHERE recount_id = $1 AND result = ANY($2::text[]) ORDER BY id`, [rc.id, results]);
+}
+
+/**
+ * Close the count: every live pair nobody scanned becomes Missing ("not found at the
+ * recount") and leaves its shelf; what it was is kept in recount_not_found. One transaction,
+ * set-based — it is thousands of rows. `Missing` and not `Sold`: there is no order behind
+ * these pairs, and marking them sold would put sales in the reports that never happened.
+ * A pair that turns up later is put back by scanning it onto a shelf, like any Missing pair.
+ * @returns the summary stored on the count, or null when it was not open any more.
+ */
+export async function closeRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'open' FOR UPDATE`, [rc.id]);
+    if (!lock.rowCount) { await client.query('ROLLBACK'); return null; }
+    // A close after an Undo makes a fresh list: nothing of the earlier one is carried over.
+    await client.query(`DELETE FROM recount_not_found WHERE recount_id = $1`, [rc.id]);
+    const gone = await client.query(`
+      INSERT INTO recount_not_found (recount_id, item_id, vin, sku, size, name, cost, prev_status, prev_location_id, prev_location_code)
+      SELECT $1, i.id, i.vin, i.sku, i.size, i.name, i.cost, i.status, i.location_id, i.location_code
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}
+      ON CONFLICT (recount_id, item_id) DO UPDATE SET restored_at = NULL, prev_status = EXCLUDED.prev_status,
+             prev_location_id = EXCLUDED.prev_location_id, prev_location_code = EXCLUDED.prev_location_code
+      RETURNING item_id`, scopeArgs(rc));
+    const ids = gone.rows.map((r) => r.item_id);
+    if (ids.length) {
+      await client.query(`
+        INSERT INTO item_events (item_id, type, details, created_by)
+        SELECT n.item_id, 'recount_not_found', jsonb_build_object('recount', $1::bigint, 'name', $2::text, 'from', n.prev_status, 'shelf', n.prev_location_code), $3
+          FROM recount_not_found n WHERE n.recount_id = $1 AND n.item_id = ANY($4::bigint[])`, [rc.id, rc.name, by || null, ids]);
+      await client.query(`
+        UPDATE items SET status = 'missing', recount_missing_id = $1, location_id = NULL, updated_at = now()
+         WHERE id = ANY($2::bigint[])`, [rc.id, ids]);
+    }
+    const { rows: [sum] } = await client.query(`
+      SELECT count(*)::int AS counted,
+             coalesce(sum(i.cost), 0)::numeric(14,2) AS counted_cost,
+             count(*) FILTER (WHERE i.cost IS NULL)::int AS counted_no_cost
+        FROM items i WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used')`, [rc.id]);
+    const { rows: [nf] } = await client.query(`
+      SELECT coalesce(sum(cost), 0)::numeric(14,2) AS cost, count(*) FILTER (WHERE cost IS NULL)::int AS no_cost
+        FROM recount_not_found WHERE recount_id = $1 AND restored_at IS NULL`, [rc.id]);
+    const summary = {
+      counted: sum.counted, countedCost: Number(sum.counted_cost), countedNoCost: sum.counted_no_cost,
+      notFound: ids.length, notFoundCost: Number(nf.cost), notFoundNoCost: nf.no_cost,
+    };
+    await client.query(`UPDATE recounts SET status = 'closed', closed_by = $2, closed_at = now(), close_summary = $3::jsonb WHERE id = $1`,
+      [rc.id, by || null, JSON.stringify(summary)]);
+    await client.query('COMMIT');
+    return summary;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Undo a close: the count is open again and every pair it took out goes back to what it
+ * was — but only a pair that is STILL as the close left it (Missing, by this count). One
+ * that has since been found, sold or changed by hand is left alone.
+ * @returns {{ restored: number } | null} null when another count is open, or this one is not closed.
+ */
+export async function reopenRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'closed' FOR UPDATE`, [rc.id]);
+    const other = await client.query(`SELECT 1 FROM recounts WHERE status = 'open'`);
+    if (!lock.rowCount || other.rowCount) { await client.query('ROLLBACK'); return null; }
+    const back = await client.query(`
+      UPDATE items i SET recount_missing_id = NULL, updated_at = now(),
+             -- In Stock means "on a shelf": a pair whose shelf is gone comes back as needs-shelf.
+             status = CASE WHEN n.prev_status = 'in_stock' AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id)
+                           THEN 'needs_shelf' ELSE n.prev_status END,
+             location_id = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_id ELSE NULL END,
+             location_code = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_code ELSE NULL END
+        FROM recount_not_found n
+       WHERE n.recount_id = $1 AND n.restored_at IS NULL AND i.id = n.item_id
+         AND i.status = 'missing' AND i.recount_missing_id = $1
+      RETURNING i.id`, [rc.id]);
+    const ids = back.rows.map((r) => r.id);
+    if (ids.length) {
+      await client.query(`UPDATE recount_not_found SET restored_at = now() WHERE recount_id = $1 AND item_id = ANY($2::bigint[])`, [rc.id, ids]);
+      await client.query(`
+        INSERT INTO item_events (item_id, type, details, created_by)
+        SELECT unnest($2::bigint[]), 'recount_reopened', jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null]);
+    }
+    await client.query(`UPDATE recounts SET status = 'open', closed_by = NULL, closed_at = NULL, close_summary = NULL WHERE id = $1`, [rc.id]);
+    await client.query('COMMIT');
+    return { restored: ids.length };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mailboxes read by our own server (docs/context/mailboxes.md). pass_enc never leaves the server:
+// listMailAccounts leaves it out, and only mailAccountWithSecret (the IMAP login) returns it.
+// ---------------------------------------------------------------------------------------------
+export async function listMailAccounts() {
+  const rows = await db()`
+    SELECT a.id, a.provider, a.username, a.mailbox, a.host, a.folders, a.enabled, a.last_ok_at, a.last_error, a.last_error_at,
+           a.created_by, a.created_at, a.updated_by, a.updated_at,
+           coalesce((SELECT json_agg(json_build_object('folder', f.folder, 'read_count', f.read_count, 'checked_at', f.checked_at, 'error', f.error) ORDER BY f.folder)
+                       FROM mail_account_folders f WHERE f.account_id = a.id), '[]'::json) AS positions
+      FROM mail_accounts a ORDER BY a.id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function mailAccountWithSecret(id) {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE id = ${id}`;
+  return rows[0] ? { ...rows[0], id: Number(rows[0].id) } : null;
+}
+export async function enabledMailAccountsWithSecret() {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE enabled ORDER BY id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function countEnabledMailAccounts() {
+  const rows = await db()`SELECT count(*)::int AS n, count(*) FILTER (WHERE provider = 'gmail')::int AS gmail FROM mail_accounts WHERE enabled`;
+  return { n: rows[0].n, gmail: rows[0].gmail };
+}
+// A new mailbox, or the same address connected again (a new app password, new folders).
+export async function saveMailAccount({ provider, username, mailbox, host, folders, passEnc, by }) {
+  const rows = await db()`
+    INSERT INTO mail_accounts (provider, username, mailbox, host, folders, pass_enc, created_by, updated_by, last_ok_at)
+    VALUES (${provider}, ${username}, ${mailbox}, ${host}, ${JSON.stringify(folders)}::jsonb, ${passEnc}, ${by || null}, ${by || null}, now())
+    ON CONFLICT (mailbox) DO UPDATE
+       SET provider = EXCLUDED.provider, username = EXCLUDED.username, host = EXCLUDED.host, pass_enc = EXCLUDED.pass_enc,
+           enabled = true, last_ok_at = now(), last_error = NULL, last_error_at = NULL, updated_by = EXCLUDED.updated_by, updated_at = now()
+    RETURNING id`;
+  return Number(rows[0].id);
+}
+export async function setMailAccountFolders(id, folders, by) {
+  await db()`UPDATE mail_accounts SET folders = ${JSON.stringify(folders)}::jsonb, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function setMailAccountEnabled(id, enabled, by) {
+  await db()`UPDATE mail_accounts SET enabled = ${!!enabled}, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function deleteMailAccount(id) {
+  const rows = await db()`DELETE FROM mail_accounts WHERE id = ${id} RETURNING mailbox`;
+  return rows[0]?.mailbox || null;
+}
+export async function noteMailAccountOk(id) {
+  await db()`UPDATE mail_accounts SET last_ok_at = now(), last_error = NULL, last_error_at = NULL WHERE id = ${id}`;
+}
+export async function noteMailAccountError(id, error) {
+  await db()`UPDATE mail_accounts SET last_error = ${String(error || '').slice(0, 300)}, last_error_at = now() WHERE id = ${id}`;
+}
+export async function getMailFolderPosition(accountId, folder) {
+  const rows = await db()`SELECT uidvalidity, last_uid FROM mail_account_folders WHERE account_id = ${accountId} AND folder = ${folder}`;
+  return rows[0] && rows[0].uidvalidity != null ? { uidvalidity: Number(rows[0].uidvalidity), lastUid: Number(rows[0].last_uid) } : null;
+}
+// Where the reader is in a folder. The position never moves back within one uidvalidity.
+export async function setMailFolderPosition({ accountId, folder, uidvalidity, lastUid, added = 0 }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, uidvalidity, last_uid, read_count, checked_at, error)
+    VALUES (${accountId}, ${folder}, ${uidvalidity}, ${lastUid}, ${added}, now(), NULL)
+    ON CONFLICT (account_id, folder) DO UPDATE
+       SET last_uid = CASE WHEN mail_account_folders.uidvalidity = EXCLUDED.uidvalidity
+                           THEN greatest(mail_account_folders.last_uid, EXCLUDED.last_uid) ELSE EXCLUDED.last_uid END,
+           uidvalidity = EXCLUDED.uidvalidity,
+           read_count = mail_account_folders.read_count + EXCLUDED.read_count, checked_at = now(), error = NULL`;
+}
+export async function noteMailFolderError({ accountId, folder, error }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, checked_at, error)
+    VALUES (${accountId}, ${folder}, now(), ${String(error || '').slice(0, 300)})
+    ON CONFLICT (account_id, folder) DO UPDATE SET checked_at = now(), error = EXCLUDED.error`;
+}
+// Emails stored and not read yet: the fetch waits when the readers fall behind.
+export async function rawReceiptQueueDepth() {
+  const rows = await db()`SELECT count(*)::int AS n FROM receipt_raw_queue WHERE status IN ('queued', 'working')`;
+  return rows[0].n;
 }

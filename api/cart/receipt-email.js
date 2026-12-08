@@ -1,4 +1,7 @@
-// POST /api/cart/receipt-email  { cartId, transactionId }  -> { ok, found, rows, email, … }
+// POST /api/cart/receipt-email  { cartId, transactionId, auto? }  -> { ok, found, rows, email, … }
+//   auto: the number was READ OFF an uploaded receipt (photo / PDF / paste), not typed. The page
+//   asks by itself then, so an email that has no lines on it is not filed as the receipt — nobody
+//   chose that number, and a tracking email must not land on the request as evidence.
 // POST /api/cart/receipt-email  { cartId, fileId }         -> the same answer, read off an email
 //                                                             ALREADY FILED on the request
 //
@@ -32,6 +35,7 @@ import { cartVisibleTo, requireBuyerAccess } from '../_lib/buycart.js';
 import { presignPutUrl, getObject, r2Configured } from '../_lib/r2.js';
 import { parseReceiptEmail } from '../_lib/receipt-parser/index.js';
 import { checkReceiptRead } from '../../src/lib/receiptCheck.js';
+import { mailDirect, mailDirectOn, lookupReceipt } from '../_lib/mailboxes.js';
 
 const TIMEOUT_MS = 45_000;
 // The scenario caps its own text at ~64 KB; this is a belt for the braces.
@@ -41,7 +45,8 @@ const MAX_TEXT = 128 * 1024;
 // than not, and `fetch` throws on it rather than stripping it. A value that is set but
 // is not a URL is a misconfiguration and is reported as one, not as a search failure.
 export const hookUrl = () => String(process.env.MAKE_RECEIPT_PARSER_URL || '').trim();
-export const receiptEmailConfigured = () => !!hookUrl();
+// Either way of searching: our own connection to the mailboxes (Settings → Mailboxes), or Make.
+export const receiptEmailConfigured = () => !!hookUrl() || mailDirectOn();
 export const receiptEmailMisconfigured = () => {
   const v = hookUrl();
   if (!v) return false;
@@ -216,31 +221,48 @@ export default async function handler(req, res) {
 
     // After the access checks, not before: whether this server can search a mailbox is
     // an answer for somebody allowed to ask, and a stranger gets the same 403 either way.
-    if (!receiptEmailConfigured())
+    const direct = (await mailDirect()).on;
+    if (!direct && !receiptEmailConfigured())
       return send(res, 503, { ok: false, error: 'Finding receipts by email is not configured on this server.' });
-    if (receiptEmailMisconfigured()) {
+    if (!direct && receiptEmailMisconfigured()) {
       console.error('[cart/receipt-email] MAKE_RECEIPT_PARSER_URL is set but is not an https URL');
       return send(res, 503, { ok: false, error: 'Finding receipts by email is misconfigured on this server (the webhook URL is not a valid https address).' });
     }
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     let r; let payload;
-    try {
-      r = await fetch(hookUrl(), {
-        method: 'POST',
-        signal: ac.signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transaction_id: transactionId }),
-      });
-      payload = await r.json().catch(() => null);
-    } finally { clearTimeout(timer); }
+    let viaMake = !direct;
+    if (direct) {
+      // Our own server searches the connected mailboxes (api/_lib/mailboxes.js) — no Make.
+      try {
+        const out = await lookupReceipt(transactionId);
+        payload = out.found ? out.payload : { ok: false, error: 'not_found' };
+        r = { ok: out.found, status: out.found ? 200 : 404 };
+      } catch (e) {
+        // The reason (a cancelled app password, say) is on the mailbox in Settings, for an admin.
+        console.error('[cart/receipt-email] mailboxes', e.message);
+        if (hookUrl() && !receiptEmailMisconfigured()) viaMake = true;   // Make is still set up: ask it instead
+        else return send(res, 502, { ok: false, error: 'The mailbox search is not working right now. Upload the receipt instead, and tell an admin to check Settings → Mailboxes.' });
+      }
+    }
+    if (viaMake) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+      try {
+        r = await fetch(hookUrl(), {
+          method: 'POST',
+          signal: ac.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction_id: transactionId }),
+        });
+        payload = await r.json().catch(() => null);
+      } finally { clearTimeout(timer); }
+    }
 
     // The scenario's own "no such email" is a 404 WITH its JSON body — an answer, not a
     // fault. Make itself also answers 404 for a webhook id nobody is listening on, with a
     // plain "Not Found" body: that is a mis-set URL and must not read as "no receipt".
     if (payload && payload.ok === false && payload.error === 'not_found') {
-      await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”` });
+      await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”${body.auto === true ? ' (the number printed on the uploaded receipt)' : ''}` });
       return send(res, 200, {
         ok: true, found: false, transactionId,
         error: 'No email with that number in the ordering mailboxes. Check the number, or upload the receipt instead.',
@@ -251,14 +273,17 @@ export default async function handler(req, res) {
       return send(res, 502, { ok: false, error: 'The mailbox search did not answer. Try again in a moment, or upload the receipt.' });
     }
 
+    const auto = body.auto === true;
     let reading = readingFromPayload(payload);
     let file = null;
     // Evidence first, lines second — the same order the upload path follows. A missing
     // bucket is logged and the lines still come back: the buyer can attach a screenshot.
-    if (reading.email.text && r2Configured()) {
+    const fileIt = async () => {
+      if (file || !reading.email.text || !r2Configured()) return;
       try { file = await fileEmailAsReceipt({ cart, transactionId, email: reading.email, actor: user }); }
       catch (e) { console.error('[cart/receipt-email] file', e.message); reading.warnings.push('evidence_not_filed'); }
-    }
+    };
+    if (!auto) await fileIt();
     // Make's lookups can come back empty on a receipt that reads fine. The text is what counts, so
     // read it here before telling a person "nothing on it read as a purchased item".
     if (!reading.rows.length && reading.email.text) {
@@ -271,9 +296,13 @@ export default async function handler(req, res) {
       } catch (e) { console.error('[cart/receipt-email] local read', e.message); }
     }
 
+    // Asked by the page itself: filed only now that it is known to carry lines.
+    if (auto && reading.rows.length) await fileIt();
+
     await logCartEvent({
       cartId, kind: 'receipt_email_read', actor: user,
       body: `${reading.rows.length} lines read from email “${reading.email.subject || transactionId}”`
+        + (auto ? ` · found by the number ${transactionId} printed on the uploaded receipt` : '')
         + (reading.store ? ` (${reading.store})` : '')
         + (file ? ' · filed as the receipt' : '')
         + (reading.statedTotal == null ? '' : reading.check.ok ? ' · agrees with the receipt’s own totals' : ` · ${reading.check.problems.length} discrepancy(ies) flagged`)

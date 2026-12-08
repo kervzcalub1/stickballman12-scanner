@@ -217,6 +217,11 @@ export const api = {
   setPriceMarkup: (priceMarkupPct) => post('/api/settings', { priceMarkupPct }),
   // Where suppliers send their boxes (also printed on the manifest). Admin-only write.
   setShipTo: (shipTo) => post('/api/settings', { shipTo }),
+  // Settings → Mailboxes: the Gmail / Yahoo accounts our server reads itself (docs/context/mailboxes.md).
+  mailAccounts: () => get('/api/mail/accounts'),
+  mailAccountAction: (body) => post('/api/mail/accounts', body),
+  mailSearch: (q) => get(`/api/mail/search?q=${encodeURIComponent(q)}`),
+  mailRead: ({ account, folder, uid }) => get(`/api/mail/search?account=${account}&folder=${encodeURIComponent(folder)}&uid=${uid}`),
   // Product search + sheet
   searchUpc: (upc) => post('/api/upc-search', { upc }),
   upcForSize: (sku, size) => get(`/api/upc-for-size?sku=${encodeURIComponent(sku)}&size=${encodeURIComponent(size)}`),
@@ -269,8 +274,10 @@ export const api = {
   // Inbound issues (docs/context/inbound-issues.md)
   inboundIssues: (view = 'open', days = '30', from = '', sup = '', q = '') => get(`/api/inbound-issues/list?view=${encodeURIComponent(view)}&days=${encodeURIComponent(days)}${from ? `&from=${encodeURIComponent(from)}` : ''}${from === 'supplier' && sup ? `&sup=${encodeURIComponent(sup)}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   inboundIssue: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}`),
+  inboundIssuePairs: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}&pairs=1`),
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
+  markNotSellable: (vins, note = '') => post('/api/inbound-issues/unsellable', { vins, note }),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),
   // Manifest discrepancy report: its cases are on Inbound Issues (docs/context/manifest-reports.md)
   reportManifestDiscrepancy: (body) => post('/api/inbound-issues/manifest-report', body),
@@ -361,6 +368,11 @@ export const api = {
     post('/api/items/stock-check', { code, ...(size ? { size } : {}), ...(countId != null ? { countId } : {}), ...(via ? { via } : {}), ...(recheck ? { recheck } : {}) }),
   stockCountOpen: () => get('/api/items/stock-count'),
   stockCount: (action, body = {}) => post('/api/items/stock-count', { action, ...body }),
+  // Full warehouse recount (docs/context/recount.md). The server decides every scan.
+  recount: () => get('/api/recount'),
+  recountAction: (action, body = {}) => post('/api/recount', { action, ...body }),
+  recountScan: (action, body = {}) => post('/api/recount/scan', { action, ...body }),
+  recountReport: (list, id = null) => get(`/api/recount/report?${new URLSearchParams({ list, ...(id ? { id: String(id) } : {}) })}`),
   myScans: ({ from, to, user = '' }) => get(`/api/items/my-scans?${new URLSearchParams({ from, to, ...(user ? { user } : {}) })}`),
   // Exact UPC/SKU match against our own stock (Box Labels asks this before the catalogue).
   itemsFind: (code) => get(`/api/items/find?code=${encodeURIComponent(code)}`),
@@ -691,7 +703,8 @@ export const api = {
   cartGiftCardRead: (cartId, fileId) => post('/api/cart/gift-card-read', { cartId, fileId }),
   cartCardReads: (cartId, action) => post('/api/cart/gift-card-reads', { cartId, action }),
   cartAddGiftCards: (cartId, cards) => post('/api/cart/gift-card', { cartId, cards }),
-  cartReceiptEmail: (cartId, transactionId) => post('/api/cart/receipt-email', { cartId, transactionId }),
+  // `auto` = the number was read off an uploaded receipt, not typed: an email with no lines on it is then not filed.
+  cartReceiptEmail: (cartId, transactionId, { auto = false } = {}) => post('/api/cart/receipt-email', { cartId, transactionId, ...(auto ? { auto: true } : {}) }),
   cartReceiptEmailFile: (cartId, fileId) => post('/api/cart/receipt-email', { cartId, fileId }),
   // The bytes are PROXIED — the bucket never serves a card photo or a receipt by URL,
   // so there is no `src` an <img> could point at. Both of these fetch WITH the session
@@ -756,6 +769,9 @@ export const api = {
   phSetGoat: (vins, goatOnly) => post('/api/ph/set-goat', { vins, goatOnly }),
   // Waitlist (docs/context/waitlist.md): { action:'hold', vins, days, note } | { action:'release', vins }.
   phWaitlist: (body) => post('/api/ph/waitlist', body),
+  // Pairs removed / not sellable AFTER they were listed (ph-report.md): still on a platform until delisted.
+  phPulled: () => get('/api/ph/pulled'),
+  phPulledDelisted: (vins) => post('/api/ph/pulled', { action: 'delisted', vins }),
   phWaitlistList: ({ from, to } = {}) => {
     const qs = new URLSearchParams();
     if (from) qs.set('from', from);

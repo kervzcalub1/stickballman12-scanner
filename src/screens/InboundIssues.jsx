@@ -29,7 +29,7 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
-  STATUSES, OUTCOMES, MONEY_OUTCOMES, DISPOSITIONS, SHIPMENT_TYPES, PAIR_TYPES, AGE_FLAGS,
+  STATUSES, OUTCOMES, MONEY_OUTCOMES, DISPOSITIONS, defaultDisposition, SHIPMENT_TYPES, PAIR_TYPES, AGE_FLAGS,
   typeLabel, outcomeLabel, dispositionLabel, ageFlags, ago, inboundIssuesCsv, shortfallOf, SOURCES, sourceLabel,
 } from '../lib/inboundIssues.js';
 import {
@@ -50,6 +50,7 @@ const EVENT_WORDS = {
   reported: 'Reported', claimed: 'Took it', claim: 'Took it', assign: 'Handed over', release: 'Put back to New',
   waiting: 'Waiting on the supplier', working: 'Back in progress', note: 'Note', photos: 'Photos',
   warehouse_task: 'Asked the warehouse', warehouse_done: 'Warehouse done', resolved: 'Resolved', reopened: 'Reopened',
+  not_sellable: 'Marked NOT sellable', sellable_again: 'Marked sellable again',
 };
 
 function copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); }
@@ -66,6 +67,7 @@ function claimText(r) {
     r.tracking_number && `Tracking #: ${r.tracking_number}`,
     r.date_received && `Received: ${r.date_received}`,
     r.scope === 'pair' && `Pair: ${[r.product, r.sku, r.size && `size ${r.size}`].filter(Boolean).join(' · ')}${r.vin ? ` (VIN ${r.vin})` : ''}`,
+    r.not_sellable && 'Declared NOT SELLABLE by our warehouse',
     r.cost != null && `Cost: ${money(r.cost)}`,
     r.claim_amount != null && `Amount claimed: ${money(r.claim_amount)}`,
     (r.expected_count != null || r.received_count != null) && `Expected ${r.expected_count ?? '?'}, received ${r.received_count ?? '?'}`,
@@ -153,6 +155,7 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
       setNote(msg || `#${row.id} saved.`);
       if (r.pair?.removed) setNote(`#${row.id} resolved — ${r.pair.removed} removed from inventory (Deleted page).`);
       else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back to “${r.pair.status === 'needs_shelf' ? 'needs shelf' : r.pair.status}”.`);
+      else if (r.pair?.unsellable) setNote(`#${row.id} resolved — ${r.pair.unsellable} stays with us as NOT sellable. It will not be listed.`);
       else if (r.pair?.stillHeld) setNote(`#${row.id} resolved — ${r.pair.stillHeld} stays held: another open case is on it.`);
       else if (r.pair?.blocked) setNote(`#${row.id} resolved — ${r.pair.blocked} was already sold/shipped, so it was not removed.`);
       onChanged();
@@ -183,6 +186,7 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
         {paper && row.status === 'open' && <span className="inbound-chip sm bad">Urgent</span>}
         <span className={`inbound-chip sm ii-src ${row.order_source === 'online' ? 'online' : 'supplier'}`}>{sourceLabel(row.order_source)}</span>
         <span className="inbound-chip sm muted">{row.scope === 'pair' ? 'Pair' : 'Shipment'}</span>
+        {row.not_sellable && <span className="inbound-chip sm bad" title={row.scope === 'pair' ? 'This pair is declared not sellable — do not list it' : 'This delivery has pairs that are not sellable'}>{row.scope === 'pair' ? 'Not sellable' : 'Not sellable pairs'}</span>}
         {paper && <span className="inbound-chip sm muted">{m ? 'Manifest report' : 'Found by the app'}</span>}
         {flags.map((f) => <span key={f} className="inbound-chip sm bad">{AGE_FLAGS[f]}</span>)}
         {row.warehouse_task && !row.warehouse_done_at && !resolved && <span className="inbound-chip sm warn">Warehouse to-do</span>}
@@ -230,7 +234,8 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
           <Fact label="Pair" wide>{[row.product, row.sku, row.size && `size ${row.size}`].filter(Boolean).join(' · ')}</Fact>
           <Fact label="VIN">{row.vin && <code>{row.vin}</code>}</Fact>
           <Fact label="Cost">{money(row.cost)}</Fact>
-          <Fact label="Pair now">{row.item_id == null ? 'removed from inventory' : pairHeld ? 'held — not listed' : row.item_status}</Fact>
+          <Fact label="Pair now">{row.item_id == null ? 'removed from inventory' : pairHeld ? (resolved ? 'not sellable — not listed' : 'held — not listed') : row.item_status}</Fact>
+          {row.not_sellable && <Fact label="Sellable?" wide><b className="ii-unsellable">NOT SELLABLE</b> — declared by {row.reported_by || 'the warehouse'}. Do not list it.</Fact>}
         </>}
         <Fact label="Reported">{row.reported_by || '—'} · {when(row.created_at)}</Fact>
         <Fact label="Owner">{row.owner ? <>{row.owner}{row.claimed_at ? <span className="muted"> · since {when(row.claimed_at)}</span> : null}</> : <span className="muted">nobody yet</span>}</Fact>
@@ -286,6 +291,10 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
           {row.status === 'waiting' && <button type="button" className="btn sm" disabled={!!busy} onClick={() => act('working', {}, `#${row.id} is back in progress.`)}>Back in progress</button>}
           <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => setAsk('resolve')}>✓ Resolve…</button>
           <button type="button" className="btn sm" disabled={!!busy} onClick={() => setAsk('task')}>Ask the warehouse…</button>
+          {row.scope === 'pair' && row.item_id && (row.not_sellable
+            ? <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => act('not_sellable', { on: false }, `#${row.id} is no longer marked not sellable.`)}>Sellable after all</button>
+            : <button type="button" className="btn sm ii-unsell-btn" disabled={!!busy} onClick={() => setAsk('unsellable')}>🚫 Not sellable…</button>)}
+          {row.scope !== 'pair' && row.batch_id && <button type="button" className="btn sm ii-unsell-btn" disabled={!!busy} onClick={() => setAsk('unsellable')}>🚫 Not sellable pairs…</button>}
           <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('assign')}>Hand to…</button>
           {(row.status === 'in_progress' || row.status === 'waiting') && (mine || !row.owner_user_id) && (
             <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => act('release', {}, `#${row.id} is back on New.`)}>Put back</button>
@@ -373,16 +382,16 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
       )}
       {ask === 'resolve' && (
         <FormModal title={`Resolve #${row.id}`}
-          message={row.scope === 'pair' && row.item_id ? 'Say what the supplier did, and what happens to the pair. “Keep it” puts it back to stock (PH can list it); “Returned” takes it off the inventory.' : 'Say what the supplier did.'}
+          message={row.scope === 'pair' && row.item_id ? (row.not_sellable ? 'The warehouse declared this pair NOT SELLABLE. ' : '') + 'Say what the supplier did, and what happens to the pair. “Keep it — sellable” puts it back to stock (PH can list it); “Keep it — NOT sellable” keeps it with us but never listed; “Returned” takes it off the inventory.' : 'Say what the supplier did.'}
           submitLabel="Resolve" fields={[
             { name: 'outcome', label: 'What happened', type: 'select', value: OUTCOMES[0][0], options: OUTCOMES.map(([value, label]) => ({ value, label })) },
             { name: 'refundAmount', label: 'Amount back ($) — for a refund or credit', type: 'number', step: '0.01', min: 0,
               value: row.claim_amount != null ? String(row.claim_amount) : '', hint: `Needed for: ${MONEY_OUTCOMES.map(outcomeLabel).join(', ')}` },
-            ...(row.scope === 'pair' && row.item_id ? [{ name: 'disposition', label: 'The pair', type: 'select', value: 'keep', options: DISPOSITIONS.map(([value, label]) => ({ value, label })) }] : []),
+            ...(row.scope === 'pair' && row.item_id ? [{ name: 'disposition', label: 'The pair', type: 'select', value: defaultDisposition(row), options: DISPOSITIONS.map(([value, label]) => ({ value, label })) }] : []),
             { name: 'note', label: 'Note (optional)', type: 'textarea', maxLength: 1000 },
           ]}
           onClose={() => setAsk(null)}
-          onSubmit={modal(async (v) => { const r = await send('resolve', v, `#${row.id} resolved.`); if (r.pair?.removed) setNote(`#${row.id} resolved — ${r.pair.removed} removed from inventory (Deleted page).`); else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back in stock.`); })} />
+          onSubmit={modal(async (v) => { const r = await send('resolve', v, `#${row.id} resolved.`); if (r.pair?.removed) setNote(`#${row.id} resolved — ${r.pair.removed} removed from inventory (Deleted page).`); else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back in stock.`); else if (r.pair?.unsellable) setNote(`#${row.id} resolved — ${r.pair.unsellable} stays with us as NOT sellable. It will not be listed.`); })} />
       )}
       {ask === 'task' && (
         <FormModal title={`#${row.id} — a job for the warehouse`} message="The warehouse is told on Telegram, and it shows on their Warehouse to-do tab until they tap Done."
@@ -396,6 +405,22 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
           fields={[{ name: 'toUid', label: 'Who', type: 'select', value: String(assignees[0]?.id || ''), options: assignees.map((p) => ({ value: String(p.id), label: `${p.name}${p.role === 'admin' ? ' (admin)' : ''}` })) }]}
           onClose={() => setAsk(null)}
           onSubmit={modal((v) => send('assign', { toUid: Number(v.toUid) }, `#${row.id} handed over.`))} />
+      )}
+      {ask === 'unsellable' && row.scope === 'pair' && (
+        <FormModal title={`#${row.id} — this pair is NOT sellable`}
+          message={`${row.vin || 'The pair'} will be marked NOT sellable: it stays off listing, and the warehouse is told on Telegram to pull it aside (it shows on their Warehouse to-do tab).`}
+          submitLabel="Mark not sellable" fields={[{ name: 'note', label: 'Why (optional)', type: 'textarea', maxLength: 300, placeholder: 'e.g. two left shoes — do not shelve' }]}
+          onClose={() => setAsk(null)}
+          onSubmit={modal((v) => send('not_sellable', { on: true, note: v.note }, `#${row.id} marked NOT sellable — the warehouse was told.`))} />
+      )}
+      {ask === 'unsellable' && row.scope !== 'pair' && (
+        <UnsellablePairs row={row} onClose={onClose} onSignOut={onSignOut}
+          onSend={async (vins, note) => {
+            await send('not_sellable', { vins, note }, vins.length
+              ? `${vins.length} pair${vins.length === 1 ? '' : 's'} of #${row.id} marked NOT sellable and held — the warehouse was told to pull ${vins.length === 1 ? 'it' : 'them'}.`
+              : `#${row.id}: the warehouse was asked to find the not sellable pairs and report them.`);
+            onClose();
+          }} />
       )}
       {ask === 'reopen' && (
         <FormModal title={`Reopen #${row.id}`} message="Back to In progress. A pair that was put back to stock is NOT held again — it may be listed or sold by now." submitLabel="Reopen"
@@ -425,6 +450,68 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
   );
 }
 
+// PH on a SHIPMENT case: "pairs in this delivery are not sellable". The pairs received in the
+// case's box (or batch) are listed; the ones PH can name from the note and the photos are
+// ticked → each becomes a held pair case marked Not sellable. None ticked is a real answer
+// too: the warehouse is asked to find them and report each by its VIN. Either way the floor
+// is told on Telegram (owner, 2026-12-09).
+function UnsellablePairs({ row, onClose, onSend, onSignOut }) {
+  const [pairs, setPairs] = useState(null);
+  const [picked, setPicked] = useState(() => new Set());
+  const [note, setNote] = useState('');
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let live = true;
+    api.inboundIssuePairs(row.id).then((r) => { if (live) setPairs(r.pairs || []); })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); if (live) { setErr(e.message); setPairs([]); } });
+    return () => { live = false; };
+  }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (vin) => setPicked((s) => { const n = new Set(s); if (n.has(vin)) n.delete(vin); else n.add(vin); return n; });
+  const term = q.trim().toUpperCase();
+  const shown = (pairs || []).filter((p) => !term || [p.vin, p.sku, p.size, p.name].some((x) => String(x || '').toUpperCase().includes(term)));
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    try { await onSend([...picked], note.trim()); }
+    catch (e2) { if (e2.unauthorized) return onSignOut(); setErr(e2.message || 'That did not go through.'); setBusy(false); }
+  }
+  return (
+    <div className="modal-overlay" onClick={() => (busy ? null : onClose())}>
+      <form className="modal form-modal" role="dialog" aria-modal="true" aria-label={`Not sellable pairs of #${row.id}`} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h3 className="modal-title">#{row.id} — which pairs are NOT sellable?</h3>
+        <p className="modal-msg">Tick the pairs you can name from the note and the photos. Each one is held off listing and the warehouse is told to pull it. If you cannot tell which pairs they are, tick none: the warehouse is asked to find them and report each by its VIN.</p>
+        {row.description && <p className="muted sm">Reported: {row.description}</p>}
+        {pairs == null ? <p className="muted">Loading the pairs…</p> : pairs.length === 0 ? <p className="muted sm">No pairs are on file for this delivery.</p> : <>
+          {pairs.length > 8 && <input className="input ii-pairpick-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by VIN, SKU or size" aria-label="Filter the pairs" maxLength={60} />}
+          <div className="ii-pairpick" role="group" aria-label="Pairs of this delivery">
+            {shown.map((p) => {
+              const off = p.flagged || ['sold', 'shipped'].includes(p.status);
+              return (
+                <label key={p.vin} className={`ii-pairpick-row ${picked.has(p.vin) ? 'on' : ''} ${off ? 'off' : ''}`}>
+                  <input type="checkbox" checked={picked.has(p.vin) || p.flagged} disabled={busy || off} onChange={() => toggle(p.vin)} />
+                  <span><code>{p.vin}</code> · {p.sku} · size {p.size}{p.box_number != null && row.box_id == null ? ` · box ${p.box_number}` : ''}
+                    {p.flagged ? <i> — already not sellable</i> : p.held ? <i> — already held by a case</i> : ['sold', 'shipped'].includes(p.status) ? <i> — {p.status}</i> : null}</span>
+                </label>
+              );
+            })}
+            {shown.length === 0 && <p className="muted sm">No pair matches “{q}”.</p>}
+          </div>
+        </>}
+        <label className="form-modal-label"><span>Note for the warehouse (optional)</span>
+          <textarea className="input" rows={2} maxLength={300} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="e.g. the three size 6.5Y pairs — one discoloured, one with two right shoes" />
+        </label>
+        {err && <div className="error mt">{err}</div>}
+        <div className="modal-actions">
+          <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={busy || pairs == null}>{busy ? 'Sending…' : picked.size ? `Mark ${picked.size} not sellable` : 'Ask the warehouse to find them'}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 // Report a problem found after receiving: one pair (by VIN) or a whole delivery (by its
 // tracking number or batch code). Same record as the receiving Issues step makes.
 function ReportModal({ onClose, onDone, onSignOut }) {
@@ -435,6 +522,7 @@ function ReportModal({ onClose, onDone, onSignOut }) {
   const [expectedCount, setExpected] = useState('');
   const [receivedCount, setReceived] = useState('');
   const [photos, setPhotos] = useState([]);
+  const [notSellable, setNotSellable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const types = scope === 'pair' ? PAIR_TYPES : SHIPMENT_TYPES;
@@ -447,7 +535,7 @@ function ReportModal({ onClose, onDone, onSignOut }) {
     try {
       const r = await api.reportInboundIssue({
         scope, type, description, photos, expectedCount, receivedCount,
-        ...(scope === 'pair' ? { vin: code.trim() } : { code: code.trim() }),
+        ...(scope === 'pair' ? { vin: code.trim(), notSellable } : { code: code.trim() }),
       });
       onDone(r.row);
     } catch (e2) { if (e2.unauthorized) return onSignOut(); setErr(e2.message); setBusy(false); }
@@ -481,6 +569,15 @@ function ReportModal({ onClose, onDone, onSignOut }) {
             <textarea className="input" rows={3} maxLength={1000} value={description} onChange={(e) => setDescription(e.target.value)} disabled={busy}
               placeholder="What you see — e.g. left shoe is a size 9, box crushed on one corner" />
           </label>
+          {scope === 'pair' && (
+            <label className={`defect-unsellable ${notSellable ? 'on' : ''}`}>
+              <input type="checkbox" checked={notSellable} disabled={busy} onChange={(e) => setNotSellable(e.target.checked)} />
+              <span>
+                <b>Not sellable — do not list this pair</b>
+                <small>Tick this when the pair cannot be sold as it is. It stays off listing; PH still gets the case to claim it from the supplier.</small>
+              </span>
+            </label>
+          )}
           <div className="form-modal-label"><span>Photos — the parcel, the label, the pair</span>
             <DefectPhotos photos={photos} max={6} onChange={setPhotos} onSignOut={onSignOut} sign={(t) => api.inboundIssuePhotoSign(t)} />
           </div>

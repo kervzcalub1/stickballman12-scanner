@@ -897,6 +897,7 @@ export function alertInboundIssueResolved(row, pair, by) {
   if (!row?.reported_by_user_id) return;
   const pairWord = pair?.removed ? ` The pair ${pair.removed} was returned and is off the inventory.`
     : pair?.released ? ` The pair ${pair.released} is back in stock — shelve it.`
+    : pair?.unsellable ? ` The pair ${pair.unsellable} stays with us but is NOT sellable — keep it aside, it will not be listed.`
     : pair?.stillHeld ? ` The pair ${pair.stillHeld} is still held by another open case.` : '';
   fireAlert(() => alertUsers('inbound.issue_resolved', {
     pick: (u) => String(u.id) === String(row.reported_by_user_id),

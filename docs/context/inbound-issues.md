@@ -44,6 +44,62 @@ The two places the floor already recorded problems now OPEN CASES:
 (label · boxes · packing slip) before the submit; they are kept on the batch / box and every
 case about that delivery shows them as "Photos taken at receiving" → `receiving-evidence.md`.
 
+## "Not sellable" — declared by the warehouse (2026-12-09)
+Owner: *"Issues with damage or any other issue that is not sellable, please do not send it to
+the PH team [for listing]… add a checkbox to pairs with issues… it is the user who declared
+that it is not sellable."* Owner's two calls the same day: the **case still goes to PH** (the
+claim), and a pair with an issue that is **not** ticked keeps today's hold.
+- **The tick** — one per PAIR, under its defects in the Review step's Defects dialog
+  ("Not sellable — do not list this pair"), and on **+ Report a problem → One pair**. Sent as
+  `notSellable` on each of the VIN's `unitIssues` (`parseUnitIssues`, now used by `commit.js`
+  too); a tick on any of a pair's issues marks every case of that VIN (`openCasesForIntake`).
+- **Stored** on `inbound_issues.not_sellable` (+ `notSellable` in the pair's `issue` and
+  `status_change` events → "NOT SELLABLE" in its History). No new item column and no new
+  status: the pair sits on `issue`, which every listing path already excludes.
+- **PH sees** a red **Not sellable** chip + a "Sellable?" fact on the card, "— NOT SELLABLE"
+  in the Telegram line (`issueHeadline`), a line in Copy for supplier, a CSV column.
+- **Resolve** has a third answer for the pair, `unsellable` ("Keep it — NOT sellable, never
+  list it"), preselected on a ticked case (`defaultDisposition`). It moves nothing: the pair
+  stays on `issue` with no open case (a note event says why), so it is never on PH's New
+  Inventory. `keep` on a ticked case is still allowed — the closer's own deliberate call.
+  A later `keep` on ANOTHER case of the same pair does not undo an `unsellable`
+  (`resolveInboundIssue` → `pair.unsellable`). Any pair case may be closed `unsellable`,
+  ticked or not.
+- **PH marks it too, and the warehouse is told** (owner, same day — prod cases #43 / #44 were
+  Step 4 *shipment* issues, "mismatched", so no pair was held and all 24 pairs of the two
+  boxes sat on New Inventory). Action `not_sellable {on?, vins?, note?}` (PH / admin):
+  - a **pair** case — **🚫 Not sellable…** sets the flag and a warehouse job "NOT SELLABLE —
+    pull <VIN> aside…" (`inbound.warehouse_task`, Warehouse to-do tab); **Sellable after
+    all** (`on:false`) takes the flag back, the hold stays until Resolve.
+  - a **shipment** case with a batch — **🚫 Not sellable pairs…** (`UnsellablePairs`) lists
+    the pairs of the case's box (the batch when it names no box; `get?pairs=1` →
+    `inboundIssuePairs`). Each ticked VIN becomes its own held, flagged pair case (type
+    `pairTypeFor`: mismatched → wrong_item, boxes_damaged → damaged_box, else other; note
+    "From case #N…"; PH is not alerted about its own cases), the shipment case shows a
+    **Not sellable pairs** chip, and the warehouse job names the VINs. No VIN ticked = the
+    job asks the floor to find them and report each by VIN — until then they are listable.
+  - The job REPLACES an open warehouse job on that case (the old one stays in History).
+- **Step 4 "which pairs?"** (owner, 2026-12-09: "step 4 should be able to select which pair
+  has the problem and which is not sellable"). Each Step 4 issue row can name pairs of the
+  box (`issues[].vins`, `issues[].notSellable`): REQUIRED for the shoe-level types
+  (`NEEDS_PAIRS` = `mismatched`, new `damaged_pair`) when the cart has 1IDs, optional for
+  the rest ("Is it about certain pairs? Pick them…"); never for in-store / rescale.
+  `openCasesForIntake({ issuesIn })` then opens ONE held pair case per named VIN (type
+  `pairTypeFor`, the issue's description + photos, + an `issue` event on the pair) and NO
+  shipment case for that issue — the `shipment_issues` row is still written. The rest of
+  the box goes to listing. Matched by position with `insertIssues`' rows; a length mismatch
+  falls back to plain shipment cases.
+- **Inventory → 🚫 Not sellable** beside Remove pairs (ticked pairs, or the row's only pair):
+  `POST /api/inbound-issues/unsellable {vins, note}` (warehouse + PH). Unlike Remove pairs
+  the pair is NOT deleted — its PO's received count and reconciliation do not move; it is
+  held with a flagged pair case (an open case on the pair is flagged instead of a twin; PH is
+  alerted about new cases; said by PH/admin → the warehouse gets the pull-aside job).
+  Supplier deliveries only (in-store / existing refused per VIN).
+- **Not guarded:** once no case is open, an Inventory status edit can still move the pair
+  off `issue` by hand (the "legacy issue" rule below) — that is the only way back.
+- A `no_box` defect opens no case, so the tick is NOT offered while "No box" is a pair's only
+  defect (`canBeUnsellable` in Receiving; the dialog says to add another defect first).
+
 ## The HOLD (a flagged pair is not listable until its case closes)
 A pair case sets **`items.status = 'issue'`** (status_change event, `inboundIssue` id) and
 keeps what it was in `inbound_issues.held_from_status` (`holdPairForIssue`). `issue` was
@@ -76,7 +132,7 @@ Statuses: `open` (New, nobody owns) → `in_progress` → `waiting` (on the supp
 | `waiting {supplierRef?, note?}` / `working` | PH/admin | in_progress ⇄ waiting |
 | `ask_warehouse {task}` | PH/admin | `warehouse_task` → Warehouse to-do tab + `inbound.warehouse_task` |
 | `warehouse_done {note?}` | anyone | the floor did it |
-| `resolve {outcome, refundAmount?, disposition?, note?}` | PH/admin | outcomes `OUTCOMES`; refund/partial/credit REQUIRE an amount; a pair case REQUIRES `keep` or `returned` |
+| `resolve {outcome, refundAmount?, disposition?, note?}` | PH/admin | outcomes `OUTCOMES`; refund/partial/credit REQUIRE an amount; a pair case REQUIRES `keep`, `unsellable` or `returned` |
 | `reopen {why}` | PH/admin | resolved → in_progress; the pair is NOT re-held |
 | `note {text, supplierRef?}`, `photos {photos}` | anyone | trail / more pictures |
 **Resolve, pair:** `keep` → status back to `held_from_status` unless another open case holds
@@ -133,7 +189,8 @@ open it twice; `claim_amount` added 2026-10-25), `inbound_issue_events` (the tra
 `e2e/inbound-issues.spec.js` — commit with a shortfall + 3 per-pair flags (one no_box) →
 3 cases, pairs held, warehouse 403 on claim, double-claim 409, waiting/ask/done, refund needs
 an amount, keep → needs_shelf, returned → removed, trail order, page renders the claim facts;
-report-by-VIN and report-by-tracking after receiving.
+report-by-VIN and report-by-tracking after receiving; a pair ticked Not sellable (marked per
+VIN, off PH's list before and after the close, `unsellable` not undone by a later `keep`).
 
 ## One page, two piles (2026-12-05)
 Owner: *"Consolidate them. But separate the online orders issue and the orders from suppliers

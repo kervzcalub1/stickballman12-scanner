@@ -117,6 +117,16 @@ export function sizeLabel(size, gender, name) {
   return suffix ? `${num} ${suffix}` : num;
 }
 
+// A size as the BUYING screens show it: the women's / youth / child letter the box prints
+// ("9 W", "6 Y"), and nothing on the men's run — a buyer picking sizes off a shelf needs to see
+// that a women's shoe is in women's sizes, and "10 M" on every men's chip is noise. Display
+// only: the size that is stored and priced stays as the catalogue gave it ("9").
+export function buySizeLabel(size, gender, name) {
+  const { num, suffix } = sizeParts(size, gender, name);
+  if (!num) return '';
+  return suffix && suffix !== 'M' ? `${num} ${suffix}` : num;
+}
+
 // Numeric value of a size string ("9.5W" -> 9.5) for sorting; NaN if none.
 export const sizeNum = (s) => { const m = String(s).match(/[\d.]+/); return m ? parseFloat(m[0]) : NaN; };
 

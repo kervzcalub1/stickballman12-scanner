@@ -44,15 +44,15 @@ function MailboxCheck({ onSignOut }) {
   // again every few seconds so "still being read" counts down by itself.
   const waiting = (st?.folders || []).reduce((n, f) => n + Number(f.outcomes?.queued || 0), 0);
   useEffect(() => {
-    if (!waiting) return undefined;
+    if (!waiting && !st?.running) return undefined;
     const t = setInterval(read, 5000);
     return () => clearInterval(t);
-  }, [waiting > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [waiting > 0, !!st?.running]); // eslint-disable-line react-hooks/exhaustive-deps
   async function run() {
     setBusy(true); setErr(''); setMsg('');
     try {
       const r = await api.receiptSweep(pickDate && since ? { since } : {});
-      setMsg(`Checking mail since ${when(r.since)}${r.resumed?.length ? ` (picking up where the last check stopped in ${r.resumed.join(', ')})` : ''} — receipts appear below as they're filed (usually within a few minutes).`);
+      setMsg(r.direct && !r.since ? 'Checking for new mail — receipts appear below as they’re filed.' : `Checking mail since ${when(r.since)}${r.resumed?.length ? ` (picking up where the last check stopped in ${r.resumed.join(', ')})` : ''} — receipts appear below as they're filed (usually within a few minutes).`);
       setPickDate(false); setSince('');
       read();
     } catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
@@ -79,6 +79,12 @@ function MailboxCheck({ onSignOut }) {
       <span className="muted sm">
         {last ? `Last checked ${when(last.at)}${last.by ? ` by ${last.by}` : ''}` : 'Never checked — the first check looks at the last 3 days.'}
       </span>
+      {st?.running && <div className="muted sm rc-check-msg">Reading the mailboxes now{st.reading ? ` — ${st.reading}` : ''}…</div>}
+      {st?.done?.errors?.length > 0 && (
+        <div className="error sm rc-check-msg">
+          The last check could not read: {st.done.errors.map((x) => String(x).replace(/[.\s]+$/, '')).join(' · ')}. An admin can fix the mailbox in Settings → Mailboxes.
+        </div>
+      )}
       {st?.rejected && (
         <div className="error sm rc-check-msg">
           Emails from the last check were turned away (wrong mailbox key, last at {when(st.rejected.at)}) — nothing from it could be filed. Tell the developer.

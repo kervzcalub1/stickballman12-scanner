@@ -16,6 +16,14 @@ export function eventLabel(e) {
   if (e.type === 'scanned') return `Scanned by ${e.details?.by || by}`;
   if (e.type === 'received') return `Received into inventory (by ${by})`;
   if (e.type === 'counted') return `Counted into existing stock (by ${by})`;
+  // Full warehouse recount (recount.md).
+  if (e.type === 'recounted') {
+    const d = e.details || {};
+    const how = d.newSticker ? ` with a new sticker${d.replaced ? ` (was ${d.replaced})` : ''}` : d.wasMissing ? ' — it was marked Missing' : '';
+    return `Counted at the recount${d.name ? ` “${d.name}”` : ''}${d.label ? ` on ${d.label}` : ''}${how} (by ${by})`;
+  }
+  if (e.type === 'recount_not_found') return `Not found at the recount${e.details?.name ? ` “${e.details.name}”` : ''} — taken out of stock (closed by ${by})`;
+  if (e.type === 'recount_reopened') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} opened again — put back as it was (by ${by})`;
   if (e.type === 'rescaled') return `Rescaled${e.details?.reason ? ` (${e.details.reason})` : ''}${e.details?.note ? ` — ${e.details.note}` : ''} (by ${by})`;
   if (e.type === 'status_change') return `Status → ${statusLabel(e.details?.status)}${e.details?.note ? ` — ${e.details.note}` : ''} (marked by: ${by})`;
   if (e.type === 'shelved') return `Shelved at ${e.details?.label || e.details?.locationCode || '—'}${e.details?.gotBox ? ' (box found → With Box)' : ''} (by ${by})`;
@@ -28,7 +36,7 @@ export function eventLabel(e) {
     const t = e.details?.defectType;
     const label = t ? (DEFECT_LABEL[t] || t.replace(/_/g, ' ')) : '';
     const note = e.details?.note || e.details?.text || '';
-    const desc = [label, note].filter(Boolean).join(' — ');
+    const desc = [label, note, e.details?.notSellable ? 'NOT SELLABLE' : ''].filter(Boolean).join(' — ');
     return `Issue${desc ? `: ${desc}` : ''} (by ${by})`;
   }
   return `${e.type} (by ${by})`;

@@ -7,7 +7,7 @@ import { api } from '../api.js';
 import { useQueryParam, readParam, writeParam } from '../lib/urlstate.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { STATUSES, statusLabel } from '../statuses.js';
-import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance } from '../components/common.jsx';
+import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance, FormModal } from '../components/common.jsx';
 import { PreSellChip } from '../components/PreSellChip.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
@@ -640,6 +640,25 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setSavingStatusVin(null); }
   }
+  // 🚫 Not sellable (inbound-issues.md): the pair stays in inventory — still counted as
+  // received on its PO, so reconciliation does not move — but is held off listing, and PH
+  // gets a case to claim it with. The other choice here, Remove pairs, DELETES it.
+  const [unsell, setUnsell] = useState(null);       // the pairs being marked, or null
+  async function markUnsellable(units, note) {
+    const r = await api.markNotSellable(units.map((u) => u.vin), note);
+    const good = (r.results || []).filter((x) => x.ok);
+    const bad = (r.results || []).filter((x) => !x.ok);
+    setNotice(`${good.length} pair${good.length === 1 ? '' : 's'} marked NOT sellable${good.length ? ` (case ${good.map((x) => `#${x.caseId}`).join(', ')}) — held off listing, PH was told` : ''}.`
+      + (bad.length ? ` Not marked: ${bad.map((x) => `${x.vin} — ${x.error}`).join('; ')}.` : ''));
+    setUnsell(null); setSel(new Set()); load();
+  }
+  const unsellModal = unsell && (
+          <FormModal title={`Mark ${unsell.length === 1 ? unsell[0].vin : `${unsell.length} pairs`} NOT sellable`}
+            message={`${unsell.length === 1 ? 'This pair stays' : 'These pairs stay'} in inventory and still count${unsell.length === 1 ? 's' : ''} as received on the PO (reconciliation does not change), but will NOT be listed. The PH team gets a case to claim ${unsell.length === 1 ? 'it' : 'them'} from the supplier.${unsell.length > 1 ? ` Pairs: ${unsell.map((u) => u.vin).join(', ')}.` : ''}`}
+            submitLabel="Mark not sellable" fields={[{ name: 'note', label: 'What is wrong', type: 'textarea', required: true, maxLength: 300, placeholder: 'e.g. two left shoes, one discoloured' }]}
+            onClose={() => setUnsell(null)}
+            onSubmit={async (v) => { try { await markUnsellable(unsell, v.note); } catch (e) { if (e.unauthorized) return onSignOut(); throw e; } }} />
+  );
   // A removal deletes rows, so nothing local can be patched — reload from the server
   // and say what happened, including anything the server refused (sold/shipped).
   function onRemoved(res) {
@@ -1009,6 +1028,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
         )}
         {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
         {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
+        {unsellModal}
         {shelveModal}
         <PhotoLightbox photos={lightbox} onClose={() => setLightbox(null)} />
         {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onClose={() => setShowPrefs(false)} />}
@@ -1138,6 +1158,16 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             onClick={() => setRemoving({ title: g.name || g.sku || 'Unknown shoe', sku: g.sku, units: gItems })}>
             Remove pairs…
           </button>
+        )}
+        {/* Not a delete: the pair stays counted on its PO, but is never listed. Ticked pairs,
+            or the only pair when the row has one. */}
+        {(ticked.length > 0 || gItems.length === 1) ? (
+          <button className="btn sm ghost inv-unsell" title="Keeps the pair in inventory (still counted as received on its PO) but holds it off listing and opens a case for the PH team"
+            onClick={() => setUnsell(ticked.length ? ticked : gItems)}>
+            🚫 Not sellable{ticked.length ? ` (${ticked.length})` : ''}…
+          </button>
+        ) : (
+          <button className="btn sm ghost inv-unsell" disabled title="Tick the pair(s) below first">🚫 Not sellable — tick the pairs first</button>
         )}
       </div>
       <div className="inv-units">
@@ -1382,6 +1412,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
 
       {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
       {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
+      {unsellModal}
       {shelveModal}
       {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onClose={() => setShowPrefs(false)} />}
     </div>

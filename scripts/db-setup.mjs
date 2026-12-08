@@ -613,6 +613,10 @@ await sql(`
 `);
 await sql(`CREATE INDEX IF NOT EXISTS deleted_items_sku_idx ON deleted_items (sku)`);
 await sql(`CREATE INDEX IF NOT EXISTS deleted_items_vin_idx ON deleted_items (vin)`);
+// A pair removed AFTER it was listed stays on PH's "Pulled after listing" list until somebody
+// says it is off the platforms (ph-report.md).
+await sql(`ALTER TABLE deleted_items ADD COLUMN IF NOT EXISTS delisted_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE deleted_items ADD COLUMN IF NOT EXISTS delisted_by TEXT`);
 
 // A deleted BATCH and a deleted BUYING REQUEST leave a tombstone the same way a deleted
 // pair does (2026-09-16): the whole row as JSON plus everything that hung off it, so the
@@ -2548,6 +2552,42 @@ await sql(`
   )`);
 await sql(`CREATE INDEX IF NOT EXISTS mail_trial_messages_key_idx ON mail_trial_messages (message_key)`);
 
+// Mailboxes read by our own server (2026-12-09, docs/context/mailboxes.md): the Gmail / Yahoo
+// accounts an admin connects in Settings, so mail is fetched and searched over IMAP without Make.
+//   mail_accounts         one row per mailbox. pass_enc = the APP PASSWORD, encrypted (secrets.js,
+//                         BUY_GC_KEY) — never stored as typed, never sent to a browser.
+//                         mailbox = the name receipts are keyed under (message_key), the address.
+//   mail_account_folders  where the reader is in each folder (IMAP UID), as in the trial.
+await sql(`
+  CREATE TABLE IF NOT EXISTS mail_accounts (
+    id            BIGSERIAL PRIMARY KEY,
+    provider      TEXT NOT NULL,                 -- gmail | yahoo | aol | icloud
+    username      TEXT NOT NULL,                 -- the login (the full address)
+    mailbox       TEXT NOT NULL UNIQUE,          -- lower-cased address: part of every message_key
+    host          TEXT NOT NULL,
+    folders       JSONB NOT NULL DEFAULT '[]',   -- [{ path, name }] path = on the server, name = in the key
+    pass_enc      TEXT NOT NULL,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    last_ok_at    TIMESTAMPTZ,
+    last_error    TEXT,
+    last_error_at TIMESTAMPTZ,
+    created_by    TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by    TEXT,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS mail_account_folders (
+    account_id  BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    folder      TEXT NOT NULL,
+    uidvalidity BIGINT,
+    last_uid    BIGINT NOT NULL DEFAULT 0,
+    read_count  INT NOT NULL DEFAULT 0,
+    checked_at  TIMESTAMPTZ,
+    error       TEXT,
+    PRIMARY KEY (account_id, folder)
+  )`);
+
 // Pre-sell Listings (2026-10-07, docs/context/presell-listings.md): pairs listed on Alias
 // and/or StockX straight from a scan — never an inventory unit, never on Shopify.
 //   presell_stock    one row per SKU + size: how many pairs we can sell (qty) and how many
@@ -3896,6 +3936,9 @@ await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS claim_amount NUME
 // against what the box holds — { origin, store, orderNumber, lines:[{shoe,size,listed,got}],
 // boxPhotos, manifestPhotos }. NULL on every other case.
 await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS manifest JSONB`);
+// The warehouse declared this pair NOT SELLABLE when it flagged it (inbound-issues.md): the case
+// still goes to PH for the claim, but the pair must never come back to listing by itself.
+await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS not_sellable BOOLEAN NOT NULL DEFAULT false`);
 await sql(`CREATE INDEX IF NOT EXISTS inbound_issues_type_idx ON inbound_issues (type, status)`);
 await sql(`ALTER TABLE inbound_issues DROP CONSTRAINT IF EXISTS inbound_issues_status_check`);
 await sql(`ALTER TABLE inbound_issues ADD CONSTRAINT inbound_issues_status_check
@@ -3970,6 +4013,85 @@ await sql(`CREATE INDEX IF NOT EXISTS stock_check_scans_count_idx ON stock_check
 // One pair counts once per count, whatever two tabs or a double-fired gun send at once.
 await sql(`CREATE UNIQUE INDEX IF NOT EXISTS stock_check_scans_vin_once
              ON stock_check_scans (count_id, vin) WHERE counted AND NOT undone AND vin IS NOT NULL`);
+
+// ── Full warehouse recount (docs/context/recount.md) ───────────────────────────────────
+// One row per count (the Dec 30–31, 2026 year-end count is the first). ONE count is open at
+// a time. `batch_id` = the batch every pair that got a NEW sticker during the count is filed
+// under (kind 'existing': counted in, never received). `close_summary` = the numbers at the
+// moment it was closed, kept so the page can still say them after the stock moved on.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recounts (
+    id             BIGSERIAL PRIMARY KEY,
+    name           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'open',
+    batch_id       BIGINT,
+    started_by     TEXT,
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    closed_by      TEXT,
+    closed_at      TIMESTAMPTZ,
+    close_summary  JSONB
+  )
+`);
+await sql(`ALTER TABLE recounts DROP CONSTRAINT IF EXISTS recounts_status_check`);
+await sql(`ALTER TABLE recounts ADD CONSTRAINT recounts_status_check CHECK (status IN ('open','closed'))`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS recounts_one_open ON recounts ((true)) WHERE status = 'open'`);
+// Every scan the Recount screen makes that DID something, and every one it refused —
+// append-only, written by the server. `result`:
+//   counted        the pair's own sticker, checked against the box, counted on a shelf
+//   moved          already counted, scanned again on another shelf (the shelf follows the pair)
+//   retired        a sticker that was on the wrong shoe: its record removed (Deleted archive)
+//   new_sticker    a pair that got a new sticker (reason says why)
+//   refused        not counted, `note` says why (sold and waiting to ship, held for an issue, …)
+// `item_id` is NOT a foreign key: a retired sticker's row is gone, and the scan still happened.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recount_scans (
+    id             BIGSERIAL PRIMARY KEY,
+    recount_id     BIGINT NOT NULL REFERENCES recounts(id) ON DELETE CASCADE,
+    result         TEXT NOT NULL,
+    reason         TEXT,
+    checked_by     TEXT,
+    vin            TEXT,
+    item_id        BIGINT,
+    sku            TEXT,
+    size           TEXT,
+    name           TEXT,
+    upc            TEXT,
+    replaced_vin   TEXT,
+    location_id    BIGINT,
+    location_code  TEXT,
+    note           TEXT,
+    username       TEXT,
+    user_name      TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+`);
+await sql(`CREATE INDEX IF NOT EXISTS recount_scans_recount_idx ON recount_scans (recount_id, created_at DESC)`);
+await sql(`CREATE INDEX IF NOT EXISTS recount_scans_vin_idx ON recount_scans (vin)`);
+// What closing a count took out of live stock, and what each pair was before — so a close
+// made by mistake can be put back exactly (Undo close), pair by pair.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recount_not_found (
+    recount_id          BIGINT NOT NULL REFERENCES recounts(id) ON DELETE CASCADE,
+    item_id             BIGINT NOT NULL,
+    vin                 TEXT NOT NULL,
+    sku                 TEXT,
+    size                TEXT,
+    name                TEXT,
+    cost                NUMERIC(12,2),
+    prev_status         TEXT,
+    prev_location_id    BIGINT,
+    prev_location_code  TEXT,
+    restored_at         TIMESTAMPTZ,
+    PRIMARY KEY (recount_id, item_id)
+  )
+`);
+// On the pair: which count last saw it (and where, when, who), and which count closed it
+// as not found. `recount_missing_id` is cleared the moment the pair turns up again.
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_id BIGINT`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_by TEXT`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_missing_id BIGINT`);
+await sql(`CREATE INDEX IF NOT EXISTS items_recount_idx ON items (recount_id)`);
 
 // ── eBay Sync (docs/ebay-sync-plan.md, docs/context/ebay-sync.md) ─────────────────────
 // Our own replacement for DPL's Shopify <-> eBay work. Every switch ships in shadow: nothing is
@@ -4518,6 +4640,7 @@ const LIVE_TABLES = [
   'cancellations', 'cancellation_photos', 'cancellation_events',
   'inbound_issues', 'inbound_issue_events',
   'stock_counts', 'stock_check_scans',
+  'recounts', 'recount_scans',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',

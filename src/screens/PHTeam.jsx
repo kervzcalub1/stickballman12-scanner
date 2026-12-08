@@ -613,6 +613,44 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // slow fallback in case a notice is ever missed.
   useLive(['items', 'batches', 'item_events', 'product_photos'], quietRefresh,
     { mount: false, every: LIST_POLL_MS, minGap: 5000, paused: editing.size > 0 || savingKey != null || loading });
+  // Pulled after listing (ph-report.md): pairs removed, or declared not sellable, AFTER they
+  // were ticked as listed. They are gone from this grid, so the grid alone would hide that a
+  // platform still offers them — this is the list, until PH says each is off the platforms.
+  const [pulled, setPulled] = useState([]);
+  const [delisting, setDelisting] = useState('');
+  const loadPulled = useCallback(async () => {
+    if (kind !== 'receiving') return;
+    try { setPulled((await api.phPulled()).rows || []); }
+    catch (e) { if (e.unauthorized) onSignOut(); }
+  }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(['items', 'deleted_items', 'inbound_issues'], loadPulled, { every: 60_000, minGap: 5000 });
+  // One line per SKU + size: how many to take off, and which 1IDs.
+  const pulledGroups = useMemo(() => {
+    const m = new Map();
+    for (const r of pulled) {
+      const k = `${r.sku || ''}|${r.size || ''}`;
+      const g = m.get(k) || { key: k, sku: r.sku, size: r.size, name: r.name, units: [] };
+      g.units.push(r); m.set(k, g);
+    }
+    return [...m.values()];
+  }, [pulled]);
+  // sku -> { size: n } for the red "−n" on a row's size chips.
+  const pulledBySku = useMemo(() => {
+    const m = new Map();
+    for (const g of pulledGroups) { const o = m.get(g.sku) || {}; o[g.size] = g.units.length; m.set(g.sku, o); }
+    return m;
+  }, [pulledGroups]);
+  // Only on a row that has been listed somewhere: a pending row of the same SKU is new stock.
+  const minusFor = (g) => (kind === 'receiving' && g.listingState !== 'pending' ? pulledBySku.get(g.sku) || null : null);
+  async function markDelisted(g) {
+    setDelisting(g.key); setError('');
+    try {
+      await api.phPulledDelisted(g.units.map((u) => u.vin));
+      setNotice(`${g.units.length} pair${g.units.length === 1 ? '' : 's'} of ${g.sku} size ${g.size} marked delisted.`);
+      await loadPulled();
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    finally { setDelisting(''); }
+  }
   // The rescale chip on each row. An explicit reload re-reads it; so does any change to a
   // request — which is rare, so this is cheap, unlike re-reading it every tick.
   useLive(['rescale_requests', 'rescale_request_items'], loadOpenRequests, { mount: false, every: 0 });
@@ -1292,6 +1330,27 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
           {q ? <button type="button" className="btn ghost sm" onClick={() => setQ('')}>Clear</button> : null}
           {q ? <span className="muted sm">{groups.length} of {statusGroups.length} line{statusGroups.length === 1 ? '' : 's'}{hiddenBySearch > 0 ? '' : ' · nothing filtered'}</span> : null}
         </div>
+        {kind === 'receiving' && pulledGroups.length > 0 && (
+          <div className="ph-pulled" data-pulled>
+            <div className="ph-pulled-head"><b>Take these off the platforms</b> <span className="muted sm">— {pulled.length} pair{pulled.length === 1 ? '' : 's'} removed or marked not sellable after {pulled.length === 1 ? 'it was' : 'they were'} listed. Lower the quantity on each platform shown, then tap Delisted.</span></div>
+            {pulledGroups.map((pg) => (
+              <div className="ph-pulled-row" key={pg.key}>
+                <div className="ph-pulled-what">
+                  <b>{pg.sku}</b> · size {pg.size} <span className="szq-minus big">−{pg.units.length}</span>
+                  <span className="muted sm"> {pg.name}</span>
+                  {pg.units.map((u) => (
+                    <div className="ph-pulled-unit sm" key={u.vin}>
+                      <code>{u.vin}</code> · {u.why === 'removed' ? 'removed' : 'not sellable'}{u.by ? ` by ${u.by}` : ''}
+                      {' · listed on '}{[u.added_to_intel_inv && 'II', u.synced_alias && 'Alias', u.synced_stockx && 'StockX', u.synced_shopify && 'Shopify'].filter(Boolean).join(', ')}
+                      {u.note ? <span className="muted"> — {u.note}</span> : null}
+                    </div>
+                  ))}
+                </div>
+                {canEdit && <button type="button" className="btn sm primary" disabled={!!delisting} onClick={() => markDelisted(pg)}>{delisting === pg.key ? 'Saving…' : `✓ Delisted (${pg.units.length})`}</button>}
+              </div>
+            ))}
+          </div>
+        )}
         {useStatusFilter && (
           <div className="ph-status-filter">
             <span className="muted sm">Status</span>
@@ -1358,7 +1417,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                     {g.priceChanged && <span className="ph-drift" title="Final price changed since it was listed — the store price is now stale">⚠ Price changed</span>}
                   </div>
                   <button type="button" className="ph-card-sizes ph-card-sizes-btn" onClick={() => toggleExpand(g.key)} aria-expanded={open}>
-                    <span className="ph-caret">{open ? '▾' : '▸'}</span><SizesQty sizes={g.sizes} />
+                    <span className="ph-caret">{open ? '▾' : '▸'}</span><SizesQty sizes={g.sizes} minus={minusFor(g)} />
                   </button>
                   {open && (
                     <div className="ph-sizedetail" ref={drawerAnimRef}>
@@ -1385,7 +1444,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                         const sd = ed ? (d.sizes?.[s.size] || {}) : null;
                         return (
                           <div className="ph-sizedetail-row" key={s.size}>
-                            <span className="ph-sizedetail-size">US {s.size} <span className="muted">×{s.qty}</span></span>
+                            <span className="ph-sizedetail-size">US {s.size} <span className="muted">×{s.qty}</span>{minusFor(g)?.[s.size] ? <span className="szq-minus">−{minusFor(g)[s.size]}</span> : null}</span>
                             <span className="muted sm">Cost {s.cost != null ? `${s.costMixed ? '~' : ''}$${Number(s.cost).toFixed(2)}` : '—'}</span>
                             {showPricing && <span className="ph-card-price">GI {ed
                               ? <><PriceInput value={sd.global_indicator} onChange={(e) => setSizeGI(g.key, s.size, e.target.value)} /><BasisChip basis={sd.gi_basis} /></>
@@ -1499,7 +1558,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                         <td style={frozenStyle(1)} className="ph-frozen ph-title"><span className="ph-title-inner"><span className="ph-caret">{open ? '▾' : '▸'}</span><ShoeThumb url={g.photo_url} size={30} onOpen={g.photo_count > 0 ? () => setPhotosSku(g.sku) : null} />{copyable(g.name, g.name || '—', 'ph-title-name')}{splitChip(g)}{platChip(g)}{g.priceChanged && <span className="ph-drift" title="Final price changed since it was listed — the store price is now stale">⚠ Price changed</span>}</span></td>
                         <td style={frozenStyle(2)} className="ph-frozen">{copyable(g.sku, g.sku || '—')}</td>
                         <td style={frozenStyle(3)} className="ph-frozen ph-frozen-last" title={g.vins.join(', ')}><b>×{g.qty}</b></td>
-                        <td className="ph-sizes"><SizesQty sizes={g.sizes} /></td>
+                        <td className="ph-sizes"><SizesQty sizes={g.sizes} minus={minusFor(g)} /></td>
                         <td>{g.gender || '—'}</td>
                         <td className="ph-status-cell"><StatusPill status={g.status} />{rescaleStateChip(g) || rescaleChip(g)}{waitlistChip(g)}</td>
                         <td><div className="ph-sync-cell"><SyncBadges item={g} goatOnly={g.goat_only} />{goatChip(g)}{preSellChip(g)}</div></td>
@@ -1698,7 +1757,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                                     return (
                                       <tr key={s.size}>
                                         <td>US {s.size}</td>
-                                        <td>×{s.qty}</td>
+                                        <td>×{s.qty}{minusFor(g)?.[s.size] ? <span className="szq-minus">−{minusFor(g)[s.size]}</span> : null}</td>
                                         <td>{s.cost != null ? `${s.costMixed ? '~' : ''}$${Number(s.cost).toFixed(2)}` : '—'}</td>
                                         {showPricing && !guideModeFor(g) && (
                                           <td>{ed

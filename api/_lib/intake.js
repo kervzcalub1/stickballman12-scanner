@@ -108,6 +108,8 @@ export function parseUnitIssues(body) {
       note: String(u?.note ?? '').trim().slice(0, 500),
       photos: (Array.isArray(u?.photos) ? u.photos : [])
         .filter((p) => /^https:\/\//.test(String(p))).map((p) => String(p).slice(0, 500)).slice(0, 6),
+      // "Not sellable" is ticked per PAIR on the Review step, so it rides on each of its issues.
+      notSellable: u?.notSellable === true,
     }))
     .filter((u) => VIN_RE.test(u.vin));
 }

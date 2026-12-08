@@ -1,6 +1,7 @@
-// GET /api/inbound-issues/get?id= -> { ok, row (with events) }
+// GET /api/inbound-issues/get?id=[&pairs=1] -> { ok, row (with events), pairs? }
+//   pairs=1: the pairs received in the case's box / batch (PH ticks the not sellable ones)
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, getInboundIssue } from '../_lib/db.js';
+import { dbConfigured, getInboundIssue, inboundIssuePairs } from '../_lib/db.js';
 import { VIEW_ROLES, idOf } from './_shared.js';
 
 export default async function handler(req, res) {
@@ -15,7 +16,8 @@ export default async function handler(req, res) {
   try {
     const row = await getInboundIssue(id);
     if (!row) return send(res, 404, { ok: false, error: `Case #${id} does not exist.` });
-    return send(res, 200, { ok: true, row });
+    const wantPairs = new URL(req.url, 'http://x').searchParams.get('pairs') === '1';
+    return send(res, 200, { ok: true, row, ...(wantPairs ? { pairs: await inboundIssuePairs(row) } : {}) });
   } catch (e) {
     console.error('[inbound-issues/get]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load that case.' });

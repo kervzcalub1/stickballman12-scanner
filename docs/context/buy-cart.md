@@ -55,6 +55,16 @@ ROI, best platform / payout, Alias and StockX; a **buyer's file has none of thos
 (their copy is already stripped by `redactCartForViewer`). Blank is not zero. No gift card
 data is in the file. Unit test, no DB: `e2e/buycart-csv.spec.js` (in `playwright.pure.config.js`).
 
+**Several at once, from the list** (same day): the queue (`BuyCarts.jsx`) has a tick box on
+every request (table column + beside each phone card), **Select all (n)** and **Download CSV (n)**
+→ ONE file, `buying-requests-<EST day>-<n>.csv`, the same columns, each request's rows together
+in list order (`buyCartsCsv`). The list rows carry no pairs, so each ticked request is read
+in full first through `cart/get` (4 at a time, `readCartsForCsv`) — still no new endpoint,
+still the viewer's own redacted copy. **All or nothing:** one request that can't be read →
+no file, an error instead (a file short of a request would read as complete). A request with
+no pairs keeps one row with its own facts. Only ticks on requests currently in the list count;
+the list is capped at 100, so that is the most one file holds (and under `cart/get`'s 120/min).
+
 ## Whose turn — the UI pass of 2026-09-25
 Every role used to open a request and hunt for their part. What changed:
 - **Next step line** under the progress dots (`nextStep` in `src/lib/buycartRules.js`,

@@ -67,6 +67,29 @@ looked up.
   purchasing criteria (the rating is computed on read). Not frozen — offered to the owner,
   not asked for.
 
+## On the receiving screen itself — the Review step (owner, 2026-12-09)
+*"The decision should be seen on the inbound screen rather than the batch screen."* The
+arrival snapshot is written a minute or two AFTER submit, so the person receiving never saw
+it. Step 3 (Review) of a receive now answers while the box is still open:
+
+- A **Was this a good buy? · at today's prices** card on top (the Batch page's card, `live`)
+  and a chip on every size row: *Good buy +$62.00* · *Borderline* · *Bad buy* · *we get $… ·
+  no cost entered* · *no price found* · *checking prices…* · *prices not read*.
+- **Prices:** `POST /api/payout/today` for every shoe + size in the box, as the pair will be
+  RECEIVED (the men's code for a GS pair received as men's) — the same two prices the
+  snapshot will record, cache first. Asked on reaching Review, never while scanning; 700 ms
+  after the list settles (a SKU being retyped is not looked up letter by letter); each
+  shoe + size once per screen (`useTodayQuotes`). A read that fails is "prices not read" with
+  **Check again** (asks only for those), never a Bad buy.
+- **Cost:** the one the pair is about to be saved with (`sizeCost`: typed → PO line through
+  the preset / online order → batch default). Typing a cost on the card rates the pair at
+  once, no new request.
+- **Nothing is written.** The snapshot worker still makes the record after submit; on the
+  same day the two are the same market.
+- Only `mode='receiving'`, shoes: never rescale, in-store / existing-stock, or an
+  empty-shoe-box order. Not on Step 2 (scanning is not interrupted).
+- Pinned by `e2e/receiving-good-buy.spec.js`.
+
 ## Where it shows
 - **Batch page** (`/batches?b=…`, PH's too): a **Was this a good buy?** card — what we get
   (over pairs with an ask), cost and profit (over COSTED pairs only), ROI, the count of Buy /

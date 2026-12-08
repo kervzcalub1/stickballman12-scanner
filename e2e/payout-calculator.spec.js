@@ -269,6 +269,9 @@ test('a typed sale price wins, and no cell claims to be the one in use', async (
     stockx: { configured: true, results: [{ size: '10', lowest_ask: 145, highest_bid: 101 }] },
   });
   await pickSize(page);
+  // Wait for the quote's auto-fill first: typing before it lands gets overwritten by it,
+  // which is the look-up doing its job, not the thing under test (was a 1-in-3 flake).
+  await expect(saleBox(page, 'Alias')).toHaveValue('130');
   await saleBox(page, 'Alias').fill('177');
   await expect(page.locator('.pc-market').first().locator('.pc-market-cell.on')).toHaveCount(0);
 });

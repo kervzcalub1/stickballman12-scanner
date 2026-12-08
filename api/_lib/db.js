@@ -1887,7 +1887,7 @@ export async function renumberBatchBox(batchId, boxId, boxNumber) {
 // shoes (VIN → history) under each box row.
 export async function listItemsByBatch(batchId) {
   return await db()`
-    SELECT id, vin, box_id, name, sku, size, status, with_box, cost, created_at
+    SELECT id, vin, box_id, name, sku, size, status, with_box, cost, created_at, global_indicator, gi_basis
     FROM items WHERE batch_id = ${batchId} ORDER BY box_id NULLS LAST, id
   `;
 }

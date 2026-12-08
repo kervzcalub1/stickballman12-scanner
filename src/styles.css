@@ -8439,3 +8439,12 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
   .pr-stats > div { flex-direction: row; align-items: baseline; justify-content: space-between; }
   .pr-stats dd { font-size: 16px; }
 }
+
+
+/* Was this a good buy? — then and now. "when it arrived" / "today" label the two ratings. */
+.pr-when { font-weight: 600; color: var(--muted); font-size: 0.85em; }
+dt .pr-when { display: block; }
+.pr-today { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.pr-today-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.pr-today-head .btn { margin-left: auto; }
+.pr-moved { margin-top: 4px; }

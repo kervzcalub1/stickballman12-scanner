@@ -37,6 +37,36 @@ one sentence from the criteria in force (`gradeRule`): *"Good buy = at least $15
 and at least 15% return on what we paid. Borderline = only one of the two. Bad buy = neither."*
 The calculator keeps its own words.
 
+## Then and now — two ratings, never one overwriting the other (owner, 2026-12-08)
+*"Maybe it was actually a good buy when it was bought, but the market will change after weeks
+… record the status from the day it was bought, but show a new decision"* on the day it is
+looked up.
+
+- **When it arrived** = the snapshot (below). Never re-priced; the verdict on the PURCHASE.
+- **Today** = today's prices, same basis (PH's Alias listing price + StockX lowest ask):
+  `POST /api/payout/today { pairs:[{ sku, size }] }` (`api/payout/today.js`, staff only —
+  never a supplier). The **12-hour `platform_quotes` cache answers first**; what is asked
+  fresh is written back to it. A failed ask is reported (`failed[]`), never turned into "no
+  price". `PAYOUT_TODAY_LIVE=off` = cache only (the test suite sets it in
+  `playwright.config.js`, so opening a card in a spec costs no quota).
+- **A pair's card** (`ThenAndNow`): both rows, and what moved — *"We would get $72.08 less
+  today than when it arrived. It was a Good buy then; today it is a Bad buy."* Today's row is
+  asked **when the card opens**, only for a pair that arrived on an EARLIER EST day (on the
+  day it arrives the two are one market), one request per shoe + size shared for a minute.
+- **Batch page**: the arrival figures stay; **Check today's prices** (a tap — one check per
+  distinct shoe + size in the batch, 12 styles a request) adds today's figures under them,
+  the difference, and how many pairs changed rating.
+- **Pairs from before arrival pricing existed** have no snapshot. They are rated **at PH's
+  price**: `items.global_indicator` (the Alias price PH set — 4,998 of 4,999 costed pairs on
+  hand had one on 2026-12-07) through `giSnapshot`, **Alias only**, labelled "at PH's price"
+  with "StockX was not recorded then" — never called "when it arrived" (PH may have re-priced
+  the pair since), and no "since it arrived" sentence is drawn against it. Nothing is written:
+  the fallback is worked out on read. On the Batch page it is `giFallback` in
+  `batchPayoutSummary`, and the card says how many pairs are rated that way.
+- **What still moves the "when it arrived" rating:** a corrected cost, and a change to the
+  purchasing criteria (the rating is computed on read). Not frozen — offered to the owner,
+  not asked for.
+
 ## Where it shows
 - **Batch page** (`/batches?b=…`, PH's too): a **Was this a good buy?** card — what we get
   (over pairs with an ask), cost and profit (over COSTED pairs only), ROI, the count of Buy /

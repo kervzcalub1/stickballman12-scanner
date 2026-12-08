@@ -21,7 +21,7 @@ import { ReceivingEvidence } from '../components/ReceivingEvidence.jsx';
 import { evidenceCount } from '../lib/receivingEvidence.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { batchPayoutSummary } from '../lib/payout.js';
-import { BatchPayoutCard, PayoutChip } from '../components/PayoutAtReceiving.jsx';
+import { BatchPayoutCard, PayoutChip, BatchTodayBlock, useBatchToday } from '../components/PayoutAtReceiving.jsx';
 
 const shortDate = (s) => String(s || '').slice(0, 10);
 
@@ -53,6 +53,7 @@ function AuditChip({ b }) {
 
 // `canLinkPo`: linking a shipment to its order is open to PH as well as the warehouse
 // (po/link-batch allows both), so it is NOT tied to `readOnly`.
+const NO_ITEMS = [];
 export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenPo = null, onHome, onSignOut, readOnly = false, canAudit = !readOnly, canLinkPo = true, onlineOrderHref = (id) => `/online-orders?o=${id}` }) {
   const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const [open, setOpen] = useState(null);     // open batches
@@ -74,6 +75,8 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     setSelIdRaw('');   // deep-linked straight to ?b= — there is no entry of ours to pop
   };
   const [detail, setDetail] = useState(null); // { batch, boxes, items }
+  // Today's prices for the open batch's pairs — asked on a tap (inbound-payout.md "Then and now").
+  const [todaySum, todayState, runToday] = useBatchToday(detail?.items || NO_ITEMS, criteria, onSignOut);
   const [openBox, setOpenBox] = useState(null); // box id whose items are expanded
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -400,7 +403,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     // Payout at receiving (inbound-payout.md): only real receiving batches, and only when
     // the server sent the block (null = this server has no snapshot table yet).
     const payoutSum = Array.isArray(detail.payout) && (!b.kind || b.kind === 'receiving') && (detail.items || []).length
-      ? batchPayoutSummary(detail.items, detail.payout, { criteria }) : null;
+      ? batchPayoutSummary(detail.items, detail.payout, { criteria, giFallback: true }) : null;
     const itemRow = (it) => (
       <div className="batch-detail-row" key={it.id}>
         {onOpenItem
@@ -628,7 +631,9 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
               placeholder: 'e.g. Scanned in twice — B-000412 is the real one' }]} />
         )}
 
-        <BatchPayoutCard summary={payoutSum} ready={criteriaReady} criteria={criteria} />
+        <BatchPayoutCard summary={payoutSum} ready={criteriaReady} criteria={criteria}>
+          <BatchTodayBlock then={payoutSum} today={todaySum} state={todayState} onRun={runToday} ready={criteriaReady} />
+        </BatchPayoutCard>
 
         {(boxes.length > 0 || expected || (isOpen && !readOnly)) && (
         <div className="card">

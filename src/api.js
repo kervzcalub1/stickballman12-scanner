@@ -429,6 +429,8 @@ export const api = {
   // Calculator is used standing in a store deciding whether to buy (api/payout/quote.js).
   payoutQuote: (sku, sizes, consigned = true) => post('/api/payout/quote', { sku, sizes, consigned }),
   payoutBatch: (skus, consigned = false, { hierarchy = false } = {}) => post('/api/payout/batch', { skus, consigned, hierarchy }),
+  // Today's market for pairs we already own — the "now" half of "was this a good buy?" (api/payout/today.js).
+  payoutToday: (pairs) => post('/api/payout/today', { pairs }),
   // Supplier presets for the calculator's Store cost step (api/payout/presets.js).
   // SHARED, unlike prefs.payoutRates: a supplier's tip fee is a fact about the
   // supplier, not about the device it was typed on.

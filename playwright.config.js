@@ -25,6 +25,11 @@ if (fs.existsSync(envPath)) {
 process.env.CREWSUPPLY_API_KEY = '';
 process.env.CREWSUPPLY_API_SECRET = '';
 process.env.KC_SEND = '';
+// "Today's prices" on a pair's card (api/payout/today.js) asks Alias and StockX the moment a
+// card is opened. Dozens of specs open cards, on a machine whose .env holds real keys — so
+// the suite switches the live asking off (the 12-hour cache still answers) and the specs
+// that are ABOUT it stub the route or call todayQuotes() with a fake market.
+process.env.PAYOUT_TODAY_LIVE = 'off';
 
 // The receipt-ingest key (docs/context/receipts.md): CI has no .env, so the suite brings
 // its own. Set here, in the runner's env, so the test server AND the specs read the same one.

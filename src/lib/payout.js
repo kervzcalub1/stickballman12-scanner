@@ -356,6 +356,23 @@ export function platformBySize(quotes, finalCost, feePct = {}) {
 //   { state:'graded', row, top, payout, cost, profit, roi, call }   call = buy|watch|pass
 // A $0 cost counts as no cost — a free pair is rarer than a missing figure (costs.md).
 export const PAYOUT_SNAPSHOT_WINDOW_HOURS = 48;
+
+// A pair from BEFORE arrival pricing existed has no snapshot — but it does carry the Alias
+// price PH set for it (items.global_indicator, the same number the snapshot's Alias side
+// records: 4,998 of 4,999 costed pairs on hand had one on 2026-12-07). That is enough to
+// rate the purchase on Alias alone, and it is said to be exactly that: `fromGi` marks it, so
+// a screen never presents it as a two-platform record of the arrival day (PH may have
+// re-priced the pair since, and StockX was never recorded).
+//
+// ONLY for a pair the arrival worker will never reach (older than its window + an hour).
+// Receiving sets the Alias price at commit, so without this a pair scanned a minute ago
+// would read "at PH's price" and then flip to "when it arrived" when its real record lands.
+export function giSnapshot(item, now = Date.now()) {
+  const gi = num(item?.global_indicator);
+  const t = item?.created_at ? new Date(item.created_at).getTime() : NaN;
+  if (!Number.isFinite(t) || now - t <= (PAYOUT_SNAPSHOT_WINDOW_HOURS + 1) * 3600_000) return null;
+  return gi > 0 ? { status: 'priced', alias_price: gi, alias_basis: item.gi_basis || null, stockx_ask: null, stockx_inexact: false, priced_at: null, fromGi: true } : null;
+}
 export function purchaseGrade(snap, cost, { fees = DEFAULT_FEE_PCT, criteria = null, receivedAt = null, now = Date.now() } = {}) {
   // No row yet, or one still being retried: "checking" only while the worker can still
   // reach the pair. An hour past its window, so a pair it is about to take still reads as
@@ -384,8 +401,12 @@ export function purchaseGrade(snap, cost, { fees = DEFAULT_FEE_PCT, criteria = n
 export function batchPayoutSummary(items, snapshots, opts = {}) {
   const byItem = new Map((snapshots || []).map((s) => [String(s.item_id), s]));
   const out = { pairs: 0, pending: 0, unpriced: 0, failed: 0, noask: 0, nocost: 0, graded: 0, buy: 0, watch: 0, pass: 0, payout: 0, cost: 0, profit: 0, grades: new Map() };
+  out.fromGi = 0;
   for (const it of items || []) {
-    const g = purchaseGrade(byItem.get(String(it.id)), it.cost, { ...opts, receivedAt: it.created_at });
+    const own = byItem.get(String(it.id));
+    const snap = own || (opts.giFallback ? giSnapshot(it) : null);
+    if (!own && snap) out.fromGi += 1;
+    const g = purchaseGrade(snap, it.cost, { ...opts, receivedAt: it.created_at });
     out.grades.set(String(it.id), g);
     out.pairs += 1;
     out[g.state] += 1;

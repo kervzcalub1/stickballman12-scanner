@@ -2387,3 +2387,12 @@ one of the process — has somewhere to happen that can be audited later.
 - Nothing here touches `items`, so `PH_EXCLUDED_KINDS` and `items.pre_sell` are not in
   play. The PO it raises is an ordinary shipment and follows all the usual rules.
 - All timestamps go through the EST helpers (`src/lib/format.js`).
+
+## Women's sizes on the size selector (2026-12-09)
+A women's (or youth / child) shoe shows its sizes as the box prints them — `8 W`, `6 Y` — on
+the Add-a-pair chips, the per-size price and count boxes, and the request's lines; a men's shoe
+stays bare (never `10 M`). `buySizeLabel` in `src/lib/codes.js`, built on the same `sizeParts`
+Inventory and the PH grid use (size suffix → the catalogue's gender → the name's "Wmns").
+**Display only:** the size stored, priced and sent to the desk is still the catalogue's `8`,
+with `buy_cart_lines.gender` beside it. Not changed: the Telegram card and the PO still print
+the bare size. Test: `e2e/buy-cart.spec.js` "women's sizes carry a W on the size selector".

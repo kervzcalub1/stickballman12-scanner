@@ -30,6 +30,7 @@ import { notHereLines } from '../lib/notHere.js';
 import { auditTarget, fundingBreakdown, LIST_ADDABLE, decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, buyerCanAdd, buyerCanClose, closeDeclines, buyerCanReopen, reopenRefusedBecause, listOpen, cardsIssuable, nextStep, linesByDecision, pairTally, pairTallyText } from '../lib/buycartRules.js';
 import { qtyChangeOpen, qtyChangeMoney } from '../lib/buycartRules.js';
 import { NudgeButton } from '../components/NudgeButton.jsx';
+import { buySizeLabel } from '../lib/codes.js';
 import { GIFT_CARD_MERCHANTS, merchantLabel, merchantEditable } from '../lib/giftCardMerchants.js';
 
 const money = (n) => (n == null ? '—' : `$${(Number(n) || 0).toFixed(2)}`);
@@ -1059,7 +1060,7 @@ function Lines({ cart, canDecide, canTip = false, whyNoDecide, canEditLines, can
                     )}
                   </td>
                   <td data-label="Size">
-                    {l.size || '—'}
+                    {buySizeLabel(l.size, l.gender, l.name) || l.size || '—'}
                     {/* What the BUYER counted on the shelf. Sits under the size because
                         it is a fact about this size, and because the quantity box beside
                         it is the decision it informs. Absent means they didn't count —

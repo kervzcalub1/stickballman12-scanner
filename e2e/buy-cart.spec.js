@@ -6399,6 +6399,54 @@ test.describe('linking a request to an order that already shipped', () => {
   });
 });
 
+// Owner, 2026-12-09: a women's shoe on a buying request showed its sizes bare ("8"), so a
+// buyer could not tell they were women's sizes. The chips now read as the box prints them
+// ("8 W"), as Inventory and the PH grid do — and a men's shoe stays bare. Display only: the
+// size that is stored, priced and sent to the desk is still the catalogue's "8".
+test.describe('women’s sizes carry a W on the size selector', () => {
+  const stub = (page, product) => page.route('**/api/sku-search', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, product }),
+  }));
+
+  test('a women’s shoe shows 8 W, stores 8; a men’s shoe shows no letter', async ({ page, request }) => {
+    const cartId = await newRequest(request, { lines: [], submit: false });
+    await shoePhotos(cartId, ['HV0823-101']);
+    await stub(page, { sku: 'HV0823-101', name: "Air Jordan Wmns 4 Retro 'Birds Of Paradise'", gender: 'Women', sizes: ['7.5', '8', '8.5'] });
+
+    await as(page, 'buyer');
+    await page.goto('/buying');
+    await page.locator('.bc-row', { hasText: `BC-${cartId}` }).first().click();
+    await page.getByPlaceholder('SKU or style code').fill('HV0823-101');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['7.5 W', '8 W', '8.5 W']);
+
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8 W$/ }).click();
+    // Typing "8W" by hand is the chip that already says "8 W" — no second, identical chip.
+    await page.getByLabel('Type a size').fill('8W');
+    await page.getByRole('button', { name: 'Add size' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveCount(3);
+    await expect(page.locator('.bc-sizes .size-chip.on')).toHaveText(['8 W']);
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8\.5 W$/ }).click();
+    await page.locator('.bc-add-row .ph-price').fill('120');
+    await expect(page.locator('.bc-size-prices .bc-size-price-sz')).toHaveText(['8 W', '8.5 W']);
+    await page.getByRole('button', { name: 'Ask about 2 sizes' }).click();
+    await expect(page.locator('.bc-add-body')).toHaveCount(0);
+
+    // Stored bare, with the gender beside it; shown with the letter on the request.
+    const { rows: lines } = await pool.query('SELECT size, gender FROM buy_cart_lines WHERE cart_id = $1 ORDER BY size', [cartId]);
+    expect(lines.map((l) => l.size)).toEqual(['8', '8.5']);
+    expect(lines.every((l) => l.gender === 'Women')).toBeTruthy();
+    await expect(page.locator('.bc-lines td[data-label="Size"]').first()).toContainText('8 W');
+
+    // A men's shoe: no letter at all (not "10 M").
+    await page.unroute('**/api/sku-search');
+    await stub(page, { sku: 'IX8180-001', name: "Air Jordan 4 Retro OG 'Bred' 2026", gender: 'Men', sizes: ['9.5', '10'] });
+    await page.getByPlaceholder('SKU or style code').fill('IX8180-001');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['9.5', '10']);
+  });
+});
+
 // ---- The receipt finds its own email (2026-12-09, docs/context/buy-cart.md) -------------------
 async function autoCart(purpose) {
   return Number((await pool.query(

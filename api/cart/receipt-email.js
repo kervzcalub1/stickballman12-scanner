@@ -32,6 +32,7 @@ import { cartVisibleTo, requireBuyerAccess } from '../_lib/buycart.js';
 import { presignPutUrl, getObject, r2Configured } from '../_lib/r2.js';
 import { parseReceiptEmail } from '../_lib/receipt-parser/index.js';
 import { checkReceiptRead } from '../../src/lib/receiptCheck.js';
+import { mailDirect, mailDirectOn, lookupReceipt } from '../_lib/mailboxes.js';
 
 const TIMEOUT_MS = 45_000;
 // The scenario caps its own text at ~64 KB; this is a belt for the braces.
@@ -41,7 +42,8 @@ const MAX_TEXT = 128 * 1024;
 // than not, and `fetch` throws on it rather than stripping it. A value that is set but
 // is not a URL is a misconfiguration and is reported as one, not as a search failure.
 export const hookUrl = () => String(process.env.MAKE_RECEIPT_PARSER_URL || '').trim();
-export const receiptEmailConfigured = () => !!hookUrl();
+// Either way of searching: our own connection to the mailboxes (Settings → Mailboxes), or Make.
+export const receiptEmailConfigured = () => !!hookUrl() || mailDirectOn();
 export const receiptEmailMisconfigured = () => {
   const v = hookUrl();
   if (!v) return false;
@@ -216,25 +218,42 @@ export default async function handler(req, res) {
 
     // After the access checks, not before: whether this server can search a mailbox is
     // an answer for somebody allowed to ask, and a stranger gets the same 403 either way.
-    if (!receiptEmailConfigured())
+    const direct = (await mailDirect()).on;
+    if (!direct && !receiptEmailConfigured())
       return send(res, 503, { ok: false, error: 'Finding receipts by email is not configured on this server.' });
-    if (receiptEmailMisconfigured()) {
+    if (!direct && receiptEmailMisconfigured()) {
       console.error('[cart/receipt-email] MAKE_RECEIPT_PARSER_URL is set but is not an https URL');
       return send(res, 503, { ok: false, error: 'Finding receipts by email is misconfigured on this server (the webhook URL is not a valid https address).' });
     }
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
     let r; let payload;
-    try {
-      r = await fetch(hookUrl(), {
-        method: 'POST',
-        signal: ac.signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transaction_id: transactionId }),
-      });
-      payload = await r.json().catch(() => null);
-    } finally { clearTimeout(timer); }
+    let viaMake = !direct;
+    if (direct) {
+      // Our own server searches the connected mailboxes (api/_lib/mailboxes.js) — no Make.
+      try {
+        const out = await lookupReceipt(transactionId);
+        payload = out.found ? out.payload : { ok: false, error: 'not_found' };
+        r = { ok: out.found, status: out.found ? 200 : 404 };
+      } catch (e) {
+        // The reason (a cancelled app password, say) is on the mailbox in Settings, for an admin.
+        console.error('[cart/receipt-email] mailboxes', e.message);
+        if (hookUrl() && !receiptEmailMisconfigured()) viaMake = true;   // Make is still set up: ask it instead
+        else return send(res, 502, { ok: false, error: 'The mailbox search is not working right now. Upload the receipt instead, and tell an admin to check Settings → Mailboxes.' });
+      }
+    }
+    if (viaMake) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+      try {
+        r = await fetch(hookUrl(), {
+          method: 'POST',
+          signal: ac.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction_id: transactionId }),
+        });
+        payload = await r.json().catch(() => null);
+      } finally { clearTimeout(timer); }
+    }
 
     // The scenario's own "no such email" is a 404 WITH its JSON body — an answer, not a
     // fault. Make itself also answers 404 for a webhook id nobody is listening on, with a

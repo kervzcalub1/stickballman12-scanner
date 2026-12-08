@@ -18,13 +18,14 @@ import { mentionsOrder } from './online-order-receipts.js';
 import { planParcels } from '../../src/lib/onlineOrderParcels.js';
 import { compareOrdersSoon } from './online-order-received.js';
 import { trackKey } from '../../src/lib/onlineOrders.js';
+import { mailDirect, mailDirectGmailOn, orderEmails, joinOrderEmails } from './mailboxes.js';
 
 const TIMEOUT_MS = 45_000;
 const SEP = '\n@@SBM-EMAIL-END@@\n';
 export const ACTOR = 'Store email';
 
 const hookUrl = () => String(process.env.MAKE_ORDER_EMAILS_URL || '').trim();
-export const orderEmailsConfigured = () => { try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
+export const orderEmailsConfigured = () => { if (mailDirectGmailOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
 // OO_SHIP_APPLY=off: parcels are still read and shown, but no order is changed.
 const applyOn = () => String(process.env.OO_SHIP_APPLY || '').trim().toLowerCase() !== 'off';
 
@@ -110,6 +111,11 @@ export function parcelsFromEmails(key, emails) {
 }
 
 async function askMake(key) {
+  // Our own connection to Gmail when one is set up (Settings → Mailboxes); else Make.
+  if ((await mailDirect()).gmail) {
+    try { return joinOrderEmails(await orderEmails(key)); }
+    catch (e) { if (!hookUrl()) throw e; console.warn('[online-order-shipments] mailboxes failed, asking Make:', e.message); }
+  }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   try {

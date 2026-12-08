@@ -217,6 +217,11 @@ export const api = {
   setPriceMarkup: (priceMarkupPct) => post('/api/settings', { priceMarkupPct }),
   // Where suppliers send their boxes (also printed on the manifest). Admin-only write.
   setShipTo: (shipTo) => post('/api/settings', { shipTo }),
+  // Settings → Mailboxes: the Gmail / Yahoo accounts our server reads itself (docs/context/mailboxes.md).
+  mailAccounts: () => get('/api/mail/accounts'),
+  mailAccountAction: (body) => post('/api/mail/accounts', body),
+  mailSearch: (q) => get(`/api/mail/search?q=${encodeURIComponent(q)}`),
+  mailRead: ({ account, folder, uid }) => get(`/api/mail/search?account=${account}&folder=${encodeURIComponent(folder)}&uid=${uid}`),
   // Product search + sheet
   searchUpc: (upc) => post('/api/upc-search', { upc }),
   upcForSize: (sku, size) => get(`/api/upc-for-size?sku=${encodeURIComponent(sku)}&size=${encodeURIComponent(size)}`),

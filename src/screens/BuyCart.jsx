@@ -25,6 +25,8 @@ import { BuyCartPack } from '../components/BuyCartPack.jsx';
 import { BuyCartTasks } from '../components/BuyCartTasks.jsx';
 import { estDate, estTime, PH_DATE, estClock } from '../lib/format.js';
 import { PLATFORMS } from '../lib/payout.js';
+import { downloadCSV } from '../lib/csv.js';
+import { buyCartCsv, buyCartCsvName } from '../lib/buycartCsv.js';
 import { hasPriv } from '../lib/constants.js';
 import { notHereLines } from '../lib/notHere.js';
 import { auditTarget, fundingBreakdown, LIST_ADDABLE, decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, buyerCanAdd, buyerCanClose, closeDeclines, buyerCanReopen, reopenRefusedBecause, listOpen, cardsIssuable, nextStep, linesByDecision, pairTally, pairTallyText } from '../lib/buycartRules.js';
@@ -1701,6 +1703,13 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
             <button className="btn danger" disabled={busy === 'cx'}
               onClick={() => setAsking('cancel')}>Cancel</button>
           )}
+          {/* The request's pairs as a spreadsheet: one row per shoe + size, from the copy
+              this viewer already holds (a buyer's has no buy call, so no such columns). */}
+          <button type="button" className="btn ghost" disabled={!(cart.lines || []).length}
+            title={(cart.lines || []).length ? 'One row per shoe and size on this request' : 'No pairs on this request yet'}
+            onClick={() => downloadCSV(buyCartCsvName(cart), buyCartCsv(cart, { buyer: isBuyer }))}>
+            Download CSV
+          </button>
           {/* Delete, as distinct from cancel: the record goes (archived server-side).
               Open to everyone who can reach the request, with one exception the server
               enforces and the button says out loud — once cards have been issued the

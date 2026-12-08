@@ -157,7 +157,7 @@ test('the Batch page shows the finalized batch’s payout, profit and grades, an
   await page.goto(`/batches?b=${batchId}`);
   const card = page.locator('[data-payout-card]');
   await expect(card).toBeVisible();
-  await expect(card).toContainText('Was this a good buy? (6 pairs)');
+  await expect(card).toContainText('Was this a good buy? when it arrived (6 pairs)');
   const stat = (label) => card.locator('.pr-stats > div').filter({ hasText: label }).locator('dd');
   await expect(stat('We get')).toContainText('$630.70');
   await expect(stat('We get')).toContainText('4 of 6 pairs');
@@ -334,5 +334,250 @@ test.describe('QA · screens', () => {
       expect(over, `width ${w}`).toBeLessThanOrEqual(0);
       await ctx.close();
     }
+  });
+});
+
+// ---- Then and now (owner, 2026-12-08) -----------------------------------------------------
+// "Maybe it was a good buy when it was bought, but the market will change after weeks …
+// record the status from the day it was bought, but show a new decision" on the day it is
+// looked up. Two ratings: the arrival snapshot never moves; today's comes from today's prices.
+test.describe('then and now', () => {
+  test.describe.configure({ mode: 'serial' });
+  const NT = `${Date.now()}`.slice(-6);
+  const NSKU = `E2E-NOW-${NT}`;
+  const NORIGIN = `E2E payout now ${NT}`;
+  let nb; const nid = {}; const vin = {};
+
+  test.beforeAll(async () => {
+    nb = Number((await q(`INSERT INTO batches (supplier_name, date_received, kind, status, origin) VALUES ('E2E Supplier', current_date - 21, 'receiving', 'committed', $1) RETURNING id`, [NORIGIN]))[0].id);
+    const put = async (key, size, cost, age) => {
+      const r = (await q(`INSERT INTO items (batch_id, name, sku, size, status, cost, created_at, created_by) VALUES ($1,'E2E Now Runner',$2,$3,'in_stock',$4, now() - $5::interval,'e2e') RETURNING id, vin`, [nb, NSKU, size, cost, age]))[0];
+      nid[key] = Number(r.id); vin[key] = r.vin;
+    };
+    await put('old', '9', 100, '21 days');     // arrived three weeks ago: Alias 200 then
+    await put('oldbare', '10', 100, '21 days'); // arrived three weeks ago, never priced on arrival
+    await put('new', '9', 100, '5 minutes');    // arrived today
+    // The arrival record of the old pair: Alias 200 / StockX 180 → we got 180.20 → +80.20, a Good buy.
+    await q(`INSERT INTO item_payout_snapshots (item_id, sku, size, alias_price, alias_basis, stockx_ask, status, priced_at) VALUES ($1,$2,'9',200,'gi_consigned',180,'priced', now() - interval '21 days')`, [nid.old, NSKU]);
+    await q(`INSERT INTO item_payout_snapshots (item_id, sku, size, alias_price, alias_basis, stockx_ask, status, priced_at) VALUES ($1,$2,'9',200,'gi_consigned',180,'priced', now())`, [nid.new, NSKU]);
+  });
+  test.afterAll(async () => {
+    await q('DELETE FROM items WHERE batch_id = $1', [nb]);
+    await q('DELETE FROM batches WHERE origin = $1', [NORIGIN]);
+    await q('DELETE FROM platform_quotes WHERE sku = $1', [NSKU]);
+  });
+
+  test('today’s prices: the cache answers first, a fresh ask is cached, a failed ask is never "no market", and the suite never asks for real', async () => {
+    const { todayQuotes, todayLiveEnabled } = await import('../api/payout/today.js');
+    expect(todayLiveEnabled()).toBe(false);                       // playwright.config.js switches it off
+    expect(todayLiveEnabled({})).toBe(true);
+    const asked = [];
+    const market = async ({ sku, sizes }, consigned, hierarchy) => {
+      asked.push({ sku, sizes: [...sizes], consigned, hierarchy });
+      return { alias: { configured: true, results: sizes.map((s) => ({ size: s, alias_price: 120, alias_basis: 'gi_consigned' })) }, stockx: { configured: true, results: sizes.map((s) => ({ size: s, lowest_ask: 110 })) } };
+    };
+    // Live asking off and nothing cached: nothing is asked, and the pair is reported as not read.
+    let r = await todayQuotes([{ sku: NSKU, size: '9' }], { quote: market, live: false });
+    expect(asked).toHaveLength(0);
+    expect(r.quotes).toHaveLength(0);
+    expect(r.failed[0]).toMatchObject({ sku: NSKU });
+    // Asked: PH's basis (consigned, hierarchy), one call for the style, both sizes.
+    r = await todayQuotes([{ sku: ` ${NSKU.toLowerCase()} `, size: ' 9 ' }, { sku: NSKU, size: '10' }, { sku: NSKU, size: '9' }, { sku: '', size: '9' }], { quote: market });
+    expect(asked).toEqual([{ sku: NSKU, sizes: ['9', '10'], consigned: true, hierarchy: true }]);
+    expect(r.quotes.map((x) => [x.size, x.alias, x.stockx, x.cached])).toEqual([['9', 120, 110, false], ['10', 120, 110, false]]);
+    // A second look-up of the same shoe + size costs nothing.
+    r = await todayQuotes([{ sku: NSKU, size: '9' }], { quote: market });
+    expect(asked).toHaveLength(1);
+    expect(r.quotes[0]).toMatchObject({ size: '9', alias: 120, stockx: 110, cached: true });
+    // A failed ask is reported, not turned into a price of nothing.
+    await q('DELETE FROM platform_quotes WHERE sku = $1', [NSKU]);
+    r = await todayQuotes([{ sku: NSKU, size: '9' }], { quote: async () => ({ alias: { configured: true, results: [], error: 'Alias lookup failed for this style.' }, stockx: { configured: true, results: [] } }) });
+    expect(r.quotes).toHaveLength(0);
+    expect(r.failed[0].why).toMatch(/Alias lookup failed/);
+    expect(await q('SELECT 1 FROM platform_quotes WHERE sku = $1', [NSKU])).toHaveLength(0);
+  });
+
+  test('the endpoint is staff only — a supplier never sees our verdict', async ({ request }) => {
+    const { signToken } = await import('../api/_lib/util.js');
+    const as = (role) => ({ Authorization: `Bearer ${signToken({ uid: `e2e-${role}`, username: `e2e_${role}`, name: `E2E ${role}`, role })}` });
+    expect((await request.post('/api/payout/today', { data: { pairs: [] } })).status()).toBe(401);
+    expect((await request.post('/api/payout/today', { headers: as('supplier'), data: { pairs: [{ sku: NSKU, size: '9' }] } })).status()).toBe(403);
+    for (const role of ['warehouse', 'ph_team', 'admin']) {
+      const r = await request.post('/api/payout/today', { headers: as(role), data: { pairs: [{ sku: NSKU, size: '9' }] } });
+      expect(r.status(), role).toBe(200);
+      expect((await r.json()).quotes).toEqual([]);              // live asking is off in the suite, nothing cached
+    }
+  });
+
+  test('a pair that arrived weeks ago shows BOTH ratings: Good buy when it arrived, Bad buy today — and says what moved', async ({ page }) => {
+    await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
+    // Today's market: Alias 120 → we get 108.12; cost 100 → +8.12 (8.1 %) → Bad buy.
+    const posts = [];
+    await page.route('**/api/payout/today', (r) => { posts.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, quotes: [{ sku: NSKU, size: '9', alias: 120, stockx: 110, stockxInexact: false, at: new Date().toISOString(), cached: false }], failed: [] } }); });
+    await loginAs(page, 'warehouse');
+    await page.goto(`/inventory?vin=${vin.old}`);
+    const then = page.locator('[data-verdict="then"] dd');
+    const now = page.locator('[data-verdict="now"] dd');
+    await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? when it arrived');
+    await expect(then).toContainText('Alias: sells at $200.00, we get $180.20');
+    await expect(then.locator('.pr-chip.buy')).toHaveText('Good buy · +$80.20 profit · 80.2% return');
+    await expect(page.locator('[data-verdict="now"] dt')).toHaveText('Good buy? today');
+    await expect(now).toContainText('Alias: sells at $120.00, we get $108.12');
+    await expect(now.locator('.pr-chip.pass')).toHaveText('Bad buy · +$8.12 profit · 8.1% return');
+    await expect(now.locator('.pr-moved')).toHaveText('We would get $72.08 less today than when it arrived. It was a Good buy then; today it is a Bad buy.');
+    expect(posts).toEqual([{ pairs: [{ sku: NSKU, size: '9' }] }]);
+    // The arrival record itself is untouched by the look-up.
+    expect((await q('SELECT alias_price FROM item_payout_snapshots WHERE item_id = $1', [nid.old]))[0].alias_price).toBe('200.00');
+  });
+
+  test('a pair that arrived TODAY shows one rating and asks nothing; an old pair with no arrival record still gets today’s; a failed check says so', async ({ page }) => {
+    await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
+    let n = 0; let fail = false;
+    await page.route('**/api/payout/today', (r) => { n += 1; return r.fulfill({ json: fail ? { ok: true, quotes: [], failed: [{ sku: NSKU, why: 'x' }] } : { ok: true, quotes: [{ sku: NSKU, size: '10', alias: 150, stockx: null, stockxInexact: false, at: new Date().toISOString(), cached: true }], failed: [] } }); });
+    await loginAs(page, 'warehouse');
+    await page.goto(`/inventory?vin=${vin.new}`);
+    await expect(page.locator('[data-verdict="then"] .pr-chip.buy')).toBeVisible();
+    await expect(page.locator('[data-verdict="now"]')).toHaveCount(0);
+    expect(n).toBe(0);
+
+    await page.goto(`/inventory?vin=${vin.oldbare}`);
+    await expect(page.locator('[data-verdict="now"] dd')).toContainText('Alias: sells at $150.00, we get $135.15');
+    await expect(page.locator('[data-verdict="now"] .pr-chip.buy')).toHaveText('Good buy · +$35.15 profit · 35.2% return');
+    await expect(page.locator('[data-verdict="then"]')).toHaveCount(0);     // nothing was recorded on arrival: nothing is invented
+    await expect(page.locator('[data-verdict="now"] .pr-moved')).toHaveCount(0);
+
+    fail = true;
+    await page.goto(`/inventory?vin=${vin.old}`);
+    await expect(page.locator('[data-verdict="now"] dd')).toHaveText('Today’s prices could not be read. The rating from when it arrived still stands.');
+    await expect(page.locator('[data-verdict="then"] .pr-chip.buy')).toBeVisible();
+  });
+
+  // The owner's own example (SBM-R-026461: received Nov 19, cost $37.65, PH's Alias price $74):
+  // a pair from before arrival pricing existed has no record of that day — but it does carry
+  // the Alias price PH set, and that is enough to rate it, said for what it is.
+  test('an older pair with a cost and PH’s Alias price on it is rated at PH’s price — Alias only, and labelled so', async ({ page }) => {
+    const r = (await q(`INSERT INTO items (batch_id, name, sku, size, status, cost, global_indicator, gi_basis, created_at, created_by)
+      VALUES ($1,'E2E Now Runner',$2,'11','needs_shelf',37.65,74,'consigned', now() - interval '18 days','e2e') RETURNING id, vin`, [nb, NSKU]))[0];
+    await page.route('**/api/payout/criteria', (x) => x.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
+    await page.route('**/api/payout/today', (x) => x.fulfill({ json: { ok: true, quotes: [{ sku: NSKU, size: '11', alias: 85, stockx: 58, stockxInexact: false, at: new Date().toISOString(), cached: false }], failed: [] } }));
+    await loginAs(page, 'warehouse');
+    await page.goto(`/inventory?vin=${r.vin}`);
+    await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? at PH’s price');
+    const then = page.locator('[data-verdict="then"] dd');
+    await expect(then).toContainText('Alias: sells at $74.00, we get $66.67');
+    await expect(then).not.toContainText('StockX:');                       // never recorded: not shown as "no price found"
+    await expect(then.locator('.pr-chip.buy')).toHaveText('Good buy · +$29.02 profit · 77.1% return');
+    await expect(then).toContainText('from the Alias price PH set for this pair — StockX was not recorded then');
+    // Today's rating sits beside it, with both platforms; no "since it arrived" claim against a price that is not an arrival record.
+    const now = page.locator('[data-verdict="now"] dd');
+    await expect(now).toContainText('Alias: sells at $85.00, we get $76.59');
+    await expect(now).toContainText('StockX: sells at $58.00, we get $52.20');
+    await expect(now.locator('.pr-chip.buy')).toContainText('Good buy · +$38.93 profit');
+    await expect(now.locator('.pr-moved')).toHaveCount(0);
+    // Nothing was written: the pair still has no arrival record.
+    expect(await q('SELECT 1 FROM item_payout_snapshots WHERE item_id = $1', [r.id])).toHaveLength(0);
+    await q('DELETE FROM items WHERE id = $1', [r.id]);
+  });
+
+  test('the Batch page: the arrival figures stay; "Check today’s prices" adds today’s beside them and says what moved', async ({ page }) => {
+    await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
+    const posts = [];
+    await page.route('**/api/payout/today', (r) => { posts.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, quotes: [
+      { sku: NSKU, size: '9', alias: 120, stockx: 110, stockxInexact: false, at: new Date().toISOString(), cached: false },
+      { sku: NSKU, size: '10', alias: 150, stockx: null, stockxInexact: false, at: new Date().toISOString(), cached: false }], failed: [] } }); });
+    await loginAs(page, 'warehouse');
+    await page.goto(`/batches?b=${nb}`);
+    const card = page.locator('[data-payout-card]');
+    await expect(card).toContainText('Was this a good buy? when it arrived (3 pairs)');
+    const today = card.locator('[data-payout-today]');
+    await expect(today.locator('.pr-stats')).toHaveCount(0);          // nothing asked until the tap
+    expect(posts).toHaveLength(0);
+    await today.getByRole('button', { name: 'Check today’s prices' }).click();
+    // One request, one line per distinct shoe + size (two pairs of size 9 = one).
+    expect(posts).toHaveLength(1);
+    expect(posts[0].pairs).toEqual([{ sku: NSKU, size: '9' }, { sku: NSKU, size: '10' }]);
+    const stat = (label) => today.locator('.pr-stats > div').filter({ hasText: label }).locator('dd');
+    await expect(stat('We get today')).toContainText('$351.39');       // 108.12 + 108.12 + 135.15
+    await expect(stat('We get today')).toContainText('3 of 3 pairs');
+    await expect(stat('Profit today')).toContainText('+$51.39');
+    await expect(today.locator('.pr-chip.buy')).toHaveText('1 Good buy');
+    await expect(today.locator('.pr-chip.pass')).toHaveText('2 Bad buy');
+    // Arrival: two pairs recorded at 180.20 each = 360.40. Today those plus the third bring 351.39.
+    // LIKE FOR LIKE (QA): the third pair has no arrival record, so it is left out of the comparison —
+    // the two that do went from 360.40 to 216.24. Adding the third to "today" alone would have read "$9.01 less".
+    await expect(today.locator('.pr-moved')).toHaveText('Comparing the 2 pairs priced both times: together they would bring $144.16 less today than when they arrived. 2 pairs have a different rating today.');
+    // The arrival figures above are still the arrival figures.
+    await expect(card.locator('.pr-stats').first()).toContainText('$360.40');
+    await expect(today.getByRole('button', { name: 'Check again' })).toBeVisible();
+  });
+});
+
+// ---- QA gaps for "then and now" (2026-12-08) ------------------------------------------------
+test.describe('then and now · QA', () => {
+  test.describe.configure({ mode: 'serial' });
+  const QT = `${Date.now()}`.slice(-6);
+  const QSKU = `E2E-NQA-${QT}`;
+  const QORIGIN = `E2E payout now QA ${QT}`;
+  let qb;
+  test.beforeAll(async () => {
+    qb = Number((await q(`INSERT INTO batches (supplier_name, date_received, kind, status, origin) VALUES ('E2E Supplier', current_date, 'receiving', 'committed', $1) RETURNING id`, [QORIGIN]))[0].id);
+  });
+  test.afterAll(async () => {
+    await q('DELETE FROM items WHERE batch_id = $1', [qb]);
+    await q('DELETE FROM batches WHERE origin = $1', [QORIGIN]);
+  });
+
+  test('endpoint: odd bodies never crash, never 500, and never leak', async ({ request }) => {
+    const { signToken } = await import('../api/_lib/util.js');
+    const H = { Authorization: `Bearer ${signToken({ uid: 'e2e-w', username: 'e2e_w', name: 'E2E', role: 'warehouse' })}` };
+    const sup = { Authorization: `Bearer ${signToken({ uid: 'e2e-s', username: 'e2e_s', name: 'E2E', role: 'supplier', privileges: ['request_buying'] })}` };
+    expect((await request.post('/api/payout/today', { headers: sup, data: { pairs: [] } })).status()).toBe(403);
+    expect((await request.get('/api/payout/today', { headers: H })).status()).toBe(405);
+    for (const pairs of [null, 'x', 7, {}, [null, 1, 'a', {}], [{ sku: 'a'.repeat(5000), size: 'b'.repeat(5000) }],
+      Array.from({ length: 500 }, (_, i) => ({ sku: `E2E-NQA-${QT}-${i}`, size: '9' }))]) {
+      const r = await request.post('/api/payout/today', { headers: H, data: { pairs } });
+      expect(r.status(), JSON.stringify(pairs).slice(0, 40)).toBe(200);
+      const j = await r.json();
+      expect(Object.keys(j).sort()).toEqual(['failed', 'ok', 'quotes']);
+    }
+    expect((await request.post('/api/payout/today', { headers: H, data: { pairs: [{ sku: 'x'.repeat(300_000), size: '9' }] } })).status()).toBeLessThan(500);   // over the 256 KB cap: read as an empty body (200), not an error
+  });
+
+  test('endpoint caps: the 13th style is dropped SILENTLY (neither quoted nor failed)', async () => {
+    const { todayQuotes } = await import('../api/payout/today.js');
+    const asked = [];
+    const mk = async ({ sku, sizes }) => { asked.push(sku); return { alias: { configured: true, results: sizes.map((s) => ({ size: s, alias_price: 100 })) }, stockx: { configured: true, results: [] } }; };
+    const skus = Array.from({ length: 13 }, (_, i) => `E2E-CAP-${QT}-${i}`);
+    const r = await todayQuotes(skus.map((sku) => ({ sku, size: '9' })), { quote: mk });
+    await q('DELETE FROM platform_quotes WHERE sku = ANY($1::text[])', [skus]);
+    expect(r.quotes).toHaveLength(12);
+    expect(r.failed).toHaveLength(0);          // the 13th is just gone: a caller that does not chunk would show "could not be read"
+    const r2 = await todayQuotes(Array.from({ length: 30 }, (_, i) => ({ sku: skus[0], size: String(i + 1) })), { quote: mk });
+    await q('DELETE FROM platform_quotes WHERE sku = ANY($1::text[])', [skus]);
+    expect(r2.quotes).toHaveLength(24);
+  });
+
+  test('a pair received TODAY with PH’s price set but no arrival record yet: what does its card say?', async ({ page }) => {
+    const r = (await q(`INSERT INTO items (batch_id, name, sku, size, status, cost, global_indicator, gi_basis, created_at, created_by)
+      VALUES ($1,'E2E QA Runner',$2,'9','needs_shelf',50,120,'consigned', now() - interval '3 minutes','e2e') RETURNING id, vin`, [qb, QSKU]))[0];
+    await page.route('**/api/payout/criteria', (x) => x.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
+    await loginAs(page, 'warehouse');
+    await page.goto(`/inventory?vin=${r.vin}`);
+    await expect(page.locator('[data-verdict="then"] dt')).toBeVisible();
+    // FINDING: with no snapshot and a GI set at commit, the label is "at PH's price" now and flips to
+    // "when it arrived" once the worker prices it, instead of "checking prices".
+    await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? when it arrived');
+  });
+
+  test('a card left open 10 s asks the server at most once for an older pair', async ({ page }) => {
+    const r = (await q(`INSERT INTO items (batch_id, name, sku, size, status, cost, created_at, created_by)
+      VALUES ($1,'E2E QA Runner',$2,'8','in_stock',50, now() - interval '9 days','e2e') RETURNING id, vin`, [qb, QSKU]))[0];
+    let n = 0;
+    await page.route('**/api/payout/today', (x) => { n += 1; return x.fulfill({ json: { ok: true, quotes: [{ sku: QSKU, size: '8', alias: 100, stockx: 100, stockxInexact: false, at: new Date().toISOString(), cached: true }], failed: [] } }); });
+    await loginAs(page, 'warehouse');
+    await page.goto(`/inventory?vin=${r.vin}`);
+    await expect(page.locator('[data-verdict="now"] .pr-chip').first()).toBeVisible();
+    await page.waitForTimeout(10_000);
+    expect(n).toBe(1);
   });
 });

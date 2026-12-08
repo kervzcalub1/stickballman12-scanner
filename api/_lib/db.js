@@ -18389,3 +18389,83 @@ export async function clearRestockSoldOut(styles, gen = null) {
                 WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
   }
 }
+
+
+// ---------------------------------------------------------------------------------------------
+// Mailboxes read by our own server (docs/context/mailboxes.md). pass_enc never leaves the server:
+// listMailAccounts leaves it out, and only mailAccountWithSecret (the IMAP login) returns it.
+// ---------------------------------------------------------------------------------------------
+export async function listMailAccounts() {
+  const rows = await db()`
+    SELECT a.id, a.provider, a.username, a.mailbox, a.host, a.folders, a.enabled, a.last_ok_at, a.last_error, a.last_error_at,
+           a.created_by, a.created_at, a.updated_by, a.updated_at,
+           coalesce((SELECT json_agg(json_build_object('folder', f.folder, 'read_count', f.read_count, 'checked_at', f.checked_at, 'error', f.error) ORDER BY f.folder)
+                       FROM mail_account_folders f WHERE f.account_id = a.id), '[]'::json) AS positions
+      FROM mail_accounts a ORDER BY a.id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function mailAccountWithSecret(id) {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE id = ${id}`;
+  return rows[0] ? { ...rows[0], id: Number(rows[0].id) } : null;
+}
+export async function enabledMailAccountsWithSecret() {
+  const rows = await db()`SELECT * FROM mail_accounts WHERE enabled ORDER BY id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
+}
+export async function countEnabledMailAccounts() {
+  const rows = await db()`SELECT count(*)::int AS n, count(*) FILTER (WHERE provider = 'gmail')::int AS gmail FROM mail_accounts WHERE enabled`;
+  return { n: rows[0].n, gmail: rows[0].gmail };
+}
+// A new mailbox, or the same address connected again (a new app password, new folders).
+export async function saveMailAccount({ provider, username, mailbox, host, folders, passEnc, by }) {
+  const rows = await db()`
+    INSERT INTO mail_accounts (provider, username, mailbox, host, folders, pass_enc, created_by, updated_by, last_ok_at)
+    VALUES (${provider}, ${username}, ${mailbox}, ${host}, ${JSON.stringify(folders)}::jsonb, ${passEnc}, ${by || null}, ${by || null}, now())
+    ON CONFLICT (mailbox) DO UPDATE
+       SET provider = EXCLUDED.provider, username = EXCLUDED.username, host = EXCLUDED.host, pass_enc = EXCLUDED.pass_enc,
+           enabled = true, last_ok_at = now(), last_error = NULL, last_error_at = NULL, updated_by = EXCLUDED.updated_by, updated_at = now()
+    RETURNING id`;
+  return Number(rows[0].id);
+}
+export async function setMailAccountFolders(id, folders, by) {
+  await db()`UPDATE mail_accounts SET folders = ${JSON.stringify(folders)}::jsonb, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function setMailAccountEnabled(id, enabled, by) {
+  await db()`UPDATE mail_accounts SET enabled = ${!!enabled}, updated_by = ${by || null}, updated_at = now() WHERE id = ${id}`;
+}
+export async function deleteMailAccount(id) {
+  const rows = await db()`DELETE FROM mail_accounts WHERE id = ${id} RETURNING mailbox`;
+  return rows[0]?.mailbox || null;
+}
+export async function noteMailAccountOk(id) {
+  await db()`UPDATE mail_accounts SET last_ok_at = now(), last_error = NULL, last_error_at = NULL WHERE id = ${id}`;
+}
+export async function noteMailAccountError(id, error) {
+  await db()`UPDATE mail_accounts SET last_error = ${String(error || '').slice(0, 300)}, last_error_at = now() WHERE id = ${id}`;
+}
+export async function getMailFolderPosition(accountId, folder) {
+  const rows = await db()`SELECT uidvalidity, last_uid FROM mail_account_folders WHERE account_id = ${accountId} AND folder = ${folder}`;
+  return rows[0] && rows[0].uidvalidity != null ? { uidvalidity: Number(rows[0].uidvalidity), lastUid: Number(rows[0].last_uid) } : null;
+}
+// Where the reader is in a folder. The position never moves back within one uidvalidity.
+export async function setMailFolderPosition({ accountId, folder, uidvalidity, lastUid, added = 0 }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, uidvalidity, last_uid, read_count, checked_at, error)
+    VALUES (${accountId}, ${folder}, ${uidvalidity}, ${lastUid}, ${added}, now(), NULL)
+    ON CONFLICT (account_id, folder) DO UPDATE
+       SET last_uid = CASE WHEN mail_account_folders.uidvalidity = EXCLUDED.uidvalidity
+                           THEN greatest(mail_account_folders.last_uid, EXCLUDED.last_uid) ELSE EXCLUDED.last_uid END,
+           uidvalidity = EXCLUDED.uidvalidity,
+           read_count = mail_account_folders.read_count + EXCLUDED.read_count, checked_at = now(), error = NULL`;
+}
+export async function noteMailFolderError({ accountId, folder, error }) {
+  await db()`
+    INSERT INTO mail_account_folders (account_id, folder, checked_at, error)
+    VALUES (${accountId}, ${folder}, now(), ${String(error || '').slice(0, 300)})
+    ON CONFLICT (account_id, folder) DO UPDATE SET checked_at = now(), error = EXCLUDED.error`;
+}
+// Emails stored and not read yet: the fetch waits when the readers fall behind.
+export async function rawReceiptQueueDepth() {
+  const rows = await db()`SELECT count(*)::int AS n FROM receipt_raw_queue WHERE status IN ('queued', 'working')`;
+  return rows[0].n;
+}

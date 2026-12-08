@@ -15,6 +15,7 @@ import {
   finishCostEmailRun, markCostEmailRunApplied, fillItemsCost,
 } from './db.js';
 import { splitOrderEmails } from './online-order-shipments.js';
+import { mailDirect, mailDirectGmailOn, orderEmails } from './mailboxes.js';
 import { readParcel, readOrder, priceParcel, learnNames, readSkuLines, priceBySku, priceFromOrder, bare } from '../../src/lib/costEmails.js';
 
 const TIMEOUT_MS = 150_000;   // a SKU that is in forty long emails is a 300 KB answer
@@ -25,9 +26,14 @@ export const MAX_SKUS = 200;
 const MISS_HOURS = 24;
 
 const hookUrl = () => String(process.env.MAKE_ORDER_EMAILS_URL || '').trim();
-export const costEmailsConfigured = () => { try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
+export const costEmailsConfigured = () => { if (mailDirectGmailOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
 
 async function askMailbox(term) {
+  // Our own connection to Gmail when one is set up (Settings → Mailboxes); else Make.
+  if ((await mailDirect()).gmail) {
+    try { return await orderEmails(term); }
+    catch (e) { if (!hookUrl()) throw e; console.warn('[cost-emails] mailboxes failed, asking Make:', e.message); }
+  }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   try {

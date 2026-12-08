@@ -6398,3 +6398,184 @@ test.describe('linking a request to an order that already shipped', () => {
     await expect(page.getByRole('button', { name: 'Already shipped — link to a purchase order' })).toBeVisible();
   });
 });
+
+// Owner, 2026-12-09: a women's shoe on a buying request showed its sizes bare ("8"), so a
+// buyer could not tell they were women's sizes. The chips now read as the box prints them
+// ("8 W"), as Inventory and the PH grid do — and a men's shoe stays bare. Display only: the
+// size that is stored, priced and sent to the desk is still the catalogue's "8".
+test.describe('women’s sizes carry a W on the size selector', () => {
+  const stub = (page, product) => page.route('**/api/sku-search', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, product }),
+  }));
+
+  test('a women’s shoe shows 8 W, stores 8; a men’s shoe shows no letter', async ({ page, request }) => {
+    const cartId = await newRequest(request, { lines: [], submit: false });
+    await shoePhotos(cartId, ['HV0823-101']);
+    await stub(page, { sku: 'HV0823-101', name: "Air Jordan Wmns 4 Retro 'Birds Of Paradise'", gender: 'Women', sizes: ['7.5', '8', '8.5'] });
+
+    await as(page, 'buyer');
+    await page.goto('/buying');
+    await page.locator('.bc-row', { hasText: `BC-${cartId}` }).first().click();
+    await page.getByPlaceholder('SKU or style code').fill('HV0823-101');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['7.5 W', '8 W', '8.5 W']);
+
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8 W$/ }).click();
+    // Typing "8W" by hand is the chip that already says "8 W" — no second, identical chip.
+    await page.getByLabel('Type a size').fill('8W');
+    await page.getByRole('button', { name: 'Add size' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveCount(3);
+    await expect(page.locator('.bc-sizes .size-chip.on')).toHaveText(['8 W']);
+    await page.locator('.bc-sizes .size-chip').filter({ hasText: /^8\.5 W$/ }).click();
+    await page.locator('.bc-add-row .ph-price').fill('120');
+    await expect(page.locator('.bc-size-prices .bc-size-price-sz')).toHaveText(['8 W', '8.5 W']);
+    await page.getByRole('button', { name: 'Ask about 2 sizes' }).click();
+    await expect(page.locator('.bc-add-body')).toHaveCount(0);
+
+    // Stored bare, with the gender beside it; shown with the letter on the request.
+    const { rows: lines } = await pool.query('SELECT size, gender FROM buy_cart_lines WHERE cart_id = $1 ORDER BY size', [cartId]);
+    expect(lines.map((l) => l.size)).toEqual(['8', '8.5']);
+    expect(lines.every((l) => l.gender === 'Women')).toBeTruthy();
+    await expect(page.locator('.bc-lines td[data-label="Size"]').first()).toContainText('8 W');
+
+    // A men's shoe: no letter at all (not "10 M").
+    await page.unroute('**/api/sku-search');
+    await stub(page, { sku: 'IX8180-001', name: "Air Jordan 4 Retro OG 'Bred' 2026", gender: 'Men', sizes: ['9.5', '10'] });
+    await page.getByPlaceholder('SKU or style code').fill('IX8180-001');
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await expect(page.locator('.bc-sizes .size-chip')).toHaveText(['9.5', '10']);
+  });
+});
+
+// ---- The receipt finds its own email (2026-12-09, docs/context/buy-cart.md) -------------------
+async function autoCart(purpose) {
+  return Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
+     VALUES ('nike', $1,$2,'E2E Store',$3,'funded',100,400) RETURNING id`,
+    [people.buyer.uid, people.buyer.name, purpose])).rows[0].id);
+}
+const dropCart = async (cartId) => {
+  await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+  await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+};
+
+test('a receipt that prints its order number finds the shop’s email by itself; one tap puts the upload’s reading back', async ({ page }) => {
+  const cartId = await autoCart('E2E: finds its own email');
+  const asked = [];
+  await page.route('**/api/cart/receipt-email', (route) => {
+    asked.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, found: true, transactionId: 'W998877', store: 'E2E Store', email: { subject: 'Your E2E order W998877' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: ['the 1 lines add up to the printed subtotal of $80.00'] } } });
+  });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'finds its own email' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W998877');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    // Nobody typed the number or pressed "Find it in the email".
+    await expect(card.locator('.bc-auto-find')).toContainText('The shop’s email for order W998877 was found');
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await expect(card.getByLabel('Total charged')).toHaveValue('80');
+    await expect(card).toContainText('Read from the email Your E2E order W998877');
+    expect(asked.map((b) => ({ ...b, cartId: Number(b.cartId) }))).toEqual([{ cartId, transactionId: 'W998877', auto: true }]);
+    // The upload's own reading is one tap away, whole.
+    await card.getByRole('button', { name: 'Use the upload’s reading instead' }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('DD1391-100');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await expect(card).not.toContainText('Read from the email');
+    await expect(card.locator('.bc-auto-find')).toContainText('These lines are from the upload');
+    expect(asked).toHaveLength(1);
+  } finally { await dropCart(cartId); }
+});
+
+test('no email for the printed order number: the upload’s reading stays, and the page says so', async ({ page }) => {
+  const cartId = await autoCart('E2E: no email for it');
+  await page.route('**/api/cart/receipt-email', (route) => route.fulfill({ json: { ok: true, found: false, transactionId: 'W112233', error: 'No email with that number in the ordering mailboxes.' } }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'no email for it' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await card.locator('.bc-paste-box').fill('Order Number: W112233\nITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect(card.locator('.bc-auto-find')).toContainText('no email for it is in the mailboxes');
+    await expect(card.locator('.bc-review-table tbody tr').nth(0).locator('input').first()).toHaveValue('DD1391-100');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await expect(card.locator('.error')).toHaveCount(0);
+  } finally { await dropCart(cartId); }
+});
+
+test('an order number that is typed and left is searched without pressing the button, once', async ({ page }) => {
+  const cartId = await autoCart('E2E: typed and left');
+  let calls = 0;
+  await page.route('**/api/cart/receipt-email', (route) => { calls += 1; return route.fulfill({ json: { ok: true, found: false, transactionId: 'W445566', error: 'No email with that number in the ordering mailboxes.' } }); });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'typed and left' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const field = card.getByPlaceholder(/Order \/ transaction number/);
+    await field.fill('W445566');
+    await card.locator('.bc-paste-box').click();                 // left the field
+    await expect(card.locator('.error')).toContainText('No email with that number');
+    expect(calls).toBe(1);
+    await field.click();
+    await card.locator('.bc-paste-box').click();                 // same number: not asked again
+    await page.waitForTimeout(300);
+    expect(calls).toBe(1);
+    await field.fill('W12');                                     // too short to search by itself
+    await card.locator('.bc-paste-box').click();
+    await page.waitForTimeout(300);
+    expect(calls).toBe(1);
+  } finally { await dropCart(cartId); }
+});
+
+test('rows the person already worked on are never overwritten by a late email: it is offered instead', async ({ page }) => {
+  const cartId = await autoCart('E2E: late email is offered');
+  let answer = null;
+  await page.route('**/api/cart/receipt-email', (route) => new Promise((done) => {
+    answer = () => done(route.fulfill({ json: { ok: true, found: true, transactionId: 'W778899', store: 'E2E Store', email: { subject: 'Your E2E order W778899' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: [] } } }));
+  }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'late email is offered' }).first().click();
+    const card = page.locator('.bc-receipt');
+    const rows = card.locator('.bc-review-table tbody tr');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W778899');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect.poll(() => typeof answer).toBe('function');
+    await rows.nth(0).locator('input').first().fill('MYEDIT-1');           // the person is working on it
+    answer();
+    await expect(card.locator('.bc-auto-find')).toContainText('Your rows are unchanged');
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('MYEDIT-1');
+    await expect(card.getByLabel('Total charged')).toHaveValue('25');
+    await card.getByRole('button', { name: 'Use the email’s lines instead' }).click();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
+    await card.getByRole('button', { name: 'Use the upload’s reading instead' }).click();
+    await expect(rows.nth(0).locator('input').first()).toHaveValue('MYEDIT-1');
+  } finally { await dropCart(cartId); }
+});
+
+test('an email that carries the number but no lines is not used, and the page says that (not "no email")', async ({ page }) => {
+  const cartId = await autoCart('E2E: email with no lines');
+  await page.route('**/api/cart/receipt-email', (route) => route.fulfill({ json: { ok: true, found: true, transactionId: 'W334455', email: { subject: 'Shipping update W334455' }, rows: [] } }));
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'email with no lines' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await card.locator('.bc-paste-box').fill('ITEM | Pasted Shoe | SKU: DD1391-100 | UPC: | SIZE: 9 | QTY: 1 | PRICE: 25.00\nTOTAL | 25.00\nORDER | W334455');
+    await card.getByRole('button', { name: 'Read it' }).click();
+    await expect(card.locator('.bc-auto-find')).toContainText('nothing on it read as a purchased item');
+    await expect(card.locator('.bc-auto-find')).toContainText('Shipping update W334455');
+    await expect(card.locator('.bc-review-table tbody tr').nth(0).locator('input').first()).toHaveValue('DD1391-100');
+  } finally { await dropCart(cartId); }
+});

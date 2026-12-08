@@ -71,7 +71,13 @@ export function typeLabel(scope, type) {
 }
 /** The pair-level problem a SHIPMENT case's type turns into when PH names its bad pairs. */
 export const pairTypeFor = (shipmentType) => (shipmentType === 'mismatched' ? 'wrong_item'
-  : shipmentType === 'boxes_damaged' ? 'damaged_box' : 'other');
+  : shipmentType === 'boxes_damaged' ? 'damaged_box' : shipmentType === 'damaged_pair' ? 'dirty' : 'other');
+// Step 4 problems that are about particular SHOES, not about the parcel: the inbounder must
+// say which pair(s), so only those are held and the rest of the box goes to listing. (Prod
+// cases #43 / #44, 2026-12-08: "Mismatched shoe" on a 12-pair box named no pair, so nothing
+// was held and all of it was listable.)
+export const NEEDS_PAIRS = ['mismatched', 'damaged_pair'];
+export const needsPairs = (type) => NEEDS_PAIRS.includes(String(type || ''));
 /** The types a person can pick when reporting by hand on the page. */
 export const SHIPMENT_TYPES = ISSUE_TYPES;
 export const PAIR_TYPES = DEFECT_TYPES.filter(([k]) => k !== 'no_box');

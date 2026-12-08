@@ -60,6 +60,8 @@ export const ISSUE_TYPES = [
   ['shortfall', 'Short count (expected vs received)'],
   ['improperly_packed', 'Supplier packed it improperly'],
   ['mismatched', 'Mismatched shoe'],
+  // A pair that is itself bad — Step 4 then asks WHICH pair (inbound-issues.md, 2026-12-09).
+  ['damaged_pair', 'Damaged / stained / discoloured pair'],
   ['stolen', 'Stolen package'],
   ['other', 'Other'],
 ];

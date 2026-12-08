@@ -32,7 +32,7 @@ import { PriceInput } from './common.jsx';
 import { Icon } from './NavIcons.jsx';
 import { calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT } from '../lib/payout.js';
 import { parseBuyPaste, sizeKey } from '../lib/buyPaste.js';
-import { compareSizes } from '../lib/codes.js';
+import { compareSizes, buySizeLabel } from '../lib/codes.js';
 
 // Lazy, like every other camera surface here — the decoder is a large chunk and most
 // buyers type the code.
@@ -235,7 +235,10 @@ export function BuyCartAdd({ cart, onAdded, onSignOut }) {
     if (!v) return;
     const labels = [...(product?.sizes || []), ...(fromPaste?.extra || []), ...typedSizes]
       .map((s) => String(typeof s === 'string' ? s : (s.size ?? s.label ?? '')));
-    const known = labels.find((l) => sizeKey(l) === sizeKey(v));
+    // A size that READS the same as one already on the list is that size: on a women's shoe
+    // the chip for "8" already says "8 W", so a typed "8W" must pick it, not add a twin.
+    const shown = (x) => showSize(x).toUpperCase().replace(/\s+/g, '');
+    const known = labels.find((l) => sizeKey(l) === sizeKey(v)) || labels.find((l) => shown(l) === shown(v));
     if (!known) setTypedSizes((cur) => [...cur, v]);
     if (!sizes.includes(known || v)) tapSize(known || v);
     setTypedSize('');
@@ -246,6 +249,8 @@ export function BuyCartAdd({ cart, onAdded, onSignOut }) {
     const own = Number(String(sizePrice[String(sz)] ?? '').replace(/[$,\s]/g, ''));
     return own > 0 ? own : shelfNum;
   }
+  // Women's / youth sizes read as the box prints them ("9 W"); the stored size stays "9".
+  const showSize = (sz) => buySizeLabel(sz, product?.gender, product?.name) || String(sz ?? '');
   const differing = sizes.filter((sz) => priceFor(sz) !== shelfNum).length;
   // How many of this size the shop has, or null for "didn't count". Never defaulted to a
   // number: a 1 nobody typed would read to the approver exactly like a 1 somebody did.
@@ -398,7 +403,7 @@ export function BuyCartAdd({ cart, onAdded, onSignOut }) {
                 <button key={label} type="button"
                   className={`size-chip ${picked ? 'on' : ''}`}
                   aria-pressed={picked} disabled={!!product.codeCheck}
-                  onClick={() => tapSize(label)}>{label}</button>
+                  onClick={() => tapSize(label)}>{showSize(label)}</button>
               );
             })}
             {!(product.sizes || []).length && !fromPaste?.extra?.length && !typedSizes.length && <span className="muted sm">No sizes listed for this shoe. Type the size off the box.</span>}
@@ -462,7 +467,7 @@ export function BuyCartAdd({ cart, onAdded, onSignOut }) {
               <div className="bc-size-prices-grid">
                 {sizes.map((sz) => (
                   <label key={sz} className="bc-size-price">
-                    <span className="bc-size-price-sz">{sz}</span>
+                    <span className="bc-size-price-sz">{showSize(sz)}</span>
                     <PriceInput
                       value={sizePrice[sz] ?? ''}
                       placeholder={shelfNum.toFixed(2)}
@@ -492,7 +497,7 @@ export function BuyCartAdd({ cart, onAdded, onSignOut }) {
               <div className="bc-size-prices-grid">
                 {(sizes.length ? sizes : [null]).map((sz) => (
                   <label key={sz ?? '_'} className="bc-size-price">
-                    <span className="bc-size-price-sz">{sz ?? 'In store'}</span>
+                    <span className="bc-size-price-sz">{sz == null ? 'In store' : showSize(sz)}</span>
                     <input
                       className="input" type="number" min="1" max="999" inputMode="numeric"
                       placeholder="—"

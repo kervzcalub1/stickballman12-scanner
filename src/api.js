@@ -277,6 +277,7 @@ export const api = {
   inboundIssuePairs: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}&pairs=1`),
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
+  markNotSellable: (vins, note = '') => post('/api/inbound-issues/unsellable', { vins, note }),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),
   // Manifest discrepancy report: its cases are on Inbound Issues (docs/context/manifest-reports.md)
   reportManifestDiscrepancy: (body) => post('/api/inbound-issues/manifest-report', body),
@@ -702,7 +703,8 @@ export const api = {
   cartGiftCardRead: (cartId, fileId) => post('/api/cart/gift-card-read', { cartId, fileId }),
   cartCardReads: (cartId, action) => post('/api/cart/gift-card-reads', { cartId, action }),
   cartAddGiftCards: (cartId, cards) => post('/api/cart/gift-card', { cartId, cards }),
-  cartReceiptEmail: (cartId, transactionId) => post('/api/cart/receipt-email', { cartId, transactionId }),
+  // `auto` = the number was read off an uploaded receipt, not typed: an email with no lines on it is then not filed.
+  cartReceiptEmail: (cartId, transactionId, { auto = false } = {}) => post('/api/cart/receipt-email', { cartId, transactionId, ...(auto ? { auto: true } : {}) }),
   cartReceiptEmailFile: (cartId, fileId) => post('/api/cart/receipt-email', { cartId, fileId }),
   // The bytes are PROXIED — the bucket never serves a card photo or a receipt by URL,
   // so there is no `src` an <img> could point at. Both of these fetch WITH the session

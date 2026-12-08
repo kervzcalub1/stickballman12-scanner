@@ -15867,6 +15867,12 @@ export async function inboundIssuePairs(row) {
   return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
+/** The open cases about one pair (ids, oldest first). */
+export async function openInboundIssueIdsForItem(itemId) {
+  const rows = await db()`SELECT id FROM inbound_issues WHERE item_id = ${itemId} AND status <> 'resolved' ORDER BY id`;
+  return rows.map((r) => Number(r.id));
+}
+
 /** Back to work after a close that was wrong. The pair is NOT re-held (it may be sold by now). */
 export async function reopenInboundIssue(id, { actor, actorUid, why }) {
   const rows = await db()`UPDATE inbound_issues SET status = 'in_progress', resolved_by = NULL, resolved_at = NULL,

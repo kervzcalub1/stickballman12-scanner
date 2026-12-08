@@ -8584,3 +8584,13 @@ dt .pr-when { display: block; }
   .rcn-actions .btn { flex: 1 1 100%; }
 }
 .rcn-sku { word-break: normal; }
+
+/* Pulled after listing (ph-report.md): the red "−n" on a size chip + the list on New Inventory. */
+.szq-minus { color: #ff6b6b; font-weight: 800; margin-left: 4px; }
+.szq-minus.big { font-size: 15px; }
+.ph-pulled { border: 1px solid rgba(255,107,107,.5); background: rgba(255,107,107,.07); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.ph-pulled-head { margin-bottom: 6px; }
+.ph-pulled-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 8px 0; border-top: 1px solid rgba(255,107,107,.25); flex-wrap: wrap; }
+.ph-pulled-what { min-width: 0; flex: 1 1 260px; overflow-wrap: anywhere; }
+.ph-pulled-unit { margin-top: 2px; }
+.ph-pulled-row .btn { min-height: 44px; }

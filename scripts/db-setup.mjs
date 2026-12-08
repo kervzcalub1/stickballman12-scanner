@@ -613,6 +613,10 @@ await sql(`
 `);
 await sql(`CREATE INDEX IF NOT EXISTS deleted_items_sku_idx ON deleted_items (sku)`);
 await sql(`CREATE INDEX IF NOT EXISTS deleted_items_vin_idx ON deleted_items (vin)`);
+// A pair removed AFTER it was listed stays on PH's "Pulled after listing" list until somebody
+// says it is off the platforms (ph-report.md).
+await sql(`ALTER TABLE deleted_items ADD COLUMN IF NOT EXISTS delisted_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE deleted_items ADD COLUMN IF NOT EXISTS delisted_by TEXT`);
 
 // A deleted BATCH and a deleted BUYING REQUEST leave a tombstone the same way a deleted
 // pair does (2026-09-16): the whole row as JSON plus everything that hung off it, so the

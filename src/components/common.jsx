@@ -509,7 +509,9 @@ export function DateRangeBar({ mode, anchor, onChange, right }) {
 // Sizes as discrete chips (clearer than a run-on string when there are many).
 // With `onPick`, each chip is a button that narrows the group to that size (Inventory);
 // `active` marks the size currently picked. Without it the chips are plain text (PH).
-export function SizesQty({ sizes, onPick = null, active = null }) {
+// `minus`: { [size]: n } — pairs of that size pulled AFTER they were listed (removed or not
+// sellable): shown as a red "−n" beside the count, so PH sees what to take off the platforms.
+export function SizesQty({ sizes, onPick = null, active = null, minus = null }) {
   if (!sizes || !sizes.length) return <span className="muted">—</span>;
   return (
     <span className="szq">
@@ -520,7 +522,7 @@ export function SizesQty({ sizes, onPick = null, active = null }) {
           <span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>
         </button>
       ) : (
-        <span className="szq-chip" key={s.size}><span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span></span>
+        <span className="szq-chip" key={s.size}><span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>{minus?.[s.size] ? <span className="szq-minus" title={`${minus[s.size]} pair${minus[s.size] === 1 ? '' : 's'} of this size removed or not sellable after listing — take ${minus[s.size] === 1 ? 'it' : 'them'} off the platforms`}>−{minus[s.size]}</span> : null}</span>
       ))}
     </span>
   );

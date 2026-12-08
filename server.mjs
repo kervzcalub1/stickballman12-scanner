@@ -283,6 +283,12 @@ import('./api/_lib/receipt-queue.js')
   .then((m) => m.startReceiptQueueWorker())
   .catch((e) => console.error('[receipt-queue] failed to start:', e.message));
 
+// Mailboxes read by our own server (Settings → Mailboxes, docs/context/mailboxes.md): the
+// optional automatic check. Off unless an admin picks an interval; the button works without it.
+import('./api/_lib/mailboxes.js')
+  .then((m) => m.startMailboxWorker())
+  .catch((e) => console.error('[mailboxes] failed to start:', e.message));
+
 // Lost Package Tracker — Phase 2 asks FedEx / EasyPost about a month's Lost orders, one at a
 // time, on the server; a restart carries on where it stopped (docs/context/lost-packages.md).
 import('./api/_lib/lostpkg-worker.js')

@@ -2548,6 +2548,42 @@ await sql(`
   )`);
 await sql(`CREATE INDEX IF NOT EXISTS mail_trial_messages_key_idx ON mail_trial_messages (message_key)`);
 
+// Mailboxes read by our own server (2026-12-09, docs/context/mailboxes.md): the Gmail / Yahoo
+// accounts an admin connects in Settings, so mail is fetched and searched over IMAP without Make.
+//   mail_accounts         one row per mailbox. pass_enc = the APP PASSWORD, encrypted (secrets.js,
+//                         BUY_GC_KEY) — never stored as typed, never sent to a browser.
+//                         mailbox = the name receipts are keyed under (message_key), the address.
+//   mail_account_folders  where the reader is in each folder (IMAP UID), as in the trial.
+await sql(`
+  CREATE TABLE IF NOT EXISTS mail_accounts (
+    id            BIGSERIAL PRIMARY KEY,
+    provider      TEXT NOT NULL,                 -- gmail | yahoo | aol | icloud
+    username      TEXT NOT NULL,                 -- the login (the full address)
+    mailbox       TEXT NOT NULL UNIQUE,          -- lower-cased address: part of every message_key
+    host          TEXT NOT NULL,
+    folders       JSONB NOT NULL DEFAULT '[]',   -- [{ path, name }] path = on the server, name = in the key
+    pass_enc      TEXT NOT NULL,
+    enabled       BOOLEAN NOT NULL DEFAULT true,
+    last_ok_at    TIMESTAMPTZ,
+    last_error    TEXT,
+    last_error_at TIMESTAMPTZ,
+    created_by    TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by    TEXT,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS mail_account_folders (
+    account_id  BIGINT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    folder      TEXT NOT NULL,
+    uidvalidity BIGINT,
+    last_uid    BIGINT NOT NULL DEFAULT 0,
+    read_count  INT NOT NULL DEFAULT 0,
+    checked_at  TIMESTAMPTZ,
+    error       TEXT,
+    PRIMARY KEY (account_id, folder)
+  )`);
+
 // Pre-sell Listings (2026-10-07, docs/context/presell-listings.md): pairs listed on Alias
 // and/or StockX straight from a scan — never an inventory unit, never on Shopify.
 //   presell_stock    one row per SKU + size: how many pairs we can sell (qty) and how many

@@ -40,3 +40,15 @@ const noLookups = async () => { throw new Error('lookups off'); };
 export async function parseReceiptEmail(email, { lookups = true } = {}) {
   return load()({ mode: 'sweep', ...email }, lookups ? globalThis.fetch : noLookups);
 }
+
+/**
+ * The parser's other mode: an order / transaction number plus the emails that carry it
+ * (`y_list`: [{ folder, subject, from, date, text, html }]) → `{ ok, status, body }`, where
+ * `body` is the JSON the Make lookup scenario (6282792) answered with. Used when our own server
+ * searched the mailboxes (api/_lib/mailboxes.js). `y_list` must not be empty: with none the
+ * parser would go and ask Make's Yahoo helper.
+ */
+export async function parseReceiptLookup({ tid, y_list }) {
+  if (!Array.isArray(y_list) || !y_list.length) return { ok: false, status: 404, body: JSON.stringify({ ok: false, error: 'not_found' }) };
+  return load()({ tid, y_list }, globalThis.fetch);
+}

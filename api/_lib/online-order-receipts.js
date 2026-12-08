@@ -17,6 +17,7 @@ import {
   dueReceiptChecks, setReceiptCheck, ingestEmailReceipt, dbConfigured,
 } from './db.js';
 import { normalizeReceiptBody } from './receipt-ingest.js';
+import { mailDirect, mailDirectOn, lookupReceipt } from './mailboxes.js';
 
 const TIMEOUT_MS = 45_000;
 // A number not in the mailbox yet is asked for again: the email can be minutes behind the
@@ -24,7 +25,7 @@ const TIMEOUT_MS = 45_000;
 export const RETRY_MIN = [15, 120, 1440];
 
 const hookUrl = () => String(process.env.MAKE_RECEIPT_PARSER_URL || '').trim();
-export const receiptLookupConfigured = () => { try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
+export const receiptLookupConfigured = () => { if (mailDirectOn()) return true; try { return new URL(hookUrl()).protocol === 'https:'; } catch { return false; } };
 
 const cents = (v) => { const n = Number(String(v ?? '').replace(/[$,\s]|USD/gi, '')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
 const MONEY_LINE = /^-?\s*\$\s*[\d,]+(?:\.\d{1,2})?(?:\s*USD)?$/i;
@@ -118,6 +119,11 @@ export function receiptBodyFromLookup(key, payload, orderStore = null) {
 }
 
 async function askMake(key) {
+  // Our own connection to the mailboxes when one is set up (Settings → Mailboxes); else Make.
+  if ((await mailDirect()).on) {
+    try { return await lookupReceipt(key); }
+    catch (e) { if (!hookUrl()) throw e; console.warn('[online-order-receipts] mailboxes failed, asking Make:', e.message); }
+  }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
   try {

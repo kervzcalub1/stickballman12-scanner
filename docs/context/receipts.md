@@ -4,6 +4,10 @@ Built 2026-10-06 (task passed from JK to Kervy: "Foot Locker receipt parser and 
 receipt storage"). Screen `src/screens/Receipts.jsx` at **`/receipts`** (staff home →
 In-Store Mode) and **`/ph/receipts`** (PH home → Purchase Orders). E2E: `e2e/receipts.spec.js`.
 
+> **2026-12-09: the mail can now be read by our own server, without Make** — Settings → Mailboxes,
+> `docs/context/mailboxes.md`. With a mailbox connected and the switch on, "Check mailboxes" and the
+> order-number lookup below do not call Make; what follows describes the Make path, which is the fallback.
+
 ## Why
 Receipts reach us by email, and finding one meant asking the buyer or searching the
 mailbox by order number (`cart/receipt-email`, buy-cart.md). The ask: file them

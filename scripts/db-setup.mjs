@@ -1447,6 +1447,32 @@ await sql(`
     PRIMARY KEY (sku, size, consigned)
   )`);
 
+// Payout at receiving (docs/context/inbound-payout.md). One row per received pair: what the
+// market said on the day it was scanned in — PH's Alias listing price (the pricing hierarchy)
+// and the StockX lowest ask. The payouts, the profit against the pair's cost and the Buy /
+// Watch / Pass grade are WORKED OUT ON READ from these two prices, so a cost filled in a
+// week later grades the pair at once with nothing to re-run. Written by
+// api/_lib/payout-snapshot-worker.js, never by a screen.
+//   status: 'priced' = both platforms answered (an empty ask is an answer);
+//           'retry'  = a lookup failed, tried again up to 3 times;
+//           'failed' = gave up — the row says so rather than reading as "no market".
+await sql(`
+  CREATE TABLE IF NOT EXISTS item_payout_snapshots (
+    item_id        BIGINT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    sku            TEXT NOT NULL,
+    size           TEXT NOT NULL,
+    alias_price    NUMERIC(12,2),
+    alias_basis    TEXT,
+    stockx_ask     NUMERIC(12,2),
+    stockx_inexact BOOLEAN NOT NULL DEFAULT false,
+    status         TEXT NOT NULL DEFAULT 'priced' CHECK (status IN ('priced', 'retry', 'failed')),
+    attempts       INT NOT NULL DEFAULT 1,
+    note           TEXT,
+    priced_at      TIMESTAMPTZ,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS item_payout_snapshots_retry_idx ON item_payout_snapshots (status) WHERE status = 'retry'`);
+
 // Seed the known suppliers — but ONLY into an empty table, never ON CONFLICT DO
 // NOTHING. db:setup runs on every deploy, and a preset someone deliberately deleted
 // must stay deleted rather than reappearing on the next push.
@@ -4480,6 +4506,8 @@ const LIVE_TABLES = [
   'online_orders', 'online_order_lines', 'online_order_events',
   'buy_logs', 'buy_log_lines', 'buy_log_payments', 'buy_log_pos',
   'tracking_duplicates',
+  // Payout at receiving: the Batch page and a pair's card fill in as the worker prices them.
+  'item_payout_snapshots',
   // Lost Package Tracker: the run row moves on every order checked, so its progress streams.
   'lost_pkg_runs',
   'email_receipts', 'user_purchase_emails',

@@ -19,6 +19,9 @@ import { isCameraReread, isLocationCode, isRollVin, isUpcCode, isVinCode } from 
 import UpcCheck from '../components/UpcCheck.jsx';
 import { toCSV, downloadCSV } from '../lib/csv.js';
 import { ymd, periodRange, periodLabel, shiftAnchor, estToday, estCivil, estCivilFromYmd, estDate, PH_DATETIME } from '../lib/format.js';
+import { useCriteria } from '../lib/useCriteria.js';
+import { purchaseGrade } from '../lib/payout.js';
+import { PayoutLines } from '../components/PayoutAtReceiving.jsx';
 import { SUPPLIERS } from '../lib/constants.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 
@@ -220,6 +223,7 @@ function StickerResult({ info, onOpenItem }) {
 // Move to shelf. Those endpoints stay warehouse-only server-side, so this flag hides
 // buttons that would 403 rather than granting anything (docs/context/inventory.md).
 export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome, onSignOut, canEditStock = true }) {
+  const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const today = estToday();
   const [mode, setMode] = useState('list'); // 'list' | 'detail'
 
@@ -462,7 +466,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   }, { mount: false, minGap: 5000, paused: mode !== 'list' || listBusy });
   // The open unit's detail (status, shelf, history) — held while a status is staged or
   // the SKU/size correction is open, so a draft is never replaced under the person.
-  useLive(['items', 'item_events', 'locations', 'batches'], async () => {
+  useLive(['items', 'item_events', 'locations', 'batches', 'item_payout_snapshots'], async () => {
     const v = detail?.item?.vin;
     if (!v) return;
     const d = await api.itemLookup(v);
@@ -916,6 +920,19 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       {batchDay(it) && batchDay(it) !== pairReceived(it)
                         ? <span className="muted sm"> · batch {it.batch_code || ''} dated {batchDay(it)}</span> : null}</dd></div>
                     <div><dt>Price</dt><dd>{it.price != null ? `$${Number(it.price).toFixed(2)}` : '—'}</dd></div>
+                    {/* Payout at receiving (inbound-payout.md): the market of the day this pair
+                        arrived, and — once it has a cost — whether it was a good buy. Only real
+                        receiving, and only when the server sent the block. */}
+                    {detail.payout !== undefined && detail.payout !== null && (!it.kind || it.kind === 'receiving') ? (
+                      <div><dt>Good buy?</dt><dd>
+                        <PayoutLines grade={purchaseGrade(detail.payout, it.cost, { criteria })} snap={detail.payout} ready={criteriaReady} criteria={criteria} />
+                      </dd></div>
+                    ) : null}
+                    {/* Scanned in moments ago and not priced yet: say so, so it is not mistaken for nothing. */}
+                    {detail.payout === null && (!it.kind || it.kind === 'receiving')
+                      && purchaseGrade(null, it.cost, { receivedAt: it.created_at }).state === 'pending' ? (
+                        <div><dt>Good buy?</dt><dd><span className="muted">Prices are being checked — a minute or two after the scan.</span></dd></div>
+                      ) : null}
                     <div><dt>Listed</dt><dd><SyncBadges item={it} /> <ShopifyCheckButton sku={it.sku} size={it.size} /></dd></div>
                   </dl>
                 </div>

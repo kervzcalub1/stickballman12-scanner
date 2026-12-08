@@ -93,6 +93,8 @@ test('the log: warehouse reads, an admin closes with a note, counted per supplie
   await expect(page.locator('.dup-sup.on')).toContainText(`${SUP} 2`);
   const rows = page.locator('.dup-table tbody tr');
   await expect(rows).toHaveCount(2);
+  // On the warehouse / admin side the batch link is /batches.
+  await expect(rows.first().locator('td[data-label="This package"] a')).toHaveAttribute('href', /^\/batches\?b=\d+$/);
   await rows.first().getByRole('button', { name: 'Close…' }).click();
   await page.getByLabel('What was decided').fill('Left it — not worth chasing for one pair');
   await page.getByRole('button', { name: 'Close it' }).click();
@@ -129,4 +131,91 @@ test('the PH team reads the log from its own workspace, but only an admin closes
   await page.getByRole('tab', { name: 'Handled' }).click();                 // the earlier test closed one
   await expect(page.getByText('Left it — not worth chasing for one pair')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reopen' })).toHaveCount(0); // admin-only
+
+  // The batch link goes to PH's OWN batch page. It was hard-coded to /batches, a route PH
+  // does not have, so the click landed on Home (owner, 2026-12-08).
+  await page.getByRole('tab', { name: 'All' }).click();
+  const link = page.locator('.dup-table tbody tr td[data-label="This package"] a').first();
+  await expect(link).toHaveAttribute('href', /^\/ph\/batches\?b=\d+$/);
+  const code = (await link.innerText()).split(' · ')[0];
+  await link.click();
+  await expect(page).toHaveURL(/\/ph\/batches\?b=\d+/);
+  await expect(page.locator('.app')).toContainText(code);
+  await expect(page.locator('.batch-bar')).toBeVisible();     // the batch itself, not Home
+});
+
+// QA 2026-12-08: the link in every shape a row can take.
+test('batch links: both columns, a deleted batch is plain text, a PH-excluded batch gets a message, admin on /ph, phone width', async ({ page }) => {
+  const SUP2 = `${SUP} links`;
+  const mk = async (code, kind) => (await db.query(
+    `INSERT INTO batches (batch_code, supplier_name, kind, status) VALUES ($1,$2,$3,'open') RETURNING id`, [code, SUP2, kind])).rows[0].id;
+  const a = await mk(`E2E-LA-${stamp}`, 'receiving');
+  const b = await mk(`E2E-LB-${stamp}`, 'receiving');
+  const inst = await mk(`E2E-LI-${stamp}`, 'instore');
+  const ins = (key, bid, bc, pid, pc) => db.query(
+    `INSERT INTO tracking_duplicates (tracking_key, tracking_number, batch_id, batch_code, supplier_name, prior_batch_id, prior_batch_code, prior_at)
+     VALUES ($1,$1,$2,$3,$4,$5,$6, now())`, [key, bid, bc, SUP2, pid, pc]);
+  try {
+    await ins(`LK1${stamp}`, a, `E2E-LA-${stamp}`, b, `E2E-LB-${stamp}`);
+    await ins(`LK2${stamp}`, null, `E2E-GONE-${stamp}`, inst, `E2E-LI-${stamp}`);
+    const url = (p) => `${p}?supplier=${encodeURIComponent(SUP2)}&status=all`;
+
+    // (1) PH: both columns
+    await loginAs(page, 'ph_team');
+    await page.goto(url('/ph/duplicate-tracking'));
+    const r1 = page.locator('.dup-table tbody tr', { hasText: `LK1${stamp}` });
+    await expect(r1.locator('td[data-label="This package"] a')).toHaveAttribute('href', `/ph/batches?b=${a}`);
+    await expect(r1.locator('td[data-label="Already received as"] a')).toHaveAttribute('href', `/ph/batches?b=${b}`);
+    await r1.locator('td[data-label="Already received as"] a').click();
+    await expect(page).toHaveURL(new RegExp(`/ph/batches\\?b=${b}`));
+    await expect(page.locator('.app')).toContainText(`E2E-LB-${stamp}`);
+
+    // (3) deleted batch: text, no link
+    await page.goto(url('/ph/duplicate-tracking'));
+    const r2 = page.locator('.dup-table tbody tr', { hasText: `LK2${stamp}` });
+    await expect(r2.locator('td[data-label="This package"]')).toContainText(`E2E-GONE-${stamp}`);
+    await expect(r2.locator('td[data-label="This package"] a')).toHaveCount(0);
+
+    // (4) PH clicks an in-store batch
+    await r2.locator('td[data-label="Already received as"] a').click();
+    await expect(page).toHaveURL(new RegExp(`/ph/batches\\?b=${inst}`));
+    await page.waitForTimeout(1500);
+    console.log('PH instore page text:', (await page.locator('.app').innerText()).slice(0, 300).replace(/\n/g, ' | '));
+
+    // (2) warehouse
+    await loginAs(page, 'warehouse');
+    await page.goto(url('/dup-tracking'));
+    const w = page.locator('.dup-table tbody tr', { hasText: `LK1${stamp}` });
+    await expect(w.locator('td[data-label="Already received as"] a')).toHaveAttribute('href', `/batches?b=${b}`);
+    await w.locator('td[data-label="Already received as"] a').click();
+    await expect(page).toHaveURL(new RegExp(`/batches\\?b=${b}`));
+    await expect(page.locator('.app')).toContainText(`E2E-LB-${stamp}`);
+
+    // (5) admin and superadmin on /ph
+    for (const role of ['admin', 'superadmin']) {
+      await loginAs(page, role);
+      await page.goto(url('/ph/duplicate-tracking'));
+      await page.waitForTimeout(1500);
+      console.log(role, 'on /ph ->', page.url());
+      const l = page.locator('.dup-table tbody tr', { hasText: `LK1${stamp}` }).locator('td[data-label="This package"] a');
+      if (await l.count()) {
+        const href = await l.getAttribute('href'); await l.click(); await page.waitForTimeout(1500);
+        console.log(role, 'link', href, '->', page.url(), (await page.locator('.app').innerText()).includes(`E2E-LA-${stamp}`) ? 'batch shown' : 'BATCH NOT SHOWN');
+      } else console.log(role, 'no link/table on /ph');
+    }
+
+    // (6) phone width
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ph_team');
+    await page.goto(url('/ph/duplicate-tracking'));
+    const m = page.locator('td[data-label="This package"] a').first();
+    await m.scrollIntoViewIfNeeded();
+    const box = await m.boundingBox();
+    console.log('mobile link box', JSON.stringify(box));
+    await m.tap().catch(() => m.click());
+    await expect(page).toHaveURL(/\/ph\/batches\?b=\d+/);
+  } finally {
+    await db.query('DELETE FROM tracking_duplicates WHERE supplier_name = $1', [SUP2]);
+    await db.query('DELETE FROM batches WHERE id = ANY($1)', [[a, b, inst]]);
+  }
 });

@@ -255,7 +255,7 @@ export default async function handler(req, res) {
     // and its flagged pairs are held off listing. Only a shipment from a supplier: in-store
     // trips never reach PH (PH_EXCLUDED_KINDS). Best-effort — the batch is saved either way.
     const cases = kind === 'receiving'
-      ? await openCasesForIntake({ batchId: batch.id, recorded: recordedIssues, unitIssues, created, user })
+      ? await openCasesForIntake({ batchId: batch.id, recorded: recordedIssues, unitIssues, created, issuesIn: issues, user })
       : [];
 
     // Reconcile BEFORE responding when there's a PO: a clean one closes itself, and a

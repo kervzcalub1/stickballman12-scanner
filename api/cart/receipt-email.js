@@ -1,4 +1,7 @@
-// POST /api/cart/receipt-email  { cartId, transactionId }  -> { ok, found, rows, email, … }
+// POST /api/cart/receipt-email  { cartId, transactionId, auto? }  -> { ok, found, rows, email, … }
+//   auto: the number was READ OFF an uploaded receipt (photo / PDF / paste), not typed. The page
+//   asks by itself then, so an email that has no lines on it is not filed as the receipt — nobody
+//   chose that number, and a tracking email must not land on the request as evidence.
 // POST /api/cart/receipt-email  { cartId, fileId }         -> the same answer, read off an email
 //                                                             ALREADY FILED on the request
 //
@@ -259,7 +262,7 @@ export default async function handler(req, res) {
     // fault. Make itself also answers 404 for a webhook id nobody is listening on, with a
     // plain "Not Found" body: that is a mis-set URL and must not read as "no receipt".
     if (payload && payload.ok === false && payload.error === 'not_found') {
-      await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”` });
+      await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”${body.auto === true ? ' (the number printed on the uploaded receipt)' : ''}` });
       return send(res, 200, {
         ok: true, found: false, transactionId,
         error: 'No email with that number in the ordering mailboxes. Check the number, or upload the receipt instead.',
@@ -270,14 +273,17 @@ export default async function handler(req, res) {
       return send(res, 502, { ok: false, error: 'The mailbox search did not answer. Try again in a moment, or upload the receipt.' });
     }
 
+    const auto = body.auto === true;
     let reading = readingFromPayload(payload);
     let file = null;
     // Evidence first, lines second — the same order the upload path follows. A missing
     // bucket is logged and the lines still come back: the buyer can attach a screenshot.
-    if (reading.email.text && r2Configured()) {
+    const fileIt = async () => {
+      if (file || !reading.email.text || !r2Configured()) return;
       try { file = await fileEmailAsReceipt({ cart, transactionId, email: reading.email, actor: user }); }
       catch (e) { console.error('[cart/receipt-email] file', e.message); reading.warnings.push('evidence_not_filed'); }
-    }
+    };
+    if (!auto) await fileIt();
     // Make's lookups can come back empty on a receipt that reads fine. The text is what counts, so
     // read it here before telling a person "nothing on it read as a purchased item".
     if (!reading.rows.length && reading.email.text) {
@@ -290,9 +296,13 @@ export default async function handler(req, res) {
       } catch (e) { console.error('[cart/receipt-email] local read', e.message); }
     }
 
+    // Asked by the page itself: filed only now that it is known to carry lines.
+    if (auto && reading.rows.length) await fileIt();
+
     await logCartEvent({
       cartId, kind: 'receipt_email_read', actor: user,
       body: `${reading.rows.length} lines read from email “${reading.email.subject || transactionId}”`
+        + (auto ? ` · found by the number ${transactionId} printed on the uploaded receipt` : '')
         + (reading.store ? ` (${reading.store})` : '')
         + (file ? ' · filed as the receipt' : '')
         + (reading.statedTotal == null ? '' : reading.check.ok ? ' · agrees with the receipt’s own totals' : ` · ${reading.check.problems.length} discrepancy(ies) flagged`)

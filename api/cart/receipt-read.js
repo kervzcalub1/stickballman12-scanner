@@ -70,7 +70,7 @@ export default async function handler(req, res) {
 
     // Read TWICE (2026-10-27), like a store order's receipt: the second reading repairs a
     // UPC the first misread, and two totals that disagree are said out loud.
-    const { rows, subtotal, tax, statedTotal, itemsSold, check, usage, agreed } =
+    const { rows, subtotal, tax, statedTotal, itemsSold, check, usage, agreed, orderNumber } =
       await readReceiptTwice(await getObject(file.r2_key));
 
     await logCartEvent({
@@ -81,6 +81,8 @@ export default async function handler(req, res) {
 
     return send(res, 200, {
       ok: true, rows, subtotal, tax, statedTotal, itemsSold, check, model: MODEL, agreed,
+      // Printed on the receipt: the page looks for the shop's own email by it (receipt-email).
+      orderNumber: orderNumber || null,
       usage,
     });
   } catch (e) {

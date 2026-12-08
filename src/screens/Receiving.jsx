@@ -22,6 +22,7 @@ import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
+import { opensCase } from '../lib/inboundIssues.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
@@ -870,7 +871,15 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const getIssues = (vin) => unitIssues[vin] || [];
   const issueCount = (vin) => (unitIssues[vin] || []).length;
   const hasIssue = (vin) => issueCount(vin) > 0;
-  const addUnitIssue = (vin) => setUnitIssues((m) => ({ ...m, [vin]: [...(m[vin] || []), { key: cartKey++, type: DEFECT_TYPES[0][0], note: '', photos: [] }] }));
+  // "Not sellable" is said about the PAIR (one tick per VIN), so it rides on every defect of
+  // that VIN — a defect added after the tick carries it too. Sent with the submit: the pair
+  // is kept off listing and its case tells PH so (inbound-issues.md).
+  // Only a defect that opens a case can carry the tick: "No box" alone belongs to the No Box
+  // queue (no case, nothing to mark), so the tick is not offered until a real defect is added.
+  const canBeUnsellable = (vin) => (unitIssues[vin] || []).some((x) => opensCase(x.type));
+  const isUnsellable = (vin) => canBeUnsellable(vin) && (unitIssues[vin] || []).some((x) => x.notSellable);
+  const setUnsellable = (vin, on) => setUnitIssues((m) => ({ ...m, [vin]: (m[vin] || []).map((x) => ({ ...x, notSellable: !!on })) }));
+  const addUnitIssue = (vin) => setUnitIssues((m) => ({ ...m, [vin]: [...(m[vin] || []), { key: cartKey++, type: DEFECT_TYPES[0][0], note: '', photos: [], notSellable: (m[vin] || []).some((x) => x.notSellable) }] }));
   const updateUnitIssue = (vin, key, patch) => setUnitIssues((m) => ({ ...m, [vin]: (m[vin] || []).map((x) => (x.key === key ? { ...x, ...patch } : x)) }));
   const removeUnitIssue = (vin, key) => setUnitIssues((m) => {
     const arr = (m[vin] || []).filter((x) => x.key !== key);
@@ -2715,7 +2724,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         }
       }
       const flatUnitIssues = Object.entries(unitIssues)
-        .flatMap(([vin, arr]) => arr.map((x) => ({ vin, type: x.type, note: x.note, photos: x.photos })));
+        .flatMap(([vin, arr]) => arr.map((x) => ({ vin, type: x.type, note: x.note, photos: x.photos, notSellable: isUnsellable(vin) })));
 
       // --- Multi-box (V6 Feature 7): commit a BOX, not a whole batch ---------
       if (isBoxMode || isMultiBoxNew) {
@@ -3688,7 +3697,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                                             <button type="button" className={`recv-unit-issue ${hasIssue(vin) ? 'flagged' : ''}`}
                                               onClick={() => setIssueEditorVin(vin)}
                                               title={hasIssue(vin) ? 'Edit defects' : 'Flag a defect'}>
-                                              {hasIssue(vin) ? `⚠ ${issueCount(vin)} issue${issueCount(vin) === 1 ? '' : 's'}` : '＋ Issue'}
+                                              {hasIssue(vin) ? `⚠ ${issueCount(vin)} issue${issueCount(vin) === 1 ? '' : 's'}${isUnsellable(vin) ? ' · not sellable' : ''}` : '＋ Issue'}
                                             </button>
                                           )}
                                         </div>
@@ -4094,7 +4103,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <button type="button" className="btn icon ghost" onClick={closeIssueEditor}>×</button>
             </div>
             {getIssues(issueEditorVin).length === 0 && (
-              <p className="muted sm">No defects yet. Add one — pick a type, add a note and photos if useful.</p>
+              <p className="muted sm">No defects yet. Add one — pick a type, add a note and photos if useful. If the pair cannot be sold, tick “Not sellable” after adding it.</p>
             )}
             {getIssues(issueEditorVin).map((iss) => (
               <div className="defect-issue" key={iss.key}>
@@ -4114,6 +4123,18 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               </div>
             ))}
             <button type="button" className="btn add-size" onClick={() => addUnitIssue(issueEditorVin)}>+ Add defect</button>
+            {getIssues(issueEditorVin).length > 0 && !canBeUnsellable(issueEditorVin) && (
+              <p className="muted sm">“No box” alone goes to the No Box queue. If this pair also cannot be sold, add another defect (for example “Other”) — then you can tick Not sellable.</p>
+            )}
+            {canBeUnsellable(issueEditorVin) && (
+              <label className={`defect-unsellable ${isUnsellable(issueEditorVin) ? 'on' : ''}`}>
+                <input type="checkbox" checked={isUnsellable(issueEditorVin)} onChange={(e) => setUnsellable(issueEditorVin, e.target.checked)} />
+                <span>
+                  <b>Not sellable — do not list this pair</b>
+                  <small>Tick this when the pair cannot be sold as it is (damaged, wrong pair, badly stained…). It will not go to the PH team for listing. They still get the problem, so they can claim it from the supplier.</small>
+                </span>
+              </label>
+            )}
             <div className="modal-actions">
               <button type="button" className="btn primary wide" onClick={closeIssueEditor}>Done</button>
             </div>

@@ -1314,7 +1314,7 @@ export async function insertIssueEvents(entries, createdBy) {
   const queries = entries.map((e) => sql`
     INSERT INTO item_events (item_id, type, details, created_by)
     VALUES (${e.itemId}, 'issue',
-      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [] })}::jsonb,
+      ${JSON.stringify({ defectType: e.type || 'other', note: e.note || '', photos: Array.isArray(e.photos) ? e.photos : [], ...(e.notSellable ? { notSellable: true } : {}) })}::jsonb,
       ${createdBy || null})
   `);
   await sql.transaction(queries);
@@ -15290,7 +15290,7 @@ const foldSql = (expr) => `upper(${UPPER_EXPANSIONS.reduce((e, [from, to]) => `r
 const foldTerm = (t) => [...String(t)].map((c) => { const u = c.toUpperCase(); return c.length === 1 && u.length > 1 ? u : c; }).join('');
 const INBOUND_ISSUE_COLS = `
   ii.id, ii.scope, ii.type, ii.description, ii.expected_count, ii.received_count, ii.photos,
-  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status,
+  ii.batch_id, ii.box_id, ii.item_id, ii.shipment_issue_id, ii.vin, ii.held_from_status, ii.not_sellable,
   ii.status, ii.owner_user_id, ii.owner, ii.claimed_at, ii.supplier_ref,
   ii.warehouse_task, ii.warehouse_task_by, ii.warehouse_task_at, ii.warehouse_done_by, ii.warehouse_done_at,
   ii.outcome, ii.claim_amount, ii.refund_amount, ii.disposition, ii.resolution_note, ii.resolved_by, ii.resolved_at,
@@ -15352,7 +15352,8 @@ export async function logInboundIssueEvent(issueId, action, actor, detail = null
  *                supplier?, trackingNumber?, manifest? }] — the last three are a manifest
  *                discrepancy report's own facts (manifest-reports.md): it can be filed before
  *                the parcel is received, when no batch exists to copy them from.
- *   pairs:    [{ itemId, type, note, photos }]
+ *   pairs:    [{ itemId, type, note, photos, notSellable }] — notSellable: the reporter declared
+ *                the pair not sellable; it is held like any flagged pair and marked on the case
  * Returns the created rows (full, with the live joins) for the alert.
  */
 export async function openInboundIssues({ batchId = null, boxId = null, shipment = [], pairs = [], by = null, byUid = null, source = 'receiving' }) {
@@ -15394,17 +15395,17 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
     const rows = await sql`
       INSERT INTO inbound_issues (scope, type, description, photos, batch_id, box_id, item_id, vin,
              supplier, tracking_number, po_id, po_code, batch_code, box_number, sku, size, product, cost,
-             source, reported_by, reported_by_user_id)
+             source, reported_by, reported_by_user_id, not_sellable)
       VALUES ('pair', ${p.type || 'other'}, ${p.note || null}, ${cleanPhotoUrls(p.photos)}::text[],
              ${it.batch_id}, ${it.box_id}, ${it.id}, ${it.vin},
              ${it.supplier_name || null}, ${it.box_tracking || it.tracking_number || null},
              ${it.po_id ?? null}, ${it.po_code || null}, ${it.batch_code || null}, ${it.box_number ?? null},
              ${it.sku || null}, ${it.size || null}, ${it.name || null}, ${it.cost ?? null},
-             ${source}, ${by}, ${byUid})
+             ${source}, ${by}, ${byUid}, ${p.notSellable === true})
       RETURNING id`;
     const id = Number(rows[0].id);
     ids.push(id);
-    await holdPairForIssue(id, it, by);
+    await holdPairForIssue(id, it, by, p.notSellable === true);
   }
   for (const id of ids) await logInboundIssueEvent(id, 'reported', by, source === 'receiving' ? 'at receiving'
     : source === 'manifest' ? 'manifest discrepancy report' : 'reported on the Inbound Issues page');
@@ -15415,7 +15416,7 @@ export async function openInboundIssues({ batchId = null, boxId = null, shipment
 // shelved) until the case closes. What it was is kept on the case, so "keep it" puts it
 // back exactly. A pair already held by another open case stays held (and that earlier
 // status is the one to restore); a sold/shipped pair is never touched.
-async function holdPairForIssue(issueId, it, by) {
+async function holdPairForIssue(issueId, it, by, notSellable = false) {
   if (TERMINAL_STATUSES.includes(it.status)) return;
   let was = it.status;
   if (it.status === 'issue') {
@@ -15429,7 +15430,7 @@ async function holdPairForIssue(issueId, it, by) {
         UPDATE items SET status = 'issue', updated_at = now()
          WHERE id = ${it.id} AND status = ${it.status} RETURNING id)
       INSERT INTO item_events (item_id, type, details, created_by)
-      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId })}::jsonb, ${by || null} FROM up
+      SELECT id, 'status_change', ${JSON.stringify({ status: 'issue', from: it.status, inboundIssue: issueId, ...(notSellable ? { notSellable: true } : {}) })}::jsonb, ${by || null} FROM up
       RETURNING item_id`;
     if (!up.length) return;
   }
@@ -15710,9 +15711,12 @@ export async function doneInboundWarehouseTask(id, { actor, note = null, taskAt 
  * Close a case. For a PAIR, `disposition` says what becomes of it:
  *   keep     → the hold is lifted (back to the status it had) — unless another open case
  *              still holds the same pair
+ *   unsellable → we keep it but it is NOT sellable: it stays on status 'issue' (off listing,
+ *              off PH's New Inventory) with no case holding it. A later "keep" on another
+ *              case of the same pair does not undo that.
  *   returned → removed from inventory through the normal archive (Deleted page), reason
  *              "Returned to the supplier — inbound issue #N"
- * Returns { row, pair: { released | removed | stillHeld | blocked } } or null on a race.
+ * Returns { row, pair: { released | removed | stillHeld | unsellable | blocked } } or null on a race.
  */
 export async function resolveInboundIssue(id, { actor, actorUid, outcome, refundAmount = null, disposition = null, note = null }) {
   const cur = await getInboundIssue(id);
@@ -15730,6 +15734,11 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
     if (disposition === 'returned') {
       const r = await deleteItems([cur.vin], `Returned to the supplier — inbound issue #${id}`, actor);
       pair = r.blocked?.length ? { blocked: cur.vin } : { removed: cur.vin };
+    } else if (disposition === 'unsellable') {
+      // Nothing moves: 'issue' already keeps it off every listing path. Say so on the pair.
+      await db()`INSERT INTO item_events (item_id, type, details, created_by)
+                 VALUES (${cur.item_id}, 'note', ${JSON.stringify({ text: `Not sellable — kept off listing (inbound issue #${id})`, inboundIssue: id, notSellable: true })}::jsonb, ${actor || null})`;
+      pair = { unsellable: cur.vin };
     } else {
       const back = cur.held_from_status || 'needs_shelf';
       const up = await db()`
@@ -15737,18 +15746,57 @@ export async function resolveInboundIssue(id, { actor, actorUid, outcome, refund
           UPDATE items SET status = ${back}, updated_at = now()
            WHERE id = ${cur.item_id} AND status = 'issue'
              AND NOT EXISTS (SELECT 1 FROM inbound_issues o
-                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved')
+                              WHERE o.item_id = ${cur.item_id} AND o.id <> ${id}
+                                AND (o.status <> 'resolved' OR o.disposition = 'unsellable'))
            RETURNING id)
         INSERT INTO item_events (item_id, type, details, created_by)
         SELECT id, 'status_change', ${JSON.stringify({ status: back, from: 'issue', inboundIssue: id, released: true })}::jsonb, ${actor || null} FROM up
         RETURNING item_id`;
-      pair = up.length ? { released: cur.vin, status: back } : (cur.item_status === 'issue' ? { stillHeld: cur.vin } : null);
+      if (up.length) pair = { released: cur.vin, status: back };
+      else if (cur.item_status === 'issue') {
+        const open = await db()`SELECT 1 FROM inbound_issues o WHERE o.item_id = ${cur.item_id} AND o.id <> ${id} AND o.status <> 'resolved' LIMIT 1`;
+        pair = open.length ? { stillHeld: cur.vin } : { unsellable: cur.vin };
+      }
     }
   }
   const words = [outcome, refundAmount != null ? `$${Number(refundAmount).toFixed(2)}` : null,
     disposition ? `pair: ${disposition}` : null, note].filter(Boolean).join(' · ');
   await logInboundIssueEvent(id, 'resolved', actor, words);
   return { row: await getInboundIssue(id), pair };
+}
+
+/**
+ * PH (or an admin) says a case is about pairs that are NOT sellable (owner, 2026-12-09).
+ *   a PAIR case     → its own flag, on or off
+ *   a SHIPMENT case → flagged "has not sellable pairs"; the pairs themselves are named by
+ *                     the caller (openInboundIssues, one held pair case each)
+ * Only an open case. Returns the row, or null when it was resolved meanwhile.
+ */
+export async function setInboundNotSellable(id, { actor, on = true, detail = null }) {
+  const rows = await db()`UPDATE inbound_issues SET not_sellable = ${on === true}, updated_at = now(), last_activity_at = now()
+                           WHERE id = ${id} AND status <> 'resolved' RETURNING id`;
+  if (!rows.length) return null;
+  await logInboundIssueEvent(id, on ? 'not_sellable' : 'sellable_again', actor, detail);
+  return getInboundIssue(id);
+}
+
+/**
+ * The pairs a SHIPMENT case could be about: everything received in its box (or in its batch
+ * when the case names no box), so PH can tick the ones that are not sellable. `held` = already
+ * held by an open case; `flagged` = an open case already says it is not sellable.
+ */
+export async function inboundIssuePairs(row) {
+  if (!row?.batch_id) return [];
+  const rows = await db()`
+    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, bx.box_number,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved') AS held,
+           EXISTS (SELECT 1 FROM inbound_issues o WHERE o.item_id = i.id AND o.status <> 'resolved' AND o.not_sellable) AS flagged
+      FROM items i LEFT JOIN batch_boxes bx ON bx.id = i.box_id
+     WHERE i.batch_id = ${row.batch_id}
+       AND (${row.box_id ?? null}::bigint IS NULL OR i.box_id = ${row.box_id ?? null}::bigint)
+     ORDER BY bx.box_number NULLS FIRST, i.sku, i.size, i.vin
+     LIMIT 600`;
+  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 /** Back to work after a close that was wrong. The pair is NOT re-held (it may be sold by now). */

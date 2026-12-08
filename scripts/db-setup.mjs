@@ -3932,6 +3932,9 @@ await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS claim_amount NUME
 // against what the box holds — { origin, store, orderNumber, lines:[{shoe,size,listed,got}],
 // boxPhotos, manifestPhotos }. NULL on every other case.
 await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS manifest JSONB`);
+// The warehouse declared this pair NOT SELLABLE when it flagged it (inbound-issues.md): the case
+// still goes to PH for the claim, but the pair must never come back to listing by itself.
+await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS not_sellable BOOLEAN NOT NULL DEFAULT false`);
 await sql(`CREATE INDEX IF NOT EXISTS inbound_issues_type_idx ON inbound_issues (type, status)`);
 await sql(`ALTER TABLE inbound_issues DROP CONSTRAINT IF EXISTS inbound_issues_status_check`);
 await sql(`ALTER TABLE inbound_issues ADD CONSTRAINT inbound_issues_status_check

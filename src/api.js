@@ -274,6 +274,7 @@ export const api = {
   // Inbound issues (docs/context/inbound-issues.md)
   inboundIssues: (view = 'open', days = '30', from = '', sup = '', q = '') => get(`/api/inbound-issues/list?view=${encodeURIComponent(view)}&days=${encodeURIComponent(days)}${from ? `&from=${encodeURIComponent(from)}` : ''}${from === 'supplier' && sup ? `&sup=${encodeURIComponent(sup)}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   inboundIssue: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}`),
+  inboundIssuePairs: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}&pairs=1`),
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),

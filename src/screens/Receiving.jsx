@@ -102,7 +102,7 @@ function OnlineMismatchAlert({ check }) {
         count the order in so a missing pair becomes a refund to chase.
       </p>
       <ShortParcelTell order={order} summary={check.summary} />
-      <a className="btn sm" href={`/online-orders?o=${order.id}`}>Open the order on Online Orders</a>
+      <a className="btn sm" href={`${typeof window !== 'undefined' && window.location.pathname.startsWith('/ph/') ? '/ph/online-orders' : '/online-orders'}?o=${order.id}`}>Open the order on Online Orders</a>
     </div>
   );
 }

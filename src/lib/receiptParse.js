@@ -16,6 +16,7 @@
 // machinery `manifestImport.js` already uses), and OCR of a photo via tesseract. They
 // differ only in how the text arrives; `source` is carried through so a line can say
 // where it came from when somebody questions it.
+import { orderNumberFromText } from './receiptOrderNumber.js';
 
 const MAX_ROWS = 300;
 
@@ -294,7 +295,7 @@ export function parseReceiptFormat(text, { source = 'paste' } = {}) {
     continue;
   }
   const total = Math.round(rows.reduce((n, r) => n + (Number(r.totalPrice) || 0), 0) * 100) / 100;
-  return { rows, total, statedTotal, subtotal, tax, itemsSold, skipped, format: true, unread, notes };
+  return { rows, total, statedTotal, subtotal, tax, itemsSold, skipped, format: true, unread, notes, orderNumber: orderNumberFromText(text) };
 }
 
 /**
@@ -317,6 +318,7 @@ SUBTOTAL | <amount>
 TAX | <amount>
 TOTAL | <amount>
 ITEMS | <number of items sold>
+ORDER | <order or transaction number>
 
 Rules:
 1. Every ITEM line has all five labels (SKU, UPC, SIZE, QTY, PRICE). When the receipt does not print one, leave it empty after the colon, like "SKU:" - do not write N/A, do not invent it, do not look it up. The one exception is in rule 6: TOTAL may take the place of PRICE.
@@ -437,7 +439,7 @@ export function parseReceipt(text, { source = 'paste' } = {}) {
     }
   }
   const total = Math.round(rows.reduce((n, r) => n + (Number(r.totalPrice) || 0), 0) * 100) / 100;
-  return { rows, total, statedTotal: receiptTotalFrom(text), skipped };
+  return { rows, total, statedTotal: receiptTotalFrom(text), skipped, orderNumber: orderNumberFromText(text) };
 }
 
 /**

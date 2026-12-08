@@ -1845,7 +1845,35 @@ three were already dependencies; none costs an API call.
   `qty_differs`. Approved and bought are different claims and both are kept; where they
   part is a finding for the audit, not something to tidy away.
 
+## The receipt finds its own email (2026-12-09)
+Owner: "whenever they enter the order number, or the system parses it off the receipt they uploaded, it
+should automatically search that order number in the Gmail / Yahoo and read it from there, without Make."
+The search itself is `cart/receipt-email` below, which now runs on our own mailbox connection
+(`docs/context/mailboxes.md`). What is new is that nobody has to ask.
+
+- **Every reader hands back the order number** when the receipt prints one, `src/lib/receiptOrderNumber.js`:
+  only a LABELLED number (Order # / Order Number / Confirmation # / Transaction # / Trans:), 5–40
+  letters-digits-dashes with at least 4 digits; "Order total", dates, barcodes and store numbers are not one.
+  The text readers (`parseReceipt`, and `ORDER | …` in the paste format + the ChatGPT prompt) and the photo
+  reader (`receipt-ai.js` asks for `orderNumber`; read twice — two different numbers = no number).
+- **`autoFind` in `BuyCartReceipt.jsx`**: after an upload / PDF / photo / paste is read, a number of 6+
+  characters is searched by itself (`{ auto: true }`). An email **with lines** replaces the reading on
+  screen — said in a line above the table, with **Use the upload's reading instead** (puts it back whole).
+  No email, an email with no lines, or a failed search changes nothing on screen and says which.
+  **Rows the person already edited or ticked (or a save on its way) are never overwritten**: the email is
+  then offered (`ready`: "Use the email's lines instead"), not applied (`touched`, `savingNow`).
+  The answer is dropped if the person has read, saved or cancelled since (`readNo`).
+- With `auto`, an email is filed on the request **only when it has lines** (a tracking email that happens to
+  carry the number must not become evidence nobody chose). The event log says the number came off the upload.
+- **Typed numbers:** pasting a number into the field, or typing one and leaving the field, searches without
+  the button — once per number (`lastTxn`), 6+ characters. Enter and the button still work.
+- The review rule is unchanged: every row still starts unticked and nothing is saved until a person ticks.
+- Tests: `e2e/receipt-order-number.spec.js`, and five screen tests at the end of `e2e/buy-cart.spec.js`.
+
 ## The receipt found by its number (2026-09-15)
+> Since 2026-12-09 the search runs on our own server when a mailbox is connected (Settings → Mailboxes);
+> the Make scenario below is the fallback.
+
 `api/cart/receipt-email.js` · **`MAKE_RECEIPT_PARSER_URL`** · Make scenario 6282792
 "Receipt parser — API → email (Gmail+Yahoo) → JSON", built in the `Make.com Stickballman12`
 project (parser source: `~/Make.com Stickballman12/receipt-parser/parser.js`).

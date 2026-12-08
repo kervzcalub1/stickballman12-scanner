@@ -79,6 +79,22 @@ claim), and a pair with an issue that is **not** ticked keeps today's hold.
     **Not sellable pairs** chip, and the warehouse job names the VINs. No VIN ticked = the
     job asks the floor to find them and report each by VIN — until then they are listable.
   - The job REPLACES an open warehouse job on that case (the old one stays in History).
+- **Step 4 "which pairs?"** (owner, 2026-12-09: "step 4 should be able to select which pair
+  has the problem and which is not sellable"). Each Step 4 issue row can name pairs of the
+  box (`issues[].vins`, `issues[].notSellable`): REQUIRED for the shoe-level types
+  (`NEEDS_PAIRS` = `mismatched`, new `damaged_pair`) when the cart has 1IDs, optional for
+  the rest ("Is it about certain pairs? Pick them…"); never for in-store / rescale.
+  `openCasesForIntake({ issuesIn })` then opens ONE held pair case per named VIN (type
+  `pairTypeFor`, the issue's description + photos, + an `issue` event on the pair) and NO
+  shipment case for that issue — the `shipment_issues` row is still written. The rest of
+  the box goes to listing. Matched by position with `insertIssues`' rows; a length mismatch
+  falls back to plain shipment cases.
+- **Inventory → 🚫 Not sellable** beside Remove pairs (ticked pairs, or the row's only pair):
+  `POST /api/inbound-issues/unsellable {vins, note}` (warehouse + PH). Unlike Remove pairs
+  the pair is NOT deleted — its PO's received count and reconciliation do not move; it is
+  held with a flagged pair case (an open case on the pair is flagged instead of a twin; PH is
+  alerted about new cases; said by PH/admin → the warehouse gets the pull-aside job).
+  Supplier deliveries only (in-store / existing refused per VIN).
 - **Not guarded:** once no case is open, an Inventory status edit can still move the pair
   off `issue` by hand (the "legacy issue" rule below) — that is the only way back.
 - A `no_box` defect opens no case, so the tick is NOT offered while "No box" is a pair's only

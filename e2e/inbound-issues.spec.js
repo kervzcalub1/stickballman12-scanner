@@ -330,3 +330,70 @@ test('PH marks pairs of a shipment case not sellable: they are held and the ware
   expect(await statusOf(vB)).toBe('issue');                // still held by its open case
   expect(await statusOf(vC)).toBe('needs_shelf');
 });
+
+// Owner, 2026-12-09: "Step 4 should be able to select which pair has the problem and which is
+// not sellable." A shipment issue that NAMES its pairs holds only those; the rest of the box
+// goes to listing, and there is no vague case about the whole delivery.
+test('a Step 4 issue that names its pairs holds only those pairs', async ({ request }) => {
+  test.setTimeout(120_000);
+  const { vins } = await (await request.post('/api/vins/reserve', { headers: WH, data: { count: 4 } })).json();
+  const [bad1, bad2, good1, good2] = vins;
+  const commit = await request.post('/api/batches/commit', {
+    headers: WH,
+    data: {
+      batch: { supplier: SUPPLIER, tracking: `${TRACK}S`, manifestReceived: true },
+      items: vins.map((vin) => ({ name: 'E2E II Runner', sku: SKU, size: '7Y', vin, cost: 40, withBox: true })),
+      issues: [
+        { type: 'mismatched', description: 'two left shoes', photos: ['https://example.com/m.jpg'], vins: [bad1, bad2, 'SBM-000101-000001'], notSellable: true },
+        { type: 'damaged_package', description: 'carton crushed' },          // about the parcel: one shipment case, nothing held
+        { type: 'note', description: 'left with the neighbour' },
+      ],
+      evidence: { label: ['https://example.com/l.jpg'], boxes: ['https://example.com/b.jpg'], slip: ['https://example.com/s.jpg'] },
+    },
+  });
+  expect(commit.status()).toBe(200);
+  const ids = (await commit.json()).inboundIssues;
+  const cases = await q('SELECT scope, type, vin, not_sellable, description FROM inbound_issues WHERE id = ANY($1::bigint[]) ORDER BY id', [ids]);
+  expect(cases.filter((c) => c.scope === 'shipment').map((c) => c.type)).toEqual(['damaged_package']);
+  const pairCases = cases.filter((c) => c.scope === 'pair');
+  expect(pairCases.map((c) => c.vin).sort()).toEqual([bad1, bad2].sort());
+  for (const c of pairCases) expect(c).toMatchObject({ type: 'wrong_item', not_sellable: true, description: 'two left shoes' });
+  const statusOf = async (vin) => (await q('SELECT status FROM items WHERE vin = $1', [vin]))[0].status;
+  expect(await statusOf(bad1)).toBe('issue');
+  expect(await statusOf(bad2)).toBe('issue');
+  expect(await statusOf(good1)).toBe('needs_shelf');
+  expect(await statusOf(good2)).toBe('needs_shelf');
+  // PH's New Inventory gets the good pairs and not the bad ones.
+  const ph = JSON.stringify(await (await request.get('/api/ph/list?kind=receiving', { headers: PH })).json());
+  expect(ph).toContain(good1);
+  expect(ph).not.toContain(bad1);
+  // The pair's own history carries it, as a ＋ Issue would.
+  const ev = await q(`SELECT e.details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.type = 'issue'`, [bad1]);
+  expect(ev[0].details).toMatchObject({ defectType: 'wrong_item', notSellable: true });
+  // The problem is still on the batch's own record.
+  const rec = await q(`SELECT type FROM shipment_issues s JOIN batches b ON b.id = s.batch_id WHERE b.tracking_number = $1 ORDER BY s.id`, [`${TRACK}S`]);
+  expect(rec.map((r) => r.type)).toEqual(['mismatched', 'damaged_package', 'note']);
+});
+
+// Owner, 2026-12-09: Inventory gets "Not sellable" beside Remove pairs. Unlike a removal the
+// pair stays on file (its PO's received count does not move); it is held and PH has a case.
+test('marking a pair not sellable by its 1ID holds it without deleting it', async ({ request }) => {
+  const { vins } = await (await request.post('/api/vins/reserve', { headers: WH, data: { count: 2 } })).json();
+  const [vNew, vHas] = vins;
+  await request.post('/api/batches/commit', { headers: WH, data: {
+    batch: { supplier: SUPPLIER, tracking: `${TRACK}U`, manifestReceived: true },
+    items: vins.map((vin) => ({ name: 'E2E II Runner', sku: SKU, size: '8', vin, withBox: true })),
+    unitIssues: [{ vin: vHas, type: 'crease', note: 'crease' }],
+  } });
+  expect((await request.post('/api/inbound-issues/unsellable', { headers: WH, data: { vins: [] } })).status()).toBe(400);
+  const res = await request.post('/api/inbound-issues/unsellable', { headers: WH, data: { vins: [vNew, vHas, 'SBM-000101-000002'], note: 'two left shoes' } });
+  expect(res.status()).toBe(200);
+  const { results } = await res.json();
+  expect(results.find((r) => r.vin === vNew)).toMatchObject({ ok: true, opened: true });
+  expect(results.find((r) => r.vin === vHas)).toMatchObject({ ok: true, opened: false });   // flagged on its open case, no twin
+  expect(results.find((r) => r.vin === 'SBM-000101-000002').ok).toBe(false);
+  const rows = await q(`SELECT i.vin, i.status, (SELECT count(*)::int FROM inbound_issues ii WHERE ii.item_id = i.id) AS cases,
+                               (SELECT bool_and(ii.not_sellable) FROM inbound_issues ii WHERE ii.item_id = i.id) AS flagged
+                          FROM items i WHERE i.vin = ANY($1) ORDER BY i.vin`, [vins]);
+  for (const r of rows) expect(r).toMatchObject({ status: 'issue', cases: 1, flagged: true });   // still on file, held, one case each
+});

@@ -277,6 +277,7 @@ export const api = {
   inboundIssuePairs: (id) => get(`/api/inbound-issues/get?id=${encodeURIComponent(id)}&pairs=1`),
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
+  markNotSellable: (vins, note = '') => post('/api/inbound-issues/unsellable', { vins, note }),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),
   // Manifest discrepancy report: its cases are on Inbound Issues (docs/context/manifest-reports.md)
   reportManifestDiscrepancy: (body) => post('/api/inbound-issues/manifest-report', body),

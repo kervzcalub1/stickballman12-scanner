@@ -1,4 +1,5 @@
-// One buying request as a CSV — the "Download CSV" button on the request page.
+// One buying request as a CSV — the "Download CSV" button on the request page — and
+// several ticked on the list as ONE file (`buyCartsCsv`), same columns.
 //
 // One row = one pair line (a shoe + size), with the request's own facts repeated on every
 // row rather than written once as a heading: a sheet with heading rows can't be sorted or
@@ -11,7 +12,7 @@
 // BLANK IS NOT ZERO: a quantity nobody set, a price nobody read and a line nobody priced
 // are empty cells, never 0.
 import { toCsv } from './manifestCsv.js';
-import { estDate } from './format.js';
+import { estDate, estToday } from './format.js';
 import { PLATFORMS } from './payout.js';
 
 const REQUEST_STATUS = {
@@ -41,9 +42,12 @@ const CALL_COLS = [
   ['best_platform', 'Best platform'], ['best_payout', 'Best payout'], ['alias', 'Alias price'], ['stockx', 'StockX price'],
 ];
 
-export function buyCartCsv(cart, { buyer = false } = {}) {
+// One request's rows. A request with NO pairs still gets one row (its own facts, the pair
+// cells empty): in a file of many requests, a ticked one that vanished would read as lost.
+function rowsOf(cart) {
   const c = cart || {};
-  const rows = (c.lines || []).map((l) => {
+  const lines = (c.lines || []).length ? c.lines : [{}];
+  return lines.map((l) => {
     const qty = num(l.qty); const shelf = num(l.shelf_price);
     return {
       request: c.cart_code,
@@ -74,7 +78,38 @@ export function buyCartCsv(cart, { buyer = false } = {}) {
       stockx: money(l.stockx_price),
     };
   });
-  return toCsv(buyer ? COLS : [...COLS, ...CALL_COLS], rows);
+}
+
+const colsFor = (buyer) => (buyer ? COLS : [...COLS, ...CALL_COLS]);
+
+export function buyCartCsv(cart, { buyer = false } = {}) {
+  return toCsv(colsFor(buyer), rowsOf(cart));
+}
+
+/** Several requests in ONE file, in the order given: the same columns, each request's rows together. */
+export function buyCartsCsv(carts, { buyer = false } = {}) {
+  return toCsv(colsFor(buyer), (carts || []).flatMap(rowsOf));
 }
 
 export const buyCartCsvName = (cart) => `${String(cart?.cart_code || 'buying-request').replace(/[^\w.-]+/g, '-')}.csv`;
+// Named for the EST day it was taken on, and how many requests are in it.
+export const buyCartsCsvName = (n, day = estToday()) => `buying-requests-${day}-${n}.csv`;
+
+/**
+ * Read every ticked request in full, a few at a time, in the order given. ALL or nothing:
+ * one that can't be read throws, because a file short of a request reads as a complete one.
+ * `get(id)` → the cart; `onProgress(done, total)` after each.
+ */
+export async function readCartsForCsv(ids, get, { onProgress = () => {}, concurrency = 4 } = {}) {
+  const out = new Array(ids.length);
+  let next = 0; let done = 0;
+  async function worker() {
+    while (next < ids.length) {
+      const i = next++;
+      out[i] = await get(ids[i]);
+      onProgress(++done, ids.length);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, worker));
+  return out;
+}

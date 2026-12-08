@@ -241,3 +241,34 @@ test('the paste format, round 2: one amount per field, a whole item count, a lin
   // An ITEM line with no labelled field, among real ones, is listed as left out.
   expect(parseReceipt([I('QTY: 1 | PRICE: 25.00'), 'ITEM | Shoe | 9 | 1 | 25.00'].join('\n')).unread).toEqual(['ITEM | Shoe | 9 | 1 | 25.00']);
 });
+
+// 2026-12-09: a Nike Factory Store receipt found by its order number came back with 30 lines and
+// no style code on any ("no style code found for UPC 198729778208"), while scanning the same UPC
+// at receiving named the shoe and the size. The email parser asks ONE source; the scan asks the chain.
+test('an email receipt’s UPC-only lines get their style code and size from the same lookup a scan uses', async () => {
+  const mod = await import('../api/_lib/receipt-ai.js');
+  const { fillRowsFromUpcs } = await import('../api/cart/receipt-email.js');
+  const keep = mod.IO.resolveUpc;
+  const asked = [];
+  const known = {
+    198729778208: { sku: 'HM6804-114', scannedSize: '10W', fb: { name: "Nike Wmns Vomero 18 'White Midnight Navy'" } },
+    198729846525: { sku: 'HM6804-114', scannedSize: '9.5W', fb: { name: "Nike Wmns Vomero 18 'White Midnight Navy'" } },
+  };
+  mod.IO.resolveUpc = async (u) => { asked.push(u); return known[u] || null; };
+  try {
+    const line = (upc, extra = {}) => ({ sku: '', size: null, qty: 1, totalPrice: 71.04, unitPrice: 71.04, name: 'W NIKE VOMERO 18', upc, source: 'email',
+      note: `W NIKE VOMERO 18 — no style code found for UPC ${upc}. Read it off the box and type it in.`, ...extra });
+    const rows = [
+      line('198729778208'), line('198729846525'), line('198729778208'),
+      line('198729850164'),                                                  // nobody knows this one
+      { sku: 'DD1391-100', size: '9', qty: 1, totalPrice: 50, unitPrice: 50, name: 'Dunk', upc: '196478217290', source: 'email' },   // has its code: not looked up
+    ];
+    const out = await fillRowsFromUpcs(rows);
+    expect(out.map((r) => [r.sku, r.size])).toEqual([['HM6804-114', '10W'], ['HM6804-114', '9.5W'], ['HM6804-114', '10W'], ['', null], ['DD1391-100', '9']]);
+    expect(out[0].note).toBeUndefined();                                     // the "no style code" note went with the gap
+    expect(out[0]).toMatchObject({ qty: 1, totalPrice: 71.04, source: 'email', upc: '198729778208' });
+    expect(out[3].note).toMatch(/198729850164/);                             // still says what to do
+    expect(out[4]).toEqual(rows[4]);
+    expect(asked.sort()).toEqual(['198729778208', '198729846525', '198729850164']);   // each UPC once, a miss included
+  } finally { mod.IO.resolveUpc = keep; }
+});

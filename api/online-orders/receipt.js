@@ -7,7 +7,7 @@ import { send, applySecurity, rateLimit, requireRole, getJsonBody } from '../_li
 import { dbConfigured, getOnlineOrder } from '../_lib/db.js';
 import { checkOrderReceiptNow, receiptLookupConfigured } from '../_lib/online-order-receipts.js';
 import { syncOrderParcelsNow, orderEmailsConfigured } from '../_lib/online-order-shipments.js';
-import { mailDirect } from '../_lib/mailboxes.js';
+import { mail } from '../_lib/mail-reader.js';
 import { emailReceiptByOrderKey, orderKey } from '../_lib/db.js';
 import { actorOf, idOf } from './_shared.js';
 
@@ -21,7 +21,7 @@ export default async function handler(req, res) {
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   const id = idOf((await getJsonBody(req)).id);
   if (!id) return send(res, 400, { ok: false, error: 'Which order?' });
-  await mailDirect();   // is our own mailbox connection on?
+  await mail.status();   // is our own mailbox connection on?
   try {
     const o = await getOnlineOrder(id);
     if (!o) return send(res, 404, { ok: false, error: 'That order no longer exists.' });

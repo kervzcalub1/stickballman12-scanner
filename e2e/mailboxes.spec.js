@@ -211,3 +211,74 @@ test.describe('Settings → Mailboxes (the API)', () => {
     expect((await request.get('/api/mail/search?q=ab', { headers: bearer('admin') })).status()).toBe(400);
   });
 });
+
+// ---- One class for every mail question, and the parser's lookups answered by us (2026-12-09) ----
+test.describe('MailReader: the one way to ask the mailboxes', () => {
+  test('with no mailbox connected and no Make hook there is nothing to ask, and it says so', async () => {
+    const { MailReader, MailError } = await import('../api/_lib/mail-reader.js');
+    const m = new MailReader();
+    m.receiptHook = () => ''; m.orderEmailsHook = () => '';
+    // (this suite's mail_accounts row is paused, so direct reading is off unless a dev has one connected)
+    const st = await m.status();
+    test.skip(st.on, 'a real mailbox is connected in this database');
+    await expect(m.findReceipt('W998877')).rejects.toMatchObject({ kind: 'unconfigured' });
+    await expect(m.orderEmails('W998877')).rejects.toBeInstanceOf(MailError);
+    expect(m.canFindReceipts()).toBe(false);
+  });
+  test('a hook that is not an https address is a misconfiguration, not "no email"', async () => {
+    const { MailReader } = await import('../api/_lib/mail-reader.js');
+    const m = new MailReader();
+    m.receiptHook = () => 'MAKE_RECEIPT_PARSER_URL=https://hook.example/abc';
+    expect(m.receiptHookMisconfigured()).toBe(true);
+    const st = await m.status();
+    test.skip(st.on, 'a real mailbox is connected in this database');
+    await expect(m.findReceipt('W998877')).rejects.toMatchObject({ kind: 'misconfigured' });
+  });
+});
+
+test.describe('the receipt parser’s own lookups', () => {
+  test('a model’s answer is read in the fixed format; a made-up or missing code is not a code', async () => {
+    const { readNameAnswer } = await import('../api/_lib/receipt-parser/lookups.js');
+    const a = readNameAnswer('STYLE: ib6651-001\nNAME: Air Jordan 4 Retro\nCOLORWAY: Black/Black\nBRAND: Jordan\nCONFIDENCE: High\nSOURCE: see https://www.nike.com/t/x (nike)\nREASON: matches BK/BK.');
+    expect(a).toMatchObject({ found: true, style_sku: 'IB6651-001', brand: 'Jordan', confidence: 'high', source_url: 'https://www.nike.com/t/x' });
+    expect(readNameAnswer('STYLE: NONE\nCONFIDENCE: low\nREASON: not found')).toMatchObject({ found: false, style_sku: null, confidence: null });
+    expect(readNameAnswer('**STYLE**: `IH8223`').style_sku).toBe('IH8223');
+    expect(readNameAnswer('STYLE: UNKNOWN').found).toBe(false);       // letters only: not a style code
+    expect(readNameAnswer('I could not find it.').found).toBe(false);
+  });
+  test('the parser’s three web calls are answered here: a name once (then from memory), a UPC by the scanner’s lookup; anything else passes through', async () => {
+    test.skip(!db, 'needs a database');
+    const L = await import('../api/_lib/receipt-parser/lookups.js');
+    const name = `E2E MBX SHOE ${stamp}-BK/BK`;
+    const keep = { ...L.IO };
+    const prevKey = process.env.OPENAI_API_KEY; const prevOff = process.env.RECEIPT_NAME_AI;
+    let asked = 0; const passed = [];
+    process.env.OPENAI_API_KEY = 'test-key'; delete process.env.RECEIPT_NAME_AI;
+    L.IO.askModel = async () => { asked += 1; return { found: true, cached: false, style_sku: 'IB6651-001', product_name: 'E2E Shoe', colorway: 'Black/Black', brand: 'Jordan', confidence: 'high', source_url: null, reason: 'e2e' }; };
+    L.IO.fetch = async (url) => { passed.push(String(url)); return { ok: true, status: 200, json: async () => ({ via: 'passed-through' }) }; };
+    const hook = 'https://hook.us2.make.com/gp1redg9l3dwhq3o5f7ee8ga5m5m4wdk';
+    const post = (body) => ({ method: 'POST', body: JSON.stringify(body) });
+    try {
+      const [a, b] = await Promise.all([L.parserFetch(hook, post({ name, store: 'champs' })), L.parserFetch(hook, post({ name: ` ${name.toLowerCase()} `, store: 'champs' }))]);
+      expect(await a.json()).toMatchObject({ ok: true, found: true, style_sku: 'IB6651-001', cached: false });
+      expect((await b.json()).style_sku).toBe('IB6651-001');
+      expect(asked).toBe(1);                                             // two lines, one question
+      const again = await (await L.parserFetch(hook, post({ name, store: 'champs' }))).json();
+      expect(again).toMatchObject({ found: true, cached: true, style_sku: 'IB6651-001' });
+      expect(asked).toBe(1);                                             // remembered
+      expect(passed).toEqual([]);                                        // Make was not asked
+      // The model call failing is not a dead end: the Make helper is asked, as before.
+      L.IO.askModel = async () => { throw new Error('boom'); };
+      expect(await (await L.parserFetch(hook, post({ name: `${name} other`, store: 'champs' }))).json()).toEqual({ via: 'passed-through' });
+      expect(passed).toEqual([hook]);
+      // Anything that is not one of the three is passed on untouched.
+      await L.parserFetch('https://stickballman12.com/api/sku-lookup?sku=IH8223', { method: 'GET' });
+      expect(passed.at(-1)).toContain('/api/sku-lookup');
+    } finally {
+      Object.assign(L.IO, keep);
+      if (prevKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevKey;
+      if (prevOff !== undefined) process.env.RECEIPT_NAME_AI = prevOff;
+      await db.query(`DELETE FROM receipt_name_styles WHERE receipt_name LIKE 'E2E MBX SHOE %' OR receipt_name LIKE 'e2e mbx shoe %'`);
+    }
+  });
+});

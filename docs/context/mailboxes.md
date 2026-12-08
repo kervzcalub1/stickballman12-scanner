@@ -7,6 +7,48 @@ mailboxes picks what every receipt and cost lookup trusts.
 Server: `api/_lib/mailboxes.js`, `api/mail/accounts.js`, `api/mail/search.js`. Tests: `e2e/mailboxes.spec.js`.
 It finishes what receipts.md calls "Reading the mailboxes ourselves" (Phase 0 probe, Phase 1 trial).
 
+## MailReader — the one class every feature calls (2026-12-09)
+Owner: "the Gmail and Yahoo parser should be a specific class that we can just call whenever we need it".
+`api/_lib/mail-reader.js` exports the class and its one instance:
+
+```js
+import { mail } from '../_lib/mail-reader.js';
+await mail.status()                 // { on, gmail, receipts, orderEmails }
+await mail.search('SP2515272')      // every email carrying it, Gmail + Yahoo → { emails, errors }
+await mail.read(account, folder, uid)
+await mail.findReceipt('T0300…')    // order # → the shop's email → { found, payload, via }
+await mail.orderEmails('1Z16G2…')   // [{ subject, from, date, text }] (Gmail All Mail)
+await mail.parse(email)             // one raw email → { post, parsed } (the receipt parser)
+await mail.check({ by, since })     // "Check mailboxes"
+mail.canFindReceipts() / mail.canFindOrderEmails()   // the same answers without awaiting
+```
+
+**A feature that needs mail calls these and nothing else**: no IMAP, no Make webhook, no fallback of its
+own. The Make way back lives ONLY inside `findReceipt` / `orderEmails` (asked when our connection is off
+or fails; throws `MailError` with `kind` unconfigured · misconfigured · timeout · failed). Callers today:
+`cart/receipt-email`, `online-order-receipts`, `online-order-shipments`, `cost-emails`, `receipts/sweep`,
+`mail/search`. `mailboxes.js` is the connection underneath (IMAP, accounts, positions) and is not
+imported by features.
+
+## The parser's own lookups, answered by us (2026-12-09)
+`parser.make.js` is a byte-for-byte copy of Make's parser, so its lookups are web calls. It makes them
+through the `fetch` it is handed, and `api/_lib/receipt-parser/lookups.js` (`parserFetch`) answers them:
+
+| The parser calls | Was | Now |
+|---|---|---|
+| name → style code (Champs / Foot Locker print only "NIKE M CAITLIN 1-YL/BL/PK") | Make 6286830: data store → Gemini + Google Search | `styleByName`: table **`receipt_name_styles`** (found codes only) → an OpenAI model with **web search** (`RECEIPT_NAME_MODEL`, default gpt-5.4-mini; the same instructions and answer format). One question per name however many lines carry it. **No `OPENAI_API_KEY`, `RECEIPT_NAME_AI=off`, or the call fails → the Make helper is asked as before.** |
+| UPC → style + size (Nike) | one StockX proxy call per line, all at once | the scanner's `resolveUpc` chain (StockX → Nike feed → our stock → Alias), 5 at a time, answered in the proxy's shape |
+| Yahoo folder search | Make 6283660 | our own connection (only reached if the parser is handed no emails, which we never do) |
+
+Why the UPC row: a 30-pair Nike Factory Store receipt (order T03000000E86H9W, 2026-12-09) came back with no
+style code on any line — the proxy had nothing for the UPCs — while scanning one at receiving named
+HM6804-114 size 10W. Buying requests also run `fillRowsFromUpcs` (buy-cart.md) for the size / check-digit notes.
+
+**Not verified on a live key:** the local `OPENAI_API_KEY` is invalid, so the web-search call was checked
+against OpenAI's Responses API docs only (`tools: [{ type: 'web_search' }]`, text in
+`output[].content[].text`). The first real Champs / Foot Locker receipt on production is its test; the
+Make fallback covers a failure. The Make data store's remembered names (150985) were NOT imported.
+
 ## What it replaces
 Three Make scenarios did all our mail reading. Each now has a direct path, used **when at least one
 mailbox is connected and the switch is on** (`mailDirect()`); otherwise the Make hook is called as before.
@@ -17,8 +59,8 @@ mailbox is connected and the switch is on** (`mailDirect()`); otherwise the Make
 | 6282792 order # → email → parsed receipt | `MAKE_RECEIPT_PARSER_URL` | `lookupReceipt` | `cart/receipt-email.js`, `online-order-receipts.js` |
 | 7082222 "Order emails" (text of every email with a number) | `MAKE_ORDER_EMAILS_URL` | `orderEmails` (+ `joinOrderEmails`) | `cost-emails.js`, `online-order-shipments.js` |
 
-**Still on Make:** the Champs / Foot Locker name → style code helper (6286830, inside `parser.make.js`),
-which costs credits per new name. Buying-request Telegram cards no longer use Make at all.
+**Nothing in the mail path needs Make any more** once both mailboxes are connected and `OPENAI_API_KEY` works
+(see "The parser's own lookups"). Make stays wired as the way back; it is not called while ours answers.
 
 ## Connecting (Settings → Mailboxes)
 - Provider (Gmail · Yahoo · AOL · iCloud — a **fixed host list**, the caller cannot name a host), the
@@ -86,6 +128,7 @@ not asked at all** — so with only one of the two mailboxes connected, the othe
 warns about exactly that.
 
 ## Tables (needs `db:setup`)
+`receipt_name_styles` (name_key PK, style_sku, product_name, colorway, brand, confidence, source_url) ·
 `mail_accounts` (provider, username, mailbox UNIQUE, host, folders JSONB, pass_enc, enabled,
 last_ok_at / last_error) · `mail_account_folders` (account_id, folder, uidvalidity, last_uid,
 read_count, error). Not in `LIVE_TABLES` (only Settings reads them). The trial tables

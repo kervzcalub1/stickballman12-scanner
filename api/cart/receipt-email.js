@@ -35,23 +35,20 @@ import { cartVisibleTo, requireBuyerAccess } from '../_lib/buycart.js';
 import { presignPutUrl, getObject, r2Configured } from '../_lib/r2.js';
 import { parseReceiptEmail } from '../_lib/receipt-parser/index.js';
 import { checkReceiptRead } from '../../src/lib/receiptCheck.js';
-import { mailDirect, mailDirectOn, lookupReceipt } from '../_lib/mailboxes.js';
+import { resolveReceiptUpcs, IO as UPC_IO } from '../_lib/receipt-ai.js';
+import { sized } from './receipt-upcs.js';
+import { gtinValid } from '../../src/lib/gtin.js';
+import { mail, MailError } from '../_lib/mail-reader.js';
 
 const TIMEOUT_MS = 45_000;
 // The scenario caps its own text at ~64 KB; this is a belt for the braces.
 const MAX_TEXT = 128 * 1024;
 
-// Trimmed, because a value pasted into a dashboard arrives with a newline more often
-// than not, and `fetch` throws on it rather than stripping it. A value that is set but
-// is not a URL is a misconfiguration and is reported as one, not as a search failure.
-export const hookUrl = () => String(process.env.MAKE_RECEIPT_PARSER_URL || '').trim();
-// Either way of searching: our own connection to the mailboxes (Settings → Mailboxes), or Make.
-export const receiptEmailConfigured = () => !!hookUrl() || mailDirectOn();
-export const receiptEmailMisconfigured = () => {
-  const v = hookUrl();
-  if (!v) return false;
-  try { return new URL(v).protocol !== 'https:'; } catch { return true; }
-};
+// The search goes through the one MailReader (api/_lib/mail-reader.js): our own connection to the
+// mailboxes, with the Make scenario as its way back. These three are kept for what imports them.
+export const hookUrl = () => mail.receiptHook();
+export const receiptEmailConfigured = () => mail.canFindReceipts();
+export const receiptEmailMisconfigured = () => mail.receiptHookMisconfigured();
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
 const str = (v, max) => { const s = String(v ?? '').trim(); return s ? s.slice(0, max) : null; };
@@ -128,6 +125,42 @@ export async function readingFromEmailText({ text, subject = '', from = '', date
     email: { subject, from, date_iso: out.parsed.received_at, folder, text: null },
   });
 }
+
+/**
+ * Lines the email names only by UPC (a Nike store receipt prints no style code) → their style
+ * code and size, through the SAME lookup a scan at receiving uses (`resolveUpc`: StockX, Nike's
+ * feed, our own stock, Alias). The parser asks one source, once, for every line at the same
+ * moment; on a 30-pair receipt that came back empty for all of them (2026-12-09) while the
+ * scanner named each pair. Lines that already have a style code are not touched.
+ * Exported for the test.
+ */
+const UPC_AT_ONCE = 5;
+export async function fillRowsFromUpcs(rows) {
+  const need = rows.filter((r) => r.upc && !r.sku && gtinValid(r.upc));
+  if (!need.length) return rows;
+  // Asked a few at a time, each UPC once; the pass below goes line by line and finds every
+  // answer (a miss included) already there.
+  const cache = new Map();
+  const upcs = [...new Set(need.map((r) => r.upc))];
+  for (let i = 0; i < upcs.length; i += UPC_AT_ONCE) {
+    const batch = upcs.slice(i, i + UPC_AT_ONCE);
+    batch.forEach((u) => cache.set(u, Promise.resolve().then(() => UPC_IO.resolveUpc(u)).catch(() => null)));
+    await Promise.all(batch.map((u) => cache.get(u)));
+  }
+  // Without the "no style code found" note the reading put on them: the lookup writes its own.
+  const done = await resolveReceiptUpcs(need.map(({ note, ...r }) => r), [], { cache });
+  const byRow = new Map(need.map((r, i) => [r, done[i]]));
+  return rows.map((r) => {
+    const hit = byRow.get(r);
+    if (!hit) return r;
+    return hit.sku ? sized({ ...hit, sku: String(hit.sku).toUpperCase().slice(0, 40) }) : { ...r, note: hit.note || r.note };
+  });
+}
+const withUpcs = async (reading) => {
+  if (!reading?.rows?.length) return reading;
+  try { return { ...reading, rows: await fillRowsFromUpcs(reading.rows) }; }
+  catch (e) { console.error('[cart/receipt-email] upc lookup', e.message); return reading; }
+};
 
 /** A file written by fileEmailAsReceipt, split back into its header lines and the email's text. */
 export function splitFiledEmail(raw) {
@@ -206,7 +239,7 @@ export default async function handler(req, res) {
         return send(res, 409, { ok: false, error: 'That receipt is not an email.' });
       if (!r2Configured()) return send(res, 503, { ok: false, error: 'File storage is not configured.' });
       const filed = splitFiledEmail((await getObject(file.r2_key)).toString('utf8'));
-      const reading = await readingFromEmailText(filed);
+      const reading = await withUpcs(await readingFromEmailText(filed));
       await logCartEvent({
         cartId, kind: 'receipt_email_read', actor: user,
         body: reading
@@ -221,56 +254,25 @@ export default async function handler(req, res) {
 
     // After the access checks, not before: whether this server can search a mailbox is
     // an answer for somebody allowed to ask, and a stranger gets the same 403 either way.
-    const direct = (await mailDirect()).on;
-    if (!direct && !receiptEmailConfigured())
-      return send(res, 503, { ok: false, error: 'Finding receipts by email is not configured on this server.' });
-    if (!direct && receiptEmailMisconfigured()) {
-      console.error('[cart/receipt-email] MAKE_RECEIPT_PARSER_URL is set but is not an https URL');
-      return send(res, 503, { ok: false, error: 'Finding receipts by email is misconfigured on this server (the webhook URL is not a valid https address).' });
-    }
-
-    let r; let payload;
-    let viaMake = !direct;
-    if (direct) {
-      // Our own server searches the connected mailboxes (api/_lib/mailboxes.js) — no Make.
-      try {
-        const out = await lookupReceipt(transactionId);
-        payload = out.found ? out.payload : { ok: false, error: 'not_found' };
-        r = { ok: out.found, status: out.found ? 200 : 404 };
-      } catch (e) {
-        // The reason (a cancelled app password, say) is on the mailbox in Settings, for an admin.
-        console.error('[cart/receipt-email] mailboxes', e.message);
-        if (hookUrl() && !receiptEmailMisconfigured()) viaMake = true;   // Make is still set up: ask it instead
-        else return send(res, 502, { ok: false, error: 'The mailbox search is not working right now. Upload the receipt instead, and tell an admin to check Settings → Mailboxes.' });
-      }
-    }
-    if (viaMake) {
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-      try {
-        r = await fetch(hookUrl(), {
-          method: 'POST',
-          signal: ac.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ transaction_id: transactionId }),
+    let payload;
+    try {
+      const out = await mail.findReceipt(transactionId, { timeoutMs: TIMEOUT_MS });
+      if (!out.found) {
+        await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”${body.auto === true ? ' (the number printed on the uploaded receipt)' : ''}` });
+        return send(res, 200, {
+          ok: true, found: false, transactionId,
+          error: 'No email with that number in the ordering mailboxes. Check the number, or upload the receipt instead.',
         });
-        payload = await r.json().catch(() => null);
-      } finally { clearTimeout(timer); }
-    }
-
-    // The scenario's own "no such email" is a 404 WITH its JSON body — an answer, not a
-    // fault. Make itself also answers 404 for a webhook id nobody is listening on, with a
-    // plain "Not Found" body: that is a mis-set URL and must not read as "no receipt".
-    if (payload && payload.ok === false && payload.error === 'not_found') {
-      await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”${body.auto === true ? ' (the number printed on the uploaded receipt)' : ''}` });
-      return send(res, 200, {
-        ok: true, found: false, transactionId,
-        error: 'No email with that number in the ordering mailboxes. Check the number, or upload the receipt instead.',
-      });
-    }
-    if (!r.ok || !payload || payload.ok !== true) {
-      console.error('[cart/receipt-email] make', r.status, JSON.stringify(payload || '').slice(0, 300));
-      return send(res, 502, { ok: false, error: 'The mailbox search did not answer. Try again in a moment, or upload the receipt.' });
+      }
+      payload = out.payload;
+    } catch (e) {
+      if (!(e instanceof MailError)) throw e;
+      console.error('[cart/receipt-email]', e.kind, e.message);
+      if (e.kind === 'unconfigured') return send(res, 503, { ok: false, error: 'Finding receipts by email is not configured on this server.' });
+      if (e.kind === 'misconfigured') return send(res, 503, { ok: false, error: 'Finding receipts by email is misconfigured on this server (the webhook URL is not a valid https address).' });
+      if (e.kind === 'timeout') return send(res, 504, { ok: false, error: 'The mailbox search took too long. Try again, or upload the receipt.' });
+      // The reason (a cancelled app password, say) is on the mailbox in Settings, for an admin.
+      return send(res, 502, { ok: false, error: 'The mailbox search did not answer. Try again in a moment, or upload the receipt. If it keeps failing, an admin should check Settings → Mailboxes.' });
     }
 
     const auto = body.auto === true;
@@ -296,6 +298,9 @@ export default async function handler(req, res) {
       } catch (e) { console.error('[cart/receipt-email] local read', e.message); }
     }
 
+    // A line the email names only by its UPC gets its style code and size the way a scan does.
+    reading = await withUpcs(reading);
+
     // Asked by the page itself: filed only now that it is known to carry lines.
     if (auto && reading.rows.length) await fileIt();
 
@@ -312,15 +317,7 @@ export default async function handler(req, res) {
     const { text, ...email } = reading.email;   // the text is on file, not in the answer
     return send(res, 200, { ok: true, found: true, transactionId, ...reading, email, file });
   } catch (e) {
-    const aborted = e.name === 'AbortError';
-    // Enough to tell a bad env value from a network fault without printing the secret:
-    // the host and the path length are diagnostic, the path itself is the credential.
-    let target = '(unparseable URL)';
-    try { const u = new URL(hookUrl()); target = `${u.host} path=${u.pathname.length}ch${u.search ? ' +query' : ''}`; } catch { /* noted above */ }
-    console.error('[cart/receipt-email]', e.name, e.message, e.cause?.code || '', '→', target);
-    return send(res, aborted ? 504 : 500, {
-      ok: false,
-      error: aborted ? 'The mailbox search took too long. Try again, or upload the receipt.' : 'Could not search for that receipt.',
-    });
+    console.error('[cart/receipt-email]', e.name, e.message);
+    return send(res, 500, { ok: false, error: 'Could not search for that receipt.' });
   }
 }

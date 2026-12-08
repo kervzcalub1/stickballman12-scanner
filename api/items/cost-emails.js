@@ -11,7 +11,7 @@
 // warehouse + PH. A run only READS until 'apply'; apply fills blanks, never overwrites.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, costEmailScope, getCostEmailRun, createCostEmailRun, costEmailRunBusy, setCostEmailRunStatus, touchCostEmailRun } from '../_lib/db.js';
-import { mailDirect } from '../_lib/mailboxes.js';
+import { mail } from '../_lib/mail-reader.js';
 import { runCostEmails, applyCostEmailRun, costEmailsConfigured, runIsStale } from '../_lib/cost-emails.js';
 
 const ymd = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null);
@@ -25,7 +25,7 @@ export default async function handler(req, res) {
   if (!rateLimit(req, { windowMs: 60_000, max: 120 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   const by = user.name || user.username || null;
-  await mailDirect();   // is our own mailbox connection on? (remembered for the configured checks below)
+  await mail.status();   // is our own mailbox connection on? (remembered for the configured checks below)
 
   try {
     if (req.method === 'GET') {

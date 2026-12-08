@@ -6,7 +6,8 @@ import {
   RULES, numericField, coerceToMask, styleCode, shoeSize, candidateKeys, pickUnique, gtinOk, gtinField,
   diffRules, auditEntry, auditLine, digitLookalikes,
 } from '../src/lib/ocrNormalize.js';
-import { ordersFromText, slipDetails, confusableKeys, matchOurOrder, ocrLines } from '../src/lib/cancellations.js';
+import { ordersFromText, slipDetails, confusableKeys, matchOurOrder, ocrLines, flagsFor } from '../src/lib/cancellations.js';
+import { pickTurn } from '../api/_lib/cancelOcr.js';
 
 test('a digits-only field: I l | → 1, O Q D → 0, S → 5, B → 8, Z → 2 — and nothing else', () => {
   expect(numericField('1O6557O37')).toMatchObject({ raw: '1O6557O37', value: '106557037', rules: [RULES.NUMERIC_COERCE], changed: true });
@@ -150,6 +151,49 @@ test('the cancellations reader keeps the raw characters beside the number it rec
   expect(slipDetails('SKU: DH3162-100\nSIZE: 9W').read).toBeUndefined();
   // Two shapes fit: the read is kept as it is (the catalogue settles it on the server).
   expect(slipDetails('SKU: 1O2463 102').sku).toBe('1O2463-102');
+});
+
+// ── A photo taken sideways or upside down (live 2026-12-04) ──────────────────────────
+test('which way is up: the turn with clearly more real words wins; otherwise the photo is left alone', () => {
+  const look = (words, confidence) => ({ words, confidence });
+  // Measured on real slips: upright 21 words / 57 %, upside down 10 / 32 %, sideways ≤ 1.
+  expect(pickTurn({ 0: look(10, 32), 90: look(1, 35), 180: look(21, 57), 270: look(1, 36) })).toBe(180);
+  expect(pickTurn({ 0: look(0, 42), 90: look(12, 31), 180: look(1, 36), 270: look(22, 54) })).toBe(270);
+  expect(pickTurn({ 0: look(21, 57), 90: look(1, 35), 180: look(10, 32), 270: look(1, 31) })).toBe(0);   // already upright
+  expect(pickTurn({ 0: look(5, 60), 90: look(0, 30), 180: look(6, 62), 270: look(0, 30) })).toBe(0);     // not clearly better: no turn
+  expect(pickTurn({ 0: look(0, 0), 90: look(2, 90), 180: look(0, 0), 270: look(0, 0) })).toBe(0);        // two words is not a slip
+  expect(pickTurn({ 0: null, 90: null, 180: null, 270: null })).toBe(0);
+});
+
+test('a slip photographed upside down or sideways is turned upright and read', async () => {
+  test.setTimeout(240_000);
+  const sharp = (await import('sharp')).default;
+  const line = (y, size, text) => `<text x="60" y="${y}" font-family="Arial, Helvetica, sans-serif" font-size="${size}" font-weight="bold">${text}</text>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1300"><rect width="100%" height="100%" fill="#fff"/>
+    ${line(140, 46, 'Purchase Order ID:')}${line(220, 46, 'PO-211-06604634606710344')}${line(330, 40, 'Order Date: Dec 3, 2026')}
+    ${line(440, 40, 'Shipping Service: UPS Ground')}${line(560, 40, 'Product Details')}${line(660, 40, 'Combination Black Smoke Grey')}
+    ${line(820, 70, 'BRAND: NIKE')}${line(940, 70, 'SKU: FZ8605-002')}${line(1060, 70, 'SIZE: 7.5W')}</svg>`;
+  const upright = await sharp(Buffer.from(svg)).jpeg({ quality: 90 }).toBuffer();
+  const { readCancellationLocally } = await import('../api/_lib/cancelOcr.js');
+  for (const turn of [180, 90]) {
+    const r = await readCancellationLocally(await sharp(upright).rotate(turn).jpeg({ quality: 90 }).toBuffer(), null);
+    expect(r.orders.map((o) => [o.order_number, o.platform, o.sku]), `turned ${turn}`).toEqual([['PO-211-06604634606710344', 'temu', 'FZ8605-002']]);
+    // Upside down is never read as it is. Sideways sometimes is (tesseract's page mode can follow
+    // a quarter-turn by itself) — then nothing was turned; when it isn't, the turn is the right one.
+    if (turn === 180) expect(r.turned).toBe(180);
+    else expect([undefined, 360 - turn]).toContain(r.turned);
+  }
+  // Upright as sent: read as before, and nothing says it was turned.
+  const asSent = await readCancellationLocally(upright, null);
+  expect(asSent.orders[0].order_number).toBe('PO-211-06604634606710344');
+  expect(asSent.turned).toBeUndefined();
+});
+
+test('a number shaped like ANOTHER platform’s is flagged where the row’s platform has no shape of its own', () => {
+  expect(flagsFor({ platform: 'sg', order_number: 'PO-211-06604634606710344' })).toContain('format');     // a Temu number on a Stadium Goods row
+  expect(flagsFor({ platform: 'temu', order_number: 'PO-211-06604634606710344' })).toEqual([]);
+  expect(flagsFor({ platform: 'sg', order_number: 'FAR02077816' })).toEqual([]);                           // its own slip number: no shape, no flag
+  expect(flagsFor({ platform: 'tiktok', order_number: '576461413038785752' })).toEqual([]);
 });
 
 test('the page line appears only while the row still holds the value it explains', () => {

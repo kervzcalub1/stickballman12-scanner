@@ -860,6 +860,34 @@ test('Stadium Goods: a slip number on file gives the row its Shopify order and s
   }
 });
 
+// ── Sent under the wrong platform, but the number is one of OUR orders (live 2026-12-04) ──
+test('a Temu number sent as Stadium Goods is recorded as our Temu order, with its shoe; an unknown one is flagged for its shape', async ({ request }) => {
+  await q(`DELETE FROM cancellation_tg_ctx WHERE key LIKE 'chat:%7710001'`);
+  sent.length = 0;
+  const s = String(Date.now()).slice(-9);
+  const po = `PO-211-06604634${s}`; const other = `PO-211-07704634${s}`;
+  const key = po.replace(/-/g, '');
+  try {
+    await q(`INSERT INTO shopify_order_index (shopify_order_id, name, channel, platform, numbers, number_texts, numbers_canon, lines, ordered_at)
+      VALUES ($1, '#37045', 'e2e-cx', 'temu', $2::text[], $3::text[], $4::text[], $5::jsonb, now())`,
+    [`e2e-cx-temu-${s}`, [key], [po], [canonKey(key)], JSON.stringify([{ style: 'FZ8605-002', size: '7.5W', name: 'Nike Wmns A One Black Smoke Grey' }])]);
+    // The floor tapped Stadium Goods; the number is exactly one of our Temu orders: that wins.
+    await hook(request, { from: TG_WH, body: { text: `/sg ${po}` } });
+    expect(await lastSaid(TG_WH)).toMatch(new RegExp(`✅ <b>Temu · 1</b>\\n<code>${po}</code> · FZ8605-002 · 7.5W`));
+    const row = (await list(request)).rows.find((r) => r.order_number === po);
+    expect(row).toMatchObject({ platform: 'temu', order_match: 'shopify', sku: 'FZ8605-002', size: '7.5W', flags: [] });
+    expect(row.note).toMatch(/Sent as Stadium Goods; this number is our Temu order/);
+    // A Temu-shaped number that is none of our orders stays where the sender put it — flagged.
+    await hook(request, { from: TG_WH, body: { text: `/sg ${other}` } });
+    await lastSaid(TG_WH, 2);
+    expect((await list(request)).rows.find((r) => r.order_number === other)).toMatchObject({ platform: 'sg', flags: expect.arrayContaining(['format']) });
+  } finally {
+    await q(`DELETE FROM cancellations WHERE order_number IN ($1, $2)`, [po, other]);
+    await q(`DELETE FROM shopify_order_index WHERE channel = 'e2e-cx'`);
+    await q(`DELETE FROM cancellation_tg_ctx WHERE key LIKE 'chat:%7710001'`);
+  }
+});
+
 // ── A photo no number was read off is sent back; a reply to it carries the number (2026-11-26) ──
 test('a photo with no number read is sent back, and a reply to THAT copy with the number fills that photo\'s row', async ({ request }) => {
   await q(`DELETE FROM cancellation_tg_ctx WHERE key LIKE 'chat:%7710001'`);

@@ -175,7 +175,68 @@ export function settleWithThird(merged, third, first = [], second = []) {
   return kept;
 }
 
+// ── A photo taken sideways or upside down (live 2026-12-04) ──────────────────────────
+// sharp's .rotate() only follows the orientation the PHONE wrote into the file, and Telegram
+// strips that from a compressed photo — so a slip photographed upside down arrived upside down
+// and read as noise ("MG'L :3ZIS" for "SIZE: 7.5W"), no number. tesseract's own orientation
+// detector needs a model we don't ship; a quick look each way up does the same job. Measured
+// on three real slips × four turns: the upright turn had the most real words AND the highest
+// confidence 12 times of 12 (21 words / 57 % against 10 / 32 % upside down, ≤ 1 word sideways).
+const words = (t) => (String(t || '').match(/\b[A-Za-z]{4,}\b/g) || []).length;
+/** Which quarter-turn stands the picture upright: 0, 90, 180 or 270 — 0 unless another is clearly better. */
+export function pickTurn(looks) {
+  const score = (l) => (l ? l.words * Math.max(1, l.confidence) : 0);
+  const best = [90, 180, 270].reduce((a, t) => (score(looks[t]) > score(looks[a]) ? t : a), 90);
+  // Clearly: at least four real words that way up, and twice what the picture scores as it is.
+  return (looks[best]?.words || 0) >= 4 && score(looks[best]) >= 2 * score(looks[0]) ? best : 0;
+}
+async function uprightTurn(buf) {
+  const sharp = (await import('sharp')).default;
+  const { createWorker, PSM } = await import('tesseract.js');
+  let worker; let timer;
+  try {
+    worker = await createWorker('eng', 1, { langPath: REPO_ROOT, gzip: false, cachePath: tmpdir() });
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+    const run = async () => {
+      const looks = {};
+      for (const turn of [0, 90, 180, 270]) {
+        const small = await sharp(buf).rotate(turn).resize({ width: 1000, height: 1000, fit: 'inside' }).greyscale().normalise().png().toBuffer();
+        const r = await worker.recognize(small).catch(() => null);
+        looks[turn] = r ? { words: words(r.data.text), confidence: r.data.confidence || 0 } : null;
+      }
+      return pickTurn(looks);
+    };
+    const late = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('orientation look timed out')), TIMEOUT_MS); });
+    return await Promise.race([run(), late]);
+  } finally {
+    clearTimeout(timer);
+    if (worker) await worker.terminate().catch(() => {});
+  }
+}
+
+/**
+ * The picture read as it arrived; and when that finds NO order number, turned upright (if it
+ * clearly isn't) and read again. `turned` = the quarter-turn applied, kept on the row.
+ */
 export async function readCancellationLocally(buf, platform = null) {
+  const asSent = await readUpright(buf, platform);
+  if (asSent.orders.length) return asSent;
+  try {
+    const sharp = (await import('sharp')).default;
+    const flat = await sharp(buf).rotate().toBuffer();   // the phone's own orientation first, baked in
+    const turn = await queued(() => uprightTurn(flat));
+    if (!turn) return asSent;
+    // PNG: turning must not cost a second round of JPEG loss (thin print barely reads as it is).
+    const again = await readUpright(await sharp(flat).rotate(turn).png().toBuffer(), platform);
+    // Upright text is the better record either way: the slip's words, SKU and size read from it.
+    return { ...again, turned: turn };
+  } catch (e) {
+    console.warn('[cancellations] turning the photo upright failed:', e.message);
+    return asSent;
+  }
+}
+
+async function readUpright(buf, platform = null) {
   const { first: a, second: b } = await queued(() => readWith(buf, ['first', 'second']));
   const first = ordersFromText(a, platform);
   const second = b == null ? null : ordersFromText(b, platform);

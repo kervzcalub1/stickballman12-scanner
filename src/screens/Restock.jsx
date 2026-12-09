@@ -9,8 +9,9 @@ import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
-import { PH_DATETIME } from '../lib/format.js';
-import { STATE_LABEL, WINDOW_CHOICES, restockPaste, buyListNote, styleKey, sizeKey, codesOf } from '../lib/restock.js';
+import { PH_DATETIME, estToday } from '../lib/format.js';
+import { STATE_LABEL, WINDOW_CHOICES, restockPaste, buyListNote, styleKey, sizeKey, codesOf, fastSellerSheets } from '../lib/restock.js';
+import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
 
 const FILTERS = [['', 'All'], ['sold_out', 'Sold out'], ['low', 'Running low'], ['sizes_out', 'Sizes sold out']];
 const when = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
@@ -31,6 +32,9 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
   const [note, setNote] = useState('');
   const [scanSize, setScanSize] = useState('');
   const [starting, setStarting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  // Fast sellers = every good seller, the most sold first (low or not); the Restock list = the jobs.
+  const fast = tab === 'fast';
   const [limit, setLimit] = useState(PAGE);
   const asked = useRef(0);
   // Which submit of the search box is the latest. A barcode takes a moment to resolve; by the
@@ -41,14 +45,14 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
   async function load() {
     const mine = ++asked.current;
     try {
-      const r = await api.restock({ q, state, covered: covered === '1', limit });
+      const r = await api.restock(fast ? { q, limit, view: 'fast' } : { q, state, covered: covered === '1', limit });
       if (mine !== asked.current) return;          // an older answer for a filter no longer on screen
       setData(r); setError('');
     } catch (e) { if (e.unauthorized) return onSignOut(); if (mine === asked.current) setError(e.message); }
   }
-  useEffect(() => { load(); }, [q, state, covered, limit]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [q, state, covered, limit, fast]); // eslint-disable-line react-hooks/exhaustive-deps
   // A different search or filter starts from the first page again.
-  useEffect(() => { setLimit(PAGE); }, [q, state, covered]);
+  useEffect(() => { setLimit(PAGE); }, [q, state, covered, fast]);
   // restock_rows is replaced by every run; app_settings carries the run's state (running / done / error).
   useLive(['restock_rows', 'app_settings'], load, { mount: false, minGap: 4000 });
 
@@ -63,7 +67,7 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
     try {
       // Digits only can be a STYLE CODE typed without its hyphen (315122111 = 315122-111) as
       // well as a barcode: if a shoe on the list answers to it, it was a style code.
-      const hit = await api.restock({ q: t, limit: 1 });
+      const hit = await api.restock({ q: t, limit: 1, view: fast ? 'fast' : '' });
       if (stale()) return;
       if (hit.rows.length) { setNote(''); setQ(t); return; }
       // A box barcode: find which shoe (and size) it is, then search that shoe.
@@ -100,7 +104,25 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
     finally { setStarting(false); }
   }
 
+  // The report Alex is sent: EVERY fast seller (not the page on screen, not the search), read
+  // fresh, as one Excel file — it keeps its column widths and colours on a phone, a CSV does not.
+  async function exportFast() {
+    setExporting(true); setError('');
+    try {
+      const r = await api.restock({ view: 'fast', limit: 100000 });
+      if (!r.rows.length || !r.snapshot) { setError('There is no fast seller to export yet. Press Refresh first.'); return; }
+      const day = estToday();
+      const bytes = buildXlsxBook(fastSellerSheets(r.rows, { snapshot: r.snapshot || {}, updated: r.counts?.at ? when(r.counts.at) : '', made: when(Date.now()) }));
+      const url = URL.createObjectURL(new Blob([bytes], { type: XLSX_MIME }));
+      const a = document.createElement('a'); a.href = url; a.download = `Fast-sellers-${day}.xlsx`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    finally { setExporting(false); }
+  }
+
   const c = data?.counts || {};
+  // Settings is an admin's tab: anyone else who lands on ?tab=settings is on the Restock list.
+  const onSettings = tab === 'settings' && !!data?.canEdit;
   const run = data?.run;
   const running = !!run?.running || starting;
   // The window and numbers the list ON SCREEN was worked out with — not the settings as they
@@ -114,36 +136,38 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
   return (
     <div className="app">
       <TopBar title="Restock" onHome={onHome} onSignOut={onSignOut} />
-      {data?.canEdit && (
-        <div className="tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={tab !== 'settings'} className={`tab${tab !== 'settings' ? ' active' : ''}`} onClick={() => setTab('list')}>Restock list</button>
-          <button type="button" role="tab" aria-selected={tab === 'settings'} className={`tab${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')}>Settings &amp; Telegram</button>
-        </div>
-      )}
-      {tab === 'settings' && data?.canEdit
+      <div className="tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={!fast && !onSettings} className={`tab${!fast && !onSettings ? ' active' : ''}`} onClick={() => setTab('list')}>Restock list</button>
+        <button type="button" role="tab" aria-selected={fast} className={`tab${fast ? ' active' : ''}`} onClick={() => setTab('fast')}>Fast sellers</button>
+        {data?.canEdit && <button type="button" role="tab" aria-selected={onSettings} className={`tab${onSettings ? ' active' : ''}`} onClick={() => setTab('settings')}>Settings &amp; Telegram</button>}
+      </div>
+      {onSettings
         ? <RestockSettings onSignOut={onSignOut} onSaved={load} />
         : (
           <>
             <div className="card rs-head">
               <div className="rs-head-row">
                 <p className="muted sm rs-rule">
-                  {s ? <>A shoe is here when it sold <b>{s.minSold} or more pairs in the last {s.windowDays} days</b> (every channel) and is sold out, has under <b>{s.lowDays} days</b> of stock left, or has a size at zero. Stock is what Shopify holds now.</> : 'Loading…'}
+                  {!s ? 'Loading…' : fast
+                    ? <>Every shoe that sold <b>{s.minSold} or more pairs in the last {s.windowDays} days</b> (every channel), the most sold first, whether it is low or not. Stock is what Shopify holds now.</>
+                    : <>A shoe is here when it sold <b>{s.minSold} or more pairs in the last {s.windowDays} days</b> (every channel) and is sold out, has under <b>{s.lowDays} days</b> of stock left, or has a size at zero. Stock is what Shopify holds now.</>}
                 </p>
                 <div className="rs-run">
                   <span className="muted sm" data-testid="rs-updated">
                     {running ? 'Working it out… about half a minute' : c.at ? `Updated ${when(c.at)}` : 'Not worked out yet'}
                   </span>
                   <button type="button" className="btn" disabled={running} onClick={refresh}>{running ? 'Working…' : 'Refresh'}</button>
+                  {fast && <button type="button" className="btn primary" disabled={exporting || !c.fast} onClick={exportFast} data-testid="rs-export">{exporting ? 'Making the file…' : 'Download Excel'}</button>}
                 </div>
               </div>
               {run?.state === 'error' && !running && <p className="error rs-err">The last refresh did not finish: {run.error}{c.at ? ' The list below is the last good one.' : ''}</p>}
               <form className="xl-search" onSubmit={search}>
-                <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Search any shoe — name or style code — or scan a box barcode" aria-label="Search a shoe" autoComplete="off" />
+                <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={fast ? 'Search the fast sellers — name or style code — or scan a box barcode' : 'Search any shoe — name or style code — or scan a box barcode'} aria-label="Search a shoe" autoComplete="off" />
                 <button type="submit" className="btn primary">Search</button>
                 {q && <button type="button" className="btn" onClick={clear}>Clear</button>}
               </form>
               {note && <p className="muted sm rs-note">{note}</p>}
-              {!q && (
+              {!q && !fast && (
                 <div className="rs-filters">
                   <div className="seg" role="group" aria-label="Show">
                     {FILTERS.map(([k, label]) => (
@@ -164,17 +188,21 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
             {!data && !error && <p className="muted">Loading…</p>}
             {data && !data.rows.length && (
               <div className="card muted">
-                {q ? `No shoe matching “${q}” is listed on Shopify or sold in the last ${s?.windowDays} days. Check the style code on the box label and search again.`
-                  : !c.at ? 'The list has not been worked out yet. Press Refresh.'
-                    : 'Nothing to restock: no good seller is low or sold out.'}
+                {fast && q ? `No fast seller matches “${q}”. A shoe that sold fewer than ${s?.minSold} pairs in the last ${s?.windowDays} days is not on this tab — search it on the Restock list tab.`
+                  : q ? `No shoe matching “${q}” is listed on Shopify or sold in the last ${s?.windowDays} days. Check the style code on the box label and search again.`
+                    : !c.at ? 'The list has not been worked out yet. Press Refresh.'
+                      : fast ? `No shoe sold ${s?.minSold} or more pairs in the last ${s?.windowDays} days.`
+                        : 'Nothing to restock: no good seller is low or sold out.'}
               </div>
             )}
             {data && data.rows.length > 0 && (
               <>
-                <p className="muted sm rs-count">{q ? `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'} matching “${q}” — every shoe listed or sold, good seller or not` : `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'}`}</p>
+                <p className="muted sm rs-count">{fast
+                  ? (q ? `${data.rows.length} fast seller${data.rows.length === 1 ? '' : 's'} matching “${q}”` : `${data.more ? `The top ${data.rows.length} of ${c.fast}` : data.rows.length} fast seller${c.fast === 1 ? '' : 's'}, the most sold first. Download Excel has all of them.`)
+                  : q ? `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'} matching “${q}” — every shoe listed or sold, good seller or not` : `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'}`}</p>
                 <div className="rs-list">
-                  {data.rows.map((r) => (
-                    <Shoe key={r.style} r={r} windowDays={s.windowDays} isOpen={isOpen(r)} scanSize={isOpen(r) ? scanSize : ''}
+                  {data.rows.map((r, i) => (
+                    <Shoe key={r.style} r={r} rank={fast && !q ? i + 1 : 0} windowDays={s.windowDays} isOpen={isOpen(r)} scanSize={isOpen(r) ? scanSize : ''}
                       onToggle={() => setOpen(isOpen(r) ? '' : r.style)} buyingPath={buyingPath} />
                   ))}
                 </div>
@@ -201,7 +229,7 @@ function noListText(note, windowDays) {
   return `Nothing to buy: stock, unlisted pairs, pre-sell pairs and pairs on the way already cover ${windowDays} days of sales.`;
 }
 
-function Shoe({ r, windowDays, isOpen, onToggle, scanSize, buyingPath }) {
+function Shoe({ r, rank, windowDays, isOpen, onToggle, scanSize, buyingPath }) {
   const [copied, setCopied] = useState('');
   const paste = restockPaste(r);
   async function copy() {
@@ -216,7 +244,7 @@ function Shoe({ r, windowDays, isOpen, onToggle, scanSize, buyingPath }) {
       <button type="button" className="rs-shoe-head" aria-expanded={isOpen} onClick={onToggle}>
         <img className="rs-img" src={r.image || '/logo.png'} alt="" loading="lazy" />
         <span className="rs-main">
-          <span className="rs-name">{r.name}</span>
+          <span className="rs-name">{rank > 0 && <span className="rs-rank">#{rank}</span>}{r.name}</span>
           <span className="muted sm">{r.style}{r.last_sold ? ` · last sold ${r.last_sold}` : ''}{!r.on_shopify ? ' · no Shopify listing' : ''}</span>
           <span className="rs-facts">
             <span className={`badge rs-b-${r.state}`}>{STATE_LABEL[r.state]}</span>

@@ -1,11 +1,12 @@
-// GET /api/restock?q=&state=&covered=1&limit=  ->  { ok, rows, more, counts, snapshot, run, settings, canEdit }
+// GET /api/restock?q=&state=&covered=1&limit=&view=fast  ->  { ok, rows, more, counts, snapshot, run, settings, canEdit }
 //
 // `snapshot` carries the window and numbers the saved rows were made with — the page labels
 // them with those, never with settings changed since.
 //
 // The restock list (docs/context/restock.md): good sellers that are low or sold out, read
 // from `restock_rows` — the table the server job fills. Read-only and cheap; a search looks
-// at every shoe that sold in the window, good seller or not.
+// at every shoe that sold in the window, good seller or not. `view=fast` = the Fast sellers
+// tab: every good seller, the most sold first, low or not (a search narrows THAT list).
 import { send, applySecurity, rateLimit, requireRole, isPrivileged } from './_lib/util.js';
 import { dbConfigured, readRestockView } from './_lib/db.js';
 import { readRestockRun, readRestockSettings, restockRunning, jobRow, snapshotOf } from './_lib/restock.js';
@@ -23,7 +24,7 @@ export default async function handler(req, res) {
     const q = String(u.searchParams.get('q') || '').trim().slice(0, 80);
     const st = String(u.searchParams.get('state') || '');
     // Rows, counts and the note they were made with: ONE saved list (one database snapshot).
-    const view = await readRestockView({ q, state: JOB_STATES.includes(st) ? st : '', covered: u.searchParams.get('covered') === '1', limit: u.searchParams.get('limit') });
+    const view = await readRestockView({ q, state: JOB_STATES.includes(st) ? st : '', covered: u.searchParams.get('covered') === '1', limit: u.searchParams.get('limit'), view: u.searchParams.get('view') === 'fast' ? 'fast' : '' });
     const snapshot = snapshotOf(view.snapshot);
     // Rows whose note cannot be read have no window to be labelled with. Better no list
     // than "sold 12" under a number of days we are guessing.

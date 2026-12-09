@@ -354,6 +354,72 @@ export function restockOrder(a, b) {
 /** The rows that are a restock job: a good seller, low or out, and not already covered. */
 export const needsRestock = (r) => r.good && JOB_STATES.includes(r.state) && !r.covered;
 
+/** Fast sellers = every good seller, the most sold first — low or not. */
+export const fastOrder = (a, b) => (b.sold - a.sold) || String(a.style).localeCompare(String(b.style));
+
+const REPORT_TONE = { sold_out: 'bad', low: 'warn', sizes_out: 'info', unknown: 'muted', ok: 'good' };
+/** The status as the report words it: a low or sold-out shoe that pairs already cover says so. */
+export const reportStatus = (r) => `${STATE_LABEL[r.state] || r.state}${r.covered && JOB_STATES.includes(r.state) ? ' (covered)' : ''}`;
+/**
+ * The Fast sellers report, as the sheets of one Excel file (src/lib/xlsx.js buildXlsxBook):
+ *   Fast sellers      every good seller, ranked by pairs sold;
+ *   Need to restock   the ones that are a job now (needsRestock), worst first;
+ *   Buy list by size  a row per size worth buying on those jobs;
+ *   About             when the numbers were worked out, the rule, the counts, what each column is.
+ * Pure: `rows` are the page's rows (every good seller), `snapshot` what they were worked out
+ * with, `updated` / `made` text the caller formats in EST.
+ */
+export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '' } = {}) {
+  const w = snapshot.windowDays;
+  const good = rows.filter((r) => r.good).slice().sort(fastOrder);
+  const status = { label: 'Status', tone: (x) => x.tone };
+  const shoeCols = [
+    { label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: `Sold (${w} days)`, type: 'int' }, { label: 'In stock', type: 'int' },
+    { label: 'Days of stock left', type: 'dec' }, status, { label: 'Sizes sold out', maxWidth: 30 },
+    { label: 'Here, not listed', type: 'int' }, { label: 'On pre-sell', type: 'int' }, { label: 'On the way', type: 'int' },
+    { label: 'Approved to buy', type: 'int' }, { label: 'Suggested buy', type: 'int' }, { label: 'Last sold' },
+  ];
+  // A row is an array with a `tone` on it: the Status column reads it, the sheet ignores it.
+  const shoeRow = (r, lead = []) => Object.assign([
+    ...lead, r.style, String(r.name || '').replace(/\s+/g, ' ').trim(), r.sold, r.state === 'unknown' ? null : r.stock, r.state === 'unknown' ? null : r.days_left, reportStatus(r),
+    r.state === 'sold_out' ? 'All' : (r.sizes_out || []).join(', '), r.not_listed || null, r.presell || null, r.incoming || null,
+    // A number to buy only where buying IS the next step: not on a healthy shoe, a covered one,
+    // or one whose stock is unknown — the same shoes the Buy list by size leaves out.
+    r.approved || null, (needsRestock(r) && r.suggest) || null, r.last_sold || '',
+  ], { tone: r.covered && JOB_STATES.includes(r.state) ? 'muted' : REPORT_TONE[r.state] });
+  const jobs = good.filter(needsRestock).sort(restockOrder);
+  const bySize = jobs.flatMap((r) => (r.sizes || []).filter((z) => z.suggest > 0).map((z) => Object.assign(
+    [r.style, r.name, z.size || 'No size', z.unknown ? null : z.stock, z.sold, z.suggest, reportStatus(r)], { tone: REPORT_TONE[r.state] },
+  )));
+  const shoes = (c) => `${c} shoe${c === 1 ? '' : 's'}`;   // words, so the cell is not a number stored as text
+  const n = (k) => shoes(good.filter((r) => r.state === k && !r.covered).length);
+  const about = [
+    ['Fast sellers report', ''],
+    ['Report made', made], ['Numbers worked out', updated], ['', ''],
+    ['Fast seller', `Sold ${snapshot.minSold} or more pairs in the last ${w} days, every sales channel`],
+    ['Running low', `Under ${snapshot.lowDays} days of stock left at the pace of those ${w} days`],
+    ['Stock', 'What Shopify holds now'], ['', ''],
+    ['Fast sellers', shoes(good.length)], ['Sold out', n('sold_out')], ['Running low', n('low')], ['Sizes sold out', n('sizes_out')],
+    ['Low or out, already covered', shoes(good.filter((r) => r.covered && JOB_STATES.includes(r.state)).length)],
+    ['In stock', shoes(good.filter((r) => r.state === 'ok').length)], ['Stock unknown', shoes(good.filter((r) => r.state === 'unknown').length)], ['', ''],
+    ['Here, not listed', 'Pairs in the warehouse that are not on Shopify yet'],
+    ['On pre-sell', 'Pairs still for sale on Pre-sell Listings'],
+    ['On the way', 'Pairs on purchase orders that have not arrived'],
+    ['Approved to buy', 'Pairs approved on a buying request, no order yet. Shown, not counted as cover'],
+    ['Covered', 'Pairs here, on pre-sell or on the way already cover it, so buying more is not the next step'],
+    ['Suggested buy', `What another ${w} days of the same sales would need, less stock and cover. Given only for a shoe that needs restocking. A starting number, not an order`],
+    ['Stock unknown', 'Shopify has no quantity for a size of this shoe, so no stock or buy number is given'],
+  ];
+  return [
+    { sheetName: 'Fast sellers', header: 'fill', columns: [{ label: '#', type: 'int' }, ...shoeCols], rows: good.map((r, i) => shoeRow(r, [i + 1])) },
+    { sheetName: 'Need to restock', header: 'fill', columns: shoeCols, rows: jobs.map((r) => shoeRow(r)) },
+    { sheetName: 'Buy list by size', header: 'fill',
+      columns: [{ label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'Size' }, { label: 'In stock', type: 'int' }, { label: `Sold (${w} days)`, type: 'int' }, { label: 'Buy', type: 'int' }, status],
+      rows: bySize },
+    { sheetName: 'About', header: 'fill', columns: [{ label: 'About this report', maxWidth: 30 }, { label: '', maxWidth: 110 }], rows: about.slice(1) },
+  ];
+}
+
 // A label a buying screen reads as a size: 9, 10.5, 9W, 7Y, 10C, 5.5GS …
 export const isSizeLabel = (v) => /^\d{1,2}(\.\d)?\s?[A-Za-z]{0,2}$/.test(String(v ?? '').trim());
 /**

@@ -18570,14 +18570,23 @@ const readNote = async (q) => restockNote((await q('SELECT value FROM app_settin
  * A search looks at EVERY shoe, good seller or not, by name or by any of the codes typed
  * ("A / B" finds a shoe saved under either). `more` = there are rows past `limit`.
  */
-export async function readRestockView({ q = '', state = '', covered = false, limit = 200, _between = null } = {}) {
+export async function readRestockView({ q = '', state = '', covered = false, limit = 200, view = '', _between = null } = {}) {
   const term = String(q || '').trim();
   // No ceiling a list could outgrow: "Show more" must reach the last shoe, and the table
   // holds one row per shoe we carry (about 1,400), so the whole of it is a bounded answer.
   const lim = Math.max(1, Math.min(1_000_000, Math.round(Number(limit)) || 200));
   return restockRead(async (query) => {
     let rows;
-    if (term) {
+    const fast = view === 'fast';
+    if (fast) {
+      // Fast sellers: EVERY good seller, the most sold first — low or not. A search narrows it.
+      const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const codes = term.split(/[/,|]/).map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean).map((c) => `%${c}%`);
+      rows = await query(`
+        SELECT * FROM restock_rows
+         WHERE good AND ($1 = '' OR name ILIKE $2 OR coalesce(nullif(codes, ''), regexp_replace(upper(style), '[^A-Z0-9]', '', 'g')) LIKE ANY($3::text[]))
+         ORDER BY sold DESC, style LIMIT $4`, [term, like, codes, lim + 1]);
+    } else if (term) {
       const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const codes = term.split(/[/,|]/).map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean).map((c) => `%${c}%`);
       // `codes` = every code the shoe goes by (it is shown under one; an order, a box or the
@@ -18600,8 +18609,8 @@ export async function readRestockView({ q = '', state = '', covered = false, lim
              count(*) FILTER (WHERE NOT covered AND state = 'sizes_out')::int AS sizes_out,
              count(*) FILTER (WHERE covered)::int                             AS covered
         FROM restock_rows WHERE ${RESTOCK_JOB}`);
-    const [all] = await query('SELECT count(*)::int AS n, max(computed_at) AS at FROM restock_rows');
-    return { rows: rows.slice(0, lim), more: rows.length > lim, counts: { ...c, shoes: all.n, at: all.at }, snapshot: await readNote(query) };
+    const [all] = await query('SELECT count(*)::int AS n, count(*) FILTER (WHERE good)::int AS fast, max(computed_at) AS at FROM restock_rows');
+    return { rows: rows.slice(0, lim), more: rows.length > lim, counts: { ...c, fast: all.fast, shoes: all.n, at: all.at }, snapshot: await readNote(query) };
   });
 }
 

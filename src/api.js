@@ -360,6 +360,8 @@ export const api = {
   },
   // Sign off the audit on a batch received without a manifest.
   batchAudit: (batchId, note) => post('/api/batches/audit', { batchId, note }),
+  // "Take it": claim / hand back a no-manifest audit so two people never work one batch.
+  batchAuditTake: (batchId, action = 'take', takenAt) => post('/api/batches/audit-take', { batchId, action, takenAt }),
   batchGet: (id) => get(`/api/batches/get?id=${encodeURIComponent(id)}`),
   itemLookup: (code) => get(`/api/items/lookup?code=${encodeURIComponent(code)}`),
   shopifyCheck: (sku) => get(`/api/items/shopify-check?sku=${encodeURIComponent(sku)}`),
@@ -735,6 +737,8 @@ export const api = {
   cartAudit: (cartId, cards) => post('/api/cart/audit', { cartId, scope: 'money', cards }),
   cartAuditGoods: (cartId, note) => post('/api/cart/audit', { cartId, scope: 'goods', note }),
   cartClose: (cartId) => post('/api/cart/close', { cartId }),
+  // "Take it": claim / hand back the audit of a request so two auditors never work one.
+  cartAuditTake: (cartId, action = 'take', takenAt) => post('/api/cart/audit-take', { cartId, action, takenAt }),
   cartCancel: (cartId, reason) => post('/api/cart/close', { cartId, cancel: true, reason }),
   cartDelete: (cartId, reason) => post('/api/cart/delete', { cartId, reason }),
   // A documented loss — its own ending, never a force-close wearing `closed`.

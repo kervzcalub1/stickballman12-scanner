@@ -18,6 +18,7 @@ import { issueTypeLabel } from '../lib/constants.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { ReceivingEvidence } from '../components/ReceivingEvidence.jsx';
+import { AuditTake } from '../components/AuditTake.jsx';
 import { evidenceCount } from '../lib/receivingEvidence.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { batchPayoutSummary } from '../lib/payout.js';
@@ -124,6 +125,21 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
   // looked up once, so the auditor is pointed at the manifest to check against.
   const [auditing, setAuditing] = useState(null);
   const [auditBusy, setAuditBusy] = useState(false);
+  // "Take it": claim (or hand back) a pending no-manifest audit, from the list row or the
+  // batch itself. Re-reads either way — a refusal means somebody else got there first,
+  // and the row has to show their name.
+  async function takeAudit(batchId, action, takenAt) {
+    setError('');
+    let failed = '';
+    try { await api.batchAuditTake(Number(batchId), action, takenAt); }
+    catch (err) { if (err.unauthorized) return onSignOut(); failed = err.message; }
+    if (selId) await loadDetail(Number(selId)); else await loadLists();
+    if (failed) {
+      setError(failed);
+      // On the list the message sits above the filters, off screen on a phone — bring it into view.
+      if (!selId) window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
   const [trackedPo, setTrackedPo] = useState(null);
   // Orders whose labels carry this (unlinked) batch's tracking numbers — "you probably
   // forgot to pick the order" (PO-100107). Loaded only for an unlinked batch.
@@ -549,12 +565,17 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
                   </div>
                   {canAudit && (
                     <div className="batch-report-btns">
+                      <AuditTake row={b} canTake onAct={(what, at) => takeAudit(b.id, what, at)} />
                       {!b.po_id && trackedPo && onOpenPo && (
                         <button className="btn ghost sm" onClick={() => onOpenPo(trackedPo.id)}>Open {trackedPo.po_code}</button>
                       )}
-                      <button className="btn primary sm" onClick={() => setAuditing({ note: '' })}>Mark audited</button>
+                      {/* Held by somebody else: theirs to sign. The server refuses it too. */}
+                      <button className="btn primary sm" disabled={!!b.audit_taken_by && !b.audit_taken_mine}
+                        title={b.audit_taken_by && !b.audit_taken_mine ? `${b.audit_taken_by} took this audit` : ''}
+                        onClick={() => setAuditing({ note: '' })}>Mark audited</button>
                     </div>
                   )}
+                  {!canAudit && <AuditTake row={b} />}
                 </>
               )}
             </div>
@@ -909,8 +930,12 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     : [];
   const hits = found?.batches ?? localHits;
 
+  // A pending no-manifest audit carries "Take it" on its row. The row is itself a button,
+  // so the control sits beside it rather than inside it.
+  const auditPending = (b) => b.manifest_received === false && !b.audited_at;
   const row = (b, { showKind = false } = {}) => (
-    <button className="batch-nav-row" key={b.id} onClick={() => openBatch(b.id)}>
+    <div className={`batch-nav-item ${auditPending(b) ? 'has-take' : ''}`} key={b.id}>
+    <button className="batch-nav-row" onClick={() => openBatch(b.id)}>
       <div className="batch-nav-main">
         <span className="batch-code">{b.batch_code}
           {b.merged_into_code
@@ -944,6 +969,8 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       </span>
       <span className="batch-caret">▸</span>
     </button>
+    {auditPending(b) && <AuditTake row={b} canTake={canAudit} compact onAct={(what, at) => takeAudit(b.id, what, at)} />}
+    </div>
   );
 
   return (

@@ -1300,6 +1300,13 @@ await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audited_at TIMESTAMPTZ`)
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audited_by TEXT`);
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audit_note TEXT`);
 await sql(`CREATE INDEX IF NOT EXISTS batches_audit_pending_idx ON batches (id) WHERE manifest_received = false AND audited_at IS NULL`);
+/* "Take it" (2026-12-05): one person claims an audit before working it, so two people
+   never work the same one. Held until they release it, an admin releases it, or (batches)
+   the audit is signed. `_key` is the account (`actorKey`: user id, or env:<login>), the
+   name is what the row shows. Same three columns on buy_carts, below. */
+await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audit_taken_by TEXT`);
+await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audit_taken_by_key TEXT`);
+await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS audit_taken_at TIMESTAMPTZ`);
 // Inherited from the batch at intake, then cleared per unit on release. Per ITEM rather
 // than read off the batch every time, because release is per unit: half a shipment can be
 // spoken for and the other half listed, and the batch is one row.
@@ -1981,6 +1988,10 @@ await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS goods_audited_at TIMES
 await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS goods_audited_by TEXT`);
 await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS goods_audited_by_id BIGINT`);
 await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS goods_audited_by_key TEXT`);
+// "Take it" on a request that needs auditing — see the batches columns of the same name.
+await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS audit_taken_by TEXT`);
+await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS audit_taken_by_key TEXT`);
+await sql(`ALTER TABLE buy_carts ADD COLUMN IF NOT EXISTS audit_taken_at TIMESTAMPTZ`);
 
 // A request that can never be completed. NOT a force-close: the status says out loud
 // that the company took a loss, the reason is required, and it is a different word from

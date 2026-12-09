@@ -2193,6 +2193,60 @@ sides look at, and the buyer may still want the receipt and money in front of th
 PO is not created here — `Start packing this shipment` raised it, before packing began.
 Covered at the end of the pack test in `e2e/buy-cart.spec.js`.
 
+## "Take it" — one auditor per request (2026-12-05)
+An auditor puts a request that needs auditing **under their name before working it**, so two
+of them never audit the same one. Same idea as the PH grid's row presence, but **persistent
+and a hard gate** — an audit runs for hours or days, not the seconds a price edit takes.
+
+- **Columns** `buy_carts.audit_taken_by` (name shown) · `audit_taken_by_key` (`actorKey`) ·
+  `audit_taken_at`. The same three are on `batches` for the no-manifest audit
+  (`docs/context/receiving.md`); the rule is shared: `auditHeldByOther` / `auditTakeFor` in
+  `api/_lib/buycart.js`.
+- **`POST /api/cart/audit-take { cartId, action: 'take' | 'release' }` → `{ ok, take }`** (the
+  claim only, never the request — the screens re-read through `cart/get` / `cart/list`).
+  `audit_buying` is checked BEFORE the request is looked up; take also needs "not the
+  approver" and `receipted` / `audited`. `takeBuyCartAudit` locks the row and takes it in one
+  transaction, and the same statement writes `audit_taken` only when the claim is new — one
+  acquisition is one trail entry however many taps arrive; the loser gets 409 "*X already
+  took this audit*". Release = the holder, or an admin for anybody's — and it releases **the
+  claim that was on screen**: the client sends back the `audit_taken_at` it was showing
+  (`takenAt`), and a claim that changed hands since (even back to the same person) is 409
+  "*X has this audit now*", never released. Your own claim may be released without the stamp;
+  somebody else's never. `audit_taken` / `audit_released` are in `AUDIT_ONLY_EVENTS` (a buyer
+  never sees them) and carry the name with **no `actor_id`** — for a real account that id is
+  the claim key.
+- **While somebody else holds it, every audit write is 409 with their name:** `cart/audit`
+  (money and goods), `cart/audit-extras` (cards and notes), `cart/close` (close and write
+  off; cancel is not an audit act and is untouched). **Admins are refused too** — they
+  release it first, so a claim is never silently walked over. Nobody holding it = no gate:
+  taking is not required before auditing.
+- **The gate is in the WRITE, not only the handler.** A handler reads, checks, then writes —
+  a take landing in between must still win. So every gated statement carries
+  Two shapes, and a new audit write must use one of them:
+  - a write to **the cart row itself** (`closeBuyCart`, `writeOffBuyCart`,
+    `goodsAuditBuyCart`, and `auditBatch` on its batch) carries
+    `(audit_taken_by_key IS NULL OR audit_taken_by_key = <me>)` in its own WHERE;
+  - a write to **other rows** — cards, trail entries (`auditBuyCart`, `addAuditNote`,
+    `addAuditGiftCard`, `removeAuditGiftCard`) — goes through `auditGatedTx`: ONE transaction
+    that locks the cart row, runs a gate statement that raises under that lock, then the
+    write, its trail entry and the totals. A predicate read from another row's statement is
+    NOT enough: it can read "free" while a take holds the row, then land after it.
+  Either way a refused write throws `AuditHeldError` (`e.auditHeld` → 409) and leaves nothing
+  half-written.
+- **Close and write off clear the claim** — a finished request has nothing to hold and no
+  button to release it with.
+- **The raw key never leaves the server.** `send()` in `api/_lib/util.js` — the one door every
+  response leaves by — drops `audit_taken_by_key` from any payload (many reads hand whole
+  `batches` / `buy_carts` rows to the browser). Screens get `audit_taken_mine` /
+  `audit_taken_can_release` for THAT viewer from `auditTakeFor` (the client has no user id to
+  compare with). A buyer gets none of it.
+- **Screens.** `AuditTake` (`src/components/AuditTake.jsx`): **Take it** → "You’re on this" +
+  Release; everybody else sees "*Name* is on this". On the queue rows (table and phone
+  cards) for `receipted` / `audited`, and as a strip above the audit on the request, where
+  the audit panel, Sign off the shipment, Close and Write off are disabled for others.
+- **No expiry.** A claim stays until released; an admin releases one left behind.
+- Tests: `e2e/audit-take.spec.js`.
+
 ## Two audits, not one
 Step 7 is **7a money** (`scope:'money'`) and **7b goods** (`scope:'goods'`) on the same
 endpoint, stamped into `audited_*` and `goods_audited_*`.

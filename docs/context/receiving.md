@@ -610,6 +610,17 @@ against anything, so until a named person signs it off:
   `POST /api/batches/audit` → `auditBatch` sets `audited_at/by/note` **only if
   manifest_received = false AND audited_at IS NULL** (a second signature is 409, never an
   overwrite; a batch received WITH a manifest is 409 too).
+- **"Take it" (2026-12-05).** A pending audit carries a **Take it** button on its Batches
+  row and in the audit block: it goes under that person's name ("You’re on this" / "*Name* is
+  on this" for everybody else) and `batches/audit` refuses anybody else — admins included —
+  with the holder's name until it is released (holder, or an admin). Signing the audit clears
+  it. `POST /api/batches/audit-take { batchId, action }`, columns `batches.audit_taken_by /
+  _by_key / _at`; list/full/open-list send `audit_taken_mine` + `audit_taken_can_release`
+  per viewer, never the key (`send()` drops it from every response). The claim is checked in
+  the sign-off statement itself; a release names the claim on screen (`takenAt` = its
+  `audit_taken_at`) and never clears one taken since; and a PH account gets 404 from take,
+  release AND sign-off on a kind it never sees (the PO link preview carries no claim). Shared rule and the buying-request twin:
+  `docs/context/buy-cart.md` → "Take it". `e2e/audit-take.spec.js`.
 - **PH does these audits too (2026-10-14).** The same tile is in `PH_ATTENTION`
   (`src/lib/ph.js`, opens `/ph/batches?audit=pending`), and the PH Batches page is
   `readOnly canAudit` — every other warehouse button stays hidden, but **Mark audited**

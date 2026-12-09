@@ -11,9 +11,9 @@
 // read back. Its number is still encrypted: a card number is a card number. Same audit privilege,
 // and same "you approved it, you can't audit it" rule as the audit itself. Suppliers see none of it.
 import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
-import { getBuyCart, getBuyCartFull, addAuditGiftCard, removeAuditGiftCard, logCartEvent, dbConfigured } from '../_lib/db.js';
+import { getBuyCart, getBuyCartFull, addAuditGiftCard, removeAuditGiftCard, addAuditNote, dbConfigured } from '../_lib/db.js';
 import { encryptSecret, maskTail, secretsConfigured } from '../_lib/secrets.js';
-import { requireAuditPrivilege, cartCloseChecks, redactCartForViewer } from '../_lib/buycart.js';
+import { requireAuditPrivilege, auditHeldByOther, cartCloseChecks, redactCartForViewer } from '../_lib/buycart.js';
 
 const money = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null; };
 
@@ -31,6 +31,10 @@ export default async function handler(req, res) {
   if (!rateLimit(req, { windowMs: 60_000, max: 60 }))
     return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
 
+  // Somebody else took this audit ("Take it") — its cards and notes are theirs to write.
+  const held = auditHeldByOther(cart, user);
+  if (held) return send(res, 409, { ok: false, error: held });
+
   const answer = async () => {
     const full = await getBuyCartFull(cartId);
     return send(res, 200, { ok: true, cart: redactCartForViewer(full, user), checks: await cartCloseChecks(full) });
@@ -40,7 +44,8 @@ export default async function handler(req, res) {
     if (body.action === 'note') {
       const note = String(body.note ?? '').trim().slice(0, 2000);
       if (note.length < 3) return send(res, 400, { ok: false, error: 'Write the note first.' });
-      await logCartEvent({ cartId, kind: 'audit_note', actor: user, body: note });
+      if (!(await addAuditNote({ cartId, note, actor: user })))
+        return send(res, 409, { ok: false, error: 'This request changed first — refresh and look again.' });
       return answer();
     }
 
@@ -72,6 +77,8 @@ export default async function handler(req, res) {
 
     return send(res, 400, { ok: false, error: 'Unknown action.' });
   } catch (e) {
+    // Taken by somebody else between the check above and the write ("Take it").
+    if (e.auditHeld) return send(res, 409, { ok: false, error: e.message });
     // The shape of the failure, never the statement: it could carry a card number.
     console.error('[cart/audit-extras]', e.message);
     return send(res, 500, { ok: false, error: 'Could not save that.' });

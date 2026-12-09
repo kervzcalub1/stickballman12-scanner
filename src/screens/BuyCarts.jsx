@@ -20,6 +20,7 @@ import { cartSkuSearch, CART_SKU_SEARCH_MIN } from '../lib/buycartRules.js';
 import { downloadCSV } from '../lib/csv.js';
 import { buyCartsCsv, buyCartsCsvName, readCartsForCsv } from '../lib/buycartCsv.js';
 import { BuyCart } from './BuyCart.jsx';
+import { AuditTake } from '../components/AuditTake.jsx';
 
 const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 // A request with nothing approved or funded yet has no money figure, which is different
@@ -111,6 +112,18 @@ export function BuyCarts({ user, onHome, onSignOut }) {
   const [asking, setAsking] = useState(false);
 
   const isBuyer = user.role === 'supplier';
+  // "Take it": an auditor puts a request that needs auditing under their name before
+  // working it, so two of them never audit the same one. Offered while there is an audit
+  // to do; the name stays on the row for everybody on the desk.
+  const canAudit = !isBuyer && hasPriv(user, 'audit_buying');
+  const auditable = (c) => !isBuyer && ['receipted', 'audited'].includes(c.status);
+  async function takeAudit(id, action, takenAt) {
+    let failed = '';
+    try { await api.cartAuditTake(id, action, takenAt); }
+    catch (e) { if (e.unauthorized) return onSignOut(); failed = e.message; }
+    await load();
+    if (failed) setErr(failed);
+  }
   // Ticked requests, for ONE CSV of them all. Only what is on screen counts: a tick on a
   // request the filters have since hidden is not exported behind the reader's back.
   const [sel, setSel] = useState(() => new Set());
@@ -359,6 +372,8 @@ export function BuyCarts({ user, onHome, onSignOut }) {
                     <span><i>Cards</i> {moneyOr(c.gc_total)}</span>
                   </span>
                 </button>
+                {/* Beside the card, not inside it: the card is one big button. */}
+                {auditable(c) && <AuditTake row={c} canTake={canAudit} onAct={(what, at) => takeAudit(c.id, what, at)} />}
               </li>
             );
           })}
@@ -393,6 +408,7 @@ export function BuyCarts({ user, onHome, onSignOut }) {
                     <td>
                       <span className={`po-chip ${s.cls}`}>{s.label}</span>
                       {stillAdding(c) && <span className="po-chip warn bc-list-chip">Still adding</span>}
+                      {auditable(c) && <AuditTake row={c} canTake={canAudit} compact onAct={(what, at) => takeAudit(c.id, what, at)} />}
                     </td>
                     {!isBuyer && <td>{c.buyer_name}</td>}
                     <td>{merchantLabel(c.gc_merchant) || <span className="muted">Not picked</span>}</td>

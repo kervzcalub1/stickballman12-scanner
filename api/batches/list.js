@@ -13,6 +13,7 @@
 // enforced HERE from the session role, never from a query parameter the client sends.
 import { send, applySecurity, requireRole } from '../_lib/util.js';
 import { listBatches, searchBatches, dbConfigured } from '../_lib/db.js';
+import { auditTakeFor } from '../_lib/buycart.js';
 
 // One page of rows. Both lists and the search use it, so "page 2" means the same
 // thing everywhere and the client can label a pager without guessing.
@@ -55,7 +56,7 @@ export default async function handler(req, res) {
     // The window count rides on every row; an empty page has no row to carry it, which
     // is only true when there is nothing to count (or you paged past the end).
     const total = batches[0]?.total_count ?? 0;
-    return send(res, 200, { ok: true, batches, total, page, pageSize: PAGE_SIZE, searched: !!q });
+    return send(res, 200, { ok: true, batches: batches.map((b) => auditTakeFor(b, user)), total, page, pageSize: PAGE_SIZE, searched: !!q });
   } catch (e) {
     console.error('[batches/list]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load batches.' });

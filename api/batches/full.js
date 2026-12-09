@@ -3,6 +3,7 @@
 // item (grouped by box on the client, VIN → history). (Feature 7)
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { getBatchWithBoxes, getBatchOnlineOrder, payoutSnapshotsForBatch, dbConfigured, PH_EXCLUDED_KINDS } from '../_lib/db.js';
+import { auditTakeFor } from '../_lib/buycart.js';
 import { orderCode } from '../../src/lib/onlineOrders.js';
 
 export default async function handler(req, res) {
@@ -37,7 +38,7 @@ export default async function handler(req, res) {
     let payout = null;
     try { payout = await payoutSnapshotsForBatch(id); }
     catch (e) { console.warn('[batches/full] payout snapshots:', e.message); }
-    return send(res, 200, { ok: true, batch: found.batch, boxes: found.boxes, items: found.items, issues: found.issues || [], onlineOrder, payout });
+    return send(res, 200, { ok: true, batch: auditTakeFor(found.batch, user), boxes: found.boxes, items: found.items, issues: found.issues || [], onlineOrder, payout });
   } catch (e) {
     console.error('[batches/full]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load the batch.' });

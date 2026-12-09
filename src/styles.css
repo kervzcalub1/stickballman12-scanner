@@ -3861,8 +3861,7 @@ button.box-existing-size:hover { border-color: var(--primary); }
 .po-track-carrier { font-weight: 600; color: var(--text); }
 .po-track-checkpoint { margin-top: 2px; }
 
-/* ============================================================================
-   SOP & Help  (src/screens/Sop.jsx, components/SopDiagram.jsx, SopShot.jsx)
+/* =====================================================================   SOP & Help  (src/screens/Sop.jsx, components/SopDiagram.jsx, SopShot.jsx)
    ==========================================================================*/
 
 /* --- hero: search + role filter, sticky so you can re-search from anywhere --- */
@@ -8356,6 +8355,38 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .iix-bad { color: #e08f8f; font-weight: 600; }
 .iix-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(224,163,63,.5); background: rgba(224,163,63,.08); font-size: 14px; }
 .iix-rule > span:first-child { flex: 1 1 320px; min-width: 0; }
+
+/* "Take it" — one person claims an audit before working it (AuditTake.jsx). */
+.audit-take { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; vertical-align: middle; max-width: 100%; min-width: 0; }
+/* A long account name wraps inside the badge instead of pushing the page sideways. */
+.audit-take .presence-badge { white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%; line-height: 1.3; }
+.audit-take.compact .btn.sm { padding: 4px 10px; font-size: 12px; }
+.audit-take-btn { border-color: rgba(224,164,88,0.6); color: #e0a458; font-weight: 700; }
+.presence-badge.mine { color: var(--ok, #1a9d63); border-color: rgba(26,157,99,0.45); background: rgba(26,157,99,0.10); }
+.presence-badge.mine::before { background: var(--ok, #1a9d63); animation: none; }
+.bc-row .audit-take { display: flex; margin-top: 6px; }
+.bc-list-cards li > .audit-take { display: flex; padding: 8px 12px 10px; }
+.batch-nav-item.has-take { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line, #2a2a2a); }
+.batch-nav-item.has-take > .batch-nav-row { flex: 1; min-width: 0; width: auto; border-bottom: none; }
+.batch-nav-item.has-take > .audit-take { flex: none; justify-content: flex-end; padding-right: 4px; }
+.bc-audit-take { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px 0;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(224,164,88,0.45); background: rgba(224,164,88,0.08); font-size: 13.5px; }
+.bc-audit-take.held { border-color: var(--border); background: var(--panel-2); }
+.bc-audit-take-words { flex: 1; min-width: 220px; }
+.bc-held-set { border: 0; margin: 0; padding: 0; min-width: 0; }
+.bc-held-set:disabled { opacity: 0.55; }
+@media (max-width: 768px) {
+  /* Phone: the buttons are a thumb target (the compact list-row ones are 24-33 px otherwise). */
+  .audit-take .btn.sm, .audit-take.compact .btn.sm { min-height: 40px; padding: 6px 14px; }
+}
+@media (max-width: 600px) {
+  /* On the open batch the claim takes its own line so "Mark audited" keeps its width. */
+  .batch-report-btns { flex-wrap: wrap; }
+  .batch-report-btns > .audit-take { flex: 1 1 100%; }
+  .batch-nav-item.has-take { flex-wrap: wrap; gap: 0; }
+  .batch-nav-item.has-take > .batch-nav-row { flex-basis: 100%; }
+  .batch-nav-item.has-take > .audit-take { padding: 0 4px 10px; justify-content: flex-start; }
+}
 
 /* ── Restock (src/screens/Restock.jsx, docs/context/restock.md) ───────────────────── */
 .rs-head-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }

@@ -134,7 +134,11 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     try { await api.batchAuditTake(Number(batchId), action, takenAt); }
     catch (err) { if (err.unauthorized) return onSignOut(); failed = err.message; }
     if (selId) await loadDetail(Number(selId)); else await loadLists();
-    if (failed) setError(failed);
+    if (failed) {
+      setError(failed);
+      // On the list the message sits above the filters, off screen on a phone — bring it into view.
+      if (!selId) window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
   const [trackedPo, setTrackedPo] = useState(null);
   // Orders whose labels carry this (unlinked) batch's tracking numbers — "you probably

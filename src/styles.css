@@ -8346,7 +8346,9 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .iix-rule > span:first-child { flex: 1 1 320px; min-width: 0; }
 
 /* "Take it" — one person claims an audit before working it (AuditTake.jsx). */
-.audit-take { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; vertical-align: middle; }
+.audit-take { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; vertical-align: middle; max-width: 100%; min-width: 0; }
+/* A long account name wraps inside the badge instead of pushing the page sideways. */
+.audit-take .presence-badge { white-space: normal; overflow-wrap: anywhere; min-width: 0; max-width: 100%; line-height: 1.3; }
 .audit-take.compact .btn.sm { padding: 4px 10px; font-size: 12px; }
 .audit-take-btn { border-color: rgba(224,164,88,0.6); color: #e0a458; font-weight: 700; }
 .presence-badge.mine { color: var(--ok, #1a9d63); border-color: rgba(26,157,99,0.45); background: rgba(26,157,99,0.10); }
@@ -8362,7 +8364,14 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .bc-audit-take-words { flex: 1; min-width: 220px; }
 .bc-held-set { border: 0; margin: 0; padding: 0; min-width: 0; }
 .bc-held-set:disabled { opacity: 0.55; }
+@media (max-width: 768px) {
+  /* Phone: the buttons are a thumb target (the compact list-row ones are 24-33 px otherwise). */
+  .audit-take .btn.sm, .audit-take.compact .btn.sm { min-height: 40px; padding: 6px 14px; }
+}
 @media (max-width: 600px) {
+  /* On the open batch the claim takes its own line so "Mark audited" keeps its width. */
+  .batch-report-btns { flex-wrap: wrap; }
+  .batch-report-btns > .audit-take { flex: 1 1 100%; }
   .batch-nav-item.has-take { flex-wrap: wrap; gap: 0; }
   .batch-nav-item.has-take > .batch-nav-row { flex-basis: 100%; }
   .batch-nav-item.has-take > .audit-take { padding: 0 4px 10px; justify-content: flex-start; }

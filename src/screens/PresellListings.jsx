@@ -17,7 +17,7 @@ import { AliasCodeCheck, aliasOnlyCode } from '../components/AliasCodeCheck.jsx'
 import { isUpcCode } from '../lib/codes.js';
 import { parsePresellPaste } from '../lib/presellPaste.js';
 import { calcPayout, DEFAULT_FEE_PCT } from '../lib/payout.js';
-import { parseTrackingList, saleNet, pairsLeft, listableOn, pairsOwed, presellUnitCost, costBasis, costNote, COST_REASON } from '../lib/presellDetails.js';
+import { parseTrackingList, saleNet, pairsLeft, listableOn, pairsOwed, closedEarly, presellUnitCost, costBasis, costNote, COST_REASON } from '../lib/presellDetails.js';
 import { COMP_MODES, compFloor } from '../lib/presellCompete.js';
 import { assignWhere, pickGroups, fulfillTotals, urgency, timeLeft, labelLink, WHERE, PROGRESS, progressOf } from '../lib/presellFulfill.js';
 import { boxOrder, boxSummary, boxState, shortTrack } from '../lib/presellBoxes.js';
@@ -717,7 +717,9 @@ function StockTab({ onSignOut }) {
                     <tr key={s.id}>
                       <td><input type="checkbox" checked={ticked.has(s.id)} onChange={() => tick(s.id)} aria-label={`Tick ${s.sku} size ${s.size}`} /></td>
                       <td><div className="ap-shoe"><ShoeThumb url={s.image} size={36} /><div><b>{s.sku}</b><div className="muted xs">{s.name}</div>
-                        {s.in_transit && (s.arrived_at
+                        {s.in_transit && (closedEarly(s)
+                          ? <span className="ap-transit-chip arrived" title={`Every order of this pre-sell is shipped or cancelled and nothing is listed, so it was closed. ${s.arrived_qty} of ${s.qty} pairs were counted in at receiving. New pairs of this shoe are received as normal stock.`}>✓ Done — orders shipped {PH_DATE.format(new Date(s.arrived_at))}</span>
+                          : s.arrived_at
                           ? <span className="ap-transit-chip arrived" title={`Every pair received${s.arrived_batch ? ` (last in ${s.arrived_batch})` : ''}`}>📦 All arrived {PH_DATE.format(new Date(s.arrived_at))}</span>
                           : <span className="ap-transit-chip" title={s.transit_note || 'Arrivals are counted by the pair; a listing comes down when PH lists an arrived pair'}>🚚 In transit{s.expected_on ? ` · exp ${String(s.expected_on).slice(5, 10).replace('-', '/')}` : ''}</span>)}
                         {Number(s.arrived_qty) > 0 && !s.arrived_at && (

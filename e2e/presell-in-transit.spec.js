@@ -97,6 +97,74 @@ test('Existing Stock counting is not an arrival; a row listed without the tick i
   expect(rows.every((r) => r.arrived_at === null)).toBe(true);
 });
 
+// 2026-12-10 — Bakin 10.5 on prod: 11 sold and 11 shipped by Nov 16, the row still "6 on the
+// way"; on Dec 9 a Foot Locker buy of 2 pairs was posted as "set 2 pairs aside for buyers".
+const sale = (stock, n, state) => db.query(
+  `INSERT INTO presell_sales (stock_id, platform, order_id, ship_state) VALUES ($1, 'alias', $2, $3)`, [stock, `${SKU}-${stock}-${n}`, state]);
+
+test('a pre-sell whose orders are all shipped or cancelled is CLOSED: a later buy of that size is plain stock', async () => {
+  const stock = await listed('6', { qty: 3, sold: 3 });
+  await db.query(`UPDATE presell_listings SET status = 'sold' WHERE stock_id = $1`, [stock]);
+  await db.query(`UPDATE presell_stock SET arrived_qty = 1 WHERE id = $1`, [stock]);
+  await sale(stock, 1, 'shipped'); await sale(stock, 2, 'shipped'); await sale(stock, 3, 'cancelled');
+  const { onItemsReceived } = await import('../api/_lib/presell-arrival.js');
+  const f = fakes();
+  expect(await onItemsReceived((await batch()).id, [{ sku: SKU, size: '6' }, { sku: SKU, size: '6' }], f.opts)).toEqual([]);
+  expect(f.sent).toHaveLength(0);   // no "set 2 pairs aside"
+  const st = (await db.query(`SELECT arrived_at, arrived_qty, released_qty FROM presell_stock WHERE id = $1`, [stock])).rows[0];
+  expect(st.arrived_at).not.toBeNull();
+  expect(st).toMatchObject({ arrived_qty: 1, released_qty: 0 });   // the true count is kept
+  expect((await db.query(`SELECT count(*)::int n FROM presell_arrivals WHERE stock_id = $1`, [stock])).rows[0].n).toBe(0);
+  const { closedEarly } = await import('../src/lib/presellDetails.js');
+  expect(closedEarly({ in_transit: true, arrived_at: st.arrived_at, arrived_qty: 1, qty: 3 })).toBe(true);
+  expect(closedEarly({ in_transit: true, arrived_at: st.arrived_at, arrived_qty: 3, qty: 3 })).toBe(false);
+  // Listed again later (＋ Fill missing, or the form without the tick): on the truck again.
+  await S.insertPresellListing({ stock_id: stock, platform: 'alias', external_id: `${SKU}-6-again`, price_cents: 20000, status: 'live', actor: 'e2e' });
+  expect((await db.query(`SELECT arrived_at FROM presell_stock WHERE id = $1`, [stock])).rows[0].arrived_at).toBeNull();
+});
+
+test('it stays OPEN while an order still waits, a listing is still up, or a sold pair has no order row yet', async () => {
+  const waiting = await listed('6.5', { qty: 2, sold: 2 });
+  await db.query(`UPDATE presell_listings SET status = 'sold' WHERE stock_id = $1`, [waiting]);
+  await sale(waiting, 1, 'shipped'); await sale(waiting, 2, 'to_ship');
+  const live = await listed('4', { qty: 6, sold: 1 });          // 4 live listings
+  await sale(live, 1, 'shipped');
+  const noRow = await listed('4.5', { qty: 2, sold: 2 });
+  await db.query(`UPDATE presell_listings SET status = 'sold' WHERE stock_id = $1`, [noRow]);
+  await sale(noRow, 1, 'shipped');                              // the 2nd sale's order is not read yet
+  const { closeFinished } = await import('../api/_lib/presell-arrival.js');
+  await closeFinished({ enabled: true });
+  const { rows } = await db.query(`SELECT arrived_at FROM presell_stock WHERE id = ANY($1)`, [[waiting, live, noRow]]);
+  expect(rows).toHaveLength(3);
+  expect(rows.every((r) => r.arrived_at === null)).toBe(true);
+});
+
+test('a shipped or cancelled order is not owed a pair: only the order still waiting is set aside', async () => {
+  // 3 sold: one shipped (its pair never counted in), one cancelled, one waiting. 2 arrive.
+  const stock = await listed('9', { qty: 12, sold: 3 });
+  await sale(stock, 1, 'shipped'); await sale(stock, 2, 'cancelled'); await sale(stock, 3, 'to_ship');
+  const { onItemsReceived } = await import('../api/_lib/presell-arrival.js');
+  const f = fakes();
+  const out = await onItemsReceived((await batch()).id, [{ sku: SKU, size: '9' }, { sku: SKU, size: '9' }], f.opts);
+  expect(out[0]).toMatchObject({ n: 2, aside: 1, release: 1 });   // it was aside 2, release 0
+  const text = f.sent[0].map((l) => (typeof l === 'string' ? l : l.b + (l.t || ''))).join('\n');
+  expect(text).toContain('Set 1 pair aside');
+  const { pairsOwed } = await import('../src/lib/presellDetails.js');
+  expect(pairsOwed({ sold: 11, arrived_qty: 3, released_qty: 0, shipped_n: 11 })).toBe(0);            // Bakin 10.5
+  expect(pairsOwed({ sold: 7, arrived_qty: 4, released_qty: 0, shipped_n: 3, cancelled_n: 4 })).toBe(0);   // Bakin 7
+  expect(pairsOwed({ sold: 5, arrived_qty: 2, released_qty: 0 })).toBe(3);                              // no orders read: as before
+  expect(pairsOwed({ sold: 5, arrived_qty: 4, released_qty: 0, shipped_n: 2 })).toBe(1);               // 3 wait, 2 set aside still here
+});
+
+test('a recount / rescale batch is stock we already hold — never an arrival', async () => {
+  const stock = await listed('9.5', { qty: 12, sold: 2 });
+  const { onItemsReceived } = await import('../api/_lib/presell-arrival.js');
+  const f = fakes();
+  expect(await onItemsReceived((await batch('rescale')).id, [{ sku: SKU, size: '9.5' }], f.opts)).toEqual([]);
+  expect(f.sent).toHaveLength(0);
+  expect((await db.query(`SELECT arrived_qty FROM presell_stock WHERE id = $1`, [stock])).rows[0].arrived_qty).toBe(0);
+});
+
 test('only where PRESELL_WATCH=on: anywhere else a receive never reaches a marketplace', async () => {
   await listed('12');
   const { onItemsReceived, arrivalsEnabled } = await import('../api/_lib/presell-arrival.js');

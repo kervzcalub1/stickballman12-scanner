@@ -11963,7 +11963,7 @@ export async function presellByPo(poIds) {
   // Each row with where it stands against ITS order: listed / the order's count / at risk.
   const status = new Map((await presellPoStatus(ids)).map((x) => [`${x.stock_id}|${x.po_id}`, x]));
   const rows = await db()`
-    SELECT s.id, s.po_id, s.sku, s.name, s.size, s.qty, s.sold, s.in_transit, s.arrived_at, s.supplier
+    SELECT s.id, s.po_id, s.sku, s.name, s.size, s.qty, s.sold, s.in_transit, s.arrived_at, s.arrived_qty, s.supplier
       FROM presell_stock s WHERE s.po_id = ANY(${ids}::bigint[])
      ORDER BY s.sku, CASE WHEN regexp_replace(s.size, '[^0-9.]', '', 'g') ~ '^[0-9]+([.][0-9]+)?$'
                           THEN regexp_replace(s.size, '[^0-9.]', '', 'g')::numeric END NULLS LAST, s.size`;
@@ -12397,7 +12397,10 @@ export async function presellTransitMatches(pairs) {
   if (!pairs.length) return [];
   const json = JSON.stringify(pairs.map((p) => ({ sku: String(p.sku || '').toUpperCase(), sz: String(p.size || '').replace(/[^0-9.]/g, '') })));
   return await db()`
-    SELECT DISTINCT s.* FROM presell_stock s
+    SELECT DISTINCT s.*,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'shipped')::int AS shipped_n,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'cancelled')::int AS cancelled_n
+      FROM presell_stock s
       JOIN jsonb_to_recordset(${json}::jsonb) AS r(sku text, sz text)
         ON upper(s.sku) = r.sku AND regexp_replace(s.size, '[^0-9.]', '', 'g') = r.sz AND r.sz <> ''
      WHERE s.in_transit AND s.arrived_at IS NULL`;
@@ -12412,8 +12415,29 @@ export async function claimPresellArrival(id, batchCode, { prevArrived, n, relea
            arrived_at = CASE WHEN arrived_qty + ${n} >= qty THEN now() ELSE NULL END,
            arrived_batch = ${batchCode || null}, updated_at = now()
      WHERE id = ${id} AND in_transit AND arrived_at IS NULL AND arrived_qty = ${prevArrived}
-     RETURNING *, (SELECT po_code FROM purchase_orders WHERE id = presell_stock.po_id) AS po_code`;
+     RETURNING *, (SELECT po_code FROM purchase_orders WHERE id = presell_stock.po_id) AS po_code,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = presell_stock.id AND x.ship_state = 'shipped')::int AS shipped_n,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = presell_stock.id AND x.ship_state = 'cancelled')::int AS cancelled_n`;
   return rows[0] || null;
+}
+// A FINISHED in-transit pre-sell closes by itself (2026-12-10). A row used to close only once
+// every listed pair had been counted in at receiving — but pre-sold pairs go straight out to
+// their buyers, so 27 rows on prod stayed "still on the way" for weeks after the last order
+// shipped, and the next unrelated receive of that shoe + size was posted as "set N pairs aside
+// for buyers" (Bakin 10.5, Dec 9: a Foot Locker buy, a month after all 11 orders had shipped).
+// Finished = it sold, nothing is listed any more (live / pending / off), and every sold pair
+// has its order row and that order is shipped or cancelled. Closing = arrived_at, the flag
+// every reader already takes as "no longer in transit"; arrived_qty stays the true count, so
+// arrived_qty < qty tells a closed row from a fully received one. Listing the shoe in transit
+// again re-arms the row (upsertPresellStock).
+export async function closeFinishedPresell() {
+  return await db()`
+    UPDATE presell_stock s
+       SET arrived_at = now(), updated_by = 'system', updated_at = now()
+     WHERE s.in_transit AND s.arrived_at IS NULL AND s.sold > 0
+       AND NOT EXISTS (SELECT 1 FROM presell_listings l WHERE l.stock_id = s.id AND l.status IN ('pending', 'live', 'off'))
+       AND (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state IN ('shipped', 'cancelled')) >= s.sold
+     RETURNING s.id, s.sku, s.size, s.qty, s.sold, s.arrived_qty`;
 }
 // Received pairs of a pre-sell shipment that PH has listed (AL / SX ticked) or that sold —
 // per platform. "Of the shipment" = items of that SKU + size in a batch an arrival counted.
@@ -12450,7 +12474,11 @@ export async function batchKindAndCode(batchId) {
   return rows[0] || null;
 }
 export async function getPresellStock(id) {
-  const rows = await db()`SELECT s.*, po.po_code FROM presell_stock s LEFT JOIN purchase_orders po ON po.id = s.po_id WHERE s.id = ${id}`;
+  const rows = await db()`
+    SELECT s.*, po.po_code,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'shipped')::int AS shipped_n,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'cancelled')::int AS cancelled_n
+      FROM presell_stock s LEFT JOIN purchase_orders po ON po.id = s.po_id WHERE s.id = ${id}`;
   return rows[0] || null;
 }
 export async function setPresellStockQty(id, qty, actor) {
@@ -12467,6 +12495,13 @@ export async function insertPresellListing(r) {
             ${r.pending_op ? new Date().toISOString() : null}::timestamptz, ${r.last_error || null},
             ${r.raw ? JSON.stringify(r.raw) : null}::jsonb, ${r.actor}, ${r.actor})
     RETURNING id`;
+  // A row closed because its orders were done (closeFinishedPresell) is being listed again:
+  // those pairs are still on the truck, so it is in transit again — otherwise the next sale
+  // reads "already received, pull it from the shelf" and the real arrival is never counted.
+  if (['pending', 'live', 'off'].includes(r.status)) {
+    await db()`UPDATE presell_stock SET arrived_at = NULL, updated_at = now()
+                WHERE id = ${r.stock_id} AND in_transit AND arrived_at IS NOT NULL AND arrived_qty < qty`;
+  }
   return Number(rows[0].id);
 }
 export async function getPresellListing(id) {
@@ -12554,6 +12589,9 @@ export async function listPresellStock({ q = null, from = null, to = null } = {}
            min(l.price_cents) FILTER (WHERE l.platform = 'stockx' AND l.status IN ('pending', 'live', 'off'))::int AS stockx_min_cents,
            max(l.price_cents) FILTER (WHERE l.platform = 'stockx' AND l.status IN ('pending', 'live', 'off'))::int AS stockx_max_cents,
            count(l.*) FILTER (WHERE l.status = 'deleted')::int AS deleted_n,
+           -- Orders already gone or called off: neither is owed a pair any more (pairsOwed).
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'shipped')::int AS shipped_n,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'cancelled')::int AS cancelled_n,
            -- Released pairs of an arrived shipment PH has listed per platform (or that sold).
            (SELECT count(*) FILTER (WHERE i.synced_alias OR i.status IN ('sold', 'shipped')) FROM items i JOIN batches b ON b.id = i.batch_id
              WHERE s.released_qty > 0 AND upper(i.sku) = upper(s.sku)

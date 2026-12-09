@@ -18,7 +18,7 @@ import { aliasRecentOrders } from './alias.js';
 import { stockxActiveOrders, stockxConfigured } from './stockx.js';
 import { runCompetition } from './presell-compete.js';
 import { runCrossCompetition } from './cross-compete.js';
-import { checkReleased, checkAtRisk } from './presell-arrival.js';
+import { checkReleased, checkAtRisk, closeFinished } from './presell-arrival.js';
 import { syncFulfillment } from './presell-fulfill.js';
 
 const OPS_EVERY_MS = 12_000;
@@ -190,6 +190,7 @@ export function startPresellWorker() {
   // right after the PH save): every 15 min.
   loop(checkReleased, 15 * 60_000, 'released');
   loop(checkAtRisk, 15 * 60_000, 'at-risk');
+  loop(closeFinished, 15 * 60_000, 'close-finished');
   loop(() => syncFulfillment(), 2 * 60_000, 'fulfilment');
   console.log(`[presell-worker] watching StockX operations every 12 s, Alias/StockX sales every 60 s, market competition every ${compMin} min, fulfilment status every 2 min`);
 }

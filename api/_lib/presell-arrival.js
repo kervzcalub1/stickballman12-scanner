@@ -18,11 +18,13 @@
 import {
   presellTransitMatches, claimPresellArrival, batchKindAndCode, getPresellStock, insertPresellArrival,
   presellRowsForPh, presellRowsWithReleased, presellLinkedPoIds, presellPoStatus, setPresellAtRiskAlerted,
-  trackingForBatchBoxes, closeFinishedPresell,
+  trackingForBatchBoxes, closeFinishedPresell, presellFinishedCandidates,
+  presellShippedStatuses, reopenPresellSalesByStatus, reopenPresellSalesNoStatus,
 } from './db.js';
 import { PLATFORM_LABEL, reconcileStock } from './presell.js';
 import { sendPresellSale } from './telegram.js';
 import { arrivalSplit, pairsOwed } from '../../src/lib/presellDetails.js';
+import { statusKnownDone } from '../../src/lib/presellFulfill.js';
 
 export const arrivalsEnabled = (env = process.env) => String(env.PRESELL_WATCH || '').trim().toLowerCase() === 'on';
 
@@ -100,10 +102,33 @@ export async function onItemsReceived(batchId, items, opts = {}) {
 // Close every in-transit row whose orders are all shipped or cancelled and that has nothing
 // listed any more. Before each arrival count, and every 15 min so the Stock tab stops saying
 // "still on the way". Silent — nothing for anyone to do. Never throws into a receive.
+const heldSaid = new Set();
 export async function closeFinished(opts = {}) {
   if (!(opts.enabled ?? arrivalsEnabled())) return [];
   try {
-    const closed = await closeFinishedPresell();
+    // Only an order status we KNOW means shipped or cancelled may close a row. A status
+    // nobody has seen before keeps it open (said once in the log, with the status).
+    // First put right any order stored as "shipped" on a status we do not know means shipped
+    // (rows from before the allowlist): it waits again, so it is owed a pair and re-read.
+    for (const r of await presellShippedStatuses()) {
+      if (statusKnownDone(r.platform, r.order_status)) continue;
+      const back = await reopenPresellSalesByStatus(r.platform, r.order_status);
+      if (back.length) console.warn(`[presell-arrival] ${back.length} ${r.platform} order(s) with status "${r.order_status}" were stored as shipped — back to To ship (unrecognised status)`);
+    }
+    const blank = await reopenPresellSalesNoStatus();
+    if (blank.length) console.warn(`[presell-arrival] ${blank.length} order(s) stored as shipped with no status — to be read again`);
+    const ok = [];
+    for (const c of await presellFinishedCandidates()) {
+      const odd = (c.orders || []).filter((o) => !statusKnownDone(o.platform, o.status));
+      if (!odd.length) { ok.push(c.id); continue; }
+      const key = `${c.id}|${odd.map((o) => o.status).sort().join(',')}`;
+      if (!heldSaid.has(key)) {
+        if (heldSaid.size > 500) heldSaid.clear();
+        heldSaid.add(key);
+        console.warn(`[presell-arrival] ${c.sku} ${c.size} not closed: no known shipped/cancelled status on ${odd.map((o) => `${o.platform} ${o.order} "${o.status ?? ''}"`).join(', ')}`);
+      }
+    }
+    const closed = await closeFinishedPresell(ok);
     if (closed.length) console.log(`[presell-arrival] closed ${closed.length} finished in-transit row(s): ${closed.map((r) => `${r.sku} ${r.size}`).join(', ')}`);
     return closed;
   } catch (e) { console.error('[presell-arrival] close finished:', e.message); return []; }

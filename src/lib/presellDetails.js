@@ -127,6 +127,9 @@ export const pairsOwed = (s) => {
 };
 // A row the system closed because its orders were all done, not because every pair arrived.
 export const closedEarly = (s) => !!s?.in_transit && !!s?.arrived_at && Number(s?.arrived_qty || 0) < Number(s?.qty || 0);
+// Inbound's note for an order: pairs of these rows a buyer still waits for. A row that is no
+// longer in transit (arrived, or closed because its orders were done) owes nothing here.
+export const owedAcross = (rows) => (rows || []).reduce((n, x) => n + (x?.arrived_at ? 0 : pairsOwed(x)), 0);
 // n pairs just arrived → { n (capped at what was still on the way), aside, release, full }
 export function arrivalSplit(s, n) {
   const onTheWay = Math.max(0, Number(s.qty) - Number(s.arrived_qty || 0));

@@ -36,6 +36,7 @@ import {
 import { estDate, estToday, estCivilFromYmd } from '../lib/format.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
+import { owedAcross, closedEarly } from '../lib/presellDetails.js';
 
 // "box" pluralises to "boxes", not "boxs" — the one irregular this screen needs.
 const plural = (n, s) => `${n} ${n === 1 ? s : (/(?:s|x|z|ch|sh)$/.test(s) ? `${s}es` : `${s}s`)}`;
@@ -329,6 +330,9 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
             const pre = presell.filter((x) => Number(x.po_id) === s.poId);
             const preQty = pre.reduce((n, x) => n + Number(x.qty), 0);
             const preSold = pre.reduce((n, x) => n + Number(x.sold), 0);
+            // Pairs a buyer still WAITS for — not every pair that sold: an order that has
+            // shipped or was cancelled needs nothing set aside, and a closed row owes nothing.
+            const preOwed = owedAcross(pre);
             return (
               <div className={`inbound-ship ${INBOUND_STATES[s.state].tone}`} key={s.poId}>
                 <button className="inbound-head" onClick={() => toggle(s.poId)}>
@@ -388,11 +392,13 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
                     {pre.length > 0 && (
                       <div className="inbound-presell-list">
                         <b className="sm">🏷 Pre-listed on Alias / StockX</b>
-                        <span className="muted sm"> — {preSold} sold before it landed: set {preSold === 1 ? 'that pair' : 'those pairs'} aside for the buyer{preSold === 1 ? '' : 's'}, inbound the other {Math.max(0, preQty - preSold)}.</span>
+                        <span className="muted sm" data-testid="inbound-presell-note"> — {preSold} of {preQty} sold before it landed. {preOwed > 0
+                          ? `Set ${preOwed} pair${preOwed === 1 ? '' : 's'} aside for the buyer${preOwed === 1 ? '' : 's'} still waiting, inbound the rest.`
+                          : 'No buyer is waiting for a pair — nothing to set aside, inbound every pair.'}</span>
                         <div className="inbound-presell-rows">
                           {pre.map((x) => (
                             <span key={x.id} className="inbound-presell-row sm">
-                              <b>{x.sku}</b> {x.size} · {x.sold}/{x.qty} sold{x.arrived_at ? (Number(x.arrived_qty) < Number(x.qty) ? ' · done, orders shipped' : ' · arrived') : ''}
+                              <b>{x.sku}</b> {x.size} · {x.sold}/{x.qty} sold{x.arrived_at ? (closedEarly(x) ? ' · done, orders shipped' : ' · arrived') : ''}
                               {x.over_cap ? <span className="inbound-var over" title="More pre-listed against this order than it lists for the size"> · ⚠ order lists {x.po_expected}</span> : null}
                               {x.at_risk ? <span className="inbound-var short"> · {x.at_risk} at risk</span> : null}
                             </span>

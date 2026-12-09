@@ -11963,7 +11963,9 @@ export async function presellByPo(poIds) {
   // Each row with where it stands against ITS order: listed / the order's count / at risk.
   const status = new Map((await presellPoStatus(ids)).map((x) => [`${x.stock_id}|${x.po_id}`, x]));
   const rows = await db()`
-    SELECT s.id, s.po_id, s.sku, s.name, s.size, s.qty, s.sold, s.in_transit, s.arrived_at, s.arrived_qty, s.supplier
+    SELECT s.id, s.po_id, s.sku, s.name, s.size, s.qty, s.sold, s.in_transit, s.arrived_at, s.arrived_qty, s.released_qty, s.supplier,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'shipped')::int AS shipped_n,
+           (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'cancelled')::int AS cancelled_n
       FROM presell_stock s WHERE s.po_id = ANY(${ids}::bigint[])
      ORDER BY s.sku, CASE WHEN regexp_replace(s.size, '[^0-9.]', '', 'g') ~ '^[0-9]+([.][0-9]+)?$'
                           THEN regexp_replace(s.size, '[^0-9.]', '', 'g')::numeric END NULLS LAST, s.size`;
@@ -12430,11 +12432,43 @@ export async function claimPresellArrival(id, batchCode, { prevArrived, n, relea
 // every reader already takes as "no longer in transit"; arrived_qty stays the true count, so
 // arrived_qty < qty tells a closed row from a fully received one. Listing the shoe in transit
 // again re-arms the row (upsertPresellStock).
-export async function closeFinishedPresell() {
+// Two steps: the rows that LOOK finished, each with its orders' raw platform statuses, so the
+// caller can hold back a row whose "shipped" is only an unrecognised status
+// (statusKnownDone); then the close, for the ids it passed, under the same conditions again.
+// Orders stored as shipped: each platform + raw status in use, and the way back for one that
+// was stored under the old catch-all ("any status we don't know = shipped"). Back to To ship,
+// so the status sync reads the order again.
+export async function presellShippedStatuses() {
+  return await db()`SELECT platform, order_status, count(*)::int AS n FROM presell_sales
+                     WHERE ship_state = 'shipped' AND order_status IS NOT NULL AND order_status <> '' GROUP BY platform, order_status`;
+}
+export async function reopenPresellSalesByStatus(platform, orderStatus) {
+  return await db()`UPDATE presell_sales SET ship_state = 'to_ship', ship_state_at = now()
+                     WHERE platform = ${platform} AND order_status = ${orderStatus} AND ship_state = 'shipped' RETURNING id`;
+}
+// Stored as shipped with NO status at all: nothing says it shipped. Back to "never read" —
+// the status sync asks the platform again (and settles it as unknown if the order is gone).
+export async function reopenPresellSalesNoStatus() {
+  return await db()`UPDATE presell_sales SET ship_state = NULL, ship_state_at = now()
+                     WHERE ship_state = 'shipped' AND (order_status IS NULL OR order_status = '') RETURNING id`;
+}
+export async function presellFinishedCandidates() {
+  return await db()`
+    SELECT s.id, s.sku, s.size,
+           (SELECT coalesce(json_agg(json_build_object('platform', x.platform, 'status', x.order_status, 'order', x.order_id)), '[]'::json)
+              FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state IN ('shipped', 'cancelled')) AS orders
+      FROM presell_stock s
+     WHERE s.in_transit AND s.arrived_at IS NULL AND s.sold > 0
+       AND NOT EXISTS (SELECT 1 FROM presell_listings l WHERE l.stock_id = s.id AND l.status IN ('pending', 'live', 'off'))
+       AND (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state IN ('shipped', 'cancelled')) >= s.sold`;
+}
+export async function closeFinishedPresell(stockIds) {
+  const ids = (stockIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
+  if (!ids.length) return [];
   return await db()`
     UPDATE presell_stock s
        SET arrived_at = now(), updated_by = 'system', updated_at = now()
-     WHERE s.in_transit AND s.arrived_at IS NULL AND s.sold > 0
+     WHERE s.id = ANY(${ids}::bigint[]) AND s.in_transit AND s.arrived_at IS NULL AND s.sold > 0
        AND NOT EXISTS (SELECT 1 FROM presell_listings l WHERE l.stock_id = s.id AND l.status IN ('pending', 'live', 'off'))
        AND (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state IN ('shipped', 'cancelled')) >= s.sold
      RETURNING s.id, s.sku, s.size, s.qty, s.sold, s.arrived_qty`;

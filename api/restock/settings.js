@@ -3,13 +3,14 @@
 // POST /api/restock/settings { chatId }         the Telegram group the alerts post to ('' = none)
 // POST /api/restock/settings { test: true }     a test message to that group
 // POST /api/restock/settings { sendNow: true }  today's list to that group, now
+// POST /api/restock/settings { sendReport: true }  the Fast sellers Excel report to that group, now
 // Admins only for every POST. The chat is an app setting, so it changes without a deploy, and
 // it is the ONLY place the group comes from: no chat saved = nothing is posted
 // (docs/context/restock.md).
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
 import { dbConfigured, setSetting } from '../_lib/db.js';
 import { sendToChat } from '../_lib/telegram.js';
-import { SETTINGS_KEY, CHAT_KEY, readRestockSettings, restockChatId, runRestock, sendRestockListNow } from '../_lib/restock.js';
+import { SETTINGS_KEY, CHAT_KEY, readRestockSettings, restockChatId, runRestock, sendRestockListNow, sendRestockReportNow } from '../_lib/restock.js';
 import { restockSettings, WINDOW_CHOICES } from '../../src/lib/restock.js';
 
 const whole = (v, lo, hi) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi; };
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
   if (!canEdit) return send(res, 403, { ok: false, error: 'Only an admin can change the restock settings.' });
   const b = await getJsonBody(req);
   const who = user.name || user.username || null;
-  if (b.test === true || b.sendNow === true) {
+  if (b.test === true || b.sendNow === true || b.sendReport === true) {
     // Read on its own: a setting we could not read is OUR failure, not Telegram refusing.
     let chat;
     try { chat = await restockChatId(); } catch (e) { console.error('[restock/settings]', e.message); return send(res, 500, { ok: false, error: 'Could not read the saved chat. Nothing was sent.' }); }
@@ -47,6 +48,10 @@ export default async function handler(req, res) {
     }
     if (b.sendNow === true) {
       const r = await sendRestockListNow();
+      return r.error ? send(res, 400, { ok: false, error: r.error }) : send(res, 200, r);
+    }
+    if (b.sendReport === true) {
+      const r = await sendRestockReportNow();
       return r.error ? send(res, 400, { ok: false, error: r.error }) : send(res, 200, r);
     }
   } catch (e) {

@@ -20,8 +20,9 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  buildRestock, fastSellerSheets, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
+  buildRestock, fastSellerSheets, restockedSince, reportMemo, reportCaption, cleanMemo, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
 } from '../src/lib/restock.js';
+import { buildRestockReport, restockReportPass, sendRestockReportNow } from '../api/_lib/restock.js';
 import { runRestock, restockAlertPass, isNewForDaily, restockWorkerEnabled, jobRow, snapshotOf, stockCopyComplete, claimRestockDay, releaseRestockDay, readRestockSettings, SETTINGS_KEY } from '../api/_lib/restock.js';
 
 import { prevFullRead, lastGoodFullRead } from '../api/_lib/listings-watch.js';
@@ -1711,4 +1712,121 @@ test('Fast sellers tab: the ranked list for every role, and Download Excel hands
   // A refresh keeps the tab.
   await page.reload();
   await expect(page.getByRole('tab', { name: 'Fast sellers' })).toHaveAttribute('aria-selected', 'true');
+});
+
+// ── The evening report: the Excel file to the group, with what was restocked since the last one ──
+const reportRows = (stock) => buildRestock({
+  variants: [v('RP-BACK', '9', stock.back), v('RP-STILL', '9', 0), v('RP-COV', '9', 0), v('RP-NEW', '9', 0), v('RP-GONE', '9', 0), v('RP-OK', '9', 60)],
+  sales: [sale('RP-BACK', { 9: 20 }), sale('RP-STILL', { 9: 30 }), sale('RP-COV', { 9: 15 }), ...(stock.newSold ? [sale('RP-NEW', { 9: stock.newSold })] : []),
+    sale('RP-GONE', { 9: stock.goneSold }), sale('RP-OK', { 9: 12 })],
+  incoming: stock.covered ? [{ sku: 'RP-COV', size: '9', qty: 40 }] : [],
+}).map(jobRow);
+
+test('restocked since the last report: back in stock or covered = restocked; still out = still; sales fell away = not a restock', () => {
+  const yesterday = reportRows({ back: 0, covered: false, newSold: 0, goneSold: 14 });
+  const memo = reportMemo(yesterday, '2026-12-09');
+  expect(memo.jobs.map((j) => j.style).sort()).toEqual(['RP-BACK', 'RP-COV', 'RP-GONE', 'RP-STILL']);   // RP-OK was never a job
+  const today = reportRows({ back: 50, covered: true, newSold: 25, goneSold: 3 });
+  const since = restockedSince(today, memo);
+  expect(since.map((x) => [x.style, x.result])).toEqual([['RP-BACK', 'restocked'], ['RP-COV', 'restocked'], ['RP-STILL', 'still'], ['RP-GONE', 'gone']]);
+  expect(since[0]).toMatchObject({ was: 'Sold out', was_stock: 0, now: 'In stock', stock: 50 });
+  expect(since[1]).toMatchObject({ now: 'Sold out (covered)', stock: 0, cover: 40 });
+  expect(since[3]).toMatchObject({ now: 'No longer a fast seller', stock: null });
+  expect(restockedSince(today, null)).toEqual([]);
+  // A size with no quantity on Shopify now: whether it was restocked is NOT known — never counted as restocked.
+  const unk = today.map((r) => (r.style === 'RP-BACK' ? { ...r, state: 'unknown' } : r));
+  expect(restockedSince(unk, memo).find((x) => x.style === 'RP-BACK')).toMatchObject({ result: 'unknown', now: 'Stock unknown', stock: null });
+  expect(reportCaption(unk, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10', previous: memo })).toContain('Since the 2026-12-09 report: 1 restocked · 1 still waiting · 1 new');
+  // A damaged memo is read as far as it can be trusted, or not at all — it never throws.
+  expect(cleanMemo({ day: '2026-12-09', jobs: [null, 'x', { style: 'AA-1' }], before: { day: 'x', jobs: 'zz' } })).toEqual({ day: '2026-12-09', jobs: [{ style: 'AA-1', key: 'AA1' }], before: null });
+  for (const bad of [null, 'x', { day: '2026-12-09' }, { day: 'soon', jobs: [] }, { jobs: [] }]) expect(cleanMemo(bad)).toBeNull();                                  // the first report ever has nothing to compare with
+
+  const lines = reportCaption(today, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10', updated: '12/10, 9:00 PM EST', previous: memo, url: 'https://x.test/restock' });
+  expect(lines[0]).toEqual({ b: '📊 Fast sellers report — 2026-12-10' });
+  expect(lines).toContain('5 fast sellers (sold 10+ pairs in 30 days)');
+  expect(lines).toContain('Need restock: 2 — 2 sold out · 0 running low · 0 with sizes out');
+  expect(lines).toContain('Since the 2026-12-09 report: 2 restocked · 1 still waiting · 1 new');
+  expect(lines).toContain('Stock checked 12/10, 9:00 PM EST');
+  expect(tgLength(lines)).toBeLessThan(1024);                                      // a caption holds 1,024
+  expect(reportCaption(today, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10' }).some((l) => /Since the/.test(String(l)))).toBe(false);
+
+  const sheets = fastSellerSheets(today, { snapshot: { ...RESTOCK_DEFAULTS }, previous: memo });
+  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Restocked since last report', 'About']);
+  const rs = sheets[3];
+  expect(rs.rows.map((r) => [r[0], r[2]])).toEqual([['RP-BACK', 'Restocked'], ['RP-COV', 'Restocked'], ['RP-STILL', 'Still needs restock'], ['RP-GONE', 'No longer a fast seller']]);
+  expect(rs.rows.map((r) => rs.columns[2].tone(r))).toEqual(['good', 'good', 'warn', 'muted']);
+  expect(fastSellerSheets(today, { snapshot: { ...RESTOCK_DEFAULTS } }).map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'About']);
+  expect(() => buildXlsxBook(sheets)).not.toThrow();
+});
+
+test('the evening report: once per EST day from 11 PM, only with a chat; a refused send is tried again, a timeout is not; the next day compares with this one', async () => {
+  const state = { day: '', last: null, sent: [], chat: '-100123', fail: null, rows: reportRows({ back: 0, covered: false, newSold: 0, goneSold: 14 }) };
+  const io = {
+    view: async () => ({ rows: state.rows.map((r) => ({ ...r, codes: r.codes.join('/') })), counts: { at: '2026-12-10T01:55:00Z' }, snapshot: { ...RESTOCK_DEFAULTS, at: '2026-12-10T01:55:00Z', gen: 'g' } }),
+    chat: async () => state.chat,
+    sendFile: async (chat, f) => { if (state.fail) throw state.fail; state.sent.push({ chat, ...f }); },
+    last: async () => state.last, remember: async (m) => { state.last = m; },
+    claimDay: async (day) => (state.day >= day ? null : (() => { const prev = state.day; state.day = day; return { prev }; })()),
+    releaseDay: async (day, claim) => { if (state.day === day) state.day = claim.prev; },
+  };
+  const at = (iso) => new Date(iso);
+  // 10:59 PM EST: not yet. 11:00 PM EST (04:00 UTC): sent, once.
+  expect(await restockReportPass({ now: at('2026-12-10T03:59:00Z'), io })).toMatchObject({ sent: false, why: 'before the hour' });
+  state.chat = '';
+  expect(await restockReportPass({ now: at('2026-12-10T04:00:00Z'), io })).toMatchObject({ sent: false, why: 'no chat' });
+  expect(state.day).toBe('');                                                       // no chat takes no day: saving one later the same evening still sends
+  state.chat = '-100123';
+  // Telegram refuses (a status = it answered no): the day is given back and the next tick sends.
+  state.fail = Object.assign(new Error('Forbidden'), { status: 403 });
+  expect(await restockReportPass({ now: at('2026-12-10T04:00:00Z'), io })).toMatchObject({ sent: false });
+  expect(state.day).toBe('');
+  state.fail = null;
+  expect(await restockReportPass({ now: at('2026-12-10T04:30:00Z'), io })).toMatchObject({ sent: true, shoes: 5, jobs: 4 });
+  expect(state.sent).toHaveLength(1);
+  expect(state.sent[0]).toMatchObject({ chat: '-100123', filename: 'Fast-sellers-2026-12-09.xlsx' });   // the EST day, not UTC's
+  expect(state.sent[0].lines[0]).toEqual({ b: '📊 Fast sellers report — 2026-12-09' });
+  expect(state.sent[0].lines.some((l) => /Since the/.test(String(l)))).toBe(false); // the first report has no earlier one
+  expect(Object.keys(unzipSync(state.sent[0].content)).filter((k) => k.startsWith('xl/worksheets/'))).toHaveLength(4);
+  expect(state.last).toMatchObject({ day: '2026-12-09' });
+  expect(await restockReportPass({ now: at('2026-12-10T04:45:00Z'), io })).toMatchObject({ sent: false, why: 'already sent today' });
+  expect(state.sent).toHaveLength(1);
+  // "Send the Excel report now" the same evening: sent, and it changes nothing that the next evening reads.
+  expect(await sendRestockReportNow({ io })).toMatchObject({ ok: true, shoes: 5 });
+  expect(state.sent).toHaveLength(2);
+  expect(state.last.day).toBe('2026-12-09');
+
+  // The next evening: stock came back on one, pairs are on the way for another.
+  state.rows = reportRows({ back: 50, covered: true, newSold: 25, goneSold: 3 });
+  // A timeout may have arrived: the day stays taken — never two files in one evening.
+  state.fail = new Error('timed out');
+  expect(await restockReportPass({ now: at('2026-12-11T04:00:00Z'), io })).toMatchObject({ sent: false });
+  expect(state.day).toBe('2026-12-10');
+  state.day = '2026-12-09'; state.fail = null;
+  expect(await restockReportPass({ now: at('2026-12-11T04:00:00Z'), io })).toMatchObject({ sent: true });
+  const second = state.sent[2];
+  expect(second.lines).toContain('Since the 2026-12-09 report: 2 restocked · 1 still waiting · 1 new');
+  const zip = unzipSync(second.content);
+  expect(strFromU8(zip['xl/workbook.xml'])).toContain('Restocked since last report');
+  expect(state.last).toMatchObject({ day: '2026-12-10', before: { day: '2026-12-09' } });
+  // A manual send later that evening still compares with YESTERDAY's report, not with tonight's.
+  const again = await buildRestockReport({ now: at('2026-12-11T04:45:00Z'), io });
+  expect(again.lines).toContain('Since the 2026-12-09 report: 2 restocked · 1 still waiting · 1 new');
+  // A damaged memo does not stop the report: it goes out with nothing to compare against.
+  state.last = { day: '2026-12-10', jobs: [null], before: { jobs: 'zz' } }; state.day = '2026-12-10';
+  expect(await restockReportPass({ now: at('2026-12-12T04:00:00Z'), io })).toMatchObject({ sent: true });
+  expect(state.sent.at(-1).lines).toContain('Since the 2026-12-10 report: 0 restocked · 0 still waiting · 2 new');
+  // No fast seller at all: nothing is sent and the day is not used up.
+  state.rows = [];
+  expect(await restockReportPass({ now: at('2026-12-13T04:00:00Z'), io })).toMatchObject({ sent: false });
+  expect(state.day).toBe('2026-12-11');
+});
+
+test('POST /api/restock/settings { sendReport }: admins only, and it needs a saved chat', async ({ request }) => {
+  expect((await request.post('/api/restock/settings', { headers: WH, data: { sendReport: true } })).status()).toBe(403);
+  const [row] = await q(`SELECT value FROM app_settings WHERE key = 'restock_chat_id'`);
+  if (!row?.value) {
+    const r = await request.post('/api/restock/settings', { headers: ADMIN, data: { sendReport: true } });
+    expect(r.status()).toBe(400);
+    expect((await r.json()).error).toBe('Save a chat first.');
+  }
 });

@@ -14,19 +14,22 @@ import { randomUUID } from 'node:crypto';
 import {
   getSetting, getSettingRow, setSetting, setSettingIf,
   restockVariants, restockNotListed, restockPresell, restockIncoming, restockApproved, saveRestockRows, setRestockRun, withRestockAlertLock,
-  readRestockJobs, listRestockAlerted, upsertRestockAlerted, pruneRestockAlerted, forgetRestockAlerted, clearRestockSoldOut, claimRestockSoldOut,
+  readRestockJobs, readRestockView, listRestockAlerted, upsertRestockAlerted, pruneRestockAlerted, forgetRestockAlerted, clearRestockSoldOut, claimRestockSoldOut,
 } from './db.js';
 import { shopifyConfigured, shopifySales } from './shopify.js';
 import { lastShopifyCheck } from './listings-watch.js';
-import { sendToChat, sendToChatLazy } from './telegram.js';
-import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, dailyMessage, styleKey } from '../../src/lib/restock.js';
-import { estToday, estDate } from '../../src/lib/format.js';
+import { sendToChat, sendToChatLazy, sendChatDocument } from './telegram.js';
+import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo } from '../../src/lib/restock.js';
+import { buildXlsxBook, XLSX_MIME } from '../../src/lib/xlsx.js';
+import { estToday, estDate, PH_DATETIME } from '../../src/lib/format.js';
 
 export const SETTINGS_KEY = 'restock_settings';
 export const CHAT_KEY = 'restock_chat_id';
 export const RUN_KEY = 'restock_run';
 const SEEDED_KEY = 'restock_alert_seeded';
 const DAILY_KEY = 'restock_daily_day';
+const REPORT_DAY_KEY = 'restock_report_day';     // the EST day the evening report was last sent
+export const REPORT_LAST_KEY = 'restock_report_last';   // what that report said to restock (reportMemo)
 const STALE_MS = 10 * 60 * 1000;
 
 /**
@@ -321,6 +324,78 @@ export async function sendRestockListNow() {
   return { ok: true, shoes: jobs.length };
 }
 
+// ── The evening report: the Fast sellers Excel file, to the group ──
+// Owner, 2026-12-10: "send the Excel file every day on the Telegram group … check whether those
+// stocks are being replenished before sending the file … by the end of the day at around 11 PM,
+// Alex can review it". So: the worker's
+// tick works the list out FRESH, and only a tick whose run succeeded sends; the file carries a
+// sheet of what the LAST report said to restock and how each of those shoes stands now.
+const estStamp = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
+const REPORT_IO = {
+  view: () => readRestockView({ view: 'fast', limit: 1_000_000 }),
+  chat: restockChatId, sendFile: sendChatDocument,
+  last: async () => { try { return JSON.parse((await getSetting(REPORT_LAST_KEY)) || 'null'); } catch { return null; } },   // shape checked by cleanMemo
+  remember: (memo) => setSetting(REPORT_LAST_KEY, JSON.stringify(memo), 'restock'),
+  claimDay: (day) => claimRestockDay(day, REPORT_DAY_KEY), releaseDay: (day, claim) => releaseRestockDay(day, claim, REPORT_DAY_KEY),
+};
+/** The report as it would be sent now: the file, its caption, and what it would remember. */
+export async function buildRestockReport({ now = new Date(), io = REPORT_IO } = {}) {
+  const v = await io.view();
+  const snapshot = snapshotOf(v.snapshot);
+  const rows = v.rows.map(jobRow).filter((r) => r.good);
+  if (!rows.length) return { error: 'There is no fast seller on the saved list, so there is no report to send.' };
+  if (!snapshot) return { error: 'The saved list has no note of its sales window. Press Refresh on the list, then send again.' };
+  const day = estDate(now);
+  let previous = cleanMemo(await io.last());
+  // A report is compared with an EARLIER day's, never with itself (a second send the same day).
+  if (previous && previous.day >= day) previous = previous.before && previous.before.day < day ? previous.before : null;
+  const updated = estStamp(v.counts?.at);
+  return {
+    day, shoes: rows.length, jobs: rows.filter(needsRestock).length,
+    lines: devTag(reportCaption(rows, { snapshot, day, updated, previous, url: pageUrl() })),
+    file: { filename: `Fast-sellers-${day}.xlsx`, content: buildXlsxBook(fastSellerSheets(rows, { snapshot, updated, made: estStamp(now), previous })), type: XLSX_MIME },
+    memo: { ...reportMemo(rows, day), before: previous ? { day: previous.day, jobs: previous.jobs } : null },
+  };
+}
+/** "Send the report now" (Settings): the file to the group, now. Marks nothing, remembers nothing. */
+export async function sendRestockReportNow({ io = REPORT_IO } = {}) {
+  const chat = await io.chat();
+  if (!chat) return { error: 'Save a chat first.' };
+  // Making the file is OURS to get right: a failure here is not Telegram refusing anything.
+  let r;
+  try { r = await buildRestockReport({ io }); } catch (e) { console.error('[restock] report:', e.message); return { error: 'The report could not be made, so nothing was sent. Press Refresh on the list and try again.' }; }
+  if (r.error) return r;
+  await io.sendFile(chat, { lines: r.lines, ...r.file });
+  return { ok: true, shoes: r.shoes, jobs: r.jobs };
+}
+/**
+ * The evening send: once per EST day, from `hour` on, however many instances — the day is
+ * taken in ONE conditional write (claimRestockDay) and only the caller that took it sends.
+ * A send Telegram definitely refused gives the day back (the next tick tries again); one
+ * that may have arrived (a timeout) keeps it — never two files in one evening.
+ */
+export async function restockReportPass({ now = new Date(), hour = 23, io = REPORT_IO } = {}) {
+  if (estHourOf(now) < hour) return { sent: false, why: 'before the hour' };
+  const chat = await io.chat();
+  if (!chat) return { sent: false, why: 'no chat' };
+  const day = estDate(now);
+  const claim = await io.claimDay(day);
+  if (!claim) return { sent: false, why: 'already sent today' };
+  let r;
+  try { r = await buildRestockReport({ now, io }); } catch (e) { await io.releaseDay(day, claim); throw e; }
+  if (r.error) { await io.releaseDay(day, claim); return { sent: false, why: r.error }; }
+  try { await io.sendFile(chat, { lines: r.lines, ...r.file }); } catch (e) {
+    console.error('[restock] evening report:', e.message);
+    if (definitelyNotSent(e)) await io.releaseDay(day, claim);
+    return { sent: false, why: e.message };
+  }
+  // Telegram HAS the file. What it said is remembered for tomorrow's "restocked since"; if
+  // that cannot be written, tomorrow compares with an older report — never a second file today.
+  try { await io.remember(r.memo); } catch (e) { console.error('[restock] evening report sent, but not remembered:', e.message); }
+  return { sent: true, shoes: r.shoes, jobs: r.jobs };
+}
+const reportHour = () => { const h = Number(process.env.RESTOCK_REPORT_HOUR_EST); return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 23; };
+
 // ── The worker ──
 // Every 30 minutes (RESTOCK_EVERY_MIN). PRODUCTION ONLY, with no way to force it on anywhere
 // else: the worker is the one thing that posts to the group by itself, dev and prod share one
@@ -347,9 +422,11 @@ export function startRestockWorker() {
       const r = await runRestock({ by: 'auto' });
       // No list, no alerts: a failed read must never look like "everything sold out".
       if (r.ok) await restockAlertPass({ dailyHour: dailyHour() });
+      // The evening report goes out only on a tick whose stock check just succeeded.
+      if (r.ok) await restockReportPass({ hour: reportHour() }).catch((e) => console.error('[restock-worker] evening report:', e.message));
     } catch (e) { console.error('[restock-worker]', e.message); } finally { busy = false; }
   };
   setTimeout(tick, 120_000).unref?.();
   setInterval(tick, every).unref?.();
-  console.log(`[restock-worker] on — every ${every / 60_000} min, daily list from ${dailyHour()}:00 EST`);
+  console.log(`[restock-worker] on — every ${every / 60_000} min, daily list from ${dailyHour()}:00 EST, Excel report from ${reportHour()}:00 EST`);
 }

@@ -349,7 +349,7 @@ function RestockSettings({ onSignOut, onSaved }) {
       </div>
 
       <h3 className="xl-h xl-h-next">Telegram group for restock alerts</h3>
-      <p className="muted sm">A good seller that has just sold out posts here at once. Every morning at 9:00 EST one list posts with everything low or sold out, new ones first. A shoe already covered by pairs here or on the way is left out.</p>
+      <p className="muted sm">A good seller that has just sold out posts here at once. Every morning at 9:00 EST one list posts with everything low or sold out, new ones first. A shoe already covered by pairs here or on the way is left out. Every night at 11:00 PM EST the stock is checked again and the Fast sellers Excel report posts, with a sheet of what was restocked since the report before.</p>
       <ol className="muted sm xl-steps">
         <li>Make the Telegram group and add the Stickballman12 bot to it.</li>
         <li>Paste the group’s chat id below. It is a number that starts with <b>-100</b>, e.g. -1001234567890.</li>
@@ -361,6 +361,7 @@ function RestockSettings({ onSignOut, onSaved }) {
         <button type="button" className="btn primary" disabled={busy || chat.trim() === (s.chatId || '')} onClick={() => go({ chatId: chat.trim() }, chat.trim() ? 'Saved.' : 'Chat removed — nothing will be posted.')}>Save</button>
         <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ test: true }, 'Test sent — check the group.')}>Send a test</button>
         <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ sendNow: true }, (r) => `Sent today’s list (${r.shoes} shoe${r.shoes === 1 ? '' : 's'}) — check the group.`)}>Send the list now</button>
+        <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ sendReport: true }, (r) => `Sent the Excel report (${r.shoes} fast seller${r.shoes === 1 ? '' : 's'}) — check the group.`)}>Send the Excel report now</button>
       </div>
       {msg && <p className="muted sm" role="status">{msg}</p>}
     </div>

@@ -20,13 +20,14 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  buildRestock, fastSellerSheets, restockedSince, reportMemo, reportCaption, cleanMemo, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
+  buildRestock, fastSellerSheets, restockedSince, reportMemo, reportCaption, cleanMemo, alertedToday, lowMessage, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
 } from '../src/lib/restock.js';
-import { buildRestockReport, restockReportPass, sendRestockReportNow } from '../api/_lib/restock.js';
+import { buildRestockReport, restockReportPass, sendRestockReportNow, dailyListOn } from '../api/_lib/restock.js';
 import { runRestock, restockAlertPass, isNewForDaily, restockWorkerEnabled, jobRow, snapshotOf, stockCopyComplete, claimRestockDay, releaseRestockDay, readRestockSettings, SETTINGS_KEY } from '../api/_lib/restock.js';
 
 import { prevFullRead, lastGoodFullRead } from '../api/_lib/listings-watch.js';
 import { parsePoPaste } from '../src/lib/poPaste.js';
+import { estDate as estDateOf } from '../src/lib/format.js';
 import { buildXlsxBook } from '../src/lib/xlsx.js';
 import { unzipSync, strFromU8 } from 'fflate';
 import fs from 'node:fs';
@@ -523,7 +524,7 @@ const job = (style, state, sizes_out = []) => jobRow({ style, name: `Shoe ${styl
 //                 delivers and THEN throws with no status
 //   lock          one pass at a time; never expires; a second caller is told it is busy
 function alertWorld({ seeded = true, chat = '-100123' } = {}) {
-  const db = { rows: new Map(), seeded, day: '', sent: [], jobs: [], chat, chatFails: false, sendFails: 0, lostAnswers: 0, gate: null, gen: 'g1', snapshot: { ...RESTOCK_DEFAULTS }, upsertFails: 0, locked: false };
+  const db = { rows: new Map(), seeded, day: '', sent: [], jobs: [], chat, chatFails: false, lowSeeded: true, log: [], logFails: false, sendFails: 0, lostAnswers: 0, gate: null, gen: 'g1', snapshot: { ...RESTOCK_DEFAULTS }, upsertFails: 0, locked: false };
   const blank = (style) => ({ style, state: null, daily_state: null, sizes_out: [], sold_out_sent_at: null, daily_at: null });
   const io = {
     lock: async (fn) => { if (db.locked) return { busy: true }; db.locked = true; try { return await fn(); } finally { db.locked = false; } },
@@ -542,6 +543,14 @@ function alertWorld({ seeded = true, chat = '-100123' } = {}) {
       for (const r of rows) { const p = db.rows.get(r.style) || blank(r.style); if (p.sold_out_sent_at) continue; db.rows.set(r.style, { ...p, state: r.state, sold_out_sent_at: 'now' }); got.push(r.style); }
       return got;
     },
+    claimLow: async (rows, { quiet = false } = {}) => {
+      const got = [];
+      for (const r of rows) { const p = db.rows.get(r.style) || blank(r.style); if (p.low_sent_at) continue; db.rows.set(r.style, { ...p, state: r.state, low_sent_at: quiet ? 'quiet' : 'now' }); got.push(r.style); }
+      return got;
+    },
+    clearLow: async (styles, gen = null) => { if (gen != null && gen !== db.gen) return; for (const z of styles) if (db.rows.has(z)) db.rows.get(z).low_sent_at = null; },
+    lowSeeded: async () => db.lowSeeded, setLowSeeded: async () => { db.lowSeeded = true; },
+    logSent: async (kind, rows) => { if (db.logFails) throw new Error('log down'); for (const r of rows) db.log.push({ kind, style: r.key }); },
     prune: async (keep) => { for (const k of [...db.rows.keys()]) if (!keep.includes(k)) db.rows.delete(k); },
     forget: async (styles, gen) => { if (gen !== db.gen) return; for (const k of styles) db.rows.delete(k); },
     clear: async (styles, gen = null) => { if (gen != null && gen !== db.gen) return; for (const z of styles) if (db.rows.has(z)) db.rows.get(z).sold_out_sent_at = null; },
@@ -660,7 +669,7 @@ test('alerts: the first pass ever posts NOTHING — before the daily hour or aft
   for (const now of [early, late]) {
     const { db, io } = alertWorld({ seeded: false });
     db.jobs = [job('FR-1', 'sold_out'), job('FR-2', 'low', ['9'])];
-    expect(await restockAlertPass({ now, io })).toEqual({ sold_out: 0, daily: 0, seeded: true });
+    expect(await restockAlertPass({ now, io })).toEqual({ sold_out: 0, low: 0, daily: 0, seeded: true });
     expect(db.sent).toHaveLength(0);
     expect(db.day).toBe('');
     expect(db.rows.get('FR1').sold_out_sent_at).toBe('now');           // remembered, so it is not "news" next pass
@@ -716,7 +725,7 @@ test('alerts: one pass at a time — a second one waits its turn, however long t
   db.jobs = [job('OV-1', 'sold_out')];
   const first = restockAlertPass({ now: early, io });
   await tick();
-  for (let i = 0; i < 3; i += 1) expect(await restockAlertPass({ now: early, io })).toEqual({ skipped: 'another pass is running', sold_out: 0, daily: 0, seeded: false });
+  for (let i = 0; i < 3; i += 1) expect(await restockAlertPass({ now: early, io })).toEqual({ skipped: 'another pass is running', sold_out: 0, low: 0, daily: 0, seeded: false });
   expect(db.sent).toHaveLength(0);
   open();
   expect(await first).toMatchObject({ sold_out: 1 });
@@ -1738,7 +1747,7 @@ test('restocked since the last report: back in stock or covered = restocked; sti
   expect(restockedSince(unk, memo).find((x) => x.style === 'RP-BACK')).toMatchObject({ result: 'unknown', now: 'Stock unknown', stock: null });
   expect(reportCaption(unk, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10', previous: memo })).toContain('Since the 2026-12-09 report: 1 restocked · 1 still waiting · 1 new');
   // A damaged memo is read as far as it can be trusted, or not at all — it never throws.
-  expect(cleanMemo({ day: '2026-12-09', jobs: [null, 'x', { style: 'AA-1' }], before: { day: 'x', jobs: 'zz' } })).toEqual({ day: '2026-12-09', jobs: [{ style: 'AA-1', key: 'AA1' }], before: null });
+  expect(cleanMemo({ day: '2026-12-09', jobs: [null, 'x', { style: 'AA-1' }], before: { day: 'x', jobs: 'zz' } })).toEqual({ day: '2026-12-09', jobs: [{ style: 'AA-1', key: 'AA1' }], sentAt: null, before: null });
   for (const bad of [null, 'x', { day: '2026-12-09' }, { day: 'soon', jobs: [] }, { jobs: [] }]) expect(cleanMemo(bad)).toBeNull();                                  // the first report ever has nothing to compare with
 
   const lines = reportCaption(today, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10', updated: '12/10, 9:00 PM EST', previous: memo, url: 'https://x.test/restock' });
@@ -1786,7 +1795,7 @@ test('the evening report: once per EST day from 11 PM, only with a chat; a refus
   expect(state.sent[0]).toMatchObject({ chat: '-100123', filename: 'Fast-sellers-2026-12-09.xlsx' });   // the EST day, not UTC's
   expect(state.sent[0].lines[0]).toEqual({ b: '📊 Fast sellers report — 2026-12-09' });
   expect(state.sent[0].lines.some((l) => /Since the/.test(String(l)))).toBe(false); // the first report has no earlier one
-  expect(Object.keys(unzipSync(state.sent[0].content)).filter((k) => k.startsWith('xl/worksheets/'))).toHaveLength(4);
+  expect(Object.keys(unzipSync(state.sent[0].content)).filter((k) => k.startsWith('xl/worksheets/'))).toHaveLength(5);   // with Alerted today; no earlier report to compare
   expect(state.last).toMatchObject({ day: '2026-12-09' });
   expect(await restockReportPass({ now: at('2026-12-10T04:45:00Z'), io })).toMatchObject({ sent: false, why: 'already sent today' });
   expect(state.sent).toHaveLength(1);
@@ -1829,4 +1838,184 @@ test('POST /api/restock/settings { sendReport }: admins only, and it needs a sav
     expect(r.status()).toBe(400);
     expect((await r.json()).error).toBe('Save a chat first.');
   }
+});
+
+// ── Running low is told at once (2026-12-10), and the night's report lists what was alerted ──
+test('alerts: a fast seller that drops under the low line is told at once, once; again only after it had days of stock again', async () => {
+  const { db, io } = alertWorld();
+  const pass = (now = early) => restockAlertPass({ now, dailyHour: 99, lowAlerts: true, io });
+  // LW-1 runs low: posted now (06:00 EST — nobody waits for a morning list). LW-2 only has a size out: not this message.
+  db.jobs = [job('LW-1', 'low'), job('LW-2', 'sizes_out', ['9'])];
+  expect(await pass()).toMatchObject({ low: 1, sold_out: 0, daily: 0 });
+  expect(db.sent).toHaveLength(1);
+  expect(db.sent[0].text).toContain('🟠 Running low — restock?');
+  expect(db.sent[0].text).toContain('LW-1');
+  expect(db.sent[0].text).not.toContain('LW-2');
+  // Nothing changed: nothing more is said, pass after pass.
+  expect(await pass()).toMatchObject({ low: 0 });
+  expect(db.sent).toHaveLength(1);
+  // It sells out: that IS news (the sold-out message), and the low one is not repeated.
+  db.jobs = [job('LW-1', 'sold_out')];
+  expect(await pass()).toMatchObject({ sold_out: 1, low: 0 });
+  expect(db.sent[1].text).toContain('🔴 Sold out');
+  // A few pairs come back — still low: it was told it is low, no second message.
+  db.jobs = [job('LW-1', 'low')];
+  expect(await pass()).toMatchObject({ low: 0 });
+  // Days of stock again (only a size out), then low again: news again.
+  db.jobs = [job('LW-1', 'sizes_out', ['9'])];
+  await pass();
+  expect(db.rows.get('LW1').low_sent_at).toBeNull();
+  db.jobs = [job('LW-1', 'low')];
+  expect(await pass()).toMatchObject({ low: 1 });
+  // Fully restocked (off the list), then low again: news again too.
+  db.jobs = [];
+  await pass();
+  expect(db.rows.has('LW1')).toBe(false);
+  db.jobs = [job('LW-1', 'low'), job('LW-3', 'low')];
+  expect(await pass()).toMatchObject({ low: 2 });
+  expect(db.sent.at(-1).text).toContain('🟠 2 shoes running low — restock?');
+  // Every message sent is kept on record — it outlives the shoe's place on the list (LW-1 was forgotten above).
+  expect(db.log.map((l) => `${l.kind}:${l.style}`)).toEqual(['low:LW1', 'sold_out:LW1', 'low:LW1', 'low:LW1', 'low:LW3']);
+  // The record failing to write never fails a pass.
+  db.logFails = true; db.jobs.push(job('LW-4', 'low'));
+  expect(await pass()).toMatchObject({ low: 1 });
+  // The morning list is off (hour 99): none was ever sent, whatever the time of day.
+  expect(await pass(late)).toMatchObject({ daily: 0 });
+  expect(db.sent.every((m) => !m.text.includes('Restock list'))).toBe(true);
+});
+
+test('alerts: the shoes ALREADY low when this goes live are recorded quietly; a refused low message is tried again, a timeout is not; no chat, no backlog', async () => {
+  const { db, io } = alertWorld();
+  const pass = () => restockAlertPass({ now: early, dailyHour: 99, lowAlerts: true, io });
+  db.lowSeeded = false;
+  db.jobs = [job('LS-1', 'low'), job('LS-2', 'low'), job('LS-3', 'sold_out')];
+  db.rows.set('LS3', told('LS3'));
+  expect(await pass()).toMatchObject({ low: 0, low_seeded: true });
+  expect(db.sent).toHaveLength(0);                                                  // not 2 messages about shoes low for weeks
+  expect(db.rows.get('LS1').low_sent_at).toBe('quiet');
+  // From then on a NEW low shoe is told.
+  db.jobs.push(job('LS-4', 'low'));
+  db.sendFails = 1;                                                                 // Telegram answers no
+  expect(await pass()).toMatchObject({ low: 0 });
+  expect(db.rows.get('LS4').low_sent_at).toBeNull();                                // given back
+  expect(await pass()).toMatchObject({ low: 1 });
+  expect(db.sent).toHaveLength(1);
+  // A timeout after it was handed over: it may have arrived — never sent twice.
+  db.jobs.push(job('LS-5', 'low'));
+  db.lostAnswers = 1;
+  await pass();
+  await pass();
+  expect(db.sent.filter((m) => m.text.includes('LS-5'))).toHaveLength(1);
+  // No chat: recorded, not sent — and saving a chat later does not release it.
+  db.chat = '';
+  db.jobs.push(job('LS-6', 'low'));
+  expect(await pass()).toMatchObject({ low: 0 });
+  db.chat = '-100123';
+  expect(await pass()).toMatchObject({ low: 0 });
+  expect(db.sent.some((m) => m.text.includes('LS-6'))).toBe(false);
+  // On record: what reached the group or MAY have (the timeout) — never a refused send, a quiet one, or one with no chat.
+  expect(db.log.map((l) => l.style)).toEqual(['LS4', 'LS5']);
+  // The very first pass ever (nothing seeded at all) records the low shoes quietly as well.
+  const w = alertWorld({ seeded: false });
+  w.db.lowSeeded = false;
+  w.db.jobs = [job('LS-7', 'low')];
+  expect(await restockAlertPass({ now: early, dailyHour: 99, lowAlerts: true, io: w.io })).toMatchObject({ seeded: true });
+  expect(w.db.lowSeeded).toBe(true);
+  expect(await restockAlertPass({ now: early, dailyHour: 99, lowAlerts: true, io: w.io })).toMatchObject({ low: 0 });
+  expect(w.db.sent).toHaveLength(0);
+  // Without the switch (every older caller) the pass is what it was: low shoes are not announced.
+  const o = alertWorld();
+  o.db.jobs = [job('LS-8', 'low')];
+  expect(await restockAlertPass({ now: early, io: o.io })).toMatchObject({ low: 0 });
+  expect(o.db.sent).toHaveLength(0);
+});
+
+test('running low, the real statements: one caller takes a shoe; quiet claims are not "today"; a clean-up acts only on the saved list', async () => {
+  const { claimRestockLow, clearRestockLow, listRestockAlerted } = await import('../api/_lib/db.js');
+  const k = (n) => `E2ERSLOW${stamp}${n}`;
+  try {
+    const rows = [{ style: k(1), state: 'low' }, { style: k(2), state: 'low' }];
+    const both = await Promise.all([claimRestockLow(rows), claimRestockLow(rows), claimRestockLow(rows)]);
+    expect(both.flat().sort()).toEqual([k(1), k(2)]);                               // each shoe taken exactly once
+    expect(await claimRestockLow(rows)).toEqual([]);
+    expect(await claimRestockLow([{ style: k(3), state: 'low' }], { quiet: true })).toEqual([k(3)]);
+    const told = (await listRestockAlerted()).filter((r) => r.style.startsWith(`E2ERSLOW${stamp}`));
+    expect(new Date(told.find((r) => r.style === k(3)).low_sent_at).getUTCFullYear()).toBe(2000);
+    expect(Date.now() - new Date(told.find((r) => r.style === k(1)).low_sent_at).getTime()).toBeLessThan(60_000);
+    // A clean-up read from a list that is no longer the saved one does nothing; a refusal's own give-back does.
+    await clearRestockLow([k(1)], `not-the-saved-list-${stamp}`);
+    expect(await claimRestockLow([{ style: k(1), state: 'low' }])).toEqual([]);
+    await clearRestockLow([k(1)]);
+    expect(await claimRestockLow([{ style: k(1), state: 'low' }])).toEqual([k(1)]);
+    // A sold-out claim on the same shoe does not touch its low record, and the other way round.
+    const { claimRestockSoldOut } = await import('../api/_lib/db.js');
+    expect(await claimRestockSoldOut([{ style: k(1), state: 'sold_out' }])).toEqual([k(1)]);
+    expect((await listRestockAlerted()).find((r) => r.style === k(1))).toMatchObject({ state: 'sold_out' });
+    expect((await listRestockAlerted()).find((r) => r.style === k(1)).low_sent_at).not.toBeNull();
+  } finally {
+    await pool.query(`DELETE FROM restock_alerted WHERE style LIKE $1`, [`E2ERSLOW${stamp}%`]);
+  }
+});
+
+test('the night report lists what was alerted since the last one, as each shoe stands now — restocked or not; the morning list is off unless asked for', async () => {
+  const rows = reportRows({ back: 4, covered: false, newSold: 25, goneSold: 14 }).map((r) => (r.style === 'RP-BACK' ? { ...r, state: 'low', days_left: 6 } : r.style === 'RP-OK' ? r : r));
+  const day = '2026-12-10';
+  const events = [
+    { style: 'RPNEW', kind: 'low', name: 'Shoe RP-NEW', code: 'RP-NEW', sent_at: `${day}T14:00:00Z` },       // low in the morning…
+    { style: 'RPBACK', kind: 'low', name: 'Shoe RP-BACK', code: 'RP-BACK', sent_at: `${day}T17:00:00Z` },
+    { style: 'RPNEW', kind: 'sold_out', name: 'Shoe RP-NEW', code: 'RP-NEW', sent_at: `${day}T20:00:00Z` },  // …sold out by the afternoon
+    { style: 'RPOK', kind: 'sold_out', name: 'Shoe RP-OK', code: 'RP-OK', sent_at: `${day}T21:00:00Z` },     // alerted, then restocked the same day
+    { style: 'RPLEFT', kind: 'sold_out', name: 'Old name', code: 'RP-LEFT', sent_at: `${day}T22:00:00Z` },   // alerted, and not a fast seller any more
+    { style: 'RPX', kind: 'something', sent_at: `${day}T22:30:00Z` },
+  ];
+  const a = alertedToday(rows, events, { clock: (ts) => String(ts).slice(11, 16) });
+  expect(a.map((x) => [x.time, x.kind, x.style])).toEqual([['14:00', 'low', 'RP-NEW'], ['17:00', 'low', 'RP-BACK'], ['20:00', 'sold_out', 'RP-NEW'], ['21:00', 'sold_out', 'RP-OK'], ['22:00', 'sold_out', 'RP-LEFT']]);
+  expect(a[1]).toMatchObject({ stock: 4, now: 'Running low' });
+  expect(a[3]).toMatchObject({ stock: 60, now: 'In stock', suggest: null });        // restocked since the alert: still listed, and it says so
+  expect(a[4]).toMatchObject({ name: 'Old name', now: 'No longer a fast seller', stock: null, suggest: null });
+  const sheets = fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, alerted: a });
+  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Alerted today', 'About']);
+  const sh = sheets[3];
+  expect(sh.rows.map((r) => [r[0], r[1], r[2]])).toEqual([['14:00', 'Running low', 'RP-NEW'], ['17:00', 'Running low', 'RP-BACK'], ['20:00', 'Sold out', 'RP-NEW'], ['21:00', 'Sold out', 'RP-OK'], ['22:00', 'Sold out', 'RP-LEFT']]);
+  expect(sh.rows.map((r) => sh.columns[1].tone(r))).toEqual(['warn', 'warn', 'bad', 'bad', 'bad']);
+  expect(() => buildXlsxBook(sheets)).not.toThrow();
+  // A day with no alert still has the sheet (empty), so "nothing was alerted" is a statement, not a gap.
+  expect(fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, alerted: [] })[3]).toMatchObject({ sheetName: 'Alerted today', rows: [] });
+  expect(reportCaption(rows, { snapshot: { ...RESTOCK_DEFAULTS }, day, alerted: a })).toContain('Alerted today: 3 sold out · 2 running low');
+  expect(tgLength(lowMessage(rows.filter((r) => r.state === 'low'), { windowDays: 30, url: 'https://x.test/restock' }))).toBeLessThan(TG_LIMIT);
+
+  // Through the report builder: it asks for this EST day AND anything since the last night report.
+  const asked = [];
+  const io = {
+    view: async () => ({ rows: rows.map((r) => ({ ...r, codes: r.codes.join('/') })), counts: { at: `${day}T03:55:00Z` }, snapshot: { ...RESTOCK_DEFAULTS, at: `${day}T03:55:00Z`, gen: 'g' } }),
+    last: async () => ({ day: '2026-12-09', jobs: [], sentAt: '2026-12-10T04:00:12Z' }),
+    events: async (d, after) => { asked.push([d, after]); return [events[1]]; },
+  };
+  const r = await buildRestockReport({ now: new Date('2026-12-11T04:00:00Z'), io });   // 11 PM EST on the 10th
+  expect(asked).toEqual([['2026-12-10', '2026-12-10T04:00:12Z']]);
+  expect(r.lines).toContain('Alerted today: 0 sold out · 1 running low');
+  expect(strFromU8(unzipSync(r.file.content)['xl/workbook.xml'])).toContain('Alerted today');
+  expect(r.memo.before).toMatchObject({ day: '2026-12-09', sentAt: '2026-12-10T04:00:12Z' });
+  // An unreadable record does not stop the report: it goes out without that sheet.
+  const broken = await buildRestockReport({ now: new Date('2026-12-11T04:00:00Z'), io: { ...io, events: async () => { throw new Error('db down'); } } });
+  expect(broken.error).toBeUndefined();
+  expect(strFromU8(unzipSync(broken.file.content)['xl/workbook.xml'])).not.toContain('Alerted today');
+
+  // The real record: kept by EST day, and from the last report when that reaches further back.
+  const { logRestockAlerts, listRestockAlertEvents } = await import('../api/_lib/db.js');
+  const key = `E2ERSEV${stamp}`;
+  try {
+    await logRestockAlerts('low', [{ key, name: 'Shoe ev', style: `E2ERSEV-${stamp}` }]);
+    await pool.query(`INSERT INTO restock_alert_events (style, kind, name, code, sent_at) VALUES ($1, 'sold_out', 'late', 'x', now() - interval '26 hours'), ($1, 'sold_out', 'old', 'x', now() - interval '5 days')`, [key]);
+    const mine = (list) => list.filter((e) => e.style === key).map((e) => e.name);
+    expect(mine(await listRestockAlertEvents(estDateOf(new Date())))).toEqual(['Shoe ev']);
+    expect(mine(await listRestockAlertEvents(estDateOf(new Date()), new Date(Date.now() - 30 * 3600_000).toISOString()))).toEqual(['late', 'Shoe ev']);
+    expect((await listRestockAlertEvents(estDateOf(new Date()))).find((e) => e.style === key)).toMatchObject({ kind: 'low', code: `E2ERSEV-${stamp}` });
+  } finally {
+    await pool.query(`DELETE FROM restock_alert_events WHERE style = $1`, [key]);
+  }
+
+  expect(dailyListOn({})).toBe(false);
+  expect(dailyListOn({ RESTOCK_DAILY_LIST: 'on' })).toBe(true);
+  expect(dailyListOn({ RESTOCK_DAILY_LIST: 'off' })).toBe(false);
 });

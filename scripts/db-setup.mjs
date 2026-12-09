@@ -4632,6 +4632,23 @@ await sql(`
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
 await sql(`ALTER TABLE restock_alerted ADD COLUMN IF NOT EXISTS daily_state TEXT`);
+// The "running low" message (2026-12-10: low stock is told at once, like a sellout). Cleared
+// when the shoe has days of stock again. '2000-01-01' = recorded quietly, never posted (the
+// shoes already low the day this went live).
+await sql(`ALTER TABLE restock_alerted ADD COLUMN IF NOT EXISTS low_sent_at TIMESTAMPTZ`);
+// Every restock message the group was sent, kept (restock_alerted forgets a shoe the moment it
+// is restocked — and the night report must still say "alerted at 2 PM"). Rows older than 30
+// days are dropped as new ones are written.
+await sql(`
+  CREATE TABLE IF NOT EXISTS restock_alert_events (
+    id      BIGSERIAL PRIMARY KEY,
+    style   TEXT NOT NULL,                 -- the shoe's key (its code without punctuation)
+    kind    TEXT NOT NULL,                 -- sold_out | low
+    name    TEXT,
+    code    TEXT,                          -- the code it was shown under when told
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS restock_alert_events_sent_idx ON restock_alert_events (sent_at)`);
 
 await sql(`
   CREATE TABLE IF NOT EXISTS buy_log_pos (

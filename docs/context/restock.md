@@ -33,6 +33,41 @@ formatted, we'll be sending that report to Alex."
   `tone(row)` on a text column, `header: 'fill'` on a sheet. A sheet that asks for none of
   them is laid out as before.
 
+## Running low is told AT ONCE; the morning list is off (2026-12-10)
+Owner: "every time the stock is low for the fast selling sneakers, notify the Telegram chat
+immediately. Do not wait until the next morning. And that sneaker, add it to the list in the
+page and at the Excel report, so by the end of the day at around 11 PM Alex can review it."
+
+- **🟠 Running low** (`lowMessage`): a fast seller that drops under the low-days line posts
+  on the worker pass that sees it (every 30 min), exactly as a sellout does. Once per episode:
+  `restock_alerted.low_sent_at` is taken in one conditional write (`claimRestockLow`), given
+  back on a send Telegram definitely refused, kept on a timeout. Told again only after the
+  shoe had days of stock again (`sizes_out` → cleared with the gen guard; off the list → its
+  row is forgotten). Low → sold out posts the 🔴 sold-out message; a partial restock back to
+  low does not repeat the 🟠 one. **`sizes_out` alone is never announced** (my call: ~70 shoes).
+- **Go-live is quiet**: the first pass with the switch on records every shoe ALREADY low
+  (`claimRestockLow(…, { quiet: true })`, stamped 2000-01-01; key `restock_low_seeded`) and
+  posts nothing about them. No chat = recorded, not sent, and no backlog when one is saved.
+- **The 9 AM list no longer posts** (`dailyListOn`: only with `RESTOCK_DAILY_LIST=on`). The
+  code and "Send the list now" stay. `restockAlertPass({ lowAlerts })` — off by default, the
+  worker passes `true`.
+- **Where the alerted shoe shows**: on the Restock list (it is a job the moment it is low),
+  and in the night report's sheet **Alerted today** (`alertedToday`): one row per message the
+  group got — time, Sold out / Running low, the shoe as it stands now, suggested buy — plus
+  the caption line "Alerted today: 2 sold out · 3 running low". The sheet is in the Telegram
+  file only; the page's Download Excel has no alert history.
+- **The sheet reads `restock_alert_events`, not `restock_alerted`**: that table forgets a shoe
+  the moment it is restocked or covered, which is exactly the shoe the report must still show
+  ("alerted 2 PM, now In stock"). One row per shoe per message, written after a send that
+  reached Telegram or MAY have (a timeout) — never for a refused send, a quiet go-live record,
+  or a claim taken while no chat was saved. Window = this EST day, or since the last night
+  report when that reaches further back (`memo.sentAt`), so an 11:30 PM alert is in the next
+  night's file. Kept 30 days.
+- The worker runs the alert pass and the report pass each in its own catch: an alert pass
+  that throws does not cost the night its report.
+- Needs `db:setup` BEFORE the deploy (`restock_alerted.low_sent_at`, `restock_alert_events`):
+  without the column the alert pass throws on every tick and no sold-out alert goes out.
+
 ## The evening report on Telegram (2026-12-10)
 Owner: "send the Excel file every day on the Telegram group … check whether those stocks are
 being replenished before sending the file … by the end of the day at around 11 PM, Alex can

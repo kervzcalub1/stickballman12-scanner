@@ -15,11 +15,12 @@ import {
   getSetting, getSettingRow, setSetting, setSettingIf,
   restockVariants, restockNotListed, restockPresell, restockIncoming, restockApproved, saveRestockRows, setRestockRun, withRestockAlertLock,
   readRestockJobs, readRestockView, listRestockAlerted, upsertRestockAlerted, pruneRestockAlerted, forgetRestockAlerted, clearRestockSoldOut, claimRestockSoldOut,
+  claimRestockLow, clearRestockLow, logRestockAlerts, listRestockAlertEvents,
 } from './db.js';
 import { shopifyConfigured, shopifySales } from './shopify.js';
 import { lastShopifyCheck } from './listings-watch.js';
 import { sendToChat, sendToChatLazy, sendChatDocument } from './telegram.js';
-import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo } from '../../src/lib/restock.js';
+import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, lowMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo, alertedToday } from '../../src/lib/restock.js';
 import { buildXlsxBook, XLSX_MIME } from '../../src/lib/xlsx.js';
 import { estToday, estDate, PH_DATETIME } from '../../src/lib/format.js';
 
@@ -27,6 +28,7 @@ export const SETTINGS_KEY = 'restock_settings';
 export const CHAT_KEY = 'restock_chat_id';
 export const RUN_KEY = 'restock_run';
 const SEEDED_KEY = 'restock_alert_seeded';
+const LOW_SEEDED_KEY = 'restock_low_seeded';   // set once the shoes already low at go-live were recorded quietly
 const DAILY_KEY = 'restock_daily_day';
 const REPORT_DAY_KEY = 'restock_report_day';     // the EST day the evening report was last sent
 export const REPORT_LAST_KEY = 'restock_report_last';   // what that report said to restock (reportMemo)
@@ -170,6 +172,10 @@ export function isNewForDaily(row, known) {
   return (row.sizes_out || []).some((s) => !seen.has(s));
 }
 
+// What the group was sent (or may have been: a timeout), for the night report's "Alerted today".
+// A record only — failing to write it never fails the pass.
+const logSent = async (io, kind, rows) => { if (!io.logSent) return; try { await io.logSent(kind, rows); } catch (e) { console.error('[restock] alert log:', e.message); } };
+
 // A send that Telegram ANSWERED with a refusal (it has a status), or that was never tried
 // (no group saved, or the group could not be looked up — `notSent`), definitely did not reach
 // the group: its claim can be given back.
@@ -190,18 +196,18 @@ const definitelyNotSent = (e) => !!e && (e.notSent === true || Number.isInteger(
  * `restock_alerted` is keyed by the shoe's code WITHOUT punctuation (`key`): the same shoe is
  * "IO2463-102" while it is listed and "IO2463102" once only its sales name it.
  */
-export async function restockAlertPass({ now = new Date(), dailyHour = 9, io = ALERT_IO } = {}) {
-  const r = await io.lock(() => alertPass({ now, dailyHour, io }));
-  return r?.busy ? { skipped: 'another pass is running', sold_out: 0, daily: 0, seeded: false } : r;
+export async function restockAlertPass({ now = new Date(), dailyHour = 9, lowAlerts = false, io = ALERT_IO } = {}) {
+  const r = await io.lock(() => alertPass({ now, dailyHour, lowAlerts, io }));
+  return r?.busy ? { skipped: 'another pass is running', sold_out: 0, low: 0, daily: 0, seeded: false } : r;
 }
 
-async function alertPass({ now, dailyHour, io }) {
+async function alertPass({ now, dailyHour, lowAlerts, io }) {
   // The chat is read FIRST and may throw: with the setting unreadable nothing is sent and
   // nothing is recorded, so the next pass starts from the same place.
   const chat = await io.chat();
   // The jobs and the window they were counted over come from ONE saved list.
   const { jobs, snapshot } = await io.view();
-  const out = { sold_out: 0, daily: 0, seeded: false };
+  const out = { sold_out: 0, low: 0, daily: 0, seeded: false };
   // Rows with no readable note cannot be labelled ("sold 12 in ?? days"): say nothing.
   if (jobs.length && !snapshot) throw new Error('The saved list has no note of its sales window; nothing was sent.');
   const windowDays = snapshot?.windowDays;
@@ -216,6 +222,7 @@ async function alertPass({ now, dailyHour, io }) {
     // group gets one message per shoe that sold out last month.
     await io.upsert(jobs.map((r) => rec(r, { sold_out_sent: r.state === 'sold_out' })));
     await io.prune([...onList]);
+    if (lowAlerts) { await io.claimLow(jobs.filter((r) => r.state === 'low').map((r) => rec(r)), { quiet: true }); await io.setLowSeeded(); }
     await io.setSeeded();                       // last: until it is set, no other pass does anything but this
     out.seeded = true;
     return out;
@@ -228,12 +235,43 @@ async function alertPass({ now, dailyHour, io }) {
   const mine = new Set(await io.claimSoldOut(fresh.map((r) => rec(r))));
   const toSend = fresh.filter((r) => mine.has(r.key));
   if (toSend.length && chat) {
+    let reached = true;
     try { await io.send(io.chat, devTag(soldOutMessage(toSend, { windowDays, url: pageUrl() }))); out.sold_out = toSend.length; } catch (e) {
       console.error('[restock] sold-out message:', e.message);
+      reached = !definitelyNotSent(e);
       // Refused for certain (or no group any more): give them back, so the next pass tries
       // again. Not certain (a timeout): keep them — once, perhaps unseen, beats twice.
       if (definitelyNotSent(e)) await io.clear(toSend.map((r) => r.key));
     }
+    if (reached) await logSent(io, 'sold_out', toSend);
+  }
+  // RUNNING LOW, told at once (owner, 2026-12-10: "every time the stock is low … notify the
+  // Telegram chat immediately, do not wait until the next morning"). The same once-only rule
+  // as a sellout: taken, then sent; told again only after the shoe had days of stock again.
+  if (lowAlerts) {
+    const lowNow = jobs.filter((r) => r.state === 'low');
+    if (!(await io.lowSeeded())) {
+      // The first pass with this switched on: the shoes ALREADY low are recorded quietly —
+      // otherwise the day it goes live the group gets every shoe that has been low for weeks.
+      await io.claimLow(lowNow.map((r) => rec(r)), { quiet: true });
+      await io.setLowSeeded();
+      out.low_seeded = true;
+    } else {
+      const freshLow = lowNow.filter((r) => !known.get(r.key)?.low_sent_at);
+      const mineLow = new Set(await io.claimLow(freshLow.map((r) => rec(r))));
+      const lowSend = freshLow.filter((r) => mineLow.has(r.key));
+      if (lowSend.length && chat) {
+        let reached = true;
+        try { await io.send(io.chat, devTag(lowMessage(lowSend, { windowDays, url: pageUrl() }))); out.low = lowSend.length; } catch (e) {
+          console.error('[restock] running-low message:', e.message);
+          reached = !definitelyNotSent(e);
+          if (!reached) await io.clearLow(lowSend.map((r) => r.key));
+        }
+        if (reached) await logSent(io, 'low', lowSend);
+      }
+    }
+    // Days of stock again while still on the list (only a size is out): the next time it runs low is news.
+    await io.clearLow(jobs.filter((r) => r.state === 'sizes_out' && known.get(r.key)?.low_sent_at).map((r) => r.key), gen);
   }
   await io.upsert(jobs.map((r) => rec(r)));
   // Back above zero while still on the list (low / a size out): the next sellout is news.
@@ -306,7 +344,9 @@ export const releaseRestockDay = (day, claim, key = DAILY_KEY) => setSettingIf(k
 const ALERT_IO = {
   view: async () => { const v = await readRestockJobs(); return { jobs: v.jobs.map(jobRow), snapshot: snapshotOf(v.snapshot) }; },
   known: listRestockAlerted, upsert: upsertRestockAlerted, prune: pruneRestockAlerted, forget: forgetRestockAlerted, clear: clearRestockSoldOut,
-  claimSoldOut: claimRestockSoldOut,
+  claimSoldOut: claimRestockSoldOut, claimLow: claimRestockLow, clearLow: clearRestockLow, logSent: logRestockAlerts,
+  lowSeeded: async () => !!(await getSetting(LOW_SEEDED_KEY)),
+  setLowSeeded: () => setSetting(LOW_SEEDED_KEY, new Date().toISOString(), 'restock'),
   chat: restockChatId, send: sendToChatLazy, lock: withRestockAlertLock,
   seeded: async () => !!(await getSetting(SEEDED_KEY)),
   setSeeded: () => setSetting(SEEDED_KEY, new Date().toISOString(), 'restock'),
@@ -333,7 +373,7 @@ export async function sendRestockListNow() {
 const estStamp = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
 const REPORT_IO = {
   view: () => readRestockView({ view: 'fast', limit: 1_000_000 }),
-  chat: restockChatId, sendFile: sendChatDocument,
+  chat: restockChatId, sendFile: sendChatDocument, events: listRestockAlertEvents,
   last: async () => { try { return JSON.parse((await getSetting(REPORT_LAST_KEY)) || 'null'); } catch { return null; } },   // shape checked by cleanMemo
   remember: (memo) => setSetting(REPORT_LAST_KEY, JSON.stringify(memo), 'restock'),
   claimDay: (day) => claimRestockDay(day, REPORT_DAY_KEY), releaseDay: (day, claim) => releaseRestockDay(day, claim, REPORT_DAY_KEY),
@@ -350,11 +390,15 @@ export async function buildRestockReport({ now = new Date(), io = REPORT_IO } = 
   // A report is compared with an EARLIER day's, never with itself (a second send the same day).
   if (previous && previous.day >= day) previous = previous.before && previous.before.day < day ? previous.before : null;
   const updated = estStamp(v.counts?.at);
+  // What the group was told today. Unreadable = the report goes out without that sheet, not at all.
+  let alerted = null;
+  // From the start of this EST day — or from the last night report, so a message sent after it (11:30 PM) is not lost.
+  try { alerted = alertedToday(rows, io.events ? await io.events(day, previous?.sentAt || null) : [], { clock: (ts) => estStamp(ts) }); } catch (e) { console.error('[restock] report, alerted today:', e.message); }
   return {
     day, shoes: rows.length, jobs: rows.filter(needsRestock).length,
-    lines: devTag(reportCaption(rows, { snapshot, day, updated, previous, url: pageUrl() })),
-    file: { filename: `Fast-sellers-${day}.xlsx`, content: buildXlsxBook(fastSellerSheets(rows, { snapshot, updated, made: estStamp(now), previous })), type: XLSX_MIME },
-    memo: { ...reportMemo(rows, day), before: previous ? { day: previous.day, jobs: previous.jobs } : null },
+    lines: devTag(reportCaption(rows, { snapshot, day, updated, previous, alerted: alerted || [], url: pageUrl() })),
+    file: { filename: `Fast-sellers-${day}.xlsx`, content: buildXlsxBook(fastSellerSheets(rows, { snapshot, updated, made: estStamp(now), previous, alerted })), type: XLSX_MIME },
+    memo: { ...reportMemo(rows, day), before: previous ? { day: previous.day, jobs: previous.jobs, sentAt: previous.sentAt } : null },
   };
 }
 /** "Send the report now" (Settings): the file to the group, now. Marks nothing, remembers nothing. */
@@ -391,7 +435,7 @@ export async function restockReportPass({ now = new Date(), hour = 23, io = REPO
   }
   // Telegram HAS the file. What it said is remembered for tomorrow's "restocked since"; if
   // that cannot be written, tomorrow compares with an older report — never a second file today.
-  try { await io.remember(r.memo); } catch (e) { console.error('[restock] evening report sent, but not remembered:', e.message); }
+  try { await io.remember({ ...r.memo, sentAt: now.toISOString() }); } catch (e) { console.error('[restock] evening report sent, but not remembered:', e.message); }
   return { sent: true, shoes: r.shoes, jobs: r.jobs };
 }
 const reportHour = () => { const h = Number(process.env.RESTOCK_REPORT_HOUR_EST); return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 23; };
@@ -407,6 +451,10 @@ export function restockWorkerEnabled(env = process.env) {
   return String(env.RAILWAY_ENVIRONMENT_NAME || '').trim().toLowerCase() === 'production';
 }
 const dailyHour = () => { const h = Number(process.env.RESTOCK_DAILY_HOUR_EST); return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 9; };
+// The morning list is OFF since 2026-12-10: low and sold-out shoes are told the moment they
+// happen, and the night's Excel report is the day's summary. RESTOCK_DAILY_LIST=on brings it back.
+export const dailyListOn = (env = process.env) => String(env.RESTOCK_DAILY_LIST || '').trim().toLowerCase() === 'on';
+const NEVER = 99;   // an hour no clock reaches
 
 let started = false;
 export function startRestockWorker() {
@@ -421,12 +469,13 @@ export function startRestockWorker() {
     try {
       const r = await runRestock({ by: 'auto' });
       // No list, no alerts: a failed read must never look like "everything sold out".
-      if (r.ok) await restockAlertPass({ dailyHour: dailyHour() });
+      // Each on its own: an alert pass that fails must not cost the night its report.
+      if (r.ok) await restockAlertPass({ dailyHour: dailyListOn() ? dailyHour() : NEVER, lowAlerts: true }).catch((e) => console.error('[restock-worker] alerts:', e.message));
       // The evening report goes out only on a tick whose stock check just succeeded.
       if (r.ok) await restockReportPass({ hour: reportHour() }).catch((e) => console.error('[restock-worker] evening report:', e.message));
     } catch (e) { console.error('[restock-worker]', e.message); } finally { busy = false; }
   };
   setTimeout(tick, 120_000).unref?.();
   setInterval(tick, every).unref?.();
-  console.log(`[restock-worker] on — every ${every / 60_000} min, daily list from ${dailyHour()}:00 EST, Excel report from ${reportHour()}:00 EST`);
+  console.log(`[restock-worker] on — every ${every / 60_000} min, sold-out + running-low alerts at once, morning list ${dailyListOn() ? `from ${dailyHour()}:00 EST` : 'off'}, Excel report from ${reportHour()}:00 EST`);
 }

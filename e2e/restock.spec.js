@@ -20,12 +20,15 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  buildRestock, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
+  buildRestock, fastSellerSheets, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
 } from '../src/lib/restock.js';
 import { runRestock, restockAlertPass, isNewForDaily, restockWorkerEnabled, jobRow, snapshotOf, stockCopyComplete, claimRestockDay, releaseRestockDay, readRestockSettings, SETTINGS_KEY } from '../api/_lib/restock.js';
 
 import { prevFullRead, lastGoodFullRead } from '../api/_lib/listings-watch.js';
 import { parsePoPaste } from '../src/lib/poPaste.js';
+import { buildXlsxBook } from '../src/lib/xlsx.js';
+import { unzipSync, strFromU8 } from 'fflate';
+import fs from 'node:fs';
 
 loadEnv();
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -1608,4 +1611,104 @@ test('the Telegram link (/restock) opens the page for warehouse and admin as wel
     await page.goto(`/restock?q=E2ERS${stamp}`);
     await expect(page.getByTestId(`rs-shoe-${A}`)).toBeVisible();
   }
+});
+
+// ── Fast sellers (the tab + the Excel report) ─────────────────────────────────────────────
+test('Fast sellers report: every good seller ranked by pairs sold, the jobs, the sizes to buy — as one Excel file', () => {
+  const rows = buildRestock({
+    variants: [v('FS-LOW', '9', 0), v('FS-LOW', '10', 2), v('FS-OK', '9', 40), v('FS-OUT', '9', 0), v('FS-SLOW', '9', 5), v('FS-COV', '9', 0)],
+    sales: [sale('FS-LOW', { 9: 9, 10: 6 }), sale('FS-OK', { 9: 20 }), sale('FS-OUT', { 9: 50 }), sale('FS-SLOW', { 9: 2 }), sale('FS-COV', { 9: 12 })],
+    incoming: [{ sku: 'FS-COV', size: '9', qty: 30 }],
+  }).map(jobRow);
+  const [fast, jobs, sizes, about] = fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, updated: 'Dec 10, 9:00 AM EST', made: 'Dec 10, 9:05 AM EST' });
+  // Every good seller, the most sold first — the healthy one included, the slow one not.
+  expect(fast.sheetName).toBe('Fast sellers');
+  expect(fast.rows.map((r) => [r[0], r[1]])).toEqual([[1, 'FS-OUT'], [2, 'FS-OK'], [3, 'FS-LOW'], [4, 'FS-COV']]);
+  expect(fast.columns.map((c) => c.label).slice(0, 7)).toEqual(['#', 'Style code', 'Shoe', 'Sold (30 days)', 'In stock', 'Days of stock left', 'Status']);
+  const status = fast.columns.findIndex((c) => c.label === 'Status');
+  expect(fast.rows.map((r) => r[status])).toEqual(['Sold out', 'In stock', 'Running low', 'Sold out (covered)']);
+  expect(fast.rows.map((r) => fast.columns[status].tone(r))).toEqual(['bad', 'good', 'warn', 'muted']);
+  expect(fast.rows[0][fast.columns.findIndex((c) => c.label === 'Sizes sold out')]).toBe('All');
+  // The jobs: worst first, and a covered shoe is not one.
+  expect(jobs.rows.map((r) => r[0])).toEqual(['FS-OUT', 'FS-LOW']);
+  // One row per size worth buying, with the number the page shows.
+  expect(sizes.rows.filter((r) => r[0] === 'FS-OUT')).toEqual([expect.arrayContaining(['FS-OUT', '9', 50])]);
+  expect(sizes.rows.every((r) => r[5] > 0)).toBe(true);
+  expect(about.rows.find((r) => r[0] === 'Fast sellers')[1]).toBe('4 shoes');
+  // A number to buy only where buying is the next step: the healthy and the covered shoe have none,
+  // so the column adds up to the Buy list by size.
+  const buy = fast.columns.findIndex((c) => c.label === 'Suggested buy');
+  expect(fast.rows.map((r) => r[buy])).toEqual([50, null, expect.any(Number), null]);
+  expect(fast.rows.reduce((a, r) => a + (r[buy] || 0), 0)).toBe(sizes.rows.reduce((a, r) => a + r[5], 0));
+  expect(about.rows.find((r) => r[0] === 'Fast seller')[1]).toContain('10 or more pairs in the last 30 days');
+
+  // The file itself: four sheets, a filled header, the status coloured, days with one decimal.
+  const zip = unzipSync(buildXlsxBook([fast, jobs, sizes, about]));
+  const book = strFromU8(zip['xl/workbook.xml']);
+  expect([...book.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1])).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'About']);
+  const sheet1 = strFromU8(zip['xl/worksheets/sheet1.xml']);
+  expect(sheet1).toContain('<c r="A1" s="5"');                                      // the header band
+  expect(sheet1).toMatch(/<c r="G2" s="6" t="inlineStr"><is><t[^>]*>Sold out</);   // red
+  expect(sheet1).toMatch(/<c r="G3" s="8" t="inlineStr"><is><t[^>]*>In stock</);   // green
+  expect(sheet1).toMatch(/<c r="F3" s="4"><v>\d+(\.\d)?<\/v>/);                    // one decimal, a number
+  // A sheet that asks for nothing new is laid out as it always was (plain bold header).
+  const plain = strFromU8(unzipSync(buildXlsxBook([{ sheetName: 'x', columns: [{ label: 'a' }], rows: [['b']] }]))['xl/worksheets/sheet1.xml']);
+  expect(plain).toContain('<c r="A1" s="1"');
+  expect(plain).toContain('<c r="A2" t="inlineStr">');
+});
+
+test('GET /api/restock?view=fast: every good seller, the most sold first; a search narrows that list only', async ({ request }) => {
+  await seed();
+  const r = await (await request.get(`/api/restock?view=fast&q=E2ERS${stamp}`, { headers: WH })).json();
+  expect(r.ok).toBe(true);
+  expect(r.rows.map((x) => x.style)).toEqual([A, E]);                               // 30 sold, then 12; B / C / D are not good sellers
+  expect(r.rows.every((x) => x.good)).toBe(true);
+  const all = await (await request.get('/api/restock?view=fast&limit=100000', { headers: WH })).json();
+  expect(all.rows.length).toBe(all.counts.fast);
+  expect(all.more).toBe(false);
+  expect(all.rows.every((x) => x.good)).toBe(true);
+  for (let i = 1; i < all.rows.length; i += 1) expect(all.rows[i - 1].sold).toBeGreaterThanOrEqual(all.rows[i].sold);
+  // The code is matched without its punctuation here too.
+  expect((await (await request.get(`/api/restock?view=fast&q=${A.replace(/-/g, '')}`, { headers: WH })).json()).rows.map((x) => x.style)).toEqual([A]);
+  expect((await (await request.get(`/api/restock?view=fast&q=${C}`, { headers: WH })).json()).rows).toEqual([]);
+  // The Restock list is what it was: an unknown `view` changes nothing.
+  const list = await (await request.get('/api/restock?view=other', { headers: WH })).json();
+  expect(list.rows.every((x) => ['sold_out', 'low', 'sizes_out'].includes(x.state) && !x.covered)).toBe(true);
+  expect((await request.get('/api/restock?view=fast', { headers: SUP })).status()).toBe(403);
+});
+
+test('Fast sellers tab: the ranked list for every role, and Download Excel hands over the whole report', async ({ page }) => {
+  await seed();
+  await loginAs(page, 'ph_team');
+  await page.goto('/ph/restock');
+  await expect(page.getByRole('tab', { name: 'Settings & Telegram' })).toHaveCount(0);
+  // Settings is not this account's tab: its link lands on the Restock list, shown as the active tab.
+  await page.goto('/ph/restock?tab=settings');
+  await expect(page.getByRole('tab', { name: 'Restock list' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: 'Fast sellers' }).click();
+  await expect(page).toHaveURL(/tab=fast/);
+  await expect(page.locator('.rs-rule')).toContainText('the most sold first');
+  await expect(page.locator('.rs-filters')).toHaveCount(0);                         // the job filters belong to the other tab
+  await expect(page.locator('.rs-rank').first()).toHaveText('#1');
+  // The search narrows the fast sellers; a shoe that is not one says where to look.
+  const box = page.getByLabel('Search a shoe');
+  await box.fill(`E2ERS${stamp}`);
+  await box.press('Enter');
+  await expect(page.locator('.rs-shoe')).toHaveCount(2);
+  await expect(page.locator('.rs-shoe').first()).toHaveAttribute('data-testid', `rs-shoe-${A}`);
+  await box.fill(C);
+  await box.press('Enter');
+  await expect(page.locator('.card.muted')).toContainText('search it on the Restock list tab');
+  // The file is the WHOLE list, not the search on screen.
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('rs-export').click()]);
+  expect(dl.suggestedFilename()).toMatch(/^Fast-sellers-\d{4}-\d{2}-\d{2}\.xlsx$/);
+  const zip = unzipSync(new Uint8Array(fs.readFileSync(await dl.path())));
+  expect(Object.keys(zip).filter((k) => k.startsWith('xl/worksheets/')).length).toBe(4);
+  const sheet1 = strFromU8(zip['xl/worksheets/sheet1.xml']);
+  expect(sheet1).toContain(A);
+  expect(sheet1).toContain(E);
+  expect(sheet1).not.toContain(`>${C}<`);
+  // A refresh keeps the tab.
+  await page.reload();
+  await expect(page.getByRole('tab', { name: 'Fast sellers' })).toHaveAttribute('aria-selected', 'true');
 });

@@ -8,6 +8,31 @@ weeks later, and nothing said so.
 Pages: `/restock` (admin + warehouse home, *Buying & In-Store*) and `/ph/restock` (PH,
 *Purchase Orders*). Read-only: it changes no stock, listing or order.
 
+## Fast sellers tab + the Excel report (2026-12-10)
+Owner: "I wanna also see the list of the fast selling sneakers … an Excel file, properly
+formatted, we'll be sending that report to Alex."
+
+- **Tab "Fast sellers"** (`?tab=fast`, every role that opens the page): EVERY good seller
+  (`good` = sold ≥ `minSold` in the window), the most sold first, **low or not** — the
+  Restock list shows only the ones that are a job. Same shoe cards, with a rank. The search
+  narrows THIS list only (a shoe that is not a fast seller says "search it on the Restock list
+  tab"); the job filters are not shown.
+- **Server**: `GET /api/restock?view=fast` → `readRestockView({ view: 'fast' })`: `WHERE good
+  ORDER BY sold DESC, style`. `counts.fast` = how many there are. No new table or column: the
+  restock run already saves every shoe with its `good` flag.
+- **Download Excel** (`fastSellerSheets` in `src/lib/restock.js`, pure → `buildXlsxBook`):
+  reads the WHOLE fast list fresh (never the page or the search on screen) and makes
+  `Fast-sellers-YYYY-MM-DD.xlsx` (EST day) with four sheets — **Fast sellers** (ranked),
+  **Need to restock** (`needsRestock`, worst first), **Buy list by size** (a row per size with a
+  Buy number on those jobs), **About** (when worked out, the rule, the counts, what each column
+  means). Excel, not CSV: it is read on a phone / in Telegram, where a CSV has no widths.
+  Status is coloured (sold out red · low amber · sizes out blue · in stock green · covered /
+  unknown grey); a low or sold-out shoe that pairs already cover reads "… (covered)".
+  `unknown` shoes show no stock or days number.
+- `src/lib/xlsx.js` gained what that needed, all opt-in: `type: 'dec'` (one decimal),
+  `tone(row)` on a text column, `header: 'fill'` on a sheet. A sheet that asks for none of
+  them is laid out as before.
+
 ## Pieces
 | Piece | File |
 |---|---|

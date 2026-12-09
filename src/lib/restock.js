@@ -397,7 +397,7 @@ export function restockedSince(rows, previous) {
   }).sort((a, b) => (RESULT_ORDER.indexOf(a.result) - RESULT_ORDER.indexOf(b.result)) || String(a.style).localeCompare(String(b.style)));
 }
 const RESULT_ORDER = ['restocked', 'still', 'unknown', 'gone'];
-const RESULT_LABEL = { restocked: 'Restocked', still: 'Still needs restock', unknown: 'Stock unknown, check Shopify', gone: 'No longer a fast seller' };
+const RESULT_LABEL = { restocked: 'Restocked', still: 'Still needs restock', unknown: 'Stock unknown', gone: 'No longer a fast seller' };
 const RESULT_TONE = { restocked: 'good', still: 'warn', unknown: 'muted', gone: 'muted' };
 /** A saved memo we can trust the shape of, or null: a damaged one must not stop every report after it. */
 export function cleanMemo(m) {
@@ -495,6 +495,27 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '',
     ['Suggested buy', `What another ${w} days of the same sales would need, less stock and cover. Given only for a shoe that needs restocking. A starting number, not an order`],
     ['Stock unknown', 'Shopify has no quantity for a size of this shoe, so no stock or buy number is given'],
   ];
+  // What each status means, in the words of the person reading the file — the sheet the owner
+  // asked for ("what is sizes sold out… what does covered mean?"). Each row is coloured as the
+  // status is everywhere else in the file.
+  const lo = snapshot.lowDays;
+  const guideRow = (tone, ...cells) => Object.assign(cells, { tone });
+  const guide = [
+    guideRow('bad', 'Sold out', `Sold in the last ${w} days and there are no pairs left on Shopify.`, 'Buy more. The size-by-size numbers are on the "Buy list by size" sheet.'),
+    guideRow('warn', 'Running low', `There is still stock, but at the pace of the last ${w} days it lasts less than ${lo} days. "Days of stock left" shows how long.`, 'Buy more before it runs out.'),
+    guideRow('info', 'Sizes sold out', `The shoe as a whole has ${lo} days of stock or more, but at least one size that was selling is at zero. The "Sizes sold out" column names those sizes.`, 'Buy only the missing sizes.'),
+    guideRow('good', 'In stock', `${lo} days of stock or more, and no selling size is at zero.`, 'Nothing to do.'),
+    guideRow('muted', 'Stock unknown', 'Shopify has no quantity for one of the sizes, so what we hold cannot be worked out. No stock, days or buy number is shown.', 'Fix the quantity on the Shopify listing.'),
+    guideRow('muted', '… (covered)', `Added to Sold out, Running low or Sizes sold out, for example "Running low (covered)". Shopify is low or out, but we ALREADY have pairs that fix it: pairs in the warehouse not listed yet, pairs on pre-sell, or pairs on a purchase order on the way. For Sold out and Running low, those pairs bring the shoe back to ${lo} days or more. For Sizes sold out, every missing size has at least one such pair.`, 'Do not buy more. List or receive the pairs we already have. Covered shoes are not alerted on Telegram.'),
+    guideRow(null, '', '', ''),
+    guideRow('good', 'Restocked', 'On the "Restocked since last report" sheet: the last report said to restock this shoe, and it is now back in stock or covered.', 'Nothing to do.'),
+    guideRow('warn', 'Still needs restock', 'The last report said to restock this shoe, and it still needs it.', 'Buy it, or check the order that should bring it.'),
+    guideRow('muted', 'No longer a fast seller', `Its sales fell under ${snapshot.minSold} pairs in ${w} days, so it left the list. This is not a restock.`, 'Nothing to do.'),
+    guideRow(null, '', '', ''),
+    guideRow(null, 'Fast seller', `Sold ${snapshot.minSold} or more pairs in the last ${w} days, every sales channel.`, ''),
+    guideRow(null, 'Days of stock left', `Pairs in stock divided by the pairs sold per day over the last ${w} days.`, ''),
+    guideRow(null, 'Suggested buy', `What another ${w} days of the same sales would need, less the stock and the pairs that cover it. Shown only for a shoe that needs restocking.`, 'A starting number, not an order.'),
+  ];
   return [
     { sheetName: 'Fast sellers', header: 'fill', columns: [{ label: '#', type: 'int' }, ...shoeCols], rows: good.map((r, i) => shoeRow(r, [i + 1])) },
     { sheetName: 'Need to restock', header: 'fill', columns: shoeCols, rows: jobs.map((r) => shoeRow(r)) },
@@ -513,6 +534,8 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '',
         { label: 'Now' }, { label: 'In stock now', type: 'int' }, { label: 'Here, on pre-sell or on the way', type: 'int' }],
       rows: restockedSince(rows, previous).map((x) => Object.assign([x.style, String(x.name || '').replace(/\s+/g, ' ').trim(), RESULT_LABEL[x.result], x.was, x.was_stock, x.now, x.stock, x.cover || null], { tone: RESULT_TONE[x.result] })),
     }] : []),
+    { sheetName: 'Status guide', header: 'fill',
+      columns: [{ label: 'Status', tone: (x) => x.tone, maxWidth: 26 }, { label: 'What it means', maxWidth: 70, wrap: true }, { label: 'What to do', maxWidth: 44, wrap: true }], rows: guide },
     { sheetName: 'About', header: 'fill', columns: [{ label: 'About this report', maxWidth: 30 }, { label: '', maxWidth: 110 }], rows: about.slice(1) },
   ];
 }
@@ -588,6 +611,39 @@ function fill(head, rows, { windowDays, url, max, mark = () => false, more }) {
 }
 
 /** Shoes that just sold out → the message sent at once. */
+const clock12 = (h) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? 'AM' : 'PM'} EST`;
+/**
+ * The message pinned in the restock group: what the group is for, what posts in it and when,
+ * how a shoe gets on the list, what to do. Written from the numbers in force when it is sent
+ * (`settings`, the report hour, how often stock is checked; `morningHour` only when the
+ * morning list is on) — so it must be sent again when one of them changes.
+ */
+export function introMessage({ settings = RESTOCK_DEFAULTS, reportHour = 23, morningHour = null, everyMin = 30, url } = {}) {
+  const { minSold, windowDays, lowDays } = settings;
+  return [
+    { b: '📌 Restock alerts: what this group is for' },
+    '',
+    'This group gets automatic messages from the Stickballman12 inventory system about fast-selling sneakers that are running low or sold out, so we can buy more in time.',
+    '',
+    { b: 'What posts here' },
+    { b: '🔴 Sold out, right away: ', t: 'when a fast seller sells its last pair.' },
+    { b: '🟠 Running low, right away: ', t: `when a fast seller drops under ${lowDays} days of stock.` },
+    ...(morningHour == null ? [] : [{ b: `📦 Every morning, ${clock12(morningHour)}: `, t: 'one list of every fast seller that is sold out, running low or missing sizes.' }]),
+    { b: `📊 Every night, ${clock12(reportHour)}: `, t: 'the Fast sellers Excel report, after a fresh stock check. It lists the shoes alerted that day, what was restocked since the last report, and what still needs buying, by size.' },
+    '',
+    { b: 'How a shoe gets on the list' },
+    `• Fast seller = sold ${minSold} or more pairs in the last ${windowDays} days, all sales channels.`,
+    `• Running low = under ${lowDays} days of stock left at that pace.`,
+    `• Stock is what Shopify holds now, checked every ${everyMin} minutes.`,
+    '• A shoe already covered by pairs in the warehouse, on pre-sell or on the way is left out.',
+    '',
+    { b: 'What to do' },
+    'Open the Restock page to see sizes and the suggested buy, then raise a buying request or purchase order.',
+    ...(url ? [url] : []),
+    '',
+    'Messages here are automatic. Replies in this group are not read by the system.',
+  ];
+}
 /** A fast seller that has just dropped under the low-days line: told at once, like a sellout. */
 export function lowMessage(rows, { windowDays, url } = {}) {
   const head = [{ b: rows.length === 1 ? '🟠 Running low — restock?' : `🟠 ${rows.length} shoes running low — restock?` }, ''];

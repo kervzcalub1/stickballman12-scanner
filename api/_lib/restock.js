@@ -19,8 +19,8 @@ import {
 } from './db.js';
 import { shopifyConfigured, shopifySales } from './shopify.js';
 import { lastShopifyCheck } from './listings-watch.js';
-import { sendToChat, sendToChatLazy, sendChatDocument } from './telegram.js';
-import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, lowMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo, alertedToday } from '../../src/lib/restock.js';
+import { sendToChat, sendToChatLazy, sendChatDocument, sendAndPin } from './telegram.js';
+import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, lowMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo, alertedToday, introMessage } from '../../src/lib/restock.js';
 import { buildXlsxBook, XLSX_MIME } from '../../src/lib/xlsx.js';
 import { estToday, estDate, PH_DATETIME } from '../../src/lib/format.js';
 
@@ -438,7 +438,21 @@ export async function restockReportPass({ now = new Date(), hour = 23, io = REPO
   try { await io.remember({ ...r.memo, sentAt: now.toISOString() }); } catch (e) { console.error('[restock] evening report sent, but not remembered:', e.message); }
   return { sent: true, shoes: r.shoes, jobs: r.jobs };
 }
+const everyMin = () => Math.max(10, Number(process.env.RESTOCK_EVERY_MIN) || 30);
 const reportHour = () => { const h = Number(process.env.RESTOCK_REPORT_HOUR_EST); return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 23; };
+
+// ── The group's pinned intro ──
+// Sent (and pinned) when an admin saves a NEW group, and again on request — its numbers are
+// the ones in force at that moment. Why a pin could not be made, in words an admin can act on.
+export const pinProblem = (msg) => (/not enough rights|CHAT_ADMIN_REQUIRED|administrator/i.test(String(msg))
+  ? 'The message was sent, but the bot could not pin it: make the bot an admin of the group with the “Pin messages” permission, then press “Send and pin the intro again”.'
+  : `The message was sent, but it could not be pinned (${msg}).`);
+export async function sendRestockIntro(chat, { io = { send: sendAndPin, settings: readRestockSettings } } = {}) {
+  if (!chat) return { error: 'Save a chat first.' };
+  const lines = devTag(introMessage({ settings: await io.settings(), reportHour: reportHour(), morningHour: dailyListOn() ? dailyHour() : null, everyMin: everyMin(), url: pageUrl() }));
+  const r = await io.send(chat, lines);
+  return { ok: true, sent: true, pinned: !!r.pinned, note: r.pinned ? null : pinProblem(r.pinError) };
+}
 
 // ── The worker ──
 // Every 30 minutes (RESTOCK_EVERY_MIN). PRODUCTION ONLY, with no way to force it on anywhere
@@ -461,7 +475,7 @@ export function startRestockWorker() {
   if (started) return;
   if (!restockWorkerEnabled()) { console.log('[restock-worker] off (production only)'); return; }
   started = true;
-  const every = Math.max(10, Number(process.env.RESTOCK_EVERY_MIN) || 30) * 60_000;
+  const every = everyMin() * 60_000;
   let busy = false;
   const tick = async () => {
     if (busy) return;

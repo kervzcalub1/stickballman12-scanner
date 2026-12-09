@@ -20,9 +20,9 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  buildRestock, fastSellerSheets, restockedSince, reportMemo, reportCaption, cleanMemo, alertedToday, lowMessage, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
+  buildRestock, fastSellerSheets, restockedSince, reportMemo, reportCaption, cleanMemo, alertedToday, lowMessage, introMessage, restockSettings, exactSettings, daysLeft, paceDays, lastsUnder, netSupply, codesOf, codeGroups, isSizeLabel, needsRestock, restockPaste, buyListNote, soldOutMessage, dailyMessage, tgLength, TG_LIMIT, styleKey, RESTOCK_DEFAULTS,
 } from '../src/lib/restock.js';
-import { buildRestockReport, restockReportPass, sendRestockReportNow, dailyListOn } from '../api/_lib/restock.js';
+import { buildRestockReport, restockReportPass, sendRestockReportNow, dailyListOn, sendRestockIntro, pinProblem } from '../api/_lib/restock.js';
 import { runRestock, restockAlertPass, isNewForDaily, restockWorkerEnabled, jobRow, snapshotOf, stockCopyComplete, claimRestockDay, releaseRestockDay, readRestockSettings, SETTINGS_KEY } from '../api/_lib/restock.js';
 
 import { prevFullRead, lastGoodFullRead } from '../api/_lib/listings-watch.js';
@@ -1630,7 +1630,7 @@ test('Fast sellers report: every good seller ranked by pairs sold, the jobs, the
     sales: [sale('FS-LOW', { 9: 9, 10: 6 }), sale('FS-OK', { 9: 20 }), sale('FS-OUT', { 9: 50 }), sale('FS-SLOW', { 9: 2 }), sale('FS-COV', { 9: 12 })],
     incoming: [{ sku: 'FS-COV', size: '9', qty: 30 }],
   }).map(jobRow);
-  const [fast, jobs, sizes, about] = fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, updated: 'Dec 10, 9:00 AM EST', made: 'Dec 10, 9:05 AM EST' });
+  const [fast, jobs, sizes, guide, about] = fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, updated: 'Dec 10, 9:00 AM EST', made: 'Dec 10, 9:05 AM EST' });
   // Every good seller, the most sold first — the healthy one included, the slow one not.
   expect(fast.sheetName).toBe('Fast sellers');
   expect(fast.rows.map((r) => [r[0], r[1]])).toEqual([[1, 'FS-OUT'], [2, 'FS-OK'], [3, 'FS-LOW'], [4, 'FS-COV']]);
@@ -1653,14 +1653,25 @@ test('Fast sellers report: every good seller ranked by pairs sold, the jobs, the
   expect(about.rows.find((r) => r[0] === 'Fast seller')[1]).toContain('10 or more pairs in the last 30 days');
 
   // The file itself: four sheets, a filled header, the status coloured, days with one decimal.
-  const zip = unzipSync(buildXlsxBook([fast, jobs, sizes, about]));
+  const zip = unzipSync(buildXlsxBook([fast, jobs, sizes, guide, about]));
   const book = strFromU8(zip['xl/workbook.xml']);
-  expect([...book.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1])).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'About']);
+  expect([...book.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1])).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Status guide', 'About']);
   const sheet1 = strFromU8(zip['xl/worksheets/sheet1.xml']);
   expect(sheet1).toContain('<c r="A1" s="5"');                                      // the header band
   expect(sheet1).toMatch(/<c r="G2" s="6" t="inlineStr"><is><t[^>]*>Sold out</);   // red
   expect(sheet1).toMatch(/<c r="G3" s="8" t="inlineStr"><is><t[^>]*>In stock</);   // green
   expect(sheet1).toMatch(/<c r="F3" s="4"><v>\d+(\.\d)?<\/v>/);                    // one decimal, a number
+  // The Status guide: every status the file uses, in plain words, coloured as it is elsewhere — with "covered" spelled out.
+  expect(guide.rows.map((r) => r[0]).filter(Boolean)).toEqual(['Sold out', 'Running low', 'Sizes sold out', 'In stock', 'Stock unknown', '… (covered)', 'Restocked', 'Still needs restock', 'No longer a fast seller', 'Fast seller', 'Days of stock left', 'Suggested buy']);
+  expect(guide.rows.slice(0, 6).map((r) => guide.columns[0].tone(r))).toEqual(['bad', 'warn', 'info', 'good', 'muted', 'muted']);
+  const cov = guide.rows.find((r) => r[0] === '… (covered)');
+  expect(cov[1]).toContain('pairs in the warehouse not listed yet, pairs on pre-sell, or pairs on a purchase order on the way');
+  expect(cov[2]).toContain('Do not buy more');
+  expect(guide.rows.find((r) => r[0] === 'Running low')[1]).toContain('less than 7 days');
+  for (const st of ['Sold out', 'Running low', 'Sizes sold out', 'In stock', 'Stock unknown']) expect(fast.rows.concat([[null, null, null, null, null, null, st]]).some((r) => r[status] === st) && guide.rows.some((r) => r[0] === st)).toBe(true);
+  const guideXml = strFromU8(zip['xl/worksheets/sheet4.xml']);
+  expect(guideXml).toMatch(/<row r="7" ht="\d+" customHeight="1">/);                 // the long "covered" row is given its height
+  expect(guideXml).toContain('s="11" t="inlineStr"');                              // wrapped text
   // A sheet that asks for nothing new is laid out as it always was (plain bold header).
   const plain = strFromU8(unzipSync(buildXlsxBook([{ sheetName: 'x', columns: [{ label: 'a' }], rows: [['b']] }]))['xl/worksheets/sheet1.xml']);
   expect(plain).toContain('<c r="A1" s="1"');
@@ -1713,7 +1724,7 @@ test('Fast sellers tab: the ranked list for every role, and Download Excel hands
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('rs-export').click()]);
   expect(dl.suggestedFilename()).toMatch(/^Fast-sellers-\d{4}-\d{2}-\d{2}\.xlsx$/);
   const zip = unzipSync(new Uint8Array(fs.readFileSync(await dl.path())));
-  expect(Object.keys(zip).filter((k) => k.startsWith('xl/worksheets/')).length).toBe(4);
+  expect(Object.keys(zip).filter((k) => k.startsWith('xl/worksheets/')).length).toBe(5);
   const sheet1 = strFromU8(zip['xl/worksheets/sheet1.xml']);
   expect(sheet1).toContain(A);
   expect(sheet1).toContain(E);
@@ -1760,11 +1771,11 @@ test('restocked since the last report: back in stock or covered = restocked; sti
   expect(reportCaption(today, { snapshot: { ...RESTOCK_DEFAULTS }, day: '2026-12-10' }).some((l) => /Since the/.test(String(l)))).toBe(false);
 
   const sheets = fastSellerSheets(today, { snapshot: { ...RESTOCK_DEFAULTS }, previous: memo });
-  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Restocked since last report', 'About']);
+  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Restocked since last report', 'Status guide', 'About']);
   const rs = sheets[3];
   expect(rs.rows.map((r) => [r[0], r[2]])).toEqual([['RP-BACK', 'Restocked'], ['RP-COV', 'Restocked'], ['RP-STILL', 'Still needs restock'], ['RP-GONE', 'No longer a fast seller']]);
   expect(rs.rows.map((r) => rs.columns[2].tone(r))).toEqual(['good', 'good', 'warn', 'muted']);
-  expect(fastSellerSheets(today, { snapshot: { ...RESTOCK_DEFAULTS } }).map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'About']);
+  expect(fastSellerSheets(today, { snapshot: { ...RESTOCK_DEFAULTS } }).map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Status guide', 'About']);
   expect(() => buildXlsxBook(sheets)).not.toThrow();
 });
 
@@ -1795,7 +1806,7 @@ test('the evening report: once per EST day from 11 PM, only with a chat; a refus
   expect(state.sent[0]).toMatchObject({ chat: '-100123', filename: 'Fast-sellers-2026-12-09.xlsx' });   // the EST day, not UTC's
   expect(state.sent[0].lines[0]).toEqual({ b: '📊 Fast sellers report — 2026-12-09' });
   expect(state.sent[0].lines.some((l) => /Since the/.test(String(l)))).toBe(false); // the first report has no earlier one
-  expect(Object.keys(unzipSync(state.sent[0].content)).filter((k) => k.startsWith('xl/worksheets/'))).toHaveLength(5);   // with Alerted today; no earlier report to compare
+  expect(Object.keys(unzipSync(state.sent[0].content)).filter((k) => k.startsWith('xl/worksheets/'))).toHaveLength(6);   // with Alerted today and the Status guide; no earlier report to compare
   expect(state.last).toMatchObject({ day: '2026-12-09' });
   expect(await restockReportPass({ now: at('2026-12-10T04:45:00Z'), io })).toMatchObject({ sent: false, why: 'already sent today' });
   expect(state.sent).toHaveLength(1);
@@ -1974,7 +1985,7 @@ test('the night report lists what was alerted since the last one, as each shoe s
   expect(a[3]).toMatchObject({ stock: 60, now: 'In stock', suggest: null });        // restocked since the alert: still listed, and it says so
   expect(a[4]).toMatchObject({ name: 'Old name', now: 'No longer a fast seller', stock: null, suggest: null });
   const sheets = fastSellerSheets(rows, { snapshot: { ...RESTOCK_DEFAULTS }, alerted: a });
-  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Alerted today', 'About']);
+  expect(sheets.map((x) => x.sheetName)).toEqual(['Fast sellers', 'Need to restock', 'Buy list by size', 'Alerted today', 'Status guide', 'About']);
   const sh = sheets[3];
   expect(sh.rows.map((r) => [r[0], r[1], r[2]])).toEqual([['14:00', 'Running low', 'RP-NEW'], ['17:00', 'Running low', 'RP-BACK'], ['20:00', 'Sold out', 'RP-NEW'], ['21:00', 'Sold out', 'RP-OK'], ['22:00', 'Sold out', 'RP-LEFT']]);
   expect(sh.rows.map((r) => sh.columns[1].tone(r))).toEqual(['warn', 'warn', 'bad', 'bad', 'bad']);
@@ -2018,4 +2029,49 @@ test('the night report lists what was alerted since the last one, as each shoe s
   expect(dailyListOn({})).toBe(false);
   expect(dailyListOn({ RESTOCK_DAILY_LIST: 'on' })).toBe(true);
   expect(dailyListOn({ RESTOCK_DAILY_LIST: 'off' })).toBe(false);
+});
+
+// ── The group's pinned intro ──
+test('the pinned intro: what the group is for, with the numbers in force; sent even when the pin is refused, and it says why', async () => {
+  const lines = introMessage({ settings: { minSold: 15, windowDays: 14, lowDays: 5 }, reportHour: 23, everyMin: 30, url: 'https://x.test/restock' });
+  const body = text(lines);
+  expect(lines[0]).toEqual({ b: '📌 Restock alerts: what this group is for' });
+  expect(body).toContain('🔴 Sold out, right away: when a fast seller sells its last pair.');
+  expect(body).toContain('🟠 Running low, right away: when a fast seller drops under 5 days of stock.');
+  expect(body).toContain('📊 Every night, 11:00 PM EST: the Fast sellers Excel report');
+  expect(body).toContain('• Fast seller = sold 15 or more pairs in the last 14 days, all sales channels.');
+  expect(body).toContain('• Running low = under 5 days of stock left at that pace.');
+  expect(body).toContain('checked every 30 minutes');
+  expect(body).toContain('https://x.test/restock');
+  expect(body).not.toContain('Every morning');                                     // the morning list is off…
+  expect(text(introMessage({ morningHour: 9 }))).toContain('📦 Every morning, 9:00 AM EST: ');   // …and named only when it is on
+  expect(text(introMessage({ reportHour: 0 }))).toContain('Every night, 12:00 AM EST');
+  expect(text(introMessage({ reportHour: 12 }))).toContain('Every night, 12:00 PM EST');
+  expect(tgLength(lines)).toBeLessThan(TG_LIMIT);
+
+  const sent = [];
+  const io = (answer) => ({ settings: async () => ({ minSold: 15, windowDays: 14, lowDays: 5 }), send: async (chat, l) => { sent.push({ chat, text: text(l) }); return answer; } });
+  expect(await sendRestockIntro('-100123', { io: io({ messageId: 7, pinned: true }) })).toEqual({ ok: true, sent: true, pinned: true, note: null });
+  expect(sent[0]).toMatchObject({ chat: '-100123' });
+  expect(sent[0].text).toContain('sold 15 or more pairs in the last 14 days');      // the saved settings, not the starting numbers
+  // Posted, not pinned: the bot is not an admin of the group. Said in words an admin can act on.
+  const noPin = await sendRestockIntro('-100123', { io: io({ messageId: 8, pinned: false, pinError: 'pinChatMessage: Bad Request: not enough rights to manage pinned messages in the chat' }) });
+  expect(noPin).toMatchObject({ ok: true, sent: true, pinned: false });
+  expect(noPin.note).toContain('make the bot an admin of the group with the “Pin messages” permission');
+  expect(pinProblem('pinChatMessage: Bad Request: CHAT_ADMIN_REQUIRED')).toContain('make the bot an admin');
+  expect(pinProblem('pinChatMessage: HTTP 500')).toBe('The message was sent, but it could not be pinned (pinChatMessage: HTTP 500).');
+  expect(await sendRestockIntro('', { io: io({}) })).toEqual({ error: 'Save a chat first.' });
+  expect(sent).toHaveLength(2);
+  // A send that Telegram refuses is the caller's to report: it throws.
+  await expect(sendRestockIntro('-100123', { io: { settings: async () => RESTOCK_DEFAULTS, send: async () => { throw new Error('sendMessage: Bad Request: chat not found'); } } })).rejects.toThrow('chat not found');
+});
+
+test('POST /api/restock/settings { intro }: admins only, and it needs a saved chat', async ({ request }) => {
+  expect((await request.post('/api/restock/settings', { headers: WH, data: { intro: true } })).status()).toBe(403);
+  const [row] = await q(`SELECT value FROM app_settings WHERE key = 'restock_chat_id'`);
+  if (!row?.value) {
+    const r = await request.post('/api/restock/settings', { headers: ADMIN, data: { intro: true } });
+    expect(r.status()).toBe(400);
+    expect((await r.json()).error).toBe('Save a chat first.');
+  }
 });

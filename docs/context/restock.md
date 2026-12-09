@@ -29,8 +29,14 @@ formatted, we'll be sending that report to Alex."
   Status is coloured (sold out red · low amber · sizes out blue · in stock green · covered /
   unknown grey); a low or sold-out shoe that pairs already cover reads "… (covered)".
   `unknown` shoes show no stock or days number.
+- **Status guide** sheet (2026-12-10, owner: "I'm confused what sizes sold out is, or running
+  low covered — what does covered mean?"): every status the file uses, what it means and what
+  to do, coloured as the status is elsewhere, with the live numbers (window, low days, min
+  sold). "(covered)" is spelled out: Shopify is low or out, but pairs we already have (here
+  unlisted, on pre-sell, on the way) fix it, so do not buy. In both the page's download and
+  the Telegram file. A new status or result label must get a row here.
 - `src/lib/xlsx.js` gained what that needed, all opt-in: `type: 'dec'` (one decimal),
-  `tone(row)` on a text column, `header: 'fill'` on a sheet. A sheet that asks for none of
+  `tone(row)` on a text column, `wrap: true` (wrapped text + a row height), `header: 'fill'` on a sheet. A sheet that asks for none of
   them is laid out as before.
 
 ## Running low is told AT ONCE; the morning list is off (2026-12-10)
@@ -67,6 +73,23 @@ page and at the Excel report, so by the end of the day at around 11 PM Alex can 
   that throws does not cost the night its report.
 - Needs `db:setup` BEFORE the deploy (`restock_alerted.low_sent_at`, `restock_alert_events`):
   without the column the alert pass throws on every tick and no sold-out alert goes out.
+
+## The group's pinned intro (2026-12-10)
+Owner: "whenever the Telegram group chat is set, let the bot send a message on what that
+group chat does, and pin that message."
+
+- `introMessage` (pure, `src/lib/restock.js`): what the group is for, what posts and when,
+  how a shoe gets on the list, what to do. Its numbers are the ones IN FORCE when it is sent
+  (saved settings, report hour, check interval; the morning list is named only when on).
+- **Sent and pinned when an admin saves a group that is not the one already saved**
+  (`POST /api/restock/settings { chatId }` → `intro` in the answer). The same id saved again,
+  or the chat removed, sends nothing. The save stands whatever Telegram answers.
+- **Pinning needs the bot to be an ADMIN of the group with "Pin messages".** Without it the
+  message is still posted (`sendAndPin` in `api/_lib/telegram.js`: send, then pin, the pin's
+  refusal returned as `pinError`), and the page says what to change (`pinProblem`).
+- **Send and pin the intro again** (Settings; `{ intro: true }`): for after the numbers
+  changed. It does not unpin the older one — Telegram shows the newest pin.
+- It is NOT re-sent by itself when a setting changes (my call: an admin presses the button).
 
 ## The evening report on Telegram (2026-12-10)
 Owner: "send the Excel file every day on the Telegram group … check whether those stocks are

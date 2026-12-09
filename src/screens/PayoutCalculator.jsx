@@ -39,7 +39,7 @@ const upcOf = (raw) => { const d = String(raw || '').trim().replace(/\s+/g, '');
 const sizeSame = (a, b) => String(a ?? '').replace(/\s+/g, '').toUpperCase() === String(b ?? '').replace(/\s+/g, '').toUpperCase();
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
-  CRITERIA_LIMITS, cleanCriteria, criteriaSentence,
+  CRITERIA_LIMITS, cleanCriteria, criteriaSentence, rankBySpeed, sales30Text, suggestQty, buyRuleSentence,
 } from '../lib/payout.js';
 
 const money = (v) => `$${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -558,6 +558,27 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // profit, and a note that fires every time is a note nobody reads.
   const markupMovedCall = !!(anyMarkup && verdict && marketVerdict && verdict.call !== marketVerdict.call);
 
+  // HOW FAST THIS SIZE SELLS, AND HOW MANY TO BUY (Alex, 2026-12-10). The size's own market
+  // sales are the ones the call above was judged on (`mktSales`); where it stands among the
+  // other sizes comes from the quick view's read of the whole run (`runSales`).
+  const [runSales, setRunSales] = useState(null);
+  const speedRank = useMemo(() => {
+    if (!size || !runSales) return null;
+    // This size's own read is the newer of the two — rank it with that.
+    return rankBySpeed({ ...runSales, ...(salesKnown ? { [String(size)]: mktSales } : {}) }).get(String(size)) || null;
+  }, [size, runSales, salesKnown, mktSales]);
+  const suggested = useMemo(
+    () => {
+      if (!verdict) return null;
+      // Sales not read: the call is held at Watch for that reason alone. Say "not known" for a
+      // pair that makes the money (judged without the sales), rather than "none".
+      const call = salesKnown ? verdict.call : (criteriaReady ? dealVerdict(payouts, breakdown.finalCost, liquidity, { criteria })?.call : verdict.call);
+      return suggestQty(call, salesKnown ? mktSales : null, criteria);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [verdict, salesKnown, mktSales, criteria, criteriaReady, payouts, breakdown.finalCost, liquidity],
+  );
+
   // What is in the box is either a STYLE CODE (typed, or scanned off the label) or a UPC — the
   // barcode on the shoe box, from a handheld scanner (it types the digits and presses Enter) or
   // the camera. A UPC names one shoe AND one size, so it fills both and prices the pair straight
@@ -761,12 +782,14 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       ? `size ${size} on GOAT/Alias: ${mktSales.sold_30d}${mktSales.capped ? '+' : ''} sold in 30 days, about ${mktSales.per_week}/week and ${mktSales.per_month}/month over ${mktSales.avg_days} days${mktSales.avg_30d ? `, average sold price ${money(mktSales.avg_30d)}` : ''}`
       : (size && mktSales === null ? 'could not be read for this size' : null),
     purchasingCriteria: `${criteriaSentence(criteria)} — a Buy needs all of them`,
+    sizeSpeed: speedRank && speedRank.of > 1 ? `size ${size} is #${speedRank.rank} fastest selling of ${speedRank.of} sizes (${sales30Text(mktSales)} sold in 30 days on GOAT/Alias)` : undefined,
+    suggestedBuy: suggested?.state === 'ok' ? `${suggested.qty} pair(s) of size ${size} — ${buyRuleSentence(criteria)}` : suggested && suggested.state !== 'off' && suggested.state !== 'unknown' ? 'none for this size' : undefined,
     verdict: verdict
       ? `${CALL_LABEL[verdict.call]} — best on ${verdict.best.label}, profit ${money(verdict.best.profit)}, ROI ${pct(verdict.best.roi)}, risk ${RISK_LABEL[verdict.risk]}`
       : 'not enough entered for a call yet',
   }), [product, size, basis, shelfPrice, couponAmt, tipAmt, shippingAmt, liquidity,
     breakdown.finalCost, payouts, market, sxRow, rates, velocity, measured,
-    activePreset, presetEdited, mktSales, criteria]);
+    activePreset, presetEdited, mktSales, criteria, speedRank, suggested]);
 
   return (
     <div className="app">
@@ -960,6 +983,38 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
               {verdict.spread != null && (
                 <div><span className="muted sm">Platform spread</span><span>{money(verdict.spread)}</span></div>
               )}
+              {/* How fast this size sells on the market, and where that puts it among the
+                  shoe's other sizes (Alex, 2026-12-10). */}
+              {size && salesKnown && (
+                <div data-size-speed="">
+                  <span className="muted sm">Sells · size {size}</span>
+                  <span>
+                    {sales30Text(mktSales)} in 30 days
+                    {speedRank && speedRank.of > 1 ? (
+                      <span className="pc-verdict-sub">
+                        {speedRank.rank === 1 && speedRank.n > 0 ? `Fastest of ${speedRank.of} sizes` : `#${speedRank.rank} fastest of ${speedRank.of} sizes`}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+              )}
+              {/* The suggestion: how many pairs of this size to buy. Only a Buy gets a number. */}
+              {suggested && suggested.state !== 'off' && (
+                <div data-suggested-buy="">
+                  <span className="muted sm">Suggested buy{size ? ` · size ${size}` : ''}</span>
+                  <span className={suggested.qty > 0 ? 'pc-buy-qty' : ''}>
+                    {suggested.state === 'ok' ? `${suggested.qty} pair${suggested.qty === 1 ? '' : 's'}`
+                      : suggested.state === 'unknown' ? '—'
+                        : 'None'}
+                    <span className="pc-verdict-sub">
+                      {suggested.state === 'ok' ? `${suggested.capped ? `the most for one size (${criteria.maxPairsSize})` : `${criteria.buySharePct}% of ${sales30Text(mktSales)} sold`} · ${money(suggested.qty * breakdown.finalCost)} to buy`
+                        : suggested.state === 'unknown' ? (!size ? 'pick a size' : pricing ? 'reading the sales…' : 'sales not read')
+                          : suggested.state === 'nosales' ? 'no market sales in 30 days'
+                            : `it is a ${CALL_LABEL[verdict.call]}, not a Buy`}
+                    </span>
+                  </span>
+                </div>
+              )}
             </div>
             <p className="pc-verdict-note">{verdict.note}</p>
             {/* Which purchasing criterion it met, missed, or couldn't be checked against. */}
@@ -1005,16 +1060,19 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
               "Manage user access" privilege may set the rule too (the server checks again). */}
           {hasPriv(user, 'manage_access') && <> <button type="button" className="btn ghost sm pc-criteria-edit" onClick={() => setEditCriteria(true)}>Change criteria</button></>}
         </p>
+        <p className="pc-note muted sm" data-buy-rule=""><b>How many pairs:</b> {buyRuleSentence(criteria)}</p>
         {editCriteria && (
           <FormModal title="Purchasing criteria" submitLabel="Save"
-            message="What a pair must meet to get a green light (Buy) — here, on buying requests, and for the advisor. Market sales are that size’s sales on GOAT/Alias in the last 30 days. 0 switches a criterion off."
+            message="What a pair must meet to get a green light (Buy) — here, on buying requests, and for the advisor. Market sales are that size’s sales on GOAT/Alias in the last 30 days. 0 switches a criterion off. The last two set how many pairs are suggested for a size that is a Buy."
             fields={[
               { name: 'minSalesMonth', label: 'Minimum market sales a month', type: 'number', value: String(criteria.minSalesMonth), min: CRITERIA_LIMITS.minSalesMonth[0], max: CRITERIA_LIMITS.minSalesMonth[1], required: true },
               { name: 'minRoi', label: 'Minimum ROI (%)', type: 'number', step: '0.1', value: String(criteria.minRoi), min: CRITERIA_LIMITS.minRoi[0], max: CRITERIA_LIMITS.minRoi[1], required: true },
               { name: 'minProfit', label: 'Minimum profit a pair ($)', type: 'number', step: '0.01', value: String(criteria.minProfit), min: CRITERIA_LIMITS.minProfit[0], max: CRITERIA_LIMITS.minProfit[1], required: true, hint: '0 = judge on ROI and sales only.' },
+              { name: 'buySharePct', label: 'Pairs to suggest: share of a size’s market sales in 30 days (%)', type: 'number', step: '0.1', value: String(criteria.buySharePct), min: CRITERIA_LIMITS.buySharePct[0], max: CRITERIA_LIMITS.buySharePct[1], required: true, hint: '10 = a size that sells 40 a month gets “buy 4”. 0 = suggest no number.' },
+              { name: 'maxPairsSize', label: 'Most pairs to suggest for one size', type: 'number', value: String(criteria.maxPairsSize), min: CRITERIA_LIMITS.maxPairsSize[0], max: CRITERIA_LIMITS.maxPairsSize[1], required: true, hint: '0 = no limit.' },
             ]}
             onSubmit={async (v) => {
-              const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit) });
+              const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit), buySharePct: Number(v.buySharePct), maxPairsSize: Number(v.maxPairsSize) });
               setCriteriaNow(r.criteria, { saved: true, by: user?.name || user?.username || 'you', when: new Date().toISOString() });
               setEditCriteria(false);
             }}
@@ -1080,6 +1138,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
         <PlatformBySize
           quick auto title="Quick view — all sizes"
           criteria={criteria} criteriaReady={criteriaReady}
+          onSales={setRunSales}
           sku={product?.sku || ''}
           sizes={sizeRows}
           basis={basis}

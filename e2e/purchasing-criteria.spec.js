@@ -14,7 +14,7 @@ import pg from 'pg';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import { signToken } from '../api/_lib/util.js';
 import {
-  dealVerdict, judgeNumbers, calcPayout, DEFAULT_FEE_PCT, DEFAULT_CRITERIA, cleanCriteria, criteriaProblems, criteriaSentence, criteriaRule,
+  dealVerdict, judgeNumbers, calcPayout, DEFAULT_FEE_PCT, DEFAULT_CRITERIA, cleanCriteria, criteriaProblems, criteriaSentence, criteriaRule, sales30, sales30Text, rankBySpeed, suggestQty, buyRuleSentence,
 } from '../src/lib/payout.js';
 import { summarizeSales } from '../api/_lib/marketSales.js';
 import { repriceLine } from '../api/_lib/buycart.js';
@@ -30,7 +30,7 @@ const checks = (v) => Object.fromEntries(v.checks.map((c) => [c.key, c.pass]));
 
 test.describe('Purchasing criteria — the rule (pure)', () => {
   test('the defaults are Alex’s example plus the $15 floor', () => {
-    expect(DEFAULT_CRITERIA).toEqual({ minRoi: 15, minProfit: 15, minSalesMonth: 3 });
+    expect(DEFAULT_CRITERIA).toEqual({ minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 });
     expect(criteriaSentence()).toBe('3+ market sales a month · 15% ROI · $15 profit a pair');
     expect(criteriaSentence({ minRoi: 20, minProfit: 0, minSalesMonth: 1 })).toBe('1+ market sale a month · 20% ROI');
     expect(criteriaSentence({ minRoi: 12.5, minProfit: 10, minSalesMonth: 0 })).toBe('12.5% ROI · $10 profit a pair');
@@ -121,9 +121,9 @@ test.describe('Purchasing criteria — the rule (pure)', () => {
   test('settings: cleaned on the way in, refused when wrong', () => {
     expect(cleanCriteria(null)).toEqual(DEFAULT_CRITERIA);
     expect(cleanCriteria('x')).toEqual(DEFAULT_CRITERIA);
-    expect(cleanCriteria({ minRoi: '22.456', minProfit: '', minSalesMonth: 4.6, junk: 1 })).toEqual({ minRoi: 22.46, minProfit: 15, minSalesMonth: 5 });
-    expect(cleanCriteria({ minRoi: -5, minProfit: 99999, minSalesMonth: 'abc' })).toEqual({ minRoi: 0, minProfit: 1000, minSalesMonth: 3 });
-    expect(cleanCriteria({ minRoi: 0, minProfit: 0, minSalesMonth: 0 })).toEqual({ minRoi: 0, minProfit: 0, minSalesMonth: 0 });   // 0 is a value, not "missing"
+    expect(cleanCriteria({ minRoi: '22.456', minProfit: '', minSalesMonth: 4.6, junk: 1 })).toEqual({ minRoi: 22.46, minProfit: 15, minSalesMonth: 5, buySharePct: 10, maxPairsSize: 10 });
+    expect(cleanCriteria({ minRoi: -5, minProfit: 99999, minSalesMonth: 'abc' })).toEqual({ minRoi: 0, minProfit: 1000, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 });
+    expect(cleanCriteria({ minRoi: 0, minProfit: 0, minSalesMonth: 0 })).toMatchObject({ minRoi: 0, minProfit: 0, minSalesMonth: 0 });   // 0 is a value, not "missing"
     expect(criteriaProblems(DEFAULT_CRITERIA)).toEqual([]);
     expect(criteriaProblems({ minRoi: 0, minProfit: 0, minSalesMonth: 0 })).toEqual([]);
     expect(criteriaProblems(null)).toEqual(['The criteria are missing.']);
@@ -134,6 +134,10 @@ test.describe('Purchasing criteria — the rule (pure)', () => {
     expect(criteriaProblems({ minRoi: 501, minProfit: true, minSalesMonth: 201 })).toHaveLength(3);
     // things that merely COERCE to a number are not numbers
     expect(criteriaProblems({ minRoi: [], minSalesMonth: ' ', minProfit: [15] })).toHaveLength(3);
+    // The two "how many pairs" settings came later: a form without them is still fine, a wrong one is not.
+    expect(criteriaProblems({ minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 101, maxPairsSize: 2.5 })).toEqual([
+      'Share of market sales to buy must be between 0 and 100.', 'Most pairs a size must be a whole number.']);
+    expect(cleanCriteria({ minRoi: 20 })).toMatchObject({ minRoi: 20, buySharePct: 10, maxPairsSize: 10 });
     expect(criteriaProblems({ minRoi: '15', minProfit: '0', minSalesMonth: '3' })).toEqual([]);
   });
 });
@@ -227,7 +231,7 @@ test.describe('Purchasing criteria — /api/payout/criteria', () => {
       const r = await request.get('/api/payout/criteria', { headers: bearer(role) });
       expect(r.status(), role).toBe(200);
       const j = await r.json();
-      expect(Object.keys(j.criteria).sort()).toEqual(['minProfit', 'minRoi', 'minSalesMonth']);
+      expect(Object.keys(j.criteria).sort()).toEqual(['buySharePct', 'maxPairsSize', 'minProfit', 'minRoi', 'minSalesMonth']);
       expect(j.defaults).toEqual(DEFAULT_CRITERIA);
     }
     for (const role of ['warehouse', 'ph_team', 'supplier']) {
@@ -261,7 +265,7 @@ test.describe('Purchasing criteria — /api/payout/criteria', () => {
       // Read from the database on every call, not from the token.
       await q(`UPDATE users SET privileges = '{}' WHERE id = $1`, [mgr]);
       expect((await request.post('/api/payout/criteria', { headers: as(mgr, 'mgr'), data: { criteria: { ...want, minRoi: 30 } } })).status()).toBe(403);
-      expect((await (await request.get('/api/payout/criteria', { headers: bearer('warehouse') })).json()).criteria).toEqual(want);
+      expect((await (await request.get('/api/payout/criteria', { headers: bearer('warehouse') })).json()).criteria).toMatchObject(want);
     } finally {
       await q('DELETE FROM users WHERE id = ANY($1::bigint[])', [[mgr, other]]);
     }
@@ -321,15 +325,18 @@ test.describe('Purchasing criteria — /api/payout/criteria', () => {
     const save = await request.post('/api/payout/criteria', { headers: bearer('admin'), data: { criteria: { minRoi: 20, minProfit: 0, minSalesMonth: 5, junk: 'x' } } });
     expect(save.status()).toBe(200);
     const want = { minRoi: 20, minProfit: 0, minSalesMonth: 5 };
-    expect((await save.json()).criteria).toEqual(want);
+    expect((await save.json()).criteria).toMatchObject(want);
     const after = await (await request.get('/api/payout/criteria', { headers: bearer('warehouse') })).json();
     expect(after).toMatchObject({ criteria: want, saved: true, by: 'E2E admin' });
-    expect(JSON.parse((await snapshot()).value)).toEqual(want);
+    expect(JSON.parse((await snapshot()).value)).toMatchObject(want);
+    // The pairs settings survive a save from a form that does not carry them (an older open tab).
+    expect((await request.post('/api/payout/criteria', { headers: bearer('admin'), data: { criteria: { ...want, buySharePct: 25, maxPairsSize: 4 } } })).status()).toBe(200);
+    expect((await (await request.post('/api/payout/criteria', { headers: bearer('admin'), data: { criteria: want } })).json()).criteria).toMatchObject({ ...want, buySharePct: 25, maxPairsSize: 4 });
     for (const bad of [null, [], {}, { minRoi: 15 }, { ...want, minRoi: 'x' }, { ...want, minSalesMonth: 2.5 }, { ...want, minProfit: -1 }, { ...want, minRoi: 9999 }]) {
       const r = await request.post('/api/payout/criteria', { headers: bearer('admin'), data: { criteria: bad } });
       expect(r.status(), JSON.stringify(bad)).toBe(400);
     }
-    expect((await (await request.get('/api/payout/criteria', { headers: bearer('admin') })).json()).criteria).toEqual(want);
+    expect((await (await request.get('/api/payout/criteria', { headers: bearer('admin') })).json()).criteria).toMatchObject(want);
     // a stored value that is not JSON reads as the defaults, flagged "not saved" — never a crash
     await q("UPDATE app_settings SET value = '{not json' WHERE key = 'purchasing_criteria'");
     expect(await (await request.get('/api/payout/criteria', { headers: bearer('admin') })).json()).toMatchObject({ criteria: DEFAULT_CRITERIA, saved: false });
@@ -558,7 +565,7 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     await form.getByLabel('Minimum profit a pair ($)').fill('0');
     await form.getByRole('button', { name: 'Save' }).click();
     await expect(form).toHaveCount(0);
-    expect(saved).toEqual({ criteria: { minSalesMonth: 6, minRoi: 15, minProfit: 0 } });
+    expect(saved).toEqual({ criteria: { minSalesMonth: 6, minRoi: 15, minProfit: 0, buySharePct: 10, maxPairsSize: 10 } });
     await expect(page.locator('[data-criteria]')).toContainText('6+ market sales a month · 15% ROI. “Buy”');
     await expect(page.locator('.pc-verdict-call')).toHaveText('Watch');                          // 4 sold, the rule is now 6+
     await expect(page.locator('[data-criteria-checks] li').last()).toContainText('4 sold (needs 6+)');
@@ -608,5 +615,49 @@ test.describe('Purchasing criteria — the Payout Calculator', () => {
     await expect(page.locator('[data-market-sales]')).toBeVisible();
     const wide = await page.evaluate(() => [...document.querySelectorAll('body *')].filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).slice(0, 6).map((el) => `${el.tagName}.${el.className} ${Math.round(el.getBoundingClientRect().right)}`));
     expect(wide).toEqual([]);
+  });
+});
+
+
+// How fast a size sells and how many pairs to buy (Alex, 2026-12-10).
+test.describe('size speed and the suggested number of pairs', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const DAYMS = 86_400_000;
+  test('a size that sells past the 200-sale maximum gets its pace, not "200+"', async () => {
+    // 200 sales over the last 3 days → about 2,000 in 30 days.
+    const hot = summarizeSales(Array.from({ length: 200 }, (_, i) => ({ at: new Date(now - ((i + 1) * 3 * DAYMS) / 200).toISOString(), price: 250 })), { now });
+    expect(hot).toMatchObject({ capped: true, sold_30d: 200, est_30d: 2000, reach_days: 3 });
+    expect(sales30(hot)).toEqual({ n: 2000, estimated: true });
+    expect(sales30Text(hot)).toBe('~2,000');
+    // Not at the maximum: the count is the count.
+    const slow = summarizeSales([{ at: new Date(now - 2 * DAYMS).toISOString(), price: 100 }, { at: new Date(now - 40 * DAYMS).toISOString(), price: 100 }], { now });
+    expect(slow).toMatchObject({ capped: false, sold_30d: 1, est_30d: 1 });
+    expect(sales30Text(slow)).toBe('1');
+    // A summary saved before the pace existed still reads "200+".
+    expect(sales30Text({ sold_30d: 200, capped: true })).toBe('200+');
+    expect(sales30(null)).toBeNull();
+  });
+  test('sizes rank fastest first; unread sizes are left out; equal counts share a place', async () => {
+    const r = rankBySpeed({ 8: { sold_30d: 40 }, 9: { sold_30d: 40 }, 10: { sold_30d: 200, capped: true, est_30d: 900 }, 11: null, 12: { sold_30d: 0 } });
+    expect(r.get('10')).toMatchObject({ rank: 1, of: 4, n: 900, share: 1 });
+    expect(r.get('8').rank).toBe(2);
+    expect(r.get('9').rank).toBe(2);
+    expect(r.get('12')).toMatchObject({ rank: 4, share: 0 });
+    expect(r.has('11')).toBe(false);
+  });
+  test('pairs to buy: a share of the size\'s sales, capped, and only for a Buy', async () => {
+    const c = { ...DEFAULT_CRITERIA, buySharePct: 10, maxPairsSize: 10 };
+    expect(suggestQty('buy', { sold_30d: 40 }, c)).toMatchObject({ qty: 4, state: 'ok', capped: false });
+    expect(suggestQty('buy', { sold_30d: 5 }, c)).toMatchObject({ qty: 1, state: 'ok' });            // sells at all → at least 1
+    expect(suggestQty('buy', { sold_30d: 200, capped: true, est_30d: 2000 }, c)).toMatchObject({ qty: 10, capped: true });
+    expect(suggestQty('buy', { sold_30d: 2000 }, { ...c, maxPairsSize: 0 })).toMatchObject({ qty: 200, capped: false });   // 0 = no cap
+    expect(suggestQty('buy', { sold_30d: 0 }, c)).toMatchObject({ qty: 0, state: 'nosales' });
+    expect(suggestQty('watch', { sold_30d: 400 }, c)).toMatchObject({ qty: 0, state: 'notbuy' });
+    expect(suggestQty('pass', { sold_30d: 400 }, c)).toMatchObject({ qty: 0, state: 'notbuy' });
+    expect(suggestQty('buy', null, c)).toMatchObject({ qty: null, state: 'unknown' });               // never a guess
+    expect(suggestQty('buy', { sold_30d: null }, c)).toMatchObject({ qty: null, state: 'unknown' });   // no count is not 0 sales
+    expect(suggestQty(null, { sold_30d: 40 }, c)).toMatchObject({ qty: null, state: 'nocall' });
+    expect(suggestQty('buy', { sold_30d: 40 }, { ...c, buySharePct: 0 })).toMatchObject({ qty: null, state: 'off' });
+    expect(buyRuleSentence(c)).toBe('Suggested pairs = 10% of that size’s market sales in 30 days, at most 10 a size — only for a size that is a Buy.');
   });
 });

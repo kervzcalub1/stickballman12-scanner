@@ -38,8 +38,18 @@ export const BUY_MIN_ROI = 15;
 //                     (0 = not a criterion). His example: "sells at least three times a month
 //                     and makes a minimum of 15% ROI → green light".
 // The defaults are that example plus the $15 floor the calculator always had.
-export const DEFAULT_CRITERIA = { minRoi: BUY_MIN_ROI, minProfit: BUY_MIN_PROFIT, minSalesMonth: 3 };
-export const CRITERIA_LIMITS = { minRoi: [0, 500], minProfit: [0, 1000], minSalesMonth: [0, 200] };
+//   · buySharePct   — HOW MANY PAIRS to suggest for a size that is a Buy: this share (%) of that
+//                     size's market sales in 30 days (0 = suggest nothing). We are one seller
+//                     among many, so the whole market's sales are not ours to plan on.
+//   · maxPairsSize  — the most pairs suggested for one size, however fast it sells (0 = no cap).
+// The last two are STARTING VALUES picked when the suggestion was built (2026-12-10), not
+// numbers Alex gave — he sets them in the same "Change criteria" box.
+export const DEFAULT_CRITERIA = { minRoi: BUY_MIN_ROI, minProfit: BUY_MIN_PROFIT, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 };
+export const CRITERIA_LIMITS = { minRoi: [0, 500], minProfit: [0, 1000], minSalesMonth: [0, 200], buySharePct: [0, 100], maxPairsSize: [0, 500] };
+// Whole numbers only.
+const CRITERIA_INT = new Set(['minSalesMonth', 'maxPairsSize']);
+// Added after the rule was first saved: a form (or a saved row) without them keeps the default.
+const CRITERIA_OPTIONAL = new Set(['buySharePct', 'maxPairsSize']);
 // Anything (a saved row, a posted form, nothing) → a whole, in-range criteria object.
 export function cleanCriteria(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
@@ -54,15 +64,16 @@ export function cleanCriteria(raw) {
 export function criteriaProblems(raw) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   if (!r) return ['The criteria are missing.'];
-  const label = { minRoi: 'Minimum ROI', minProfit: 'Minimum profit a pair', minSalesMonth: 'Minimum market sales a month' };
+  const label = { minRoi: 'Minimum ROI', minProfit: 'Minimum profit a pair', minSalesMonth: 'Minimum market sales a month', buySharePct: 'Share of market sales to buy', maxPairsSize: 'Most pairs a size' };
   const out = [];
   for (const [k, [lo, hi]] of Object.entries(CRITERIA_LIMITS)) {
+    if (CRITERIA_OPTIONAL.has(k) && (r[k] === undefined || r[k] === null)) continue;
     const n = Number(r[k]);
     // A number, or a string that is one — never an array, a blank or a boolean that merely coerces.
     const typed = typeof r[k] === 'number' || (typeof r[k] === 'string' && r[k].trim() !== '');
     if (!typed || !Number.isFinite(n)) out.push(`${label[k]} needs a number (0 switches it off).`);
     else if (n < lo || n > hi) out.push(`${label[k]} must be between ${lo} and ${hi}.`);
-    else if (k === 'minSalesMonth' && !Number.isInteger(n)) out.push(`${label[k]} must be a whole number.`);
+    else if (CRITERIA_INT.has(k) && !Number.isInteger(n)) out.push(`${label[k]} must be a whole number.`);
   }
   return out;
 }
@@ -85,6 +96,67 @@ export function criteriaRule(c) {
     ? ` Market sales = that size's sales on GOAT/Alias in the last 30 days; a pair that makes the money but sold fewer than ${k.minSalesMonth}, or whose sales could not be read, is a WATCH, never a BUY.`
     : ' Market sales are NOT a criterion right now — do not hold a BUY back over them.';
   return `PURCHASING CRITERIA (set by the owner, live): ${criteriaSentence(k)}. A BUY — the green light — needs ALL of them; missing some of the money criteria is a WATCH, all of them a PASS.${sales}`;
+}
+
+// ---- How fast a size sells, and how many pairs to buy (Alex, 2026-12-10) ------------------
+// `m` is a market-sales summary (api/_lib/marketSales.js). The size's sales in 30 days:
+// the count itself, or — when Alias returned its 200-sale maximum inside 30 days — the pace
+// of those 200 carried to 30 days (`est_30d`, `estimated: true`). null = sales not known.
+export function sales30(m) {
+  if (!m) return null;
+  const est = Number(m.est_30d);
+  if (m.capped && Number.isFinite(est) && est > 0) return { n: est, estimated: true };
+  // A summary with no count on it is "not known" — Number(null) would read it as 0 sales.
+  const n = m.sold_30d == null || m.sold_30d === '' ? NaN : Number(m.sold_30d);
+  return Number.isFinite(n) ? { n, estimated: false, floor: !!m.capped } : null;
+}
+// "~2,040" · "45" · "200+" (an older summary with no pace on it).
+export function sales30Text(m) {
+  const s = sales30(m);
+  if (!s) return null;
+  return `${s.estimated ? '~' : ''}${s.n.toLocaleString('en-US')}${s.floor ? '+' : ''}`;
+}
+// Sizes ranked fastest first. `salesBySize` = { [size]: summary | null }. Sizes whose sales
+// are not known are left out (they are not "slow"). Equal counts share a rank.
+// → Map(size → { rank, of, n, estimated, share })   share = n ÷ the fastest size's n (0–1)
+export function rankBySpeed(salesBySize) {
+  const known = Object.entries(salesBySize || {})
+    .map(([size, m]) => ({ size, s: sales30(m) })).filter((x) => x.s)
+    .sort((a, b) => b.s.n - a.s.n);
+  const out = new Map();
+  const top = known.length ? known[0].s.n : 0;
+  let rank = 0; let last = null;
+  known.forEach((x, i) => {
+    if (x.s.n !== last) { rank = i + 1; last = x.s.n; }
+    out.set(String(x.size), { rank, of: known.length, n: x.s.n, estimated: x.s.estimated, share: top > 0 ? x.s.n / top : 0 });
+  });
+  return out;
+}
+// "Suggested pairs: 10% of a size's market sales in 30 days, up to 10 a size" — the rule in words.
+export function buyRuleSentence(c) {
+  const k = cleanCriteria(c);
+  if (!(k.buySharePct > 0)) return 'No number of pairs is suggested (switched off).';
+  return `Suggested pairs = ${k.buySharePct}% of that size’s market sales in 30 days${k.maxPairsSize > 0 ? `, at most ${k.maxPairsSize} a size` : ''} — only for a size that is a Buy.`;
+}
+/**
+ * How many pairs of one size to buy. Only a BUY gets a number: a Watch or a Pass is 0 — the
+ * call already said not to. For a Buy it is the owner's share of that size's market sales in
+ * 30 days, never more than the cap, and at least 1 while the size sold at all.
+ * → { qty, state }   state: 'off' (no share set) · 'nocall' · 'notbuy' · 'unknown' (sales not
+ *   read: qty null, never a guess) · 'nosales' (a Buy that did not sell in 30 days: 0) · 'ok'
+ *   `capped` = the cap is what set the number.
+ */
+export function suggestQty(call, market, criteria) {
+  const c = cleanCriteria(criteria);
+  if (!(c.buySharePct > 0)) return { qty: null, state: 'off' };
+  if (!call) return { qty: null, state: 'nocall' };
+  if (call !== 'buy') return { qty: 0, state: 'notbuy' };
+  const s = sales30(market);
+  if (!s) return { qty: null, state: 'unknown' };
+  if (s.n <= 0) return { qty: 0, state: 'nosales' };
+  const raw = Math.max(1, Math.floor((s.n * c.buySharePct) / 100));
+  const capped = c.maxPairsSize > 0 && raw > c.maxPairsSize;
+  return { qty: capped ? c.maxPairsSize : raw, state: 'ok', capped, sales: s.n };
 }
 
 export const LIQUIDITY = [

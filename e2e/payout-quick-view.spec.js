@@ -29,7 +29,10 @@ async function open(page, { criteria = { minRoi: 15, minProfit: 15, minSalesMont
   await page.getByRole('button', { name: /Look up/ }).click();
 }
 const row = (page, size) => page.locator(`.pc-quick-row[data-size="${size}"]`);
-const cells = async (page, size) => (await row(page, size).locator('[role="cell"]').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim());   // textContent: the call label is upper-cased by CSS only
+const allCells = async (page, size) => (await row(page, size).locator('[role="cell"]').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim());   // textContent: the call label is upper-cased by CSS only
+// The seven price columns (Size · asks · payouts · Best · Profit). "Sold 30d" (2nd) and "Buy"
+// (last) were added 2026-12-10 and have their own tests at the bottom.
+const cells = async (page, size) => (await allCells(page, size)).filter((_, i) => i !== 1 && i !== 8);
 
 test('looking a shoe up prices every size by itself, with no button to press', async ({ page }) => {
   const asked = [];
@@ -37,7 +40,7 @@ test('looking a shoe up prices every size by itself, with no button to press', a
   await expect(page.locator('.pc-quick-row[data-size]')).toHaveCount(4);
   expect(asked).toHaveLength(1);
   expect(asked[0].skus[0]).toMatchObject({ sku: 'IB2219-001', sizes: ['7', '8', '9', '10'] });
-  await expect(page.locator('.pc-quick-row.head')).toHaveText(/Size\s*Alias\s*StockX\s*Alias payout\s*StockX payout\s*Best\s*Profit \/ pair/i);
+  await expect(page.locator('.pc-quick-row.head')).toHaveText(/Size\s*Sold 30d\s*Alias\s*StockX\s*Alias payout\s*StockX payout\s*Best\s*Profit \/ pair\s*Buy/i);
   // No cost yet: asks, payouts and the better platform, but no profit and no colour.
   expect(await cells(page, '7')).toEqual(['7', '$92.00', '$180.00', '$82.89', '$162.00', 'StockX ✓', '—']);
   expect(await cells(page, '9')).toEqual(['9', '$122.00', '—', '$109.92', '—', 'Alias ✓', '—']);
@@ -330,3 +333,118 @@ for (const role of ['ph_team', 'admin', 'supplier']) {
     await expect(page.locator('.pc-quick-row[data-size]')).toHaveCount(4);
   });
 }
+
+
+// ---- Which size sells fastest, and how many pairs to buy (Alex, 2026-12-10) -----------------
+// The batch answers with each size's market sales (GOAT / Alias, 30 days) beside its prices.
+//  7: 12 sold   · Buy on money  → 10 % of 12 = 1 pair
+//  8: 200 in 3 days ("~2,000")  → 10 % = 200 → held at the 10-a-size cap
+//  9: 45 sold   · Pass on money → 0
+// 10: sales not read            → Pass on money → 0
+const m = (sold_30d, extra = {}) => ({ source: 'alias', sold_30d, sold_7d: 0, per_week: 0, per_month: sold_30d, avg_days: 90, capped: false, est_30d: sold_30d, last: [], ...extra });
+const SALES = { 7: m(12), 8: m(200, { capped: true, est_30d: 2000 }), 9: m(45), 10: null };
+const withSales = (sales = SALES) => ({ ok: true, quotes: { 'IB2219-001': { ...BATCH.quotes['IB2219-001'], marketSales: sales } } });
+async function openSales(page, { criteria = { minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 }, sales = SALES, onBatch } = {}) {
+  await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria, saved: true, by: 'E2E' } }));
+  await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
+  await page.route('**/api/payout/quote', (r) => {
+    const sz = r.request().postDataJSON().sizes[0];
+    return r.fulfill({ json: { ok: true, configured: true, results: [{ size: sz, lowest_listing: 140 }], stockx: { configured: true, results: [{ size: sz, lowest_ask: 120 }] }, marketSales: { [sz]: sales[sz] ?? null }, criteria } });
+  });
+  await page.route('**/api/payout/batch', (r) => { onBatch?.(r.request().postDataJSON()); return r.fulfill({ json: withSales(sales) }); });
+  await loginAs(page, 'warehouse');
+  await page.goto('/payout');
+  await page.locator('.pi-sku-input').fill('IB2219-001');
+  await page.getByRole('button', { name: /Look up/ }).click();
+  await expect(page.locator('.pc-quick-row[data-size]')).toHaveCount(4);
+}
+const order = (page) => page.locator('.pc-quick-row[data-size]').evaluateAll((els) => els.map((e) => e.dataset.size));
+
+test('the quick view asks for market sales and lists the fastest selling size first', async ({ page }) => {
+  const asked = [];
+  await openSales(page, { onBatch: (b) => asked.push(b) });
+  expect(asked[0].sales).toBe(true);
+  // 8 (~2,000) · 9 (45) · 7 (12) · 10 (not read: after the ranked sizes, never "slowest").
+  expect(await order(page)).toEqual(['8', '9', '7', '10']);
+  expect((await allCells(page, '8'))[1]).toBe('Sold ~2,000 in 30 days Fastest');
+  expect((await allCells(page, '9'))[1]).toBe('Sold 45 in 30 days');
+  expect((await allCells(page, '10'))[1]).toBe('Sales not read');
+  await expect(row(page, '8').locator('.pc-quick-sold')).toHaveAttribute('data-rank', '1');
+  await expect(row(page, '7').locator('.pc-quick-sold')).toHaveAttribute('data-rank', '3');
+  // The size run is one tap away, and back.
+  await page.getByRole('button', { name: 'By size' }).click();
+  expect(await order(page)).toEqual(['7', '8', '9', '10']);
+  await page.getByRole('button', { name: 'Fastest selling first' }).click();
+  expect(await order(page)).toEqual(['8', '9', '7', '10']);
+});
+
+test('each size says how many pairs to buy, and the run is totalled', async ({ page }) => {
+  await openSales(page);
+  // No cost yet: no call, so no number of pairs and no total.
+  expect((await allCells(page, '8'))[8]).toBe('—');
+  await expect(page.locator('[data-suggested-total]')).toHaveCount(0);
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  expect((await allCells(page, '8'))[8]).toBe('Buy 10');   // 10 % of ~2,000 = 200 → the cap
+  expect((await allCells(page, '7'))[8]).toBe('Buy 1');    // 10 % of 12
+  expect((await allCells(page, '9'))[8]).toBe('Buy 0');    // sells, but a Pass on the money
+  expect((await allCells(page, '10'))[8]).toBe('Buy 0');
+  // 10 pairs at $26.14 + 1 at $62.00, at a cost of $100 a pair.
+  await expect(page.locator('[data-suggested-total]')).toHaveText(/Suggested buy: 11 pairs over 2 sizes · \$1,100 to buy · about \$323 profit/);
+});
+
+test('a size that makes the money but does not sell is a Watch, with no pairs suggested', async ({ page }) => {
+  await openSales(page, { sales: { ...SALES, 7: m(1) } });
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await expect(row(page, '7')).toHaveClass(/\bwatch\b/);
+  expect((await allCells(page, '7'))[8]).toBe('Buy 0');
+  // Sales not read for a size that makes the money: Watch, and "?" rather than a guess.
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('60');
+  await expect(row(page, '10')).toHaveClass(/\bwatch\b/);
+  expect((await allCells(page, '10'))[8]).toBe('Buy ?');
+  await expect(page.locator('[data-suggested-total]')).toContainText('1 size not counted (sales not read)');
+});
+
+test('the decision card shows how fast the size sells and how many pairs to buy', async ({ page }) => {
+  await openSales(page);
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await row(page, '8').click();
+  await expect(page.locator('.pc-verdict')).toHaveClass(/\bbuy\b/);
+  await expect(page.locator('[data-size-speed]')).toHaveText(/Sells · size 8\s*~2,000 in 30 days\s*Fastest of 3 sizes/);
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/Suggested buy · size 8\s*10 pairs\s*the most for one size \(10\) · \$1,000\.00 to buy/);
+  // A slower size that is still a Buy: its share of the sales, and its place in the run.
+  await row(page, '7').click();
+  await expect(page.locator('[data-size-speed]')).toHaveText(/12 in 30 days\s*#3 fastest of 3 sizes/);
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/1 pair\s*10% of 12 sold · \$100\.00 to buy/);
+  // Not a Buy → none, and it says why.
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('125');
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/None\s*it is a (Watch|Pass), not a Buy/);
+});
+
+test('with the share set to 0 no number of pairs is suggested anywhere', async ({ page }) => {
+  await openSales(page, { criteria: { minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 0, maxPairsSize: 10 } });
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  expect((await allCells(page, '8'))[8]).toBe('—');
+  await expect(page.locator('[data-suggested-total]')).toHaveCount(0);
+  await row(page, '8').click();
+  await expect(page.locator('.pc-verdict')).toBeVisible();
+  await expect(page.locator('[data-suggested-buy]')).toHaveCount(0);
+});
+
+test('a phone keeps the sold line and the pairs to buy inside the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openSales(page);
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await expect(row(page, '8').locator('.pc-quick-buy')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const box = await row(page, '8').locator('.pc-quick-buy').boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+});
+
+test('a server that did not read the sales at all: no pairs are suggested, and nothing reads "?"', async ({ page }) => {
+  await open(page);   // the batch answers with no marketSales
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await expect(row(page, '8')).toHaveClass(/\bbuy\b/);
+  expect((await allCells(page, '8'))[1]).toBe('—');
+  expect((await allCells(page, '8'))[8]).toBe('—');
+  await expect(page.locator('[data-suggested-total]')).toHaveCount(0);
+});

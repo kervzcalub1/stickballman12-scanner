@@ -45,7 +45,12 @@ export async function criteriaInfo() {
   return { criteria: cache.value, saved: cache.saved, by: cache.by, when: cache.when };
 }
 export async function saveCriteria(raw, by) {
-  const value = cleanCriteria(raw);
+  // A form that does not carry the two "how many pairs" settings (a tab left open from before
+  // they existed) keeps what is saved for them — it must not put them back to the defaults.
+  const cur = await loadCriteria({ fresh: true });
+  const kept = {};
+  for (const k of ['buySharePct', 'maxPairsSize']) if (raw?.[k] === undefined || raw?.[k] === null) kept[k] = cur[k];
+  const value = cleanCriteria({ ...raw, ...kept });
   await setSetting(CRITERIA_KEY, JSON.stringify(value), by);
   cache = { at: Date.now(), value, saved: true, by, when: new Date().toISOString(), known: true };
   return value;

@@ -43,6 +43,7 @@ export function summarizeSales(sales, { now, limit = 200 } = {}) {
   const days = !full || reach >= 90 ? 90 : Math.max(30, Math.floor(reach));
   const inWindow = days === 90 ? in90 : list.filter((s) => now - t(s) <= days * DAY);
   const r1 = (n) => Math.round(n * 10) / 10;
+  const capped = full && oldest != null && reach <= 30;
   return {
     source: 'alias',
     sold_7d: in7.length,
@@ -51,7 +52,14 @@ export function summarizeSales(sales, { now, limit = 200 } = {}) {
     avg_days: days,                                    // the window the two averages are over
     per_week: r1((inWindow.length * 7) / days),
     per_month: r1((inWindow.length * 30) / days),
-    capped: list.length >= limit && oldest != null && now - new Date(oldest).getTime() <= 30 * DAY,
+    capped,
+    // The size's sales in 30 days AT ITS PRESENT PACE (Alex, 2026-12-10: which size sells
+    // fastest). The count itself, unless the maximum came back inside 30 days — then the pace of
+    // those sales carried to 30 days: 200 in 2.9 days is about 2,040 a month, where "200+" would
+    // put a size like that level with one that took 29 days to sell 200. `reach_days` = the days
+    // the list covers. Never under the count in hand; an hour is the shortest span trusted.
+    est_30d: capped ? Math.max(in30.length, Math.round((list.length / Math.max(reach, 1 / 24)) * 30)) : in30.length,
+    reach_days: r1(reach),
     avg_30d: prices.length ? round2(prices.reduce((a, b) => a + b, 0) / prices.length) : null,
     high_30d: prices.length ? Math.max(...prices) : null,
     low_30d: prices.length ? Math.min(...prices) : null,

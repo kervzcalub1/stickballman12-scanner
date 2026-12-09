@@ -355,6 +355,20 @@ export function sendToChatLazy(getChatId, lines) {
     return chatId;
   });
 }
+// A FILE to a group chat (the nightly Fast sellers report, restock.md): the caption is the same
+// lines a message takes. Multipart, because sendDocument takes the file itself.
+export function sendChatDocument(chatId, { lines, filename, content, type = 'application/octet-stream' }) {
+  if (!env('TELEGRAM_BOT_TOKEN')) return Promise.reject(new Error('TELEGRAM_BOT_TOKEN is not set'));
+  if (!chatId) return Promise.reject(Object.assign(new Error('No Telegram chat is set'), { notSent: true }));
+  return enqueue(() => {
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append('caption', htmlLines(lines));
+    form.append('parse_mode', 'HTML');
+    form.append('document', new Blob([content], { type }), filename);
+    return tg('sendDocument', {}, { form, timeoutMs: 60_000 });
+  });
+}
 // Pre-sell price moves (market competition + 🔒 lock) → their own group (owner, 2026-10-11).
 export const priceAlertChatId = () => env('PRICE_ALERT_CHAT_ID');
 export function sendPriceAlert(lines) {

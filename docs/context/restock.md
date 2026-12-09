@@ -33,6 +33,35 @@ formatted, we'll be sending that report to Alex."
   `tone(row)` on a text column, `header: 'fill'` on a sheet. A sheet that asks for none of
   them is laid out as before.
 
+## The evening report on Telegram (2026-12-10)
+Owner: "send the Excel file every day on the Telegram group … check whether those stocks are
+being replenished before sending the file … by the end of the day at around 11 PM, Alex can
+review it."
+
+- **When**: once per EST day, from **23:00 EST** (`RESTOCK_REPORT_HOUR_EST`; two worker ticks fall in that hour), by the restock
+  worker (production only), to the SAME group as the alerts (`restock_chat_id`). No chat saved
+  = nothing sent, and no day used up.
+- **Fresh first**: `restockReportPass` runs only on a worker tick whose `runRestock` just
+  succeeded, so the file is the stock as checked minutes before. A failed check = no file on
+  that tick; the next tick (30 min) tries again until the EST day ends.
+- **One file per evening**: the day is taken in one conditional write (`claimRestockDay` on
+  `restock_report_day`). A send Telegram definitely refused gives the day back; one that may
+  have arrived (a timeout) keeps it.
+- **"Was it replenished?"** — each sent report remembers what it said to restock
+  (`app_settings.restock_report_last` = `reportMemo`: day + the jobs' code, state, stock). The
+  next report adds the sheet **Restocked since last report** (`restockedSince`): every one of
+  those shoes as it is now — *Restocked* (a fast seller that is no longer a job: back in stock,
+  or covered by pairs here / on pre-sell / on the way), *Still needs restock*, or *No longer a
+  fast seller* (its sales fell under the line: NOT a restock). The caption carries the counts:
+  "Since the 2026-12-09 report: 2 restocked · 1 still waiting · 1 new". The first report ever
+  has no such sheet.
+- **Send the Excel report now** (Settings & Telegram, admin): the same file to the group at
+  once (`POST /api/restock/settings { sendReport: true }`). Takes no day and remembers
+  nothing; sent after the evening one, it still compares with the day before (`memo.before`).
+- Code: `buildRestockReport` / `restockReportPass` / `sendRestockReportNow` in
+  `api/_lib/restock.js`, `sendChatDocument` in `api/_lib/telegram.js`, `reportCaption` /
+  `reportMemo` / `restockedSince` in `src/lib/restock.js`. No new table.
+
 ## Pieces
 | Piece | File |
 |---|---|

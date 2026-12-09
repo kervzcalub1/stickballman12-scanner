@@ -369,7 +369,66 @@ export const reportStatus = (r) => `${STATE_LABEL[r.state] || r.state}${r.covere
  * Pure: `rows` are the page's rows (every good seller), `snapshot` what they were worked out
  * with, `updated` / `made` text the caller formats in EST.
  */
-export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '' } = {}) {
+/** What a report remembers of itself, so the NEXT one can say what was restocked since. */
+export const reportMemo = (rows, day) => ({
+  day, jobs: rows.filter(needsRestock).map((r) => ({ key: r.key || styleKey(r.style), style: r.style, name: r.name, state: r.state, covered: false, stock: r.stock })),
+});
+/**
+ * The shoes the LAST report said to restock, as they are now — "were they replenished?".
+ *   restocked  now a fast seller that is no longer a job: back in stock, or covered by pairs
+ *              here / on pre-sell / on the way;
+ *   still      still a job (its stock then and now are shown);
+ *   gone       no longer a fast seller (its sales fell under the line) — NOT a restock;
+ *   unknown    Shopify has no quantity for a size now, so whether it was restocked is not known.
+ * `previous` = a reportMemo; none (the first report ever) → [].
+ */
+export function restockedSince(rows, previous) {
+  const now = new Map();
+  for (const r of rows) for (const k of [r.key, styleKey(r.style), ...(r.codes || [])].filter(Boolean)) if (!now.has(k)) now.set(k, r);
+  return (previous?.jobs || []).map((p) => {
+    const r = now.get(p.key) || now.get(styleKey(p.style));
+    const good = !!r?.good;
+    const result = !good ? 'gone' : r.state === 'unknown' ? 'unknown' : needsRestock(r) ? 'still' : 'restocked';
+    return {
+      style: r?.style || p.style, name: r?.name || p.name, was: STATE_LABEL[p.state] || p.state, was_stock: p.stock,
+      now: !good ? 'No longer a fast seller' : reportStatus(r), stock: good && r.state !== 'unknown' ? r.stock : null,
+      cover: good ? (r.not_listed || 0) + (r.presell || 0) + (r.incoming || 0) : null, result,
+    };
+  }).sort((a, b) => (RESULT_ORDER.indexOf(a.result) - RESULT_ORDER.indexOf(b.result)) || String(a.style).localeCompare(String(b.style)));
+}
+const RESULT_ORDER = ['restocked', 'still', 'unknown', 'gone'];
+const RESULT_LABEL = { restocked: 'Restocked', still: 'Still needs restock', unknown: 'Stock unknown, check Shopify', gone: 'No longer a fast seller' };
+const RESULT_TONE = { restocked: 'good', still: 'warn', unknown: 'muted', gone: 'muted' };
+/** A saved memo we can trust the shape of, or null: a damaged one must not stop every report after it. */
+export function cleanMemo(m) {
+  if (!m || typeof m !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(m.day)) || !Array.isArray(m.jobs)) return null;
+  const jobs = m.jobs.filter((j) => j && typeof j === 'object' && (j.key || j.style)).map((j) => ({ ...j, key: String(j.key || styleKey(j.style)), style: String(j.style || j.key) }));
+  return { day: m.day, jobs, before: m.before ? cleanMemo({ day: m.before.day, jobs: m.before.jobs }) : null };
+}
+
+/** The Telegram caption that goes with the file (lines for htmlLines; under the 1,024 a caption holds). */
+export function reportCaption(rows, { snapshot = {}, day, updated, previous, url } = {}) {
+  const good = rows.filter((r) => r.good);
+  const jobs = good.filter(needsRestock);
+  const n = (st) => jobs.filter((r) => r.state === st).length;
+  const lines = [
+    { b: `📊 Fast sellers report — ${day}` },
+    `${plural(good.length, 'fast seller')} (sold ${snapshot.minSold}+ pairs in ${snapshot.windowDays} days)`,
+    `Need restock: ${jobs.length} — ${n('sold_out')} sold out · ${n('low')} running low · ${n('sizes_out')} with sizes out`,
+  ];
+  if (previous?.day) {
+    const since = restockedSince(rows, previous);
+    const c = (k) => since.filter((x) => x.result === k).length;
+    const was = new Set(previous.jobs.map((p) => p.key));
+    const fresh = jobs.filter((r) => !was.has(r.key || styleKey(r.style))).length;
+    lines.push(`Since the ${previous.day} report: ${c('restocked')} restocked · ${c('still')} still waiting · ${fresh} new`);
+  }
+  if (updated) lines.push(`Stock checked ${updated}`);
+  if (url) lines.push('', url);
+  return lines;
+}
+
+export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '', previous = null } = {}) {
   const w = snapshot.windowDays;
   const good = rows.filter((r) => r.good).slice().sort(fastOrder);
   const status = { label: 'Status', tone: (x) => x.tone };
@@ -399,6 +458,7 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '' 
     ['Fast seller', `Sold ${snapshot.minSold} or more pairs in the last ${w} days, every sales channel`],
     ['Running low', `Under ${snapshot.lowDays} days of stock left at the pace of those ${w} days`],
     ['Stock', 'What Shopify holds now'], ['', ''],
+    ...(previous?.day ? [['Restocked since last report', `The shoes the ${previous.day} report said to restock, as they are now: restocked (back in stock, or covered by pairs here or on the way), still waiting, or no longer a fast seller`], ['', '']] : []),
     ['Fast sellers', shoes(good.length)], ['Sold out', n('sold_out')], ['Running low', n('low')], ['Sizes sold out', n('sizes_out')],
     ['Low or out, already covered', shoes(good.filter((r) => r.covered && JOB_STATES.includes(r.state)).length)],
     ['In stock', shoes(good.filter((r) => r.state === 'ok').length)], ['Stock unknown', shoes(good.filter((r) => r.state === 'unknown').length)], ['', ''],
@@ -416,6 +476,12 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '' 
     { sheetName: 'Buy list by size', header: 'fill',
       columns: [{ label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'Size' }, { label: 'In stock', type: 'int' }, { label: `Sold (${w} days)`, type: 'int' }, { label: 'Buy', type: 'int' }, status],
       rows: bySize },
+    ...(previous?.day ? [{
+      sheetName: 'Restocked since last report', header: 'fill',
+      columns: [{ label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'Result', tone: (x) => x.tone }, { label: `Was (${previous.day})` }, { label: 'In stock then', type: 'int' },
+        { label: 'Now' }, { label: 'In stock now', type: 'int' }, { label: 'Here, on pre-sell or on the way', type: 'int' }],
+      rows: restockedSince(rows, previous).map((x) => Object.assign([x.style, String(x.name || '').replace(/\s+/g, ' ').trim(), RESULT_LABEL[x.result], x.was, x.was_stock, x.now, x.stock, x.cover || null], { tone: RESULT_TONE[x.result] })),
+    }] : []),
     { sheetName: 'About', header: 'fill', columns: [{ label: 'About this report', maxWidth: 30 }, { label: '', maxWidth: 110 }], rows: about.slice(1) },
   ];
 }

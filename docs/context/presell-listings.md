@@ -100,6 +100,22 @@ the pre-sell listings come down one for one.
   `arrived_qty` keeps the true count, so `arrived_qty < qty` on a closed row = `closedEarly`
   (chip **✓ Done — orders shipped**, not "All arrived"). **Listing it again re-opens it** — any new open listing
   on a closed-early row clears `arrived_at` (`insertPresellListing`), tick or no tick: those pairs are on the truck.
+- **"Shipped" is an exact allowlist (QA + Codex follow-up, 2026-12-10).** `shipStateOf`
+  (src/lib/presellFulfill.js) used to read any status it did not know as shipped. Shipped now
+  means "this buyer needs no pair" (`pairsOwed`) and "this pre-sell can close", so a status
+  nobody has seen stays **To ship** (raw name beside it, re-read every pass) until it moves to
+  a known one. Alias: IN_TRANSIT / UNDER_REVIEW / COMPLETED; StockX: its documented post-ship
+  statuses; any cancel word = cancelled. **A new real post-ship status must be added to
+  `SHIPPED`**, or its orders sit on To ship. `closeFinished` also (1) sends back to To ship any
+  order STORED as shipped on a status outside the list (`reopenPresellSalesByStatus`, logged;
+  one stored as shipped with NO status goes back to never-read, `reopenPresellSalesNoStatus`),
+  and (2) closes only rows whose every order passes `statusKnownDone` on the raw status — an
+  order with no status at all is no evidence and holds the row open (logged once).
+- **Inbound's pre-sell note says pairs still OWED**, not pairs sold: `presellByPo` returns
+  `released_qty` / `shipped_n` / `cancelled_n`, the note sums `owedAcross` (`pairsOwed` per open
+  row). "No buyer is waiting for a pair" when every order shipped or was cancelled.
+- The "listed" post on a closed row needs no code: `insertPresellListing` re-opens the row
+  before the post is built (test in `e2e/presell-in-transit.spec.js`).
 - **Owed to buyers** (`pairsOwed`) = orders still waiting (sold − shipped − cancelled) − set-aside
   pairs still here ((arrived − released) − shipped). It was sold − set aside: a shipped order whose
   pair was never counted in, and every cancelled order, stayed owed for ever. `shipped_n` /

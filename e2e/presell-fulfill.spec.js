@@ -6,7 +6,7 @@ import { test, expect } from '@playwright/test';
 import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
-import { shipStateOf, orderShipInfo, stockxDocs, assignWhere, pickGroups, fulfillTotals, urgency, timeLeft, labelLink, progressOf, unreadable } from '../src/lib/presellFulfill.js';
+import { statusKnownDone, shipStateOf, orderShipInfo, stockxDocs, assignWhere, pickGroups, fulfillTotals, urgency, timeLeft, labelLink, progressOf, unreadable } from '../src/lib/presellFulfill.js';
 
 loadEnv();
 test.describe.configure({ mode: 'serial' });
@@ -53,6 +53,33 @@ test('each platform\'s status → to ship / shipped / cancelled', () => {
   expect(shipStateOf('stockx', 'DIDNOTSHIP')).toBe('cancelled');
   expect(shipStateOf('stockx', 'CANCELED')).toBe('cancelled');
   expect(shipStateOf('stockx', null)).toBeNull();
+});
+
+// QA + Codex 2026-12-10: "shipped" is an exact allowlist. A status nobody has seen stays To
+// ship — shipped now means "this buyer needs no pair" and "this pre-sell can close".
+test('only a status we KNOW means shipped or cancelled counts as done; anything unseen waits', () => {
+  for (const s of ['ORDER_STATUS_IN_TRANSIT', 'ORDER_STATUS_UNDER_REVIEW', 'ORDER_STATUS_COMPLETED', 'ORDER_STATUS_CANCELED_BY_BUYER'])
+    expect(statusKnownDone('alias', s), s).toBe(true);
+  for (const s of ['PAYOUTPENDING', 'PAYOUTCOMPLETED', 'PAYOUTFAILED', 'SHIPPED', 'AUTHENTICATING', 'DONOTSHIP', 'DIDNOTSHIP', 'CANCELED'])
+    expect(statusKnownDone('stockx', s), s).toBe(true);
+  // Still to ship: never done.
+  for (const [p, s] of [['alias', 'ORDER_STATUS_LABEL_GENERATED'], ['stockx', 'CREATED'], ['stockx', 'CCAUTHORIZATIONFAILED']]) {
+    expect(shipStateOf(p, s), s).toBe('to_ship');
+    expect(statusKnownDone(p, s), s).toBe(false);
+  }
+  // Never seen — including ones that merely CONTAIN a post-ship word: they wait.
+  for (const [p, s] of [['alias', 'ORDER_STATUS_PAYMENT_RECEIVED'], ['alias', 'ORDER_STATUS_ORDER_RECEIVED'], ['alias', 'ORDER_STATUS_PENDING_VERIFICATION'],
+    ['alias', 'ORDER_STATUS_PAYOUT_SETUP_REQUIRED'], ['alias', 'ORDER_STATUS_AWAITING_DROP_OFF'], ['alias', 'ORDER_STATUS_NOT_SHIPPED'],
+    ['alias', 'PAYOUTPENDING'], ['stockx', 'READYTOSHIP'], ['stockx', 'NOTSHIPPED'], ['stockx', 'ORDER_STATUS_IN_TRANSIT']]) {
+    expect(shipStateOf(p, s), s).toBe('to_ship');
+    expect(statusKnownDone(p, s), s).toBe(false);
+  }
+  // A platform we don't know has no shipped status.
+  expect(statusKnownDone('goat', 'SHIPPED')).toBe(false);
+  // No status at all is no evidence.
+  expect(shipStateOf('alias', null)).toBeNull();
+  expect(statusKnownDone('alias', null)).toBe(false);
+  expect(statusKnownDone('stockx', '')).toBe(false);
 });
 
 test('order → label, tracking, ship by (Alias + StockX with its documents)', () => {

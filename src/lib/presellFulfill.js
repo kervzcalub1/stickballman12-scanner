@@ -9,20 +9,37 @@
 //   · StockX: CREATED; the order DETAIL (not the active list) carries shipment.shippingLabelUrl,
 //             trackingNumber, shipByDate (~4 d), and /shipping-document the instruction PDFs.
 // Our reading of the platform's own status: to_ship | shipped | cancelled (null = unknown yet).
-// Anything we haven't seen before that isn't a cancel counts as moved on (shipped) — a new
-// pre-ship status would show here as "shipped" with its raw name beside it, never vanish.
+// "Shipped" is an ALLOWLIST of exact statuses (2026-12-10). It used to be "anything that isn't
+// to-ship or a cancel", which was harmless while it only fed a list — but shipped now means
+// "this buyer needs no pair" (pairsOwed) and "this pre-sell can close", so a NEW pre-ship
+// status read as shipped would hand a buyer's pair to normal stock. A status nobody has seen
+// stays To ship, with its raw name beside it, and keeps being read until it moves on.
+//   Alias: what prod has returned after the label. StockX: its documented post-ship statuses.
 import { transitBoxes } from './presellBoxes.js';
+const CANCEL_RE = /CANCEL|DIDNOTSHIP|DID_NOT_SHIP|DONOTSHIP|DO_NOT_SHIP|RETURN|REFUND|VOID/;
+const SHIPPED = {
+  alias: new Set(['ORDER_STATUS_IN_TRANSIT', 'ORDER_STATUS_UNDER_REVIEW', 'ORDER_STATUS_COMPLETED']),
+  stockx: new Set(['SHIPPED', 'RECEIVED', 'AUTHENTICATING', 'AUTHENTICATED', 'PAYOUTPENDING', 'PAYOUTCOMPLETED',
+    'PAYOUTFAILED', 'SYSTEMFULFILLED', 'SUSPENDED', 'AUTHFAILED', 'COMPLETED']),   // a failed PAYOUT ≠ a cancelled sale
+};
 export function shipStateOf(platform, status) {
   const s = String(status || '').toUpperCase();
   if (!s) return null;
-  if (/PAYOUT/.test(s)) return 'shipped';   // StockX PAYOUTPENDING / PAYOUTFAILED — long gone
+  if (SHIPPED[platform]?.has(s)) return 'shipped';   // a platform we don't know has no shipped status
   // DONOTSHIP (StockX): the order was called off before it left — the parcel must NOT go.
   // It fell through to "shipped" until 2026-11-17 (29 orders on prod read as Shipped).
-  if (/CANCEL|DIDNOTSHIP|DID_NOT_SHIP|DONOTSHIP|DO_NOT_SHIP|RETURN|REFUND|VOID/.test(s)) return 'cancelled';
-  if (platform === 'alias') return /LABEL_GENERATED|_NEW$|CONFIRM|PENDING|SELLER_ACTION/.test(s) ? 'to_ship' : 'shipped';
-  // StockX: CREATED = sold, label made, not scanned by UPS yet. CCAUTHORIZATIONFAILED = the
-  // buyer's card failed; StockX retries — keep it on the list, its status says to wait.
-  return s === 'CREATED' || s === 'CCAUTHORIZATIONFAILED' ? 'to_ship' : 'shipped';
+  if (CANCEL_RE.test(s)) return 'cancelled';
+  // Everything else waits: Alias LABEL_GENERATED / _NEW / CONFIRM… , StockX CREATED,
+  // CCAUTHORIZATIONFAILED (the buyer's card failed; StockX retries) — and any status we
+  // have never seen.
+  return 'to_ship';
+}
+// Did this exact status tell us the order is finished with us (left, or called off)? The
+// close of a pre-sell and the repair of old rows ask this of the RAW status, so a row stored
+// as shipped under the old catch-all is judged again. No status = no evidence = no.
+export function statusKnownDone(platform, status) {
+  const st = shipStateOf(platform, status);
+  return st === 'shipped' || st === 'cancelled';
 }
 
 const TRACK_URL = {

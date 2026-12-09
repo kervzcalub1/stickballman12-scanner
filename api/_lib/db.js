@@ -18623,7 +18623,7 @@ export async function readRestockJobs() {
 }
 
 export async function listRestockAlerted() {
-  return db()`SELECT style, state, daily_state, sizes_out, sold_out_sent_at, daily_at FROM restock_alerted`;
+  return db()`SELECT style, state, daily_state, sizes_out, sold_out_sent_at, low_sent_at, daily_at FROM restock_alerted`;
 }
 /**
  * Remember what a shoe looked like. `state` moves with every pass; `daily_state` and
@@ -18664,6 +18664,49 @@ export async function claimRestockSoldOut(rows) {
      WHERE restock_alerted.sold_out_sent_at IS NULL
     RETURNING style`;
   return out.map((r) => r.style);
+}
+/**
+ * The same for "running low": `low_sent_at` is set only where it was empty, and only the shoes
+ * this call took come back. `quiet` records them as told WITHOUT a message having gone out
+ * (the shoes already low the day this went live) — stamped 2000-01-01, so nothing reads them
+ * as alerted today.
+ */
+export async function claimRestockLow(rows, { quiet = false } = {}) {
+  if (!rows.length) return [];
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.style, state: r.state })));
+  const at = quiet ? '2000-01-01T00:00:00Z' : new Date().toISOString();
+  const out = await db()`
+    INSERT INTO restock_alerted (style, state, low_sent_at)
+    SELECT x.style, x.state, ${at}::timestamptz FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, state text)
+    ON CONFLICT (style) DO UPDATE SET low_sent_at = ${at}::timestamptz, state = EXCLUDED.state, updated_at = now()
+     WHERE restock_alerted.low_sent_at IS NULL
+    RETURNING style`;
+  return out.map((r) => r.style);
+}
+/** "Running low" may be sent again. With `gen`: the shoe has days of stock again on THAT list, and only while it is still the saved one. Without: a refused send giving back its own claim. */
+export async function clearRestockLow(styles, gen = null) {
+  if (!styles.length) return;
+  if (gen == null) {
+    await db()`UPDATE restock_alerted SET low_sent_at = NULL, updated_at = now() WHERE style = ANY(${styles}::text[])`;
+  } else {
+    await db()`UPDATE restock_alerted SET low_sent_at = NULL, updated_at = now()
+                WHERE style = ANY(${styles}::text[]) AND ${gen} = (SELECT value FROM app_settings WHERE key = 'restock_snapshot')::jsonb->>'gen'`;
+  }
+}
+/** A message the group was sent: one row per shoe on it. Kept after the shoe leaves the list. */
+export async function logRestockAlerts(kind, rows) {
+  if (!rows.length) return;
+  const chunk = JSON.stringify(rows.map((r) => ({ style: r.key, name: r.name || '', code: r.style || '' })));
+  await db()`INSERT INTO restock_alert_events (style, kind, name, code)
+             SELECT x.style, ${kind}, x.name, x.code FROM jsonb_to_recordset(${chunk}::jsonb) AS x(style text, name text, code text)`;
+  await db()`DELETE FROM restock_alert_events WHERE sent_at < now() - interval '30 days'`;
+}
+/** The messages of the EST day `day`, and any sent after `after` (the last night report) — whichever reaches further back. */
+export async function listRestockAlertEvents(day, after = null) {
+  return db()`
+    SELECT style, kind, name, code, sent_at FROM restock_alert_events
+     WHERE sent_at >= LEAST((${day}::date)::timestamp AT TIME ZONE 'America/New_York', coalesce(${after}::timestamptz, 'infinity'::timestamptz))
+     ORDER BY sent_at, id`;
 }
 // "Only while the list I read is still the saved one" — the guard on a pass's CLEAN-UP. A pass
 // that was held up (a slow send) may finish after a newer list was saved and a newer pass

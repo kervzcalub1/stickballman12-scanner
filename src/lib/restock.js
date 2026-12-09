@@ -403,11 +403,12 @@ const RESULT_TONE = { restocked: 'good', still: 'warn', unknown: 'muted', gone: 
 export function cleanMemo(m) {
   if (!m || typeof m !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(m.day)) || !Array.isArray(m.jobs)) return null;
   const jobs = m.jobs.filter((j) => j && typeof j === 'object' && (j.key || j.style)).map((j) => ({ ...j, key: String(j.key || styleKey(j.style)), style: String(j.style || j.key) }));
-  return { day: m.day, jobs, before: m.before ? cleanMemo({ day: m.before.day, jobs: m.before.jobs }) : null };
+  const sentAt = typeof m.sentAt === 'string' && !Number.isNaN(Date.parse(m.sentAt)) ? m.sentAt : null;
+  return { day: m.day, jobs, sentAt, before: m.before ? cleanMemo({ day: m.before.day, jobs: m.before.jobs, sentAt: m.before.sentAt }) : null };
 }
 
 /** The Telegram caption that goes with the file (lines for htmlLines; under the 1,024 a caption holds). */
-export function reportCaption(rows, { snapshot = {}, day, updated, previous, url } = {}) {
+export function reportCaption(rows, { snapshot = {}, day, updated, previous, alerted = [], url } = {}) {
   const good = rows.filter((r) => r.good);
   const jobs = good.filter(needsRestock);
   const n = (st) => jobs.filter((r) => r.state === st).length;
@@ -423,12 +424,35 @@ export function reportCaption(rows, { snapshot = {}, day, updated, previous, url
     const fresh = jobs.filter((r) => !was.has(r.key || styleKey(r.style))).length;
     lines.push(`Since the ${previous.day} report: ${c('restocked')} restocked · ${c('still')} still waiting · ${fresh} new`);
   }
+  if (alerted.length) lines.push(`Alerted today: ${alerted.filter((a) => a.kind === 'sold_out').length} sold out · ${alerted.filter((a) => a.kind === 'low').length} running low`);
   if (updated) lines.push(`Stock checked ${updated}`);
   if (url) lines.push('', url);
   return lines;
 }
 
-export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '', previous = null } = {}) {
+/**
+ * The alerts the group got since the last report, joined to the shoe as it is now — the sheet
+ * Alex reviews at the end of the day. `events` = restock_alert_events rows ({ style (the key),
+ * kind, name, code, sent_at }), which outlive the shoe's place on the list: a shoe alerted at
+ * 2 PM and restocked by 11 PM is still here, as "Restocked / no longer on the list".
+ * `clock(ts)` words a time (from the caller: this file has no clock). One row per message.
+ */
+export function alertedToday(rows, events = [], { clock = () => '' } = {}) {
+  const now = new Map();
+  for (const r of rows) for (const k of [r.key, styleKey(r.style), ...(r.codes || [])].filter(Boolean)) if (!now.has(k)) now.set(k, r);
+  const out = [];
+  for (const t of events) {
+    if (t.kind !== 'sold_out' && t.kind !== 'low') continue;
+    const r = now.get(t.style);
+    const fast = !!r?.good;
+    out.push({ kind: t.kind, at: new Date(t.sent_at).getTime(), time: clock(t.sent_at), style: r?.style || t.code || t.style, name: r?.name || t.name || '',
+      stock: fast && r.state !== 'unknown' ? r.stock : null, days_left: fast && r.state !== 'unknown' ? r.days_left : null,
+      now: fast ? reportStatus(r) : 'No longer a fast seller', suggest: fast && needsRestock(r) ? r.suggest || null : null, tone: t.kind === 'sold_out' ? 'bad' : 'warn' });
+  }
+  return out.sort((a, b) => a.at - b.at || String(a.style).localeCompare(String(b.style)));
+}
+
+export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '', previous = null, alerted = null } = {}) {
   const w = snapshot.windowDays;
   const good = rows.filter((r) => r.good).slice().sort(fastOrder);
   const status = { label: 'Status', tone: (x) => x.tone };
@@ -458,6 +482,7 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '',
     ['Fast seller', `Sold ${snapshot.minSold} or more pairs in the last ${w} days, every sales channel`],
     ['Running low', `Under ${snapshot.lowDays} days of stock left at the pace of those ${w} days`],
     ['Stock', 'What Shopify holds now'], ['', ''],
+    ...(alerted ? [['Alerted today', 'Every message the Telegram group got since the last report: a fast seller that sold out or dropped under the running-low line, with how that shoe stands now'], ['', '']] : []),
     ...(previous?.day ? [['Restocked since last report', `The shoes the ${previous.day} report said to restock, as they are now: restocked (back in stock, or covered by pairs here or on the way), still waiting, or no longer a fast seller`], ['', '']] : []),
     ['Fast sellers', shoes(good.length)], ['Sold out', n('sold_out')], ['Running low', n('low')], ['Sizes sold out', n('sizes_out')],
     ['Low or out, already covered', shoes(good.filter((r) => r.covered && JOB_STATES.includes(r.state)).length)],
@@ -476,6 +501,12 @@ export function fastSellerSheets(rows, { snapshot = {}, updated = '', made = '',
     { sheetName: 'Buy list by size', header: 'fill',
       columns: [{ label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'Size' }, { label: 'In stock', type: 'int' }, { label: `Sold (${w} days)`, type: 'int' }, { label: 'Buy', type: 'int' }, status],
       rows: bySize },
+    ...(alerted ? [{
+      sheetName: 'Alerted today', header: 'fill',
+      columns: [{ label: 'Sent (EST)' }, { label: 'Alert', tone: (x) => x.tone }, { label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'In stock now', type: 'int' },
+        { label: 'Days of stock left', type: 'dec' }, { label: 'Status now' }, { label: 'Suggested buy', type: 'int' }],
+      rows: alerted.map((a) => Object.assign([a.time, a.kind === 'sold_out' ? 'Sold out' : 'Running low', a.style, String(a.name || '').replace(/\s+/g, ' ').trim(), a.stock, a.days_left, a.now, a.suggest], { tone: a.tone })),
+    }] : []),
     ...(previous?.day ? [{
       sheetName: 'Restocked since last report', header: 'fill',
       columns: [{ label: 'Style code' }, { label: 'Shoe', maxWidth: 52 }, { label: 'Result', tone: (x) => x.tone }, { label: `Was (${previous.day})` }, { label: 'In stock then', type: 'int' },
@@ -557,6 +588,11 @@ function fill(head, rows, { windowDays, url, max, mark = () => false, more }) {
 }
 
 /** Shoes that just sold out → the message sent at once. */
+/** A fast seller that has just dropped under the low-days line: told at once, like a sellout. */
+export function lowMessage(rows, { windowDays, url } = {}) {
+  const head = [{ b: rows.length === 1 ? '🟠 Running low — restock?' : `🟠 ${rows.length} shoes running low — restock?` }, ''];
+  return fill(head, rows, { windowDays, url, max: 15, more: (n) => `…and ${n} more on the Restock page` });
+}
 export function soldOutMessage(rows, { windowDays, url } = {}) {
   const head = [{ b: rows.length === 1 ? '🔴 Sold out — restock?' : `🔴 ${rows.length} shoes sold out — restock?` }, ''];
   return fill(head, rows, { windowDays, url, max: 15, more: (n) => `…and ${n} more on the Restock page` });

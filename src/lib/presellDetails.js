@@ -109,8 +109,24 @@ export const pairsLeft = (s) => Math.max(0, Number(s?.qty || 0) - Number(s?.sold
 export const phTookOver = (s, platform) => Math.min(Number(s?.released_qty || 0), Number(s?.[`ph_${platform}_n`] || 0));
 // How many listings pre-sell may hold on a platform.
 export const listableOn = (s, platform) => Math.max(0, pairsLeft(s) - phTookOver(s, platform));
-// Set aside so far = arrived − released; still owed to buyers = sold − that.
-export const pairsOwed = (s) => Math.max(0, Number(s?.sold || 0) - (Number(s?.arrived_qty || 0) - Number(s?.released_qty || 0)));
+// Still owed to buyers = orders still waiting for a pair − set-aside pairs still here.
+// (2026-12-10) It was sold − set aside, which kept a shipped order "owed" for ever when its
+// pair went out without being counted in, and a cancelled order owed for ever: Bakin 10.5 had
+// 11 sold and 11 shipped, and a month later a new buy was posted as "set 2 aside".
+//   waiting = sold − orders shipped − orders cancelled   (a sale with no order row yet waits)
+//   here    = (arrived − released) − orders shipped      (a shipped order took its pair away)
+// When a shipped order's pair was never counted in, we can't tell which set-aside pair it
+// took, so `here` can read one low and one pair too many is set aside — the cheap direction
+// (the other one lists a buyer's pair). It is exact again once no order waits: owed = 0.
+// shipped_n / cancelled_n ride on the row where the query reads them; absent = 0.
+export const pairsOwed = (s) => {
+  const shipped = Number(s?.shipped_n || 0);
+  const waiting = Math.max(0, Number(s?.sold || 0) - shipped - Number(s?.cancelled_n || 0));
+  const here = Math.max(0, Number(s?.arrived_qty || 0) - Number(s?.released_qty || 0) - shipped);
+  return Math.max(0, waiting - here);
+};
+// A row the system closed because its orders were all done, not because every pair arrived.
+export const closedEarly = (s) => !!s?.in_transit && !!s?.arrived_at && Number(s?.arrived_qty || 0) < Number(s?.qty || 0);
 // n pairs just arrived → { n (capped at what was still on the way), aside, release, full }
 export function arrivalSplit(s, n) {
   const onTheWay = Math.max(0, Number(s.qty) - Number(s.arrived_qty || 0));

@@ -15,7 +15,7 @@
 import { lazyImport } from './chunkLoad.js';
 import { toCsv } from './manifestCsv.js';
 import { estDate, estTime, estClock } from './format.js';
-import { saleNet, costBasis, costNote } from './presellDetails.js';
+import { saleNet, costBasis, costNote, closedEarly } from './presellDetails.js';
 import { WHERE, pickGroups, fulfillTotals, timeLeft, urgency, labelLink } from './presellFulfill.js';
 import { boxState, boxSummary } from './presellBoxes.js';
 
@@ -27,6 +27,7 @@ const sizeNum = (z) => { const m = String(z || '').match(/\d+(?:\.\d+)?/); retur
 
 // Where a stock row stands, in words the floor uses.
 export function stockState(s) {
+  if (closedEarly(s)) return `Done, orders shipped ${estDate(s.arrived_at)}`;
   if (s.in_transit && s.arrived_at) return `Arrived ${estDate(s.arrived_at)}`;
   if (s.in_transit) return `In transit${s.expected_on ? ` (exp ${String(s.expected_on).slice(0, 10)})` : ''}`;
   return 'Pre-sell (not bought)';
@@ -66,7 +67,7 @@ export function salesReportRows(rows) {
         platform: PLAT[x.platform] || x.platform, order: x.order_id,
         price: net.price, payout: net.payout, payoutEst: net.estimated, cost: net.cost, net: net.profit,
         supplier: x.supplier || '', po: x.po_code || '', costNote: costNote(x),
-        kind: x.in_transit ? (x.arrived_at ? 'In transit (arrived)' : 'In transit') : 'Pre-sell (source it)',
+        kind: x.in_transit ? (closedEarly(x) ? 'In transit (done)' : x.arrived_at ? 'In transit (arrived)' : 'In transit') : 'Pre-sell (source it)',
       };
     });
 }

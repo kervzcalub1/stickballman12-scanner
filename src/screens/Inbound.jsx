@@ -392,7 +392,7 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
                         <div className="inbound-presell-rows">
                           {pre.map((x) => (
                             <span key={x.id} className="inbound-presell-row sm">
-                              <b>{x.sku}</b> {x.size} · {x.sold}/{x.qty} sold{x.arrived_at ? ' · arrived' : ''}
+                              <b>{x.sku}</b> {x.size} · {x.sold}/{x.qty} sold{x.arrived_at ? (Number(x.arrived_qty) < Number(x.qty) ? ' · done, orders shipped' : ' · arrived') : ''}
                               {x.over_cap ? <span className="inbound-var over" title="More pre-listed against this order than it lists for the size"> · ⚠ order lists {x.po_expected}</span> : null}
                               {x.at_risk ? <span className="inbound-var short"> · {x.at_risk} at risk</span> : null}
                             </span>

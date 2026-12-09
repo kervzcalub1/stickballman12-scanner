@@ -6,6 +6,7 @@
 // derived from what each box holds. One box per stock row looks like:
 //   { id, po_id, po_code, box_number, tracking, status, received, eta_from, eta_to,
 //     qty: n | null (null = some, count unknown), source: 'supplier' | 'staff' | 'presell' }
+import { pairsOwed } from './presellDetails.js';
 
 // The order the pairs become available in: received boxes first, then delivered, then the
 // one the carrier says lands soonest; no ETA last. Sold pairs are promised from the front.
@@ -60,7 +61,7 @@ export function boxForPair(boxes, n) {
 // is here (pull it from the shelf) or when it isn't in a counted box.
 export function boxForSale(stock, boxes) {
   if (!stock || stock.arrived_at) return null;
-  const owed = Math.max(0, Number(stock.sold || 0) - (Number(stock.arrived_qty || 0) - Number(stock.released_qty || 0)));
+  const owed = pairsOwed(stock);
   return owed ? boxForPair((boxes || []).filter((b) => !b.received), owed) : null;
 }
 

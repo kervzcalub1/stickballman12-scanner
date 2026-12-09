@@ -10,12 +10,15 @@
 //     a released pair there (AL / SX in the PH grid) or it sold — one for one (phTookOver),
 //     checked right after each PH save (onPhSaved) and every 15 min (checkReleased). So a
 //     pair is never unlisted in between.
-// "Arrived" = received in any batch except Existing Stock (old stock counted in, not an arrival).
+// "Arrived" = received in any batch except Existing Stock and a recount / rescale (stock we
+// already hold, counted again — the Nov 20 recount was posted as 18 pairs arriving).
+// A pre-sell whose orders are all done is CLOSED first (closeFinishedPresell), so a later buy of
+// the same shoe + size is plain stock, never "set aside for buyers" (2026-12-10).
 // Runs ONLY where PRESELL_WATCH=on — the one environment allowed to act on the shared accounts.
 import {
   presellTransitMatches, claimPresellArrival, batchKindAndCode, getPresellStock, insertPresellArrival,
   presellRowsForPh, presellRowsWithReleased, presellLinkedPoIds, presellPoStatus, setPresellAtRiskAlerted,
-  trackingForBatchBoxes,
+  trackingForBatchBoxes, closeFinishedPresell,
 } from './db.js';
 import { PLATFORM_LABEL, reconcileStock } from './presell.js';
 import { sendPresellSale } from './telegram.js';
@@ -76,10 +79,11 @@ export async function onItemsReceived(batchId, items, opts = {}) {
     if (it.boxId != null) boxesOf.set(k, new Set([...(boxesOf.get(k) || []), Number(it.boxId)]));
   }
   if (!counts.size) return [];
+  await closeFinished(opts);
   const matches = await presellTransitMatches([...counts.keys()].map((k) => { const [sku, size] = k.split('|'); return { sku, size }; }));
   if (!matches.length) return [];
   const batch = batchId ? await batchKindAndCode(batchId) : null;
-  if (batch?.kind === 'existing') return [];
+  if (batch?.kind === 'existing' || batch?.kind === 'rescale') return [];
   let trackOf = new Map();
   try { trackOf = await trackingForBatchBoxes([...boxesOf.values()].flatMap((x) => [...x])); }
   catch (e) { console.error('[presell-arrival] box tracking:', e.message); }
@@ -91,6 +95,18 @@ export async function onItemsReceived(batchId, items, opts = {}) {
     if (r) done.push(r);
   }
   return done;
+}
+
+// Close every in-transit row whose orders are all shipped or cancelled and that has nothing
+// listed any more. Before each arrival count, and every 15 min so the Stock tab stops saying
+// "still on the way". Silent — nothing for anyone to do. Never throws into a receive.
+export async function closeFinished(opts = {}) {
+  if (!(opts.enabled ?? arrivalsEnabled())) return [];
+  try {
+    const closed = await closeFinishedPresell();
+    if (closed.length) console.log(`[presell-arrival] closed ${closed.length} finished in-transit row(s): ${closed.map((r) => `${r.sku} ${r.size}`).join(', ')}`);
+    return closed;
+  } catch (e) { console.error('[presell-arrival] close finished:', e.message); return []; }
 }
 
 // PH listed (or sold) released pairs → take the same number of pre-sell listings down on that

@@ -90,6 +90,23 @@ the pre-sell listings come down one for one.
   or that pair sold. `listableOn(s, p) = qty − sold − min(released, ph_<p>_n)`; `reconcileStock`
   and `topUp` both use it (`presellListable`). Triggered after every PH save (`api/ph/update.js`
   `afterPhSave` → `onPhSaved`) and every 15 min (`checkReleased`); post 🔄 PH LISTED ARRIVED PAIRS.
+- **A finished pre-sell closes by itself (2026-12-10).** Pre-sold pairs go straight out to buyers,
+  so the arrived count often never reaches `qty` — 27 rows on prod stayed "still on the way" for
+  weeks, and a later, unrelated buy of the same shoe + size was posted as "set N pairs aside for
+  buyers" (Bakin 10.5, a Foot Locker buy a month after all 11 orders shipped). `closeFinishedPresell`
+  (db.js) sets `arrived_at` on a row that **sold**, has **nothing listed** (pending / live / off) and
+  whose **every sold pair has an order row that is shipped or cancelled**. Runs before every arrival
+  count (`onItemsReceived` → `closeFinished`) and every 15 min (presell-worker); silent, no post.
+  `arrived_qty` keeps the true count, so `arrived_qty < qty` on a closed row = `closedEarly`
+  (chip **✓ Done — orders shipped**, not "All arrived"). **Listing it again re-opens it** — any new open listing
+  on a closed-early row clears `arrived_at` (`insertPresellListing`), tick or no tick: those pairs are on the truck.
+- **Owed to buyers** (`pairsOwed`) = orders still waiting (sold − shipped − cancelled) − set-aside
+  pairs still here ((arrived − released) − shipped). It was sold − set aside: a shipped order whose
+  pair was never counted in, and every cancelled order, stayed owed for ever. `shipped_n` /
+  `cancelled_n` ride on the stock row (`presellTransitMatches`, `claimPresellArrival`,
+  `getPresellStock`, `listPresellStock`); absent = 0 = the old sum.
+- **Not an arrival:** an Existing Stock batch and a **recount / rescale** batch (`kind='rescale'`) —
+  stock we already hold. The Nov 20 recount had been counted as 18 pairs arriving.
 - Sale posts: owed-to-buyers once some pairs arrived ("set aside from the next arrivals").
 - **Delete reasons** (`presell_listings.delete_reason`, backfilled): user · sold_other · qty_cut ·
   arrived (old rule) · ph_listed · platform — shown under the pill on the Listings tab.

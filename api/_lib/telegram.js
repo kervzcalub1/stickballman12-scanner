@@ -355,6 +355,22 @@ export function sendToChatLazy(getChatId, lines) {
     return chatId;
   });
 }
+// A message to a group, then PINNED there (the restock group's intro, restock.md). Two calls:
+// the message is sent whatever happens to the pin — a bot that is not an admin of the group
+// (or lacks "Pin messages") can post but not pin, and that comes back as `pinError`, not a throw.
+export function sendAndPin(chatId, lines) {
+  if (!env('TELEGRAM_BOT_TOKEN')) return Promise.reject(new Error('TELEGRAM_BOT_TOKEN is not set'));
+  if (!chatId) return Promise.reject(new Error('No Telegram chat is set'));
+  return enqueue(async () => {
+    const msg = await tg('sendMessage', { chat_id: chatId, text: htmlLines(lines), parse_mode: 'HTML', disable_web_page_preview: true });
+    try {
+      await tg('pinChatMessage', { chat_id: chatId, message_id: msg.message_id, disable_notification: true });
+      return { messageId: msg.message_id, pinned: true };
+    } catch (e) {
+      return { messageId: msg.message_id, pinned: false, pinError: e.message };
+    }
+  });
+}
 // A FILE to a group chat (the nightly Fast sellers report, restock.md): the caption is the same
 // lines a message takes. Multipart, because sendDocument takes the file itself.
 export function sendChatDocument(chatId, { lines, filename, content, type = 'application/octet-stream' }) {

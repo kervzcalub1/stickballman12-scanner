@@ -10,6 +10,8 @@
 //            `dec` = one decimal (6.5). `tone(row)` → 'bad' | 'warn' | 'good' | 'info' | 'muted'
 //            colours that TEXT cell (a status) — a file made to be read on a phone, not sorted
 //            through, says "Sold out" in red.
+//            `wrap: true` on a text column wraps long text inside its `maxWidth` and makes the
+//            row tall enough for it (an explanation, not a value).
 // `rows`:    [[value, …], …] in column order. null / '' / NaN → an empty cell.
 // `header: 'fill'` on a sheet gives the header a dark band with white text (a report that is
 //            sent to someone); without it the header is plain bold, as it always was.
@@ -28,10 +30,11 @@ const colName = (i) => {
 };
 
 // Style ids in styles.xml below: 0 plain · 1 bold header · 2 money (0.00) · 3 whole number ·
-// 4 one decimal · 5 filled header · 6–10 the tones.
+// 4 one decimal · 5 filled header · 6–10 the tones · 11 wrapped text.
 const STYLE = { text: 0, money: 2, int: 3, dec: 4 };
 const HEADER_FILL = 5;
 const TONE = { bad: 6, warn: 7, good: 8, info: 9, muted: 10 };
+const WRAP = 11;
 
 const isBlank = (v) => v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v));
 const shown = (v, type) => (isBlank(v) ? '' : type === 'money' ? Number(v).toFixed(2) : type === 'dec' && Number.isFinite(Number(v)) ? Number(v).toFixed(1) : String(v));
@@ -46,6 +49,13 @@ function sheetXml({ sheetName = 'Sheet1', columns, rows, header }) {
     const longest = Math.max(String(c.label).length, ...rows.map((r) => shown(r[i], c.type).length));
     return Math.min(c.maxWidth, Math.max(6, longest + 2));
   });
+  // A row with wrapped text is given its height: not every viewer (a phone's preview) works it out.
+  const wrapped = cols.map((c, i) => (c.wrap ? i : -1)).filter((i) => i >= 0);
+  const rowHeight = (r) => {
+    // Words do not break mid-word, so a wrapped line holds fewer characters than the column is wide: allow 15 % more.
+    const lines = Math.max(1, ...wrapped.map((i) => { const n = shown(r[i], 'text').length; const per = Math.max(1, widths[i] - 2); return n <= per ? 1 : Math.ceil((n * 1.15) / per); }));
+    return lines > 1 ? ` ht="${lines * 15}" customHeight="1"` : '';
+  };
 
   const cell = (ref, v, type, style) => {
     if (isBlank(v)) return style ? `<c r="${ref}" s="${style}"/>` : '';
@@ -61,7 +71,7 @@ function sheetXml({ sheetName = 'Sheet1', columns, rows, header }) {
   const head = `<row r="1">${cols.map((c, i) => cell(`${colName(i)}1`, c.label, 'text', header === 'fill' ? HEADER_FILL : 1)).join('')}</row>`;
   const body = rows.map((r, ri) => {
     const n = ri + 2;
-    return `<row r="${n}">${cols.map((c, i) => cell(`${colName(i)}${n}`, r[i], c.type, (c.type === 'text' && c.tone && TONE[c.tone(r)]) || STYLE[c.type])).join('')}</row>`;
+    return `<row r="${n}"${wrapped.length ? rowHeight(r) : ''}>${cols.map((c, i) => cell(`${colName(i)}${n}`, r[i], c.type, (c.type === 'text' && c.tone && TONE[c.tone(r)]) || (c.wrap ? WRAP : STYLE[c.type]))).join('')}</row>`;
   }).join('');
   const last = `${colName(cols.length - 1)}${rows.length + 1}`;
 
@@ -96,7 +106,7 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <fill><patternFill patternType="solid"><fgColor rgb="FFEDEDED"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="11">
+<cellXfs count="12">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
@@ -108,6 +118,7 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xf numFmtId="0" fontId="5" fillId="5" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
 <xf numFmtId="0" fontId="6" fillId="6" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
 <xf numFmtId="0" fontId="7" fillId="7" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;

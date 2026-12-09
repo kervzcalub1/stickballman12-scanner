@@ -360,11 +360,15 @@ async function openSales(page, { criteria = { minRoi: 15, minProfit: 15, minSale
 }
 const order = (page) => page.locator('.pc-quick-row[data-size]').evaluateAll((els) => els.map((e) => e.dataset.size));
 
-test('the quick view asks for market sales and lists the fastest selling size first', async ({ page }) => {
+test('the quick view asks for market sales; it opens in size order, and fastest selling first is one tap away', async ({ page }) => {
   const asked = [];
   await openSales(page, { onBatch: (b) => asked.push(b) });
   expect(asked[0].sales).toBe(true);
+  // Opens as the size run, smallest to biggest (owner, 2026-12-10).
+  expect(await order(page)).toEqual(['7', '8', '9', '10']);
+  await expect(page.getByRole('button', { name: 'By size' })).toHaveAttribute('aria-pressed', 'true');
   // 8 (~2,000) · 9 (45) · 7 (12) · 10 (not read: after the ranked sizes, never "slowest").
+  await page.getByRole('button', { name: 'Fastest selling first' }).click();
   expect(await order(page)).toEqual(['8', '9', '7', '10']);
   expect((await allCells(page, '8'))[1]).toBe('Sold ~2,000 in 30 days Fastest');
   expect((await allCells(page, '9'))[1]).toBe('Sold 45 in 30 days');

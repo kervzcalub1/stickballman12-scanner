@@ -139,9 +139,10 @@ view and on the decision card (The call).
   `**/api/payout/batch` already covers it. Live cost on a 25-size run: ~39 s, as before
   (StockX is the slow half).
 - **Quick view:** new columns **Sold 30d** (count, a bar against the fastest size, a
-  "Fastest" tag) and **Buy** (pairs). **Order: Fastest selling first** by default, **By
-  size** one tap away; a size whose sales were not read keeps its place in the size run
-  AFTER the ranked ones. On a phone the two sit on a third line of each size ("Sold ~2,020
+  "Fastest" tag) and **Buy** (pairs). **Order: By size** (smallest to biggest) is how it
+  opens — the owner asked for the original arrangement back the same day it shipped
+  (2026-12-10) — with **Fastest selling first** one tap away; there a size whose sales were
+  not read keeps its place in the size run AFTER the ranked ones. On a phone the two sit on a third line of each size ("Sold ~2,020
   in 30 days … Buy 10"). A line above the table totals the run: *Suggested buy: 18 pairs
   over 4 sizes · $4,140 to buy · about $1,062 profit*.
 - **The rows are now judged on the sales too** when they were read (`quickCall`) — a size

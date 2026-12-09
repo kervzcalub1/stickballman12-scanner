@@ -43,7 +43,9 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
   // Quick view (Alex, 2026-12-10): how often each size sells on the market, read beside the
   // prices — { [size]: summary | null }. null (the whole thing) = the server did not look.
   const [sales, setSales] = useState(null);
-  const [sort, setSort] = useState('speed');    // 'speed' = fastest size first · 'size' = the size run
+  // The size run, smallest to biggest, is how the table opens (owner, 2026-12-10: "revert it to
+  // the original arrangement"); fastest-selling-first is one tap away.
+  const [sort, setSort] = useState('size');    // 'size' = the size run · 'speed' = fastest size first
 
   // A new shoe or a new Alias basis makes every number here a statement about something
   // else — drop them rather than leave a stale table looking current.
@@ -197,8 +199,8 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
             <div className="pc-quick-sort">
               <span className="muted sm">Order</span>
               <div className="seg">
-                <button type="button" className={`seg-btn ${sort === 'speed' ? 'on' : ''}`} aria-pressed={sort === 'speed'} onClick={() => setSort('speed')}>Fastest selling first</button>
                 <button type="button" className={`seg-btn ${sort === 'size' ? 'on' : ''}`} aria-pressed={sort === 'size'} onClick={() => setSort('size')}>By size</button>
+                <button type="button" className={`seg-btn ${sort === 'speed' ? 'on' : ''}`} aria-pressed={sort === 'speed'} onClick={() => setSort('speed')}>Fastest selling first</button>
               </div>
             </div>
           )}

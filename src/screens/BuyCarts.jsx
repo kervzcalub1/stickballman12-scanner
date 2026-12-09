@@ -17,6 +17,8 @@ import { useLive } from '../hooks.js';
 import { hasPriv } from '../lib/constants.js';
 import { GIFT_CARD_MERCHANTS, merchantLabel } from '../lib/giftCardMerchants.js';
 import { cartSkuSearch, CART_SKU_SEARCH_MIN } from '../lib/buycartRules.js';
+import { downloadCSV } from '../lib/csv.js';
+import { buyCartsCsv, buyCartsCsvName, readCartsForCsv } from '../lib/buycartCsv.js';
 import { BuyCart } from './BuyCart.jsx';
 import { AuditTake } from '../components/AuditTake.jsx';
 
@@ -121,6 +123,29 @@ export function BuyCarts({ user, onHome, onSignOut }) {
     catch (e) { if (e.unauthorized) return onSignOut(); failed = e.message; }
     await load();
     if (failed) setErr(failed);
+  }
+  // Ticked requests, for ONE CSV of them all. Only what is on screen counts: a tick on a
+  // request the filters have since hidden is not exported behind the reader's back.
+  const [sel, setSel] = useState(() => new Set());
+  const [exporting, setExporting] = useState(null);   // { done, total } while the requests are read
+  const picked = (carts || []).filter((c) => sel.has(c.id));
+  const allPicked = !!carts?.length && picked.length === carts.length;
+  const togglePick = (id) => setSel((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const pickAll = () => setSel(allPicked ? new Set() : new Set((carts || []).map((c) => c.id)));
+  // The list rows carry no pairs, so each ticked request is read in full first — the same
+  // read the request page does, so a buyer's file is stripped of the buy call the same way.
+  async function exportPicked() {
+    const ids = picked.map((c) => c.id);
+    if (!ids.length) return;
+    setExporting({ done: 0, total: ids.length }); setErr('');
+    try {
+      const full = await readCartsForCsv(ids, async (id) => (await api.cartGet(id)).cart,
+        { onProgress: (done, total) => setExporting({ done, total }) });
+      downloadCSV(buyCartsCsvName(full.length), buyCartsCsv(full, { buyer: isBuyer }));
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      setErr(`The CSV was not made, nothing was downloaded: ${e.message}`);
+    } finally { setExporting(null); }
   }
   // Names that more than one account carries — see the dropdown below.
   const dupeNames = new Set(
@@ -296,11 +321,32 @@ export function BuyCarts({ user, onHome, onSignOut }) {
           it has got to, and the money — in that order — and a nine-column table sideways
           gives none of them without dragging. */}
       {carts && carts.length > 0 && (
+        <div className="bc-pick-bar">
+          <button type="button" className="btn sm ghost" disabled={!!exporting} onClick={pickAll}>
+            {allPicked ? 'Select none' : `Select all (${carts.length})`}
+          </button>
+          <button type="button" className="btn sm" disabled={!picked.length || !!exporting} onClick={exportPicked}
+            title="One file, one row per shoe and size, for every ticked request">
+            {exporting ? `Reading ${Math.min(exporting.done + 1, exporting.total)} of ${exporting.total}…`
+              : `Download CSV${picked.length ? ` (${picked.length})` : ''}`}
+          </button>
+          <span className="muted sm">
+            {picked.length ? `${picked.length} request${picked.length === 1 ? '' : 's'} selected` : 'Tick requests to download them as one CSV.'}
+          </span>
+        </div>
+      )}
+
+      {carts && carts.length > 0 && (
         <ul className="bc-list-cards">
           {carts.map((c) => {
             const s = STATUS[c.status] || { label: c.status, cls: 'muted' };
             return (
               <li key={c.id}>
+                {/* Beside the card, not in it: the card is one big button that opens the request. */}
+                <label className="bc-card-pick">
+                  <input type="checkbox" checked={sel.has(c.id)} onChange={() => togglePick(c.id)}
+                    aria-label={`Select ${c.cart_code}`} />
+                </label>
                 <button type="button" className="bc-card" onClick={() => openCart(c.id)}>
                   <span className="bc-card-top">
                     <b>{c.cart_code}</b>
@@ -339,6 +385,8 @@ export function BuyCarts({ user, onHome, onSignOut }) {
           <table className="table">
             <thead>
               <tr>
+                <th className="bc-pick-cell"><input type="checkbox" checked={allPicked} onChange={pickAll}
+                  aria-label="Select every request in this list" /></th>
                 <th>Request</th><th>Status</th>{!isBuyer && <th>Buyer</th>}<th>Gift cards</th><th>Store</th><th className="bc-purpose-cell">Buying</th>
                 <th className="num">Approved</th><th className="num" title="Shelf price + sales tax — what the gift cards must cover">Needed</th><th className="num">Cards</th><th>Order</th><th>Opened</th>
               </tr>
@@ -349,6 +397,11 @@ export function BuyCarts({ user, onHome, onSignOut }) {
                 return (
                   <tr key={c.id} className="bc-row" onClick={() => openCart(c.id)} tabIndex={0}
                     onKeyDown={(e) => { if (e.key === 'Enter') openCart(c.id); }}>
+                    {/* Ticking a request must not also open it. */}
+                    <td className="bc-pick-cell" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={sel.has(c.id)} onChange={() => togglePick(c.id)}
+                        aria-label={`Select ${c.cart_code}`} />
+                    </td>
                     <td><b>{c.cart_code}</b></td>
                     {/* Status second, beside the code: it is what a desk scans the list for,
                         and at the far right it was the column that scrolled out of view. */}

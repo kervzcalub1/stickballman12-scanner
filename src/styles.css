@@ -5611,6 +5611,17 @@ button.bc-cost-chip { font-family: inherit; line-height: inherit; }
   .bc-card-money i { font-style: normal; color: var(--muted); font-size: 11.5px; margin-right: 4px; }
 }
 
+/* Tick requests on the list → one CSV of them all (2026-12-09). */
+.bc-pick-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 0 0 10px; }
+.bc-pick-cell { width: 34px; text-align: center; cursor: default; }
+.bc-pick-cell input, .bc-card-pick input { width: 18px; height: 18px; cursor: pointer; }
+@media (max-width: 768px) {
+  .bc-list-cards li { display: flex; align-items: stretch; gap: 4px; }
+  .bc-list-cards .bc-card { flex: 1; min-width: 0; width: auto; }
+  /* A full-height tap target beside the card, so a thumb never has to hit an 18px box. */
+  .bc-card-pick { display: flex; align-items: center; justify-content: center; min-width: 40px; cursor: pointer; }
+}
+
 /* ── Buying requests: whose turn, Open/Finished, collapsible conditions (2026-09-25) ── */
 .bc-views { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .bc-view { padding: 6px 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }

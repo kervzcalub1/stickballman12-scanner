@@ -1,5 +1,5 @@
-// POST /api/payout/batch  { skus: [{ sku, sizes: [size…] }], consigned? }
-//   -> { ok, quotes: { [SKU]: { alias:{configured,results}, stockx:{configured,results,error?} } } }
+// POST /api/payout/batch  { skus: [{ sku, sizes: [size…] }], consigned?, hierarchy?, sales? }
+//   -> { ok, quotes: { [SKU]: { alias:{configured,results}, stockx:{configured,results,error?}, marketSales?:{[size]:summary|null} } } }
 //
 // The many-pairs half of the Payout Calculator: price a whole pasted list in one round
 // trip instead of one request per line. Same two sources and the same shapes as
@@ -21,6 +21,7 @@ import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_li
 import { dbConfigured, savePlatformQuotes } from '../_lib/db.js';
 import { priceInquiryForSkuSizes } from '../_lib/intake.js';
 import { stockxConfigured, stockxPriceForSkuSize } from '../_lib/stockx.js';
+import { readMarketSales } from '../_lib/marketSales.js';
 
 const MAX_SKUS = 40;
 const MAX_SIZES = 24;      // per SKU — a full size run and then some
@@ -75,6 +76,18 @@ export async function quoteOne({ sku, sizes }, consigned, hierarchy) {
   return out;
 }
 
+// `sales: true` (the calculator's quick view, 2026-12-10): how often each SIZE sells on the
+// market — Alias/GOAT recent sales, one read a size, cached 10 min in marketSales.js, four at a
+// time. `{ [size]: summary | null }`; null = could not be read, never "no sales".
+async function salesFor({ sku, sizes }) {
+  const out = Object.fromEntries(sizes.map((z) => [z, null]));
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(4, sizes.length) }, async () => {
+    while (i < sizes.length) { const z = sizes[i++]; out[z] = await readMarketSales({ sku, size: z }).catch(() => null); }
+  }));
+  return out;
+}
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
@@ -94,6 +107,9 @@ export default async function handler(req, res) {
   // PH asks for the Alias price by the pricing hierarchy (alias_price / alias_basis) —
   // the calculator keeps comparing lowest asks on the basis it picked.
   const hierarchy = body.hierarchy === true;
+  // Market sales per size are read only for ONE style at a time (the quick view asks for one):
+  // a pasted list of forty styles would be a thousand extra Alias reads nobody looks at.
+  const wantSales = body.sales === true;
   const raw = Array.isArray(body.skus) ? body.skus : [];
   const skus = [];
   const seen = new Set();
@@ -110,9 +126,15 @@ export default async function handler(req, res) {
   if (!skus.length) return send(res, 400, { ok: false, error: 'Nothing to price — every row needs a style code and a size.' });
 
   try {
-    const results = await pool(skus, CONCURRENCY, (s) => quoteOne(s, consigned, hierarchy));
+    const readSales = wantSales && skus.length === 1;
+    // Beside the prices, not after them: the sales are Alias reads, the slow half is StockX.
+    const [results, sales] = await Promise.all([
+      pool(skus, CONCURRENCY, (s) => quoteOne(s, consigned, hierarchy)),
+      readSales ? salesFor(skus[0]).catch(() => null) : null,
+    ]);
     const quotes = {};
     skus.forEach((s, i) => { quotes[s.sku] = results[i]; });
+    if (readSales) quotes[skus[0].sku].marketSales = sales || Object.fromEntries(skus[0].sizes.map((z) => [z, null]));
     // Remember what the market said, so the New Inventory chip can read it without
     // spending the StockX quota again. Only a style whose lookups both ANSWERED is
     // stored — "Alias failed" (or "StockX isn't set up here") written down as "no ask"

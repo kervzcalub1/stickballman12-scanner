@@ -99,7 +99,8 @@ Store cost boxes and The call (since 2026-12-09; it was right under the size chi
 `QuickTable` in the same file). The PH grid and the Platform Profit report keep the older
 `BySizeTable`.
 
-- **Columns:** Size · Alias ask · StockX ask · Alias payout · StockX payout · Best · Profit / pair
+- **Columns:** Size · Sold 30d · Alias ask · StockX ask · Alias payout · StockX payout · Best · Profit / pair · Buy
+  (Sold 30d and Buy added 2026-12-10 — next section)
   (the tool this was copied from also had "Est. eBay" and "20 % SG" — left out on purpose).
   On a phone each size takes two lines (asks over payouts, best over profit).
 - **Each row is tinted by ITS OWN buy call** — green Buy · amber Watch · red Pass — from
@@ -115,6 +116,58 @@ Store cost boxes and The call (since 2026-12-09; it was right under the size chi
   the button comes back. A slow answer for the previous shoe is discarded (`keyRef`).
 - Any spec that looks a shoe up must stub `**/api/payout/batch`, or it prices the run against
   the real APIs. Pinned by `e2e/payout-quick-view.spec.js`.
+
+## Fastest size first + how many pairs to buy (2026-12-10, Alex's ask)
+"Tell which sizes sell faster … and suggest how many of those pairs to buy", on the quick
+view and on the decision card (The call).
+
+- **Speed = that size's market sales in 30 days** (Alias / GOAT recent sales — StockX's
+  official API has no sales at all, re-checked live 2026-12-10: no sales path in the spec,
+  `/sales` → 403). `summarizeSales` gained **`est_30d`** + `reach_days`: the 30-day count,
+  or — when Alias's 200-sale maximum came back inside 30 days (`capped`) — the PACE of those
+  200 carried to 30 days. There is no paging on that endpoint (limit > 200, offset, page and
+  date params all tried), so the pace is the only way to tell a size that sold 200 in 3 days
+  (IX8180-001 size 10: "~2,020") from one that took 29. Shown with a `~`. Readers go through
+  `sales30()` / `sales30Text()` (`src/lib/payout.js`), which fall back to "200+" for a summary
+  saved before the pace existed (buying-request snapshots).
+- **Read beside the prices.** The quick view sends `sales: true` to `api/payout/batch.js`,
+  which answers `quotes[SKU].marketSales = { [size]: summary | null }` (one Alias read a
+  size, 4 at a time, cached 10 min; **only for a one-style request** — a pasted list never
+  reads sales). null = not read, never "no sales". A response with no `marketSales` at all
+  (an older server, a stubbed spec) = "did not look": the columns read "—" and the rows are
+  judged on the money alone, as before. Same endpoint on purpose: every spec that stubs
+  `**/api/payout/batch` already covers it. Live cost on a 25-size run: ~39 s, as before
+  (StockX is the slow half).
+- **Quick view:** new columns **Sold 30d** (count, a bar against the fastest size, a
+  "Fastest" tag) and **Buy** (pairs). **Order: Fastest selling first** by default, **By
+  size** one tap away; a size whose sales were not read keeps its place in the size run
+  AFTER the ranked ones. On a phone the two sit on a third line of each size ("Sold ~2,020
+  in 30 days … Buy 10"). A line above the table totals the run: *Suggested buy: 18 pairs
+  over 4 sizes · $4,140 to buy · about $1,062 profit*.
+- **The rows are now judged on the sales too** when they were read (`quickCall`) — a size
+  that makes the money but sells under the rule is Watch, and one whose sales were not read
+  is held at Watch, exactly like the card. (Before, rows were the money half only.)
+- **How many pairs** — `suggestQty(call, market, criteria)`: **only a Buy gets a number**
+  (Watch / Pass = 0). `floor(sales in 30 days × buySharePct %)`, at least 1 while the size
+  sold at all, at most `maxPairsSize`. Sales not read on a size that makes the money = "?" /
+  "—" (never a guess); a Buy with no sales in 30 days = 0.
+- **Two new settings in the purchasing criteria** (same row, same "Change criteria" box,
+  same permission): `buySharePct` (default **10**, 0 = suggest nothing) and `maxPairsSize`
+  (default **10**, 0 = no cap). ⚠️ **Both defaults are starting values picked at build time,
+  not numbers Alex gave.** They are optional in `criteriaProblems` (a form without them
+  still saves; a saved row without them reads the defaults) — no migration, no `db:setup`.
+  `criteriaSentence` is unchanged (the advisor and buying requests read it);
+  `buyRuleSentence` says the pairs rule and prints under the criteria line (`[data-buy-rule]`).
+- **Decision card:** two more cells — **Sells · size N** ("~2,020 in 30 days", "Fastest of
+  25 sizes" / "#3 fastest of 25 sizes"; the rank comes from the quick view's read, handed up
+  through `onSales`) and **Suggested buy · size N** ("10 pairs · the most for one size (10) ·
+  $2,300.00 to buy", or "None — it is a Pass, not a Buy"). The card's number follows the
+  card's own call, so with the markup switch on it can differ from the row (the row is always
+  the market price).
+- Not in it: what we already hold of that size (a suggestion does not subtract stock on
+  hand), and our own sales (Shopify velocity is per style, not per size).
+- Pinned by `e2e/payout-quick-view.spec.js` (bottom) and `e2e/purchasing-criteria.spec.js`
+  ("size speed and the suggested number of pairs").
 
 ## Best platform by size (2026-09-29)
 `src/components/PlatformBySize.jsx` + `platformBySize()` in `src/lib/payout.js`, under

@@ -5,7 +5,7 @@ import { CARD_WORDS } from './sheinWords.js';
 
 // Top-level pages are reflected in the URL path so a refresh restores the page
 // (and pages are linkable). Sub-state (open item, wizard step) stays in memory.
-export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder'];
+export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs'];
 // No Box lives at /no-box (and /no-box/box-swap, /no-box/print-box-labels — no-box.md);
 // the old /nobox still opens it.
 const PATH_ALIAS = { nobox: 'no-box' };
@@ -172,6 +172,8 @@ export const HOME_SECTIONS = [
     { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },
     // Scan anything, get one answer — and count a size against Shopify (inventory.md).
     { key: 'stock-check', icon: '🔢', title: 'Stock Check', sub: 'Scan a box: how many Shopify has in that size. Scan a VIN: is this pair still in inventory. Then count a size' },
+    // The day's Shopify orders, each sold pair next to our own record of it (sold-pairs.md).
+    { key: 'sold-pairs', icon: '🧭', title: 'Sold Pairs', sub: 'The day’s Shopify orders — each sold pair with when it was inbounded, who inbounded it and its shelf. CSV' },
     { key: 'rescale', icon: '♻️', title: 'Rescale Stock', sub: 'Re-scan in-hand stock (no shipment)' },
     { key: 'rescalereq', icon: '📨', title: 'Rescale Requests', sub: 'PH-flagged SKUs to recount / rescan' },
     { key: 'report', icon: '📊', title: 'Listings & Sync', sub: 'Store listings & sync status' },

@@ -62,6 +62,7 @@ import { InboundIssues } from './screens/InboundIssues.jsx';
 import { movedManifestUrl } from './lib/manifestReports.js';
 import { Receipts } from './screens/Receipts.jsx';
 import { OrderEmailFinder } from './screens/OrderEmailFinder.jsx';
+import { SoldPairs } from './screens/SoldPairs.jsx';
 import { PresellListings } from './screens/PresellListings.jsx';
 import { AliasCross } from './screens/AliasCross.jsx';
 import { VinStock } from './screens/VinStock.jsx';
@@ -292,6 +293,7 @@ export default function App() {
   // Replacement box labels — admin/warehouse (ph_team short-circuits to PHTeamApp above).
   if (view === 'costs') return withAdvisor(<ItemCosts onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'box-labels') return withAdvisor(<BoxLabels navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'sold-pairs') return withAdvisor(<SoldPairs onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'stock-check') return withAdvisor(<StockCheck onMyScans={() => go('my-scans')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'my-scans') return withAdvisor(<MyScans user={user} onStockCheck={() => go('stock-check')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'box-stock') return withAdvisor(<BoxStock onHome={() => go('home')} onSignOut={signOut} />);

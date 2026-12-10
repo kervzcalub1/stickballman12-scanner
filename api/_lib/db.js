@@ -19430,3 +19430,23 @@ export async function saveReceiptNameStyle(r) {
        SET style_sku = EXCLUDED.style_sku, product_name = EXCLUDED.product_name, colorway = EXCLUDED.colorway, brand = EXCLUDED.brand,
            confidence = EXCLUDED.confidence, source_url = EXCLUDED.source_url, reason = EXCLUDED.reason, store = EXCLUDED.store, cached_at = now()`;
 }
+
+// ── Sold Pairs (docs/context/sold-pairs.md) ─────────────────────────────────────────
+// Every pair we have ever inbounded under one of these style codes (`keys` = the codes as
+// letters and digits only), with who scanned it in and where it is. A SKU string can carry
+// several codes ("315122-111/CW2288-111"), and a GS pair received as men's keeps its own code
+// in original_sku — both are matched. Every batch kind: this is the warehouse's list, not PH's.
+export async function listItemsForStyleKeys(keys) {
+  const list = [...new Set((keys || []).filter(Boolean).map(String))];
+  if (!list.length) return [];
+  return await db()`
+    SELECT i.vin, i.name, i.sku, i.size, i.gender, i.status, i.location_code, i.created_at, i.created_by,
+           i.updated_at, i.original_sku, i.original_size, b.batch_code, b.supplier_name
+      FROM items i
+      LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE (b.kind IS NULL OR b.kind <> 'boxes')
+       AND EXISTS (
+             SELECT 1 FROM unnest(regexp_split_to_array(upper(coalesce(i.sku, '') || '/' || coalesce(i.original_sku, '')), '[/,|]')) c
+              WHERE regexp_replace(c, '[^A-Z0-9]', '', 'g') = ANY(${list}::text[]))
+     ORDER BY i.created_at, i.id`;
+}

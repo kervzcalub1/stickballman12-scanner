@@ -1135,3 +1135,48 @@ export async function shopifyOrdersByIds(ids) {
   }
   return { ok: true, orders: out };
 }
+
+/* ------------------------------------------------------------------ */
+/* Sold pairs for a day range (docs/context/sold-finder.md)            */
+/* ------------------------------------------------------------------ */
+const SOLD_QUERY = `query SoldOrders($q: String!, $after: String) {
+  orders(first: 250, query: $q, sortKey: CREATED_AT, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    edges { node {
+      id name createdAt cancelledAt displayFulfillmentStatus
+      channelInformation { channelDefinition { channelName } }
+      app { name }
+      lineItems(first: 10) { pageInfo { hasNextPage } edges { node { title quantity currentQuantity variantTitle sku } } }
+    } }
+  }
+}`;
+const SOLD_MAX_PAGES = 40;   // 10,000 orders: a stop, not a target
+const plusDays = (ymdStr, n) => { const d = new Date(`${ymdStr}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+/**
+ * Every Shopify order CREATED on the EST days `from`..`to` (inclusive, 'YYYY-MM-DD'), oldest
+ * first. Shopify is asked for a UTC range one day wider on the late side and each order is kept
+ * by its own EST day, so the edge of the day is right in summer and in winter. Read-only.
+ * `complete: false` = reading stopped before the end (page cap) — never shown as the whole day.
+ */
+export async function shopifyOrdersForDays(from, to) {
+  if (!shopifyConfigured()) return { error: 'Shopify is not connected on this server.', code: 'config' };
+  const q = `created_at:>='${from}T00:00:00Z' created_at:<'${plusDays(to, 2)}T00:00:00Z'`;
+  const orders = [];
+  let after = null; let complete = false;
+  for (let page = 0; page < SOLD_MAX_PAGES; page += 1) {
+    const r = await gqlPaced(SOLD_QUERY, { q, after });
+    if (!r.ok) return failure(r, 'orders');
+    const conn = r.data?.orders;
+    if (!conn || !Array.isArray(conn.edges)) return { error: 'Shopify answered without a readable list of orders.', code: 'error' };
+    for (const { node } of conn.edges) {
+      if (!node) continue;
+      const day = estDate(node.createdAt);
+      if (day < from || day > to) continue;
+      orders.push(node);
+    }
+    if (!conn.pageInfo?.hasNextPage) { complete = true; break; }
+    after = conn.pageInfo.endCursor;
+  }
+  return { ok: true, orders, complete };
+}

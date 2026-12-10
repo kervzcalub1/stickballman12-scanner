@@ -7,7 +7,7 @@ import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 //
 // `zoom` (1 or 2) is applied to the live camera track when the device supports
 // the `zoom` capability. `mode`: 'product' (UPC/EAN digits) vs 'tracking'/'vin'
-// (alphanumeric Code128/39 RAW) vs 'rescale' (both). `continuous`: keep decoding.
+// (alphanumeric Code128/39 RAW) vs 'rescale' (both) vs 'any' (every 1D kind + QR / PDF417 / Data Matrix, RAW). `continuous`: keep decoding.
 //
 // Start is done ONCE per device: the initial run uses facingMode=environment
 // (no exact deviceId) so we never call setDeviceId mid-effect — that used to
@@ -57,7 +57,10 @@ export default function CameraScanner({ onDetected, onClose, zoom = 1, onZoomCha
   useEffect(() => {
     const hints = new Map();
     const rawMode = mode !== 'product';
-    const formats = mode === 'rescale'
+    // 'any' = a paper receipt's barcode, whose kind we do not know in advance (Order Email Finder).
+    const formats = mode === 'any'
+      ? [BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.CODE_93, BarcodeFormat.ITF, BarcodeFormat.CODABAR, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E, BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.QR_CODE, BarcodeFormat.PDF_417, BarcodeFormat.DATA_MATRIX]
+      : mode === 'rescale'
       ? [BarcodeFormat.UPC_A, BarcodeFormat.UPC_E, BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.CODE_128, BarcodeFormat.CODE_39]
       : rawMode
         ? [BarcodeFormat.CODE_128, BarcodeFormat.CODE_39]

@@ -278,6 +278,11 @@ export const api = {
   inboundIssueAction: (id, action, extra = {}) => post('/api/inbound-issues/action', { id, action, ...extra }),
   reportInboundIssue: (body) => post('/api/inbound-issues/report', body),
   markNotSellable: (vins, note = '') => post('/api/inbound-issues/unsellable', { vins, note }),
+  inboundIssueOrderSearch: (id, orderNumber, merchant = '') => post('/api/inbound-issues/order-search', { id, orderNumber, merchant }),
+  inboundIssueOrderEmailUse: (id, key, on) => post('/api/inbound-issues/order-search', { id, action: 'use', key, on }),
+  inboundIssueOrderReceived: (id) => post('/api/inbound-issues/order-search', { id, action: 'received' }),
+  orderMerchants: () => get('/api/inbound-issues/merchants'),
+  addOrderMerchant: (name) => post('/api/inbound-issues/merchants', { name }),
   inboundIssuePhotoSign: (contentType, id = null) => post('/api/inbound-issues/photo-sign', { contentType, id }),
   // Manifest discrepancy report: its cases are on Inbound Issues (docs/context/manifest-reports.md)
   reportManifestDiscrepancy: (body) => post('/api/inbound-issues/manifest-report', body),

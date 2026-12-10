@@ -3968,6 +3968,23 @@ await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS manifest JSONB`);
 // The warehouse declared this pair NOT SELLABLE when it flagged it (inbound-issues.md): the case
 // still goes to PH for the claim, but the pair must never come back to listing by itself.
 await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS not_sellable BOOLEAN NOT NULL DEFAULT false`);
+// "Find the order email" on a case (2026-12-10): what the mailboxes said for the order number
+// a person typed — the shoes on the order, the parcels sent. The newest search only.
+await sql(`ALTER TABLE inbound_issues ADD COLUMN IF NOT EXISTS order_lookup JSONB`);
+// The merchants offered in that dialog: the common ones + whatever the team adds.
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_merchants (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS order_merchants_name_idx ON order_merchants (lower(name))`);
+await sql(`
+  INSERT INTO order_merchants (name) VALUES ('Nike'), ('Adidas'), ('Foot Locker'), ('JD Sports'), ('Champs Sports')
+  ON CONFLICT (lower(name)) DO NOTHING
+`);
 await sql(`CREATE INDEX IF NOT EXISTS inbound_issues_type_idx ON inbound_issues (type, status)`);
 await sql(`ALTER TABLE inbound_issues DROP CONSTRAINT IF EXISTS inbound_issues_status_check`);
 await sql(`ALTER TABLE inbound_issues ADD CONSTRAINT inbound_issues_status_check
@@ -4684,7 +4701,7 @@ const LIVE_TABLES = [
   'shein_order_units', 'shein_shopify_orders', 'shein_live_runs', 'shein_live_items',
   'shein_listing_products', 'shein_listing_variants', 'shein_size_map', 'shein_listing_jobs', 'shein_listing_job_items', 'product_cutouts', 'shein_listing_actions',
   'cancellations', 'cancellation_photos', 'cancellation_events',
-  'inbound_issues', 'inbound_issue_events',
+  'inbound_issues', 'inbound_issue_events', 'order_merchants',
   'stock_counts', 'stock_check_scans',
   'recounts', 'recount_scans',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',

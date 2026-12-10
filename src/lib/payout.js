@@ -136,17 +136,19 @@ export function rankBySpeed(salesBySize) {
 export function buyRuleSentence(c) {
   const k = cleanCriteria(c);
   if (!(k.buySharePct > 0)) return 'No number of pairs is suggested (switched off).';
-  return `Suggested pairs = ${k.buySharePct}% of that size’s market sales in 30 days${k.maxPairsSize > 0 ? `, at most ${k.maxPairsSize} a size` : ''} — only for a size that is a Buy.`;
+  return `Suggested pairs = ${k.buySharePct}% of that size’s market sales in 30 days${k.maxPairsSize > 0 ? `, at most ${k.maxPairsSize} a size` : ''}, less the pairs we already have (Shopify, in transit, bought) — only for a size that is a Buy.`;
 }
 /**
  * How many pairs of one size to buy. Only a BUY gets a number: a Watch or a Pass is 0 — the
  * call already said not to. For a Buy it is the owner's share of that size's market sales in
  * 30 days, never more than the cap, and at least 1 while the size sold at all.
+ * Pairs already held or bought (`held`) come off that number: 'covered' = a Buy we already
+ * have enough of (0).
  * → { qty, state }   state: 'off' (no share set) · 'nocall' · 'notbuy' · 'unknown' (sales not
  *   read: qty null, never a guess) · 'nosales' (a Buy that did not sell in 30 days: 0) · 'ok'
  *   `capped` = the cap is what set the number.
  */
-export function suggestQty(call, market, criteria) {
+export function suggestQty(call, market, criteria, held) {
   const c = cleanCriteria(criteria);
   if (!(c.buySharePct > 0)) return { qty: null, state: 'off' };
   if (!call) return { qty: null, state: 'nocall' };
@@ -156,7 +158,22 @@ export function suggestQty(call, market, criteria) {
   if (s.n <= 0) return { qty: 0, state: 'nosales' };
   const raw = Math.max(1, Math.floor((s.n * c.buySharePct) / 100));
   const capped = c.maxPairsSize > 0 && raw > c.maxPairsSize;
-  return { qty: capped ? c.maxPairsSize : raw, state: 'ok', capped, sales: s.n };
+  const target = capped ? c.maxPairsSize : raw;
+  // `held` (owner, 2026-12-10): pairs of this size we already have or have bought — Shopify's
+  // stock + in transit + on order. They come OFF the target, so the cap is the most to HOLD of
+  // a size, not the most to add each time. undefined = nobody looked (the number is the
+  // target, as before) · null = it was looked for and could not be read: no number, never a guess.
+  if (held === undefined) return { qty: target, state: 'ok', capped, sales: s.n, target };
+  if (held === null) return { qty: null, state: 'unknown', why: 'stock', target };
+  const have = Math.max(0, Math.floor(Number(held) || 0));
+  const qty = Math.max(0, target - have);
+  return { qty, state: qty > 0 ? 'ok' : 'covered', capped, sales: s.n, target, held: have };
+}
+/** Pairs of one size already held or bought: Shopify + in transit + on order. null = unreadable. */
+export function heldOf(own) {
+  if (!own) return undefined;                     // the server did not look
+  if (!own.shop || !own.inc) return null;         // looked, and one half could not be read
+  return (Number(own.shop.qty) || 0) + (Number(own.inc.transit) || 0) + (Number(own.inc.ordered) || 0);
 }
 
 export const LIQUIDITY = [

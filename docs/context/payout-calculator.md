@@ -170,6 +170,42 @@ view and on the decision card (The call).
 - Pinned by `e2e/payout-quick-view.spec.js` (bottom) and `e2e/purchasing-criteria.spec.js`
   ("size speed and the suggested number of pairs").
 
+## What we already have: Shopify stock + in transit, per size (2026-12-10, owner's ask)
+Two more quick-view columns, before **Buy**: **Shopify** and **In transit**. On a phone they
+are a fourth line under each size. The decision card says the same for the picked size
+(`[data-own-stock]`: "We have · size 8 — 3 on Shopify / 6 in transit"); the advisor gets `ownStock`.
+- **Asked with the prices:** `POST /api/payout/batch { stock: true }` (the quick view sends it;
+  one style only, like `sales`) → `quotes[SKU].ownStock = { shopify, shopifyError?, incoming }`
+  (`ownStockFor` in `api/payout/batch.js`, raw read cached 30 s a style so a long size run's two chunks share it). The two halves are independent (`allSettled`).
+- **Shopify = Shopify's number, NOT our `items` table** (owner: "do not rely on the internal
+  inventory"). Read live at the look-up through the same path as 🛍 Check Shopify / Stock Check
+  (`readShopify` → `shopifyForSize`): for-sale quantity on ACTIVE listings of that size,
+  `listed: false` when no active listing carries it. Unreadable → `shopify: null` + the cell
+  reads **"?"**, never 0.
+- **In transit = bought and not yet SCANNED in** (`incomingRawForSku` in `db.js` →
+  `incomingBySize` in `src/lib/notHere.js`; owner's rules 2026-12-10). Per supplier order and
+  size: expected (the order's own list, else its labels, never a replacement label) **minus
+  pairs scanned in on that order** — so a part-received order keeps its remainder, and a box
+  the courier delivered counts until its pairs are scanned (deliberately stricter than the
+  approver's "Not in warehouse yet" card, which takes a whole opened box off). Plus **online
+  orders** not counted in. Shown apart, small: **"+n bought"** (a receipt with no order yet, a
+  draft order's unshipped pairs) and **"+n approved"** (approved on a request, not bought).
+  Windows: shipped / receiving orders and online orders 90 days, drafts and receipts 45,
+  approvals 30; reconciled / closed orders never.
+- **The suggested pairs are LESS what we have** (`suggestQty(call, market, criteria, held)`,
+  `heldOf`): target = share of 30-day sales, capped → minus **Shopify + in transit + bought**.
+  So "Most pairs to hold of one size" (`maxPairsSize`) is now the most to HOLD, not the most
+  to add. 0 left = state `covered` ("Buy 0", the card says how many we have). **Approved pairs
+  are not subtracted** (a plan). **Shopify or orders unreadable → "Buy ?"**, never an
+  unreduced number; while the quick view is still loading the card says "reading our stock…".
+- **Known gap (owner not yet decided):** a pair scanned in but not yet listed on Shopify is in
+  neither number. The owner said not to use our own `items` count; subtracting "here, not
+  listed" would need their say-so.
+- Suppliers see all of it (owner's call) — quantities only.
+- Design reviewed with Codex 2026-12-10 at the owner's request (capped target, scans only,
+  approved shown not subtracted, "?" when unreadable).
+- A server that did not look (`ownStock` absent) → both cells "—", no card line.
+
 ## Best platform by size (2026-09-29)
 `src/components/PlatformBySize.jsx` + `platformBySize()` in `src/lib/payout.js`, under
 **The call** and above batch analysis. Answers a different question from the verdict:

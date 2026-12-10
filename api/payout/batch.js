@@ -1,5 +1,6 @@
-// POST /api/payout/batch  { skus: [{ sku, sizes: [size…] }], consigned?, hierarchy?, sales? }
-//   -> { ok, quotes: { [SKU]: { alias:{configured,results}, stockx:{configured,results,error?}, marketSales?:{[size]:summary|null} } } }
+// POST /api/payout/batch  { skus: [{ sku, sizes: [size…] }], consigned?, hierarchy?, sales?, stock? }
+//   -> { ok, quotes: { [SKU]: { alias:{configured,results}, stockx:{configured,results,error?}, marketSales?:{[size]:summary|null},
+//        ownStock?:{ shopify:{[size]:{qty,listed}}|null, shopifyError?, incoming:{[size]:{transit,ordered,approved}}|null } } } }
 //
 // The many-pairs half of the Payout Calculator: price a whole pasted list in one round
 // trip instead of one request per line. Same two sources and the same shapes as
@@ -18,10 +19,14 @@
 //  · One SKU failing returns an empty result FOR THAT SKU, never a failed request. A
 //    style Alias has never heard of must not cost you the other thirty-nine.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, savePlatformQuotes } from '../_lib/db.js';
+import { dbConfigured, savePlatformQuotes, incomingRawForSku } from '../_lib/db.js';
+import { incomingBySize } from '../../src/lib/notHere.js';
+import { sizeKey as looseSize } from '../../src/lib/buyPaste.js';
 import { priceInquiryForSkuSizes } from '../_lib/intake.js';
 import { stockxConfigured, stockxPriceForSkuSize } from '../_lib/stockx.js';
 import { readMarketSales } from '../_lib/marketSales.js';
+import { readShopify } from '../_lib/stock-check.js';
+import { shopifyForSize } from '../../src/lib/stockCheck.js';
 
 const MAX_SKUS = 40;
 const MAX_SIZES = 24;      // per SKU — a full size run and then some
@@ -88,6 +93,45 @@ async function salesFor({ sku, sizes }) {
   return out;
 }
 
+// `stock: true` (the quick view, 2026-12-10, owner's ask): what we ALREADY have of each size.
+//  · shopify  — Shopify's for-sale quantity on ACTIVE listings, read live (the same read as
+//    🛍 Check Shopify / Stock Check). Shopify, not our own `items` table, is the count: every
+//    channel's sale lands there first. null + shopifyError = could not be read, never "none".
+//  · incoming — pairs bought and not yet SCANNED in, each counted once at its furthest stage
+//    (src/lib/notHere.js): `transit` = on a supplier box that has shipped (delivered-not-scanned
+//    included) + online orders not counted in · `ordered` = bought, not shipped yet (a receipt,
+//    or an order not packed) · `approved` = approved on a buying request, not bought (a plan:
+//    shown, never subtracted). A part-received order keeps its unscanned pairs. null = unreadable.
+// The two are independent: Shopify being down must not cost the in-transit count.
+const ownCache = new Map();   // sku -> { at, raw }: a long size run asks twice, seconds apart
+async function ownRaw(sku) {
+  const hit = ownCache.get(sku);
+  if (hit && Date.now() - hit.at < 30_000) return hit.raw;
+  const raw = Promise.allSettled([readShopify(sku), incomingRawForSku(sku)]);
+  ownCache.set(sku, { at: Date.now(), raw });
+  if (ownCache.size > 50) ownCache.delete(ownCache.keys().next().value);
+  return raw;
+}
+export async function ownStockFor({ sku, sizes }) {
+  const [shopR, incR] = await ownRaw(sku);
+  const out = { shopify: null, incoming: null };
+  if (shopR.status === 'fulfilled' && !shopR.value.error) {
+    out.shopify = Object.fromEntries(sizes.map((z) => {
+      const f = shopifyForSize(shopR.value.products, z);
+      return [z, { qty: f.qty, listed: f.listed }];
+    }));
+  } else {
+    out.shopifyError = (shopR.status === 'fulfilled' && shopR.value.error) || 'Shopify could not be read just now.';
+  }
+  if (incR.status === 'fulfilled') {
+    const by = incomingBySize(incR.value);
+    out.incoming = Object.fromEntries(sizes.map((z) => [z, by.get(looseSize(z)) || { transit: 0, ordered: 0, approved: 0 }]));
+  } else {
+    console.warn('[payout/batch] incoming:', incR.reason?.message);
+  }
+  return out;
+}
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
@@ -110,6 +154,7 @@ export default async function handler(req, res) {
   // Market sales per size are read only for ONE style at a time (the quick view asks for one):
   // a pasted list of forty styles would be a thousand extra Alias reads nobody looks at.
   const wantSales = body.sales === true;
+  const wantStock = body.stock === true;   // one style only, for the same reason
   const raw = Array.isArray(body.skus) ? body.skus : [];
   const skus = [];
   const seen = new Set();
@@ -128,13 +173,16 @@ export default async function handler(req, res) {
   try {
     const readSales = wantSales && skus.length === 1;
     // Beside the prices, not after them: the sales are Alias reads, the slow half is StockX.
-    const [results, sales] = await Promise.all([
+    const readStock = wantStock && skus.length === 1;
+    const [results, sales, ownStock] = await Promise.all([
       pool(skus, CONCURRENCY, (s) => quoteOne(s, consigned, hierarchy)),
       readSales ? salesFor(skus[0]).catch(() => null) : null,
+      readStock ? ownStockFor(skus[0]).catch(() => ({ shopify: null, incoming: null, shopifyError: 'Shopify could not be read just now.' })) : null,
     ]);
     const quotes = {};
     skus.forEach((s, i) => { quotes[s.sku] = results[i]; });
     if (readSales) quotes[skus[0].sku].marketSales = sales || Object.fromEntries(skus[0].sizes.map((z) => [z, null]));
+    if (readStock) quotes[skus[0].sku].ownStock = ownStock;
     // Remember what the market said, so the New Inventory chip can read it without
     // spending the StockX quota again. Only a style whose lookups both ANSWERED is
     // stored — "Alias failed" (or "StockX isn't set up here") written down as "no ask"

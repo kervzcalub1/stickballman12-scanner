@@ -132,3 +132,47 @@ export function notHereLines(summary) {
     ...summary.stages.map((s) => `${s.label}: ${sizesText(s.sizes)}${fromText(s)}`),
   ];
 }
+
+/**
+ * The Payout Calculator's per-size "In transit" (owner's rules, 2026-12-10), from
+ * incomingRawForSku. Stricter than the approver's card above on one point: a pair has arrived
+ * only when it is SCANNED in — an opened or delivered box takes nothing off by itself.
+ *   transit  — left on an order that has shipped or is being received (expected − scanned),
+ *              shipped boxes of an order still in draft, and online orders not counted in
+ *   ordered  — bought and not shipped: a receipt with no order yet, an order still being packed
+ *   approved — approved on a buying request, not bought (a plan)
+ * @returns Map<sizeKey, { transit, ordered, approved }>
+ */
+export function incomingBySize({ approved = [], receipts = [], poLines = [], received = [], online = [] } = {}) {
+  const by = new Map();
+  const add = (size, field, qty) => {
+    if (!(qty > 0)) return;
+    const k = sizeKey(size);
+    const t = by.get(k) || { transit: 0, ordered: 0, approved: 0 };
+    t[field] += qty; by.set(k, t);
+  };
+  const orders = new Map();
+  for (const l of poLines) {
+    const k = `${l.po_id}|${orderSize(l.size)}`;
+    if (!orders.has(k)) orders.set(k, { size: l.size, listed: 0, boxed: 0, out: 0, counted: 0, draft: l.po_status === 'draft' });
+    const o = orders.get(k);
+    if (l.po_box_id == null) { o.listed += n(l.qty); continue; }
+    if (l.box_kind === 'replacement') continue;
+    o.boxed += n(l.qty);
+    if (SHIPPED.has(l.box_status)) o.out += n(l.qty);
+  }
+  for (const r of received) {
+    const o = orders.get(`${r.po_id}|${orderSize(r.size)}`);
+    if (o) o.counted += n(r.qty);
+  }
+  for (const o of orders.values()) {
+    const left = Math.max(0, (o.listed > 0 ? o.listed : o.boxed) - o.counted);
+    const moving = o.draft ? Math.min(left, o.out) : left;
+    add(o.size, 'transit', moving);
+    add(o.size, 'ordered', left - moving);
+  }
+  for (const r of online) add(r.size, 'transit', n(r.qty));
+  for (const r of receipts) add(r.size, 'ordered', n(r.qty));
+  for (const r of approved) add(r.size, 'approved', n(r.qty));
+  return by;
+}

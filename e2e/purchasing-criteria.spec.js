@@ -17,6 +17,7 @@ import {
   dealVerdict, judgeNumbers, calcPayout, DEFAULT_FEE_PCT, DEFAULT_CRITERIA, cleanCriteria, criteriaProblems, criteriaSentence, criteriaRule, sales30, sales30Text, rankBySpeed, suggestQty, buyRuleSentence,
 } from '../src/lib/payout.js';
 import { summarizeSales } from '../api/_lib/marketSales.js';
+import { incomingBySize } from '../src/lib/notHere.js';
 import { repriceLine } from '../api/_lib/buycart.js';
 import { analyseRow } from '../src/lib/batch.js';
 import { lineCall } from '../src/components/BuyCartAdd.jsx';
@@ -658,6 +659,39 @@ test.describe('size speed and the suggested number of pairs', () => {
     expect(suggestQty('buy', { sold_30d: null }, c)).toMatchObject({ qty: null, state: 'unknown' });   // no count is not 0 sales
     expect(suggestQty(null, { sold_30d: 40 }, c)).toMatchObject({ qty: null, state: 'nocall' });
     expect(suggestQty('buy', { sold_30d: 40 }, { ...c, buySharePct: 0 })).toMatchObject({ qty: null, state: 'off' });
-    expect(buyRuleSentence(c)).toBe('Suggested pairs = 10% of that size’s market sales in 30 days, at most 10 a size — only for a size that is a Buy.');
+    expect(buyRuleSentence(c)).toBe('Suggested pairs = 10% of that size’s market sales in 30 days, at most 10 a size, less the pairs we already have (Shopify, in transit, bought) — only for a size that is a Buy.');
+    // Pairs already held come off the target; the cap is the most to hold. Unreadable stock = no number.
+    expect(suggestQty('buy', { sold_30d: 400 }, c, 3)).toMatchObject({ qty: 7, state: 'ok', target: 10, held: 3 });
+    expect(suggestQty('buy', { sold_30d: 400 }, c, 12)).toMatchObject({ qty: 0, state: 'covered', held: 12 });
+    expect(suggestQty('buy', { sold_30d: 40 }, c, 0)).toMatchObject({ qty: 4, state: 'ok' });
+    expect(suggestQty('buy', { sold_30d: 40 }, c, null)).toMatchObject({ qty: null, state: 'unknown', why: 'stock' });
+    expect(suggestQty('pass', { sold_30d: 40 }, c, 0)).toMatchObject({ qty: 0, state: 'notbuy' });
+  });
+});
+
+test.describe('in transit, per size (pure)', () => {
+  test('a part-received order keeps its unscanned pairs; an opened box takes nothing off; online orders count', () => {
+    const by = incomingBySize({
+      poLines: [
+        // PO 1 is being received: 10 ordered of size 9, 4 scanned → 6 still in transit.
+        { po_id: 1, po_box_id: null, size: '9', qty: 10, po_status: 'receiving' },
+        // PO 2 has shipped, per-box list only; its box shows delivered, nothing scanned → all 5.
+        { po_id: 2, po_box_id: 7, size: '9', qty: 5, box_status: 'delivered', box_kind: 'box', po_status: 'shipped' },
+        { po_id: 2, po_box_id: 8, size: '9', qty: 5, box_status: 'shipped', box_kind: 'replacement', po_status: 'shipped' },
+        // PO 3 is a draft: 2 packed and gone, 4 still with the supplier.
+        { po_id: 3, po_box_id: null, size: '10', qty: 6, po_status: 'draft' },
+        { po_id: 3, po_box_id: 9, size: '10', qty: 2, box_status: 'shipped', box_kind: 'box', po_status: 'draft' },
+      ],
+      received: [{ po_id: 1, size: '9W', qty: 4 }],
+      online: [{ size: '9', qty: 2 }],
+      receipts: [{ size: '10', qty: 1 }],
+      approved: [{ size: '10', qty: 3 }],
+    });
+    expect(by.get('9')).toEqual({ transit: 6 + 5 + 2, ordered: 0, approved: 0 });
+    expect(by.get('10')).toEqual({ transit: 2, ordered: 4 + 1, approved: 3 });
+  });
+  test('scanned more than ordered never goes negative, and nothing coming is an empty map', () => {
+    expect(incomingBySize({ poLines: [{ po_id: 1, po_box_id: null, size: '8', qty: 2, po_status: 'receiving' }], received: [{ po_id: 1, size: '8', qty: 5 }] }).get('8')).toBeUndefined();
+    expect(incomingBySize().size).toBe(0);
   });
 });

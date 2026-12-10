@@ -11,17 +11,27 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
-import { PH_DATETIME } from '../lib/format.js';
+import { PH_DATETIME, estToday } from '../lib/format.js';
 import { cleanScan, searchTerms, markTerm } from '../lib/orderEmailFinder.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const when = (ts) => { const d = new Date(ts); return ts && !Number.isNaN(d.getTime()) ? `${PH_DATETIME.format(d)} EST` : ''; };
 const money = (n) => `$${Number(n).toFixed(2)}`;
+const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(0.1, n / 1024).toFixed(1)} KB`);
+const BARCODE_VS = { same: 'the same as the order number', inside: 'the order number, with more around it', different: 'NOT the order number' };
+const ANY = 'any';
 const keyOf = (m) => `${m.account}|${m.folder}|${m.uid}`;
 
 export function OrderEmailFinder({ onHome, onSignOut }) {
   const [q, setQ] = useQueryParam('q', '');          // the last search, so a refresh comes back to it
   const [text, setText] = useState(q);
+  // EST days, both included. They start on TODAY (EST); "Any date" stores 'any', so that choice
+  // survives a refresh instead of falling back to today.
+  const today = estToday();
+  const [fromRaw, setFrom] = useQueryParam('from', today);
+  const [toRaw, setTo] = useQueryParam('to', today);
+  const from = fromRaw === ANY ? '' : fromRaw;
+  const to = toRaw === ANY ? '' : toRaw;
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState(null);
   const [err, setErr] = useState('');
@@ -31,7 +41,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
   const box = useRef(null);
   const asked = useRef(0);
 
-  async function find(raw) {
+  async function find(raw, dates = { from, to }) {
     const term = cleanScan(raw);
     setText(term); setErr(''); setOpen(null);
     if (!searchTerms(term).length) { setRes(null); setErr('Type or scan at least 3 characters.'); return; }
@@ -39,7 +49,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
     const mine = ++asked.current;
     setBusy(true);
     try {
-      const r = await api.mailOrderFind(term);
+      const r = await api.mailOrderFind(term, dates);
       if (mine === asked.current) setRes(r);
     } catch (x) {
       if (x.unauthorized) return onSignOut();
@@ -50,6 +60,12 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
     }
   }
   useEffect(() => { if (q) find(q); box.current?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A date changed: keep it, and search again when there is something to search for.
+  function pickDates(f, t) {
+    setFrom(f || ANY); setTo(t || ANY);
+    if (searchTerms(text).length) find(text, { from: f, to: t });
+  }
 
   async function read(m) {
     const key = keyOf(m);
@@ -77,6 +93,13 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
           <button className="btn primary" disabled={busy || cleanScan(text).length < 3}>{busy ? 'Searching…' : 'Find emails'}</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)}>{showCam ? 'Close camera' : '📷 Scan barcode'}</button>
         </form>
+        <div className="oef-dates">
+          <label className="oef-date"><span className="muted xs">From</span><input type="date" className="input" value={from} max={to || estToday()} onChange={(e) => pickDates(e.target.value, to)} aria-label="From date" /></label>
+          <label className="oef-date"><span className="muted xs">To</span><input type="date" className="input" value={to} min={from || undefined} max={estToday()} onChange={(e) => pickDates(from, e.target.value)} aria-label="To date" /></label>
+          {(from || to) && <button type="button" className="btn sm ghost" onClick={() => pickDates('', '')}>Any date</button>}
+          {(from !== today || to !== today) && <button type="button" className="btn sm ghost" onClick={() => pickDates(today, today)}>Today</button>}
+          <span className="muted sm">Days are EST. It starts on today; press <b>Any date</b> to search every date.</span>
+        </div>
         <p className="muted sm oef-hint">A handheld scanner works in this box as it is: click the box, scan, and the search starts.</p>
         {showCam && (
           <Suspense fallback={<p className="muted">Loading camera…</p>}>
@@ -103,6 +126,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
               ? <>No email found.</>
               : <><b>{emails.length}</b> {emails.length === 1 ? 'email' : 'emails'} found · <b>{receipts.length}</b> read as a receipt{exact.length > 0 && <> · <b>{exact.length}</b> with this as its order number</>}</>}
           </div>
+          {(res.from || res.to) && <div className="muted sm">Only emails {res.from && <>from <b>{res.from}</b> </>}{res.to && <>to <b>{res.to}</b> </>}(EST).</div>}
           <ul className="oef-tried">
             {(res.tried || []).map((t, i) => (
               <li key={t.term}>
@@ -114,6 +138,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
           {emails.length === 0 && (
             <p className="muted sm">
               Check the number against the receipt. A store can take a few minutes to send its email, and the search only looks in the folders ticked in Settings → Mailboxes.
+              {(res.from || res.to) && <> The dates above also narrow it: press <b>Any date</b> to search everything. </>}
               If this came from a barcode, the barcode may hold a different number from the order number printed on the email.
             </p>
           )}
@@ -137,6 +162,15 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
                       <span className="oef-read"><span className="oef-tag">Not a receipt</span><span className="muted">{m.why}</span></span>
                     )}
                   </button>
+                  {(m.barcodes || []).map((b) => (
+                    <div key={b.name + b.text} className="oef-barcode">
+                      The barcode in this email ({b.name}{b.format ? `, ${b.format.replace(/_/g, ' ')}` : ''}) says: <b>{b.text}</b>
+                      {m.barcodeVsOrder && <span className="muted"> · {BARCODE_VS[m.barcodeVsOrder]}</span>}
+                    </div>
+                  ))}
+                  {(m.attachments || []).length > 0 && (
+                    <div className="muted sm oef-files">Attachments: {m.attachments.map((a) => `${a.name} (${kb(a.size)})`).join(' · ')}</div>
+                  )}
                   {open?.key === key && (
                     open.loading ? <div className="muted sm">Opening…</div>
                       : open.error ? <div className="error sm">{open.error}</div>

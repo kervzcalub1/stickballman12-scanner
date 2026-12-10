@@ -71,7 +71,7 @@ function headerText(v) {
  * A raw message (RFC 822 bytes) → the twelve fields ingest-raw takes from Make. Exported for the
  * tests: this decoding is the one part of the trial that has to match Make's.
  */
-export async function emailFromSource(source, { mailbox, folder, fallbackDate } = {}) {
+export async function emailFromSource(source, { mailbox, folder, fallbackDate, attachments = false } = {}) {
   const m = await simpleParser(source, { skipImageLinks: true, skipTextLinks: true });
   const h = (name) => headerText(m.headers.get(name));
   const date = m.date || fallbackDate || null;
@@ -90,6 +90,8 @@ export async function emailFromSource(source, { mailbox, folder, fallbackDate } 
     // Left empty when no header says so: the parser then reads the forwarded block's "To:".
     original_to: clean(h('x-forwarded-to') || h('x-original-to') || h('resent-to')),
     message_id: clean(m.messageId),
+    // Only when asked for (the Order Email Finder): the files on the email, bytes included.
+    ...(attachments ? { attachments: (m.attachments || []).map((a) => ({ name: clean(a.filename || '(no name)').slice(0, 200), type: clean(a.contentType || '').slice(0, 100), size: Number(a.size) || a.content?.length || 0, content: a.content })) } : {}),
   };
 }
 

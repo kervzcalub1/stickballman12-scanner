@@ -8,8 +8,11 @@
 import { send, applySecurity, rateLimit, requireAdmin } from '../_lib/util.js';
 import { dbConfigured } from '../_lib/db.js';
 import { mail } from '../_lib/mail-reader.js';
+import { htmlToText } from '../../src/lib/htmlText.js';
 
 const MAX_TEXT = 200 * 1024;
+// A receipt sent as HTML only (Nike's) has no plain-text part: its text is made from the HTML.
+export const readable = (email) => (String(email?.text || '').trim() ? String(email.text) : htmlToText(email?.html));
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -23,7 +26,7 @@ export default async function handler(req, res) {
     if (q.get('uid')) {
       const email = await mail.read(Number(q.get('account')), String(q.get('folder') || ''), Number(q.get('uid')));
       if (!email) return send(res, 404, { ok: false, error: 'That email is not there any more.' });
-      return send(res, 200, { ok: true, email: { subject: email.subject, from: email.from, to: email.to, date: email.date, folder: email.folder, mailbox: email.mailbox, text: String(email.text || '').slice(0, MAX_TEXT) } });
+      return send(res, 200, { ok: true, email: { subject: email.subject, from: email.from, to: email.to, date: email.date, folder: email.folder, mailbox: email.mailbox, text: readable(email).slice(0, MAX_TEXT) } });
     }
     const term = String(q.get('q') || '').trim().slice(0, 120);
     if (term.length < 3) return send(res, 400, { ok: false, error: 'Type at least 3 characters.' });

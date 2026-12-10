@@ -13,7 +13,7 @@
 // daily quota, and the one-pair lookup shouldn't wait on thirty of them.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { platformBySize, judgeNumbers, PLATFORMS, DEFAULT_FEE_PCT, rankBySpeed, sales30Text, suggestQty, buyRuleSentence, cleanCriteria } from '../lib/payout.js';
+import { platformBySize, judgeNumbers, PLATFORMS, DEFAULT_FEE_PCT, rankBySpeed, sales30Text, suggestQty, heldOf, buyRuleSentence, cleanCriteria } from '../lib/payout.js';
 import { BasisChip } from './common.jsx';
 
 const money = (v) => `${Number(v) < 0 ? '−' : ''}$${Math.abs(Number(v || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -35,7 +35,7 @@ const LABEL = Object.fromEntries(PLATFORMS.map((p) => [p.key, p.label]));
 // buy call for THAT size (green Buy · amber Watch · red Pass, judged by `criteria` on the
 // money alone). `auto` prices the run by itself as soon as a shoe is looked up instead of
 // waiting for the button; the lookup above never waits on it.
-export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false, finalCost = 0, fees = DEFAULT_FEE_PCT, currentSize, onPickSize, onSignOut, compact = false, title = 'Best platform by size', quick = false, auto = false, criteria = null, criteriaReady = true, onSales }) {
+export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false, finalCost = 0, fees = DEFAULT_FEE_PCT, currentSize, onPickSize, onSignOut, compact = false, title = 'Best platform by size', quick = false, auto = false, criteria = null, criteriaReady = true, onSales, onStock }) {
   const [quotes, setQuotes] = useState(null);   // [{ size, alias, stockx, stockxInexact }]
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -45,6 +45,10 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
   const [sales, setSales] = useState(null);
   // The size run, smallest to biggest, is how the table opens (owner, 2026-12-10: "revert it to
   // the original arrangement"); fastest-selling-first is one tap away.
+  // What we already have of each size (owner, 2026-12-10): Shopify's for-sale count and the
+  // pairs bought and not scanned in — { shopify, shopifyError?, incoming } · null = not read yet ·
+  // false = the server answered without looking (an older server).
+  const [stock, setStock] = useState(null);
   const [sort, setSort] = useState('size');    // 'size' = the size run · 'speed' = fastest size first
 
   // A new shoe or a new Alias basis makes every number here a statement about something
@@ -54,11 +58,14 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
   // must not land under the next one.
   const keyRef = useRef(key);
   keyRef.current = key;
-  useEffect(() => { setQuotes(null); setSales(null); setError(''); setSxNote(''); setBusy(false); }, [key]);
+  useEffect(() => { setQuotes(null); setSales(null); setStock(null); setError(''); setSxNote(''); setBusy(false); }, [key]);
   // The calculator's decision card reads the same sales (which size is fastest) — handed up.
   const onSalesRef = useRef(onSales);
   onSalesRef.current = onSales;
   useEffect(() => { onSalesRef.current?.(sales); }, [sales]);
+  const onStockRef = useRef(onStock);
+  onStockRef.current = onStock;
+  useEffect(() => { onStockRef.current?.(stock); }, [stock]);
   const speed = useMemo(() => (sales ? rankBySpeed(sales) : null), [sales]);
 
   const sizes = useMemo(() => (sizeRows || []).map((r) => String(r.size)), [sizeRows]);
@@ -100,21 +107,30 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
       let sxConfigured = false;
       let sxError = '';
       let sold = null;
+      let own = null;
       // Sequential chunks: the endpoint de-duplicates by style, so a long size run is
       // split across requests rather than across entries of one.
       for (let i = 0; i < all.length; i += CHUNK) {
-        const res = await api.payoutBatch([{ sku, sizes: all.slice(i, i + CHUNK) }], basis === 'consigned', { hierarchy, sales: quick });
+        const res = await api.payoutBatch([{ sku, sizes: all.slice(i, i + CHUNK) }], basis === 'consigned', { hierarchy, sales: quick, stock: quick });
         if (stale()) return;
         const q = res.quotes?.[String(sku).toUpperCase()] || Object.values(res.quotes || {})[0];
         if (!q) continue;
         if (q.alias?.error) setError(q.alias.error);
         if (q.marketSales && typeof q.marketSales === 'object') sold = { ...(sold || {}), ...q.marketSales };
+        if (q.ownStock && typeof q.ownStock === 'object') {
+          const o = q.ownStock;
+          own = own || { shopify: {}, incoming: {}, shopifyError: '' };
+          // One chunk unreadable makes the whole column unreadable — half a count is not a count.
+          if (o.shopify && own.shopify) Object.assign(own.shopify, o.shopify); else { own.shopify = null; own.shopifyError = o.shopifyError || own.shopifyError || 'Shopify could not be read just now.'; }
+          if (o.incoming && own.incoming) Object.assign(own.incoming, o.incoming); else own.incoming = null;
+        }
         for (const r of q.alias?.results || []) alias.set(String(r.size), r);
         sxConfigured = sxConfigured || !!q.stockx?.configured;
         if (q.stockx?.error) sxError = q.stockx.error;
         for (const r of q.stockx?.results || []) sx.set(String(r.size), r);
       }
       setSales(sold);
+      setStock(own || false);   // false = the server answered and did not look (null = not known yet)
       setQuotes(all.map((s) => ({
         size: s,
         alias: ask(hierarchy ? alias.get(s)?.alias_price : alias.get(s)?.lowest_listing),
@@ -175,7 +191,7 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
           <div className="pc-quick">
             {sizes.map((sz) => (
               <div key={sz} className="pc-quick-row pending">
-                <span className="pc-quick-size">{sz}</span><span>…</span><span>…</span><span>…</span><span>…</span><span>…</span><span /><span /><span />
+                <span className="pc-quick-size">{sz}</span><span>…</span><span>…</span><span>…</span><span>…</span><span>…</span><span /><span /><span /><span /><span />
               </div>
             ))}
           </div>
@@ -205,7 +221,7 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
             </div>
           )}
           {quick
-            ? <QuickTable rows={shown} onPickSize={onPickSize} currentSize={currentSize} criteria={criteria} criteriaReady={criteriaReady} sales={sales} speed={speed} />
+            ? <QuickTable rows={shown} onPickSize={onPickSize} currentSize={currentSize} criteria={criteria} criteriaReady={criteriaReady} sales={sales} speed={speed} stock={stock} />
             : <BySizeTable rows={rows} onPickSize={onPickSize} currentSize={currentSize} />}
           {anyInexact && (
             <p className="muted sm mt">≈ StockX matched a different listing than this exact style for that size — check it before trusting it.</p>
@@ -214,7 +230,7 @@ export function PlatformBySize({ sku, sizes: sizeRows, basis, hierarchy = false,
             Profit is after the platform fee ({PLATFORMS.map((p) => `${p.label} ${pct(fees[p.key])}`).join(', ')}){compact
               ? `, against each size’s cost on file. ${hierarchy ? 'Alias priced like the GI column (GI Consigned → GI With You → Lowest …); StockX lowest ask.' : `Alias ${basis === 'with_you' ? 'With You' : 'Consigned'} lowest ask.`}`
               : quick
-                ? ` and uses the market price — markup isn’t applied here. Green = Buy, amber = Watch, red = Pass against the purchasing criteria${sales ? ', market sales included' : ' (profit and ROI; market sales were not read for this run)'}. “Sold 30d” = that size’s sales on GOAT / Alias in the last 30 days (~ = worked out from its pace, when it sells faster than the 200 sales Alias returns). ${buyRuleSentence(criteria)} Tap a size for its full call.`
+                ? ` and uses the market price — markup isn’t applied here. Green = Buy, amber = Watch, red = Pass against the purchasing criteria${sales ? ', market sales included' : ' (profit and ROI; market sales were not read for this run)'}. “Sold 30d” = that size’s sales on GOAT / Alias in the last 30 days (~ = worked out from its pace, when it sells faster than the 200 sales Alias returns). ${buyRuleSentence(criteria)}${stock ? ' “Shopify” = pairs of that size for sale on Shopify right now; “In transit” = pairs shipped by a supplier or on an online order, not scanned in yet (“bought” = paid for, not shipped yet; “approved” = approved to buy, not bought). The suggested number is already less Shopify, in transit and bought.' : ''} Tap a size for its full call.`
                 : ' and uses the market price — markup isn’t applied here. Tap a size to load it into the calculator.'}
           </p>
         </>
@@ -303,7 +319,7 @@ export function quickCall(r, criteria, criteriaReady, sales) {
 // Profit / pair · Buy (how many pairs). The row carries that size's buy call as its colour.
 // The call needs a cost, so until a shelf price is typed the rows are plain, Profit reads
 // "—" and no number of pairs is suggested.
-export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaReady = true, sales = null, speed = null }) {
+export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaReady = true, sales = null, speed = null, stock = null }) {
   const Row = onPickSize ? 'button' : 'div';
   const shareOn = cleanCriteria(criteria).buySharePct > 0;
   const lines = rows.map((r) => {
@@ -311,7 +327,7 @@ export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaRe
     const m = sales ? sales[String(r.size)] ?? null : null;
     // Sales not read for this size: its call is held at Watch for that alone, so the number of
     // pairs is "not known" when it makes the money — not "0".
-    return { r, ...j, m, sp: speed?.get(String(r.size)) || null, buy: sales ? suggestQty(m == null ? j.money : j.call, m, criteria) : { qty: null, state: 'off' } };   // sales never looked at (an older server): no number, not "?"
+    return { r, ...j, m, sp: speed?.get(String(r.size)) || null, buy: sales ? suggestQty(m == null ? j.money : j.call, m, criteria, stock ? heldOf(ownStockOf(stock, r.size)) : undefined) : { qty: null, state: 'off' } };   // sales never looked at (an older server): no number, not "?"
   });
   // The whole run: pairs to buy, what they cost and what they should make.
   const picks = lines.filter((l) => l.buy.qty > 0);
@@ -327,8 +343,10 @@ export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaRe
               <b>Suggested buy: {total.pairs} pair{total.pairs === 1 ? '' : 's'}</b> over {picks.length} size{picks.length === 1 ? '' : 's'}
               {' '}· {usd0(total.cost)} to buy · about {usd0(total.profit)} profit
             </>
-          ) : <><b>Suggested buy: none</b> — no size meets the purchasing criteria at this cost.</>}
-          {unread ? <span className="muted"> · {unread} size{unread === 1 ? '' : 's'} not counted (sales not read)</span> : null}
+          ) : lines.some((l) => l.buy.state === 'covered')
+            ? <><b>Suggested buy: none</b> — we already have enough of every size worth buying.</>
+            : <><b>Suggested buy: none</b> — no size meets the purchasing criteria at this cost.</>}
+          {unread ? <span className="muted"> · {unread} size{unread === 1 ? '' : 's'} not counted ({lines.some((l) => l.buy.why === 'stock') ? 'our stock not read' : 'sales not read'})</span> : null}
         </p>
       )}
       <div className="pc-quick" role="table" aria-label="Quick view — all sizes">
@@ -343,6 +361,8 @@ export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaRe
           <span role="columnheader">Best</span>
           <span role="columnheader">Profit / pair</span>
           <span role="columnheader" title="Suggested number of pairs to buy">Buy</span>
+          <span role="columnheader" title="Pairs of this size for sale on Shopify right now">Shopify</span>
+          <span role="columnheader" title="Pairs of this size on supplier orders, shipped and not yet arrived">In transit</span>
         </div>
         {lines.map(({ r, top, call, hasCost, m, sp, buy }) => {
           const wins = (k) => r.best === k || (r.best === 'tie' && !!r[k]);
@@ -384,16 +404,47 @@ export function QuickTable({ rows, onPickSize, currentSize, criteria, criteriaRe
                 ) : <span className="muted">—</span>}
               </span>
               <span role="cell" className={`pc-quick-buy${buy.qty > 0 ? ' go' : ''}`}
-                title={buy.state === 'ok' ? `${buy.qty} pair${buy.qty === 1 ? '' : 's'}${buy.capped ? ' — the most allowed for one size' : ''}` : buy.state === 'unknown' ? 'Sales not read, so no number is suggested' : buy.state === 'nosales' ? 'No market sales in 30 days' : undefined}>
+                title={buy.state === 'ok' ? `${buy.qty} pair${buy.qty === 1 ? '' : 's'}${buy.capped ? ' — the most allowed for one size' : ''}` : buy.state === 'covered' ? `We already have ${buy.held} (Shopify + in transit + on order) — ${buy.target} is the most to hold` : buy.state === 'unknown' ? (buy.why === 'stock' ? 'Our stock could not be read, so no number is suggested' : 'Sales not read, so no number is suggested') : buy.state === 'nosales' ? 'No market sales in 30 days' : undefined}>
                 {buy.qty > 0 ? <><span className="pc-quick-ph">Buy </span><b>{buy.qty}</b></>
-                  : buy.state === 'notbuy' || buy.state === 'nosales' ? <><span className="pc-quick-ph">Buy </span>0</>
+                  : buy.state === 'notbuy' || buy.state === 'nosales' || buy.state === 'covered' ? <><span className="pc-quick-ph">Buy </span>0</>
                     : buy.state === 'unknown' ? <><span className="pc-quick-ph">Buy </span>?</>
                       : <span className="muted">—</span>}
               </span>
+              <OwnStockCells stock={stock} size={r.size} />
             </Row>
           );
         })}
       </div>
     </div>
+  );
+}
+
+// What we already have of one size — the last two cells of a quick-view row. Shopify's number
+// is Shopify's (for sale on active listings); unreadable is "?", never 0.
+export function ownStockOf(stock, size) {
+  if (!stock) return null;
+  const k = String(size);
+  return {
+    shop: stock.shopify ? stock.shopify[k] ?? null : null, shopErr: stock.shopify ? '' : (stock.shopifyError || 'Shopify could not be read'),
+    inc: stock.incoming ? stock.incoming[k] ?? null : null, incErr: !stock.incoming,
+  };
+}
+function OwnStockCells({ stock, size }) {
+  const o = ownStockOf(stock, size);
+  if (!o) return (<><span role="cell" className="pc-quick-own muted">—</span><span role="cell" className="pc-quick-own muted">—</span></>);
+  const { shop, inc } = o;
+  return (
+    <>
+      <span role="cell" className={`pc-quick-own${shop?.qty > 0 ? ' has' : ''}`} data-shopify={shop ? shop.qty : undefined}
+        title={o.shopErr || (shop && !shop.listed ? 'This size is not on an active Shopify listing' : shop ? `${shop.qty} for sale on Shopify` : undefined)}>
+        <span className="pc-quick-ph">Shopify </span>{shop ? shop.qty : '?'}
+      </span>
+      <span role="cell" className={`pc-quick-own${inc?.transit > 0 || inc?.ordered > 0 ? ' has' : ''}`} data-transit={inc ? inc.transit : undefined}
+        title={o.incErr ? 'Orders could not be read' : inc ? `${inc.transit} shipped by a supplier or on an online order, not scanned in yet${inc.ordered ? ` · ${inc.ordered} bought, not shipped yet` : ''}${inc.approved ? ` · ${inc.approved} approved to buy, not bought (not taken off the suggestion)` : ''}` : undefined}>
+        <span className="pc-quick-ph">In transit </span>{inc ? inc.transit : '?'}
+        {inc?.ordered > 0 ? <span className="pc-quick-ordered"> +{inc.ordered} bought</span> : null}
+        {inc?.approved > 0 ? <span className="pc-quick-ordered"> +{inc.approved} approved</span> : null}
+      </span>
+    </>
   );
 }

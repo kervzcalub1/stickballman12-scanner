@@ -21,7 +21,7 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { TopBar, ShoeThumb, NumField, FormModal } from '../components/common.jsx';
 import { BatchAnalysis } from '../components/BatchAnalysis.jsx';
-import { PlatformBySize } from '../components/PlatformBySize.jsx';
+import { PlatformBySize, ownStockOf } from '../components/PlatformBySize.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { useAdvisorContext } from '../lib/advisorContext.js';
@@ -39,7 +39,7 @@ const upcOf = (raw) => { const d = String(raw || '').trim().replace(/\s+/g, '');
 const sizeSame = (a, b) => String(a ?? '').replace(/\s+/g, '').toUpperCase() === String(b ?? '').replace(/\s+/g, '').toUpperCase();
 import {
   calcCostBreakdown, calcPayout, dealVerdict, DEFAULT_FEE_PCT, PLATFORMS, LIQUIDITY,
-  CRITERIA_LIMITS, cleanCriteria, criteriaSentence, rankBySpeed, sales30Text, suggestQty, buyRuleSentence,
+  CRITERIA_LIMITS, cleanCriteria, criteriaSentence, rankBySpeed, sales30Text, suggestQty, heldOf, buyRuleSentence,
 } from '../lib/payout.js';
 
 const money = (v) => `$${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -562,6 +562,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // sales are the ones the call above was judged on (`mktSales`); where it stands among the
   // other sizes comes from the quick view's read of the whole run (`runSales`).
   const [runSales, setRunSales] = useState(null);
+  // What we already have of each size — the quick view's read of Shopify + supplier orders.
+  const [runStock, setRunStock] = useState(null);
+  const own = useMemo(() => (size ? ownStockOf(runStock, size) : null), [runStock, size]);
   const speedRank = useMemo(() => {
     if (!size || !runSales) return null;
     // This size's own read is the newer of the two — rank it with that.
@@ -573,10 +576,13 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       // Sales not read: the call is held at Watch for that reason alone. Say "not known" for a
       // pair that makes the money (judged without the sales), rather than "none".
       const call = salesKnown ? verdict.call : (criteriaReady ? dealVerdict(payouts, breakdown.finalCost, liquidity, { criteria })?.call : verdict.call);
-      return suggestQty(call, salesKnown ? mktSales : null, criteria);
+      // runStock: null = the quick view has not answered yet (no number until it has) ·
+      // false = this server does not read our stock · else what we hold of the size.
+      const held = !size || runStock === false ? undefined : runStock == null ? null : heldOf(own);
+      return suggestQty(call, salesKnown ? mktSales : null, criteria, held);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [verdict, salesKnown, mktSales, criteria, criteriaReady, payouts, breakdown.finalCost, liquidity],
+    [verdict, salesKnown, mktSales, criteria, criteriaReady, payouts, breakdown.finalCost, liquidity, size, runStock, own],
   );
 
   // What is in the box is either a STYLE CODE (typed, or scanned off the label) or a UPC — the
@@ -783,13 +789,14 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       : (size && mktSales === null ? 'could not be read for this size' : null),
     purchasingCriteria: `${criteriaSentence(criteria)} — a Buy needs all of them`,
     sizeSpeed: speedRank && speedRank.of > 1 ? `size ${size} is #${speedRank.rank} fastest selling of ${speedRank.of} sizes (${sales30Text(mktSales)} sold in 30 days on GOAT/Alias)` : undefined,
+    ownStock: own && (own.shop || own.inc) ? `size ${size}: ${own.shop ? `${own.shop.qty} for sale on Shopify` : 'Shopify not read'}; ${own.inc ? `${own.inc.transit} in transit (suppliers + online orders, not scanned in)${own.inc.ordered ? `, ${own.inc.ordered} bought and not shipped` : ''}${own.inc.approved ? `, ${own.inc.approved} approved to buy` : ''}` : 'orders not read'}` : undefined,
     suggestedBuy: suggested?.state === 'ok' ? `${suggested.qty} pair(s) of size ${size} — ${buyRuleSentence(criteria)}` : suggested && suggested.state !== 'off' && suggested.state !== 'unknown' ? 'none for this size' : undefined,
     verdict: verdict
       ? `${CALL_LABEL[verdict.call]} — best on ${verdict.best.label}, profit ${money(verdict.best.profit)}, ROI ${pct(verdict.best.roi)}, risk ${RISK_LABEL[verdict.risk]}`
       : 'not enough entered for a call yet',
   }), [product, size, basis, shelfPrice, couponAmt, tipAmt, shippingAmt, liquidity,
     breakdown.finalCost, payouts, market, sxRow, rates, velocity, measured,
-    activePreset, presetEdited, mktSales, criteria, speedRank, suggested]);
+    activePreset, presetEdited, mktSales, criteria, speedRank, suggested, own]);
 
   return (
     <div className="app">
@@ -998,6 +1005,18 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
                   </span>
                 </div>
               )}
+              {/* What we already have of this size: Shopify's count, and supplier orders on the way. */}
+              {size && own && (
+                <div data-own-stock="">
+                  <span className="muted sm">We have · size {size}</span>
+                  <span>
+                    {own.shop ? `${own.shop.qty} on Shopify` : 'Shopify not read'}
+                    <span className="pc-verdict-sub">
+                      {own.inc ? `${own.inc.transit} in transit${own.inc.ordered ? ` · ${own.inc.ordered} bought` : ''}${own.inc.approved ? ` · ${own.inc.approved} approved` : ''}` : 'orders not read'}
+                    </span>
+                  </span>
+                </div>
+              )}
               {/* The suggestion: how many pairs of this size to buy. Only a Buy gets a number. */}
               {suggested && suggested.state !== 'off' && (
                 <div data-suggested-buy="">
@@ -1007,8 +1026,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
                       : suggested.state === 'unknown' ? '—'
                         : 'None'}
                     <span className="pc-verdict-sub">
-                      {suggested.state === 'ok' ? `${suggested.capped ? `the most for one size (${criteria.maxPairsSize})` : `${criteria.buySharePct}% of ${sales30Text(mktSales)} sold`} · ${money(suggested.qty * breakdown.finalCost)} to buy`
-                        : suggested.state === 'unknown' ? (!size ? 'pick a size' : pricing ? 'reading the sales…' : 'sales not read')
+                      {suggested.state === 'ok' ? `${suggested.capped ? `the most for one size (${criteria.maxPairsSize})` : `${criteria.buySharePct}% of ${sales30Text(mktSales)} sold`}${suggested.held > 0 ? `, less ${suggested.held} we have` : ''} · ${money(suggested.qty * breakdown.finalCost)} to buy`
+                        : suggested.state === 'covered' ? `we already have ${suggested.held} (Shopify + in transit + bought) — ${suggested.target} is the most to hold`
+                        : suggested.state === 'unknown' ? (!size ? 'pick a size' : suggested.why === 'stock' ? (runStock == null ? 'reading our stock…' : 'our stock could not be read') : pricing ? 'reading the sales…' : 'sales not read')
                           : suggested.state === 'nosales' ? 'no market sales in 30 days'
                             : `it is a ${CALL_LABEL[verdict.call]}, not a Buy`}
                     </span>
@@ -1069,7 +1089,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
               { name: 'minRoi', label: 'Minimum ROI (%)', type: 'number', step: '0.1', value: String(criteria.minRoi), min: CRITERIA_LIMITS.minRoi[0], max: CRITERIA_LIMITS.minRoi[1], required: true },
               { name: 'minProfit', label: 'Minimum profit a pair ($)', type: 'number', step: '0.01', value: String(criteria.minProfit), min: CRITERIA_LIMITS.minProfit[0], max: CRITERIA_LIMITS.minProfit[1], required: true, hint: '0 = judge on ROI and sales only.' },
               { name: 'buySharePct', label: 'Pairs to suggest: share of a size’s market sales in 30 days (%)', type: 'number', step: '0.1', value: String(criteria.buySharePct), min: CRITERIA_LIMITS.buySharePct[0], max: CRITERIA_LIMITS.buySharePct[1], required: true, hint: '10 = a size that sells 40 a month gets “buy 4”. 0 = suggest no number.' },
-              { name: 'maxPairsSize', label: 'Most pairs to suggest for one size', type: 'number', value: String(criteria.maxPairsSize), min: CRITERIA_LIMITS.maxPairsSize[0], max: CRITERIA_LIMITS.maxPairsSize[1], required: true, hint: '0 = no limit.' },
+              { name: 'maxPairsSize', label: 'Most pairs to hold of one size', type: 'number', value: String(criteria.maxPairsSize), min: CRITERIA_LIMITS.maxPairsSize[0], max: CRITERIA_LIMITS.maxPairsSize[1], required: true, hint: 'Pairs we already have (Shopify, in transit, bought) come off it. 0 = no limit.' },
             ]}
             onSubmit={async (v) => {
               const r = await api.payoutCriteriaSave({ minSalesMonth: Number(v.minSalesMonth), minRoi: Number(v.minRoi), minProfit: Number(v.minProfit), buySharePct: Number(v.buySharePct), maxPairsSize: Number(v.maxPairsSize) });
@@ -1139,6 +1159,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           quick auto title="Quick view — all sizes"
           criteria={criteria} criteriaReady={criteriaReady}
           onSales={setRunSales}
+          onStock={setRunStock}
           sku={product?.sku || ''}
           sizes={sizeRows}
           basis={basis}

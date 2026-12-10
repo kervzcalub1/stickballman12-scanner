@@ -447,7 +447,7 @@ export const api = {
   // Same engine as phPriceInquiry, but reachable by the WAREHOUSE too — the Payout
   // Calculator is used standing in a store deciding whether to buy (api/payout/quote.js).
   payoutQuote: (sku, sizes, consigned = true) => post('/api/payout/quote', { sku, sizes, consigned }),
-  payoutBatch: (skus, consigned = false, { hierarchy = false, sales = false } = {}) => post('/api/payout/batch', { skus, consigned, hierarchy, ...(sales ? { sales: true } : {}) }),
+  payoutBatch: (skus, consigned = false, { hierarchy = false, sales = false, stock = false } = {}) => post('/api/payout/batch', { skus, consigned, hierarchy, ...(sales ? { sales: true } : {}), ...(stock ? { stock: true } : {}) }),
   // Today's market for pairs we already own — the "now" half of "was this a good buy?" (api/payout/today.js).
   payoutToday: (pairs) => post('/api/payout/today', { pairs }),
   // Supplier presets for the calculator's Store cost step (api/payout/presets.js).

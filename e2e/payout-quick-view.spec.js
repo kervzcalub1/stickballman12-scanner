@@ -32,7 +32,7 @@ const row = (page, size) => page.locator(`.pc-quick-row[data-size="${size}"]`);
 const allCells = async (page, size) => (await row(page, size).locator('[role="cell"]').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim());   // textContent: the call label is upper-cased by CSS only
 // The seven price columns (Size · asks · payouts · Best · Profit). "Sold 30d" (2nd) and "Buy"
 // (last) were added 2026-12-10 and have their own tests at the bottom.
-const cells = async (page, size) => (await allCells(page, size)).filter((_, i) => i !== 1 && i !== 8);
+const cells = async (page, size) => (await allCells(page, size)).filter((_, i) => i !== 1 && i < 8);
 
 test('looking a shoe up prices every size by itself, with no button to press', async ({ page }) => {
   const asked = [];
@@ -344,14 +344,14 @@ for (const role of ['ph_team', 'admin', 'supplier']) {
 const m = (sold_30d, extra = {}) => ({ source: 'alias', sold_30d, sold_7d: 0, per_week: 0, per_month: sold_30d, avg_days: 90, capped: false, est_30d: sold_30d, last: [], ...extra });
 const SALES = { 7: m(12), 8: m(200, { capped: true, est_30d: 2000 }), 9: m(45), 10: null };
 const withSales = (sales = SALES) => ({ ok: true, quotes: { 'IB2219-001': { ...BATCH.quotes['IB2219-001'], marketSales: sales } } });
-async function openSales(page, { criteria = { minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 }, sales = SALES, onBatch } = {}) {
+async function openSales(page, { criteria = { minRoi: 15, minProfit: 15, minSalesMonth: 3, buySharePct: 10, maxPairsSize: 10 }, sales = SALES, onBatch, ownStock } = {}) {
   await page.route('**/api/payout/criteria', (r) => r.fulfill({ json: { ok: true, criteria, saved: true, by: 'E2E' } }));
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: PRODUCT } }));
   await page.route('**/api/payout/quote', (r) => {
     const sz = r.request().postDataJSON().sizes[0];
     return r.fulfill({ json: { ok: true, configured: true, results: [{ size: sz, lowest_listing: 140 }], stockx: { configured: true, results: [{ size: sz, lowest_ask: 120 }] }, marketSales: { [sz]: sales[sz] ?? null }, criteria } });
   });
-  await page.route('**/api/payout/batch', (r) => { onBatch?.(r.request().postDataJSON()); return r.fulfill({ json: withSales(sales) }); });
+  await page.route('**/api/payout/batch', (r) => { onBatch?.(r.request().postDataJSON()); const j = withSales(sales); if (ownStock) j.quotes['IB2219-001'].ownStock = ownStock; return r.fulfill({ json: j }); });
   await loginAs(page, 'warehouse');
   await page.goto('/payout');
   await page.locator('.pi-sku-input').fill('IB2219-001');
@@ -451,4 +451,79 @@ test('a server that did not read the sales at all: no pairs are suggested, and n
   expect((await allCells(page, '8'))[1]).toBe('—');
   expect((await allCells(page, '8'))[8]).toBe('—');
   await expect(page.locator('[data-suggested-total]')).toHaveCount(0);
+});
+
+// ---- What we already have of each size (owner, 2026-12-10) ---------------------------------
+// Shopify's for-sale count and the pairs on supplier orders, read by the batch beside the prices.
+const OWN = {
+  shopify: { 7: { qty: 0, listed: false }, 8: { qty: 3, listed: true }, 9: { qty: 0, listed: true }, 10: { qty: 12, listed: true } },
+  incoming: { 7: { transit: 0, ordered: 0, approved: 0 }, 8: { transit: 6, ordered: 0, approved: 0 }, 9: { transit: 0, ordered: 4, approved: 2 }, 10: { transit: 2, ordered: 1, approved: 0 } },
+};
+test('each size shows what Shopify holds and what is in transit from suppliers', async ({ page }) => {
+  const asked = [];
+  await openSales(page, { ownStock: OWN, onBatch: (b) => asked.push(b) });
+  expect(asked[0].stock).toBe(true);
+  await expect(page.locator('.pc-quick-row.head')).toHaveText(/Shopify\s*In transit/);
+  expect((await allCells(page, '8')).slice(9)).toEqual(['Shopify 3', 'In transit 6']);
+  expect((await allCells(page, '7')).slice(9)).toEqual(['Shopify 0', 'In transit 0']);
+  expect((await allCells(page, '9')).slice(9)).toEqual(['Shopify 0', 'In transit 0 +4 bought +2 approved']);
+  expect((await allCells(page, '10')).slice(9)).toEqual(['Shopify 12', 'In transit 2 +1 bought']);
+  // The decision card says it for the size picked.
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await row(page, '8').click();
+  await expect(page.locator('[data-own-stock]')).toHaveText(/We have · size 8\s*3 on Shopify\s*6 in transit/);
+  await row(page, '10').click();
+  await expect(page.locator('[data-own-stock]')).toHaveText(/12 on Shopify\s*2 in transit · 1 bought/);
+});
+
+test('the suggested pairs are less what we already have: Shopify + in transit + bought', async ({ page }) => {
+  // 8: target 10 (the cap), we have 3 + 6 = 9 → 1.   7: target 1, we have none → 1.
+  await openSales(page, { ownStock: OWN });
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  expect((await allCells(page, '8'))[8]).toBe('Buy 1');
+  expect((await allCells(page, '7'))[8]).toBe('Buy 1');
+  await expect(page.locator('[data-suggested-total]')).toContainText('Suggested buy: 2 pairs over 2 sizes');
+  await row(page, '8').click();
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/1 pair\s*the most for one size \(10\), less 9 we have · \$100\.00 to buy/);
+});
+
+test('a Buy we already hold enough of suggests 0 and says why; approved pairs are not taken off', async ({ page }) => {
+  const own = { shopify: { ...OWN.shopify, 8: { qty: 8, listed: true } }, incoming: { ...OWN.incoming, 8: { transit: 1, ordered: 1, approved: 5 }, 7: { transit: 0, ordered: 0, approved: 3 } } };
+  await openSales(page, { ownStock: own });
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  expect((await allCells(page, '8'))[8]).toBe('Buy 0');     // 8 + 1 + 1 = the 10 we would hold
+  expect((await allCells(page, '7'))[8]).toBe('Buy 1');     // 3 approved are a plan, not stock
+  await row(page, '8').click();
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/None\s*we already have 10 \(Shopify \+ in transit \+ bought\) — 10 is the most to hold/);
+});
+
+test('Shopify unreadable reads "?", never 0 — and the in-transit count still shows', async ({ page }) => {
+  await openSales(page, { ownStock: { shopify: null, shopifyError: 'Shopify could not be read just now.', incoming: OWN.incoming } });
+  expect((await allCells(page, '8')).slice(9)).toEqual(['Shopify ?', 'In transit 6']);
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  // No number without Shopify's count: a suggestion that ignores the shelf is a guess.
+  expect((await allCells(page, '8'))[8]).toBe('Buy ?');
+  await expect(page.locator('[data-suggested-total]')).toContainText('our stock not read');
+  await row(page, '8').click();
+  await expect(page.locator('[data-suggested-buy]')).toHaveText(/—\s*our stock could not be read/);
+  await expect(page.locator('[data-own-stock]')).toHaveText(/Shopify not read\s*6 in transit/);
+});
+
+test('a server that did not look at our stock: both cells are a dash, and the card says nothing', async ({ page }) => {
+  await openSales(page);
+  expect((await allCells(page, '8')).slice(9)).toEqual(['—', '—']);
+  await page.locator('.pc-field', { hasText: 'Shelf price' }).first().locator('input').fill('100');
+  await row(page, '8').click();
+  await expect(page.locator('.pc-verdict')).toBeVisible();
+  await expect(page.locator('[data-own-stock]')).toHaveCount(0);
+});
+
+test('a phone keeps the Shopify and in-transit line inside the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openSales(page, { ownStock: OWN });
+  const cell = row(page, '10').locator('.pc-quick-own').last();
+  await expect(cell).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const box = await cell.boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
 });

@@ -25,6 +25,7 @@ import { ManifestReportModal } from '../components/ManifestReportModal.jsx';
 import { ReceivingEvidence } from '../components/ReceivingEvidence.jsx';
 import { evidenceCount, EVIDENCE_KEYS, EVIDENCE_LABEL } from '../lib/receivingEvidence.js';
 import { TrackingLink } from '../components/TrackingLink.jsx';
+import { OrderEmail, OrderSearchDialog } from '../components/IssueOrderSearch.jsx';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
@@ -261,6 +262,7 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
       )}
 
       <ReceivingEvidence evidence={row.evidence} onOpen={onOpenPhoto} />
+      <OrderEmail row={row} canWork={canWork} onSearch={() => setAsk('order')} onChanged={onChanged} onError={onError} onSignOut={onSignOut} />
 
       {row.warehouse_task && (
         <div className={`ii-task ${row.warehouse_done_at ? 'done' : ''}`}>
@@ -301,6 +303,7 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
           )}
         </>}
         {canWork && resolved && <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('reopen')}>Reopen…</button>}
+        {canWork && !row.order_lookup && <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('order')}>📧 Find order email…</button>}
         <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('note')}>Note…</button>
         {!resolved && <button type="button" className="btn sm ghost" onClick={() => setAsk('photos')}>＋ Photos</button>}
         <button type="button" className="btn sm ghost" onClick={() => { copy(claimText(row)); setNote(`Copied #${row.id}’s details — paste them into the message to the supplier.`); }}>Copy for supplier</button>
@@ -327,7 +330,7 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
   // The case changed under the open dialog so that this action no longer applies: say so
   // instead of offering it (the server would refuse it too).
   const gone = ask === 'reopen' ? (row.status !== 'resolved' ? `Case #${row.id} is open again already.` : '')
-    : row.status === 'resolved' && ask !== 'note' ? `Case #${row.id} was resolved${row.resolved_by ? ` by ${row.resolved_by}` : ''} while this was open. There is nothing left to do here.`
+    : row.status === 'resolved' && ask !== 'note' && ask !== 'order' ? `Case #${row.id} was resolved${row.resolved_by ? ` by ${row.resolved_by}` : ''} while this was open. There is nothing left to do here.`
       : ask === 'done' && (!row.warehouse_task || row.warehouse_done_at) ? `The job on #${row.id} is already marked done${row.warehouse_done_by ? ` by ${row.warehouse_done_by}` : ''}.` : '';
   if (gone) {
     return (
@@ -342,6 +345,7 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
   }
   return (
     <>
+      {ask === 'order' && <OrderSearchDialog row={row} defaultOrder={reportOrderNo(row) || ''} onClose={onClose} onChanged={onChanged} setNote={setNote} onSignOut={onSignOut} />}
       {ask === 'photos' && (
         <div className="modal-overlay" onClick={onClose}>
           <div className="modal form-modal" role="dialog" aria-modal="true" aria-label={`Add photos to #${row.id}`} onClick={(e) => e.stopPropagation()}>

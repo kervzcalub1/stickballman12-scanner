@@ -100,6 +100,83 @@ claim), and a pair with an issue that is **not** ticked keeps today's hold.
 - A `no_box` defect opens no case, so the tick is NOT offered while "No box" is a pair's only
   defect (`canBeUnsellable` in Receiving; the dialog says to add another defect first).
 
+## Find the order email → the ORDER FILE on a case (2026-12-10)
+Owner: *on each case, search an order number in our integrated Gmail and Yahoo and return the
+shipments — which shoes were on the order; an order may have SEVERAL tracking numbers, and the
+tracking email may say what is in that box; that helps us reconcile.* Designed with Codex
+(GPT-6 Luna): **the system gathers and reads by itself; a person only overrides.**
+- **The dialog** (`📧 Find order email…` on a case, PH + admin): order number (typed; prefilled
+  from the report / online order when there is one) + optional **merchant** from
+  `order_merchants` (seeded Nike · Adidas · Foot Locker · JD Sports · Champs Sports; **+ Add a
+  merchant…** saves a new one for everybody, one spelling whatever the capitals —
+  `api/inbound-issues/merchants.js`; the search itself never adds one). The order number must
+  contain a digit.
+- **The search runs in the background** (`startOrderSearch`, `api/_lib/issue-order-search.js`):
+  the case shows "Searching…" (`order_lookup.state = 'running'`) and fills in by itself through
+  the live stream. One search per case at a time: the start is ONE statement
+  (`claimInboundIssueOrderSearch`, safe across servers; 409 otherwise); a run older than 6 min
+  is "did not finish" and can be started again. `startedAt` is a search's identity and `rev`
+  its revision: a late job, a tick or a re-read saves only onto the search and revision it
+  read (`saveInboundIssueOrderLookupIf`), and a tick that raced another is tried again. Steps: (1) the order number in EVERY connected mailbox (`mail.search`, not the
+  Gmail-only `orderEmails`); (2) each tracking number the order's own strong emails gave → the
+  emails carrying THAT number (the shop's parcel email and the carrier's notices often carry
+  only it); (3) stop — one hop, each term once. Caps (`CAPS`) are SAID on the case when hit;
+  "nothing found" names the mailboxes that were searched.
+- **Readers** (`api/_lib/order-file.js`, pure; one per email shape, null when it is not theirs —
+  no guessing): Foot Locker / Champs / Kids FL (`Order:` + `Size / Qty / $` rows; with
+  `Fedex tracking:` it is the parcel email), "Package i of n / SKU / QTY" (Academy), a Shopify
+  shop's "(Package i of n)" (this shipment + the rest of the order) and "is on the way"
+  (Shoe Palace), Nike.com's order email, FedEx notices (tracking in the subject, status,
+  `Reference` = the shop's order number). **A reader never keeps a non-shoe line as a shoe's
+  name** (`shoeName`: the two lines under SHIPPING TO, a "City, ST 12345" line, a street / unit /
+  phone-shaped line, a line that is wholly one of the emails' labels) — the item stays, its
+  name is blank. An order email no reader knows goes to the receipt
+  parser (≤ 4). **A carrier notice never gives items. A tracking number is taken only from a
+  labelled place, in a carrier's shape.** A subject that says cancelled / refunded makes the
+  email "read this", never order lines.
+- **Evidence** — one line per email: subject / sender / date / mailbox + the facts read. **No
+  body is stored** (names and addresses). `strong` = carries the order number as its own order
+  / reference number (or as a whole number when it is not a short all-digit one — DTLR's
+  5878139 sits inside phone numbers; a hyphen next to more digits is still the same number).
+  A picked merchant that the email does not name makes an email that merely CONTAINS the
+  number weak (Foot Locker ↔ Champs ↔ Kids FL answer to each other) — never one that carries
+  it as its own order / reference number (a FedEx notice is sent by FedEx).
+  **An email found by a TRACKING NUMBER is settled last (`settleEvidence`)** — the number alone
+  is never enough (reused numbers, a wide search): it carries this order number → used; a
+  CARRIER notice with no order number (a status, no contents) → used when sent within
+  `NOTICE_WINDOW_DAYS` (45) of the order's own emails; a SHOP's parcel email with another
+  order number or none (Foot Locker's) → used only when its shoes FIT the confirmation — every
+  shoe by name + size and no more pairs than the order still has left after the parcels
+  already accepted (so a second order of the same shoe cannot be poured in; a re-sent email of
+  the same parcel counts once); with no readable confirmation, never by itself. Everything
+  else waits for a tick — the tick is the person confirming it is this order.
+  Strong = **used**; the rest is listed under "Not used — tick one to
+  include it". A tick (`action:'use'`) rebuilds the file from the saved evidence — **no new
+  mailbox search** — and is kept with who and when; ticking back to the system's own answer
+  keeps nothing.
+- **The file** (`assembleFile`): THE ORDER = the confirmation listing the most pairs; PARCELS =
+  one per tracking number — carrier, the furthest status any email said ("the emails say:
+  delivered" — the carrier's word, not ours), package i of n, and **"Shop says inside"** from
+  the SHOP's shipment email only; packages emailed without a tracking number; "read this"
+  cancellations; a second order number printed on the parcel email (Foot Locker's `0307…`
+  beside our `P75…`) is shown as a warning to check, never merged silently.
+- **"We scanned in"** beside each parcel (`receivedByTracking`): the box (or one-box batch)
+  whose tracking number IS the number, or — only for a long all-digit FedEx label barcode (22+
+  digits) — ENDS with it (said on the card: "matched by the end of the scanned label"), and its
+  pairs by style code and size. **`PH_EXCLUDED_KINDS` batches are never returned**; every pair
+  of the box counts whatever its state (held, pre-sold, waitlisted) — this is "did it arrive",
+  not "can it be listed". `Read again` re-reads it (boxes are received
+  after a search). **No verdict is drawn** — no "short", no "wrong shoe": the shop's names
+  ("JRDN M AJ1 RET HI OG FC-BK/RD") are not our style codes. That, the confirm step for a
+  second order number, and the supplier copy / CSV are the next phases.
+- Stored in `inbound_issues.order_lookup` (JSONB, the newest search; **needs db:setup** with
+  `order_merchants`, which is in `LIVE_TABLES`). Every search and tick is a line in the case's
+  history. Read-only towards stock, costs and orders.
+- **Not read yet:** Nike.com and JD Sports SHIPMENT emails (187 found on prod by the older
+  reader, none readable; no samples on file) — they show as carrier notices / "Not read" until
+  a reader is written from real ones.
+- Tests: `e2e/inbound-issue-order-file.spec.js`.
+
 ## The HOLD (a flagged pair is not listable until its case closes)
 A pair case sets **`items.status = 'issue'`** (status_change event, `inboundIssue` id) and
 keeps what it was in `inbound_issues.held_from_status` (`holdPairForIssue`). `issue` was

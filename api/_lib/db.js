@@ -15609,7 +15609,7 @@ const INBOUND_ISSUE_COLS = `
   ii.status, ii.owner_user_id, ii.owner, ii.claimed_at, ii.supplier_ref,
   ii.warehouse_task, ii.warehouse_task_by, ii.warehouse_task_at, ii.warehouse_done_by, ii.warehouse_done_at,
   ii.outcome, ii.claim_amount, ii.refund_amount, ii.disposition, ii.resolution_note, ii.resolved_by, ii.resolved_at,
-  ii.source, ii.reported_by, ii.reported_by_user_id, ii.created_at, ii.updated_at, ii.last_activity_at, ii.manifest,
+  ii.source, ii.reported_by, ii.reported_by_user_id, ii.created_at, ii.updated_at, ii.last_activity_at, ii.manifest, ii.order_lookup,
   coalesce(bx.evidence, b.evidence) AS evidence,
   coalesce(b.supplier_name, ii.supplier) AS supplier,
   coalesce(bx.tracking_number, b.tracking_number, ii.tracking_number) AS tracking_number,
@@ -15985,6 +15985,95 @@ export async function noteInboundIssue(id, { actor, text, supplierRef = null, cl
   const parts = [text, supplierRef ? `supplier ref ${supplierRef}` : null, claimAmount != null ? `claimed $${Number(claimAmount).toFixed(2)}` : null].filter(Boolean);
   await logInboundIssueEvent(id, 'note', actor, parts.join(' · '));
   return getInboundIssue(id);
+}
+
+// "Find the order email" on a case (api/_lib/issue-order-search.js): the order file is kept in
+// inbound_issues.order_lookup — the newest search; each search and tick is a line in the history.
+// The search's own state changes (failed) — saved without a history line, and only while the
+// case still holds THIS search (`startedAt` is a search's identity): a newer one is never
+// overwritten by an older job finishing late.
+export async function patchInboundIssueOrderLookup(id, lookup, { ifStartedAt = null } = {}) {
+  const rows = await db()`UPDATE inbound_issues SET order_lookup = ${JSON.stringify(lookup)}::jsonb, updated_at = now()
+                           WHERE id = ${id} AND (${ifStartedAt}::text IS NULL OR order_lookup->>'startedAt' = ${ifStartedAt})
+                           RETURNING id`;
+  return rows.length > 0;
+}
+// START a search: one statement, so two requests (or two servers) cannot both start one. Taken
+// only when no search is running — or the one marked running is older than `staleMs` (its
+// server died). -> true when this caller owns the search.
+export async function claimInboundIssueOrderSearch(id, lookup, staleMs, now = Date.now()) {
+  // `startedAt` is always written by us as an ISO "….000Z" time, and those sort as text — so
+  // "older than" is a TEXT comparison: no cast that a damaged value could make fail. A value
+  // that is missing or not in that exact form frees the case rather than locking it.
+  const cutoff = new Date(now - staleMs).toISOString();
+  // …and so does a time in the future (a clock that jumped, a damaged year): it would otherwise
+  // hold the case until that day.
+  const ahead = new Date(now + 10 * 60_000).toISOString();
+  const rows = await db()`
+    UPDATE inbound_issues SET order_lookup = ${JSON.stringify(lookup)}::jsonb, updated_at = now()
+     WHERE id = ${id}
+       AND (order_lookup IS NULL
+            OR order_lookup->>'state' IS DISTINCT FROM 'running'
+            OR coalesce(order_lookup->>'startedAt', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+            OR order_lookup->>'startedAt' < ${cutoff}
+            OR order_lookup->>'startedAt' > ${ahead})
+     RETURNING id`;
+  return rows.length > 0;
+}
+// Save a finished or rebuilt file ONLY if the case still holds the search it was built from
+// (same `startedAt`) at the revision it was read at (`rev`): a tick or a re-read that raced a
+// newer search, or another tick, saves nothing and is tried again on the fresh file.
+export async function saveInboundIssueOrderLookupIf(id, { startedAt, rev = null, lookup, actor = null, summary = null }) {
+  const revText = rev == null ? null : String(Number(rev) || 0);   // compared as text: no cast to fail
+  const rows = await db()`UPDATE inbound_issues SET order_lookup = ${JSON.stringify(lookup)}::jsonb,
+                            updated_at = now(), last_activity_at = CASE WHEN ${summary}::text IS NULL THEN last_activity_at ELSE now() END
+                           WHERE id = ${id} AND order_lookup->>'startedAt' = ${startedAt}
+                             AND (${revText}::text IS NULL OR coalesce(order_lookup->>'rev', '0') = ${revText})
+                           RETURNING id`;
+  if (!rows.length) return null;
+  if (summary) await logInboundIssueEvent(id, 'note', actor, String(summary).slice(0, 500));
+  return getInboundIssue(id);
+}
+// What we scanned in under these tracking numbers: the box (or the one-box batch) whose
+// tracking number IS the number — or, for a long all-digit FedEx label barcode (22+ digits),
+// ENDS with it (`by_ending`) — and its pairs, by style code and size. Supplier / online-order
+// deliveries only: in-store trips, existing stock and boxes orders never reach the PH team
+// (PH_EXCLUDED_KINDS), whatever tracking number somebody typed on them. Every pair of the box
+// counts, whatever its state (held, pre-sold, waitlisted): this is "did it arrive", not "can
+// it be listed".
+export async function receivedByTracking(numbers) {
+  const keys = [...new Set((numbers || []).map((n) => String(n || '').toUpperCase().replace(/[^A-Z0-9]/g, '')).filter((k) => k.length >= 10))].slice(0, 60);
+  if (!keys.length) return [];
+  return await db()`
+    WITH want AS (SELECT unnest(${keys}::text[]) AS key),
+    box AS (
+      SELECT b.id AS batch_id, b.batch_code, b.date_received, bx.id AS box_id, bx.box_number,
+             upper(regexp_replace(coalesce(nullif(btrim(bx.tracking_number), ''), b.tracking_number, ''), '[^A-Za-z0-9]', '', 'g')) AS tk
+        FROM batches b LEFT JOIN batch_boxes bx ON bx.batch_id = b.id
+       WHERE (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+    )
+    SELECT w.key, x.batch_id, x.batch_code, x.date_received, x.box_number, (x.tk <> w.key) AS by_ending,
+           i.sku, i.size, count(i.id)::int AS n
+      FROM want w
+      JOIN box x ON x.tk <> '' AND (x.tk = w.key
+                 OR (length(x.tk) >= 22 AND length(x.tk) > length(w.key) AND x.tk ~ '^[0-9]+$' AND w.key ~ '^[0-9]+$' AND right(x.tk, length(w.key)) = w.key))
+      LEFT JOIN items i ON i.batch_id = x.batch_id AND (x.box_id IS NULL OR i.box_id = x.box_id)
+     GROUP BY w.key, x.batch_id, x.batch_code, x.date_received, x.box_number, x.tk, i.sku, i.size
+     ORDER BY w.key, x.batch_code, x.box_number NULLS FIRST, i.sku, i.size`;
+}
+// The shops an online order can come from (seeded + added by the team). One spelling per
+// name whatever the capitals: "foot locker" finds "Foot Locker" and adds nothing.
+export async function listOrderMerchants() {
+  return (await db()`SELECT name FROM order_merchants ORDER BY lower(name)`).map((r) => r.name);
+}
+export async function addOrderMerchant(name, createdBy) {
+  const n = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (!n) return null;
+  const had = await db()`SELECT name FROM order_merchants WHERE lower(name) = lower(${n})`;
+  if (had.length) return had[0].name;
+  const rows = await db()`INSERT INTO order_merchants (name, created_by) VALUES (${n}, ${createdBy || null})
+                          ON CONFLICT (lower(name)) DO NOTHING RETURNING name`;
+  return rows[0]?.name || n;
 }
 
 export async function addInboundIssuePhotos(id, { actor, photos }) {

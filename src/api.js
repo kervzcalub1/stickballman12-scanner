@@ -221,6 +221,7 @@ export const api = {
   mailAccounts: () => get('/api/mail/accounts'),
   mailAccountAction: (body) => post('/api/mail/accounts', body),
   mailSearch: (q) => get(`/api/mail/search?q=${encodeURIComponent(q)}`),
+  mailOrderFind: (q) => get(`/api/mail/order-find?q=${encodeURIComponent(q)}`),
   mailRead: ({ account, folder, uid }) => get(`/api/mail/search?account=${account}&folder=${encodeURIComponent(folder)}&uid=${uid}`),
   // Product search + sheet
   searchUpc: (upc) => post('/api/upc-search', { upc }),

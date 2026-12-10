@@ -8704,3 +8704,22 @@ dt .pr-when { display: block; }
 .ph-pulled-what { min-width: 0; flex: 1 1 260px; overflow-wrap: anywhere; }
 .ph-pulled-unit { margin-top: 2px; }
 .ph-pulled-row .btn { min-height: 44px; }
+
+/* Order Email Finder (order-email-finder.md) */
+.oef-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.oef-box { flex: 1 1 240px; min-width: 0; font-size: 16px; }
+.oef-hint { margin: 6px 0 0; }
+.oef-scanned { margin: 8px 0 0; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; background: rgba(107,191,138,.10); border: 1px solid rgba(107,191,138,.35); overflow-wrap: anywhere; }
+.oef-summary { font-size: 15px; overflow-wrap: anywhere; }
+.oef-tried { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.oef-tried b { color: var(--text); }
+.oef-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.oef-hit-btn { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.oef-hit-btn:hover { border-color: var(--primary); }
+.oef-exact .oef-hit-btn { border-color: rgba(107,191,138,.6); background: rgba(107,191,138,.06); }
+.oef-subj { font-weight: 600; font-size: 14px; }
+.oef-read { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; margin-top: 2px; }
+.oef-tag { padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); color: var(--muted); }
+.oef-tag.ok { color: #6bbf8a; border-color: rgba(107,191,138,.5); }
+.oef-text { margin: 6px 0 0; padding: 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.oef-text mark { background: #f2c94c; color: #111; border-radius: 3px; padding: 0 2px; }

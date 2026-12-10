@@ -61,6 +61,7 @@ import { Cancellations } from './screens/Cancellations.jsx';
 import { InboundIssues } from './screens/InboundIssues.jsx';
 import { movedManifestUrl } from './lib/manifestReports.js';
 import { Receipts } from './screens/Receipts.jsx';
+import { OrderEmailFinder } from './screens/OrderEmailFinder.jsx';
 import { PresellListings } from './screens/PresellListings.jsx';
 import { AliasCross } from './screens/AliasCross.jsx';
 import { VinStock } from './screens/VinStock.jsx';
@@ -265,6 +266,10 @@ export default function App() {
   if (view === 'dup-tracking') return withAdvisor(<TrackingDuplicates user={user} onHome={() => go('home')} onSignOut={signOut} />);
   // Store receipts the mailbox sweep filed (receipts.md).
   if (view === 'receipts') return withAdvisor(<Receipts user={user} onHome={() => go('home')} onSignOut={signOut} />);
+  // Order Email Finder — admins only (it reads the order mailboxes); the API refuses anyone else too.
+  if (view === 'order-email-finder') return isAdminRole(user.role)
+    ? withAdvisor(<OrderEmailFinder onHome={() => go('home')} onSignOut={signOut} />)
+    : <Home user={user} onPick={go} onSignOut={signOut} />;
   // Pairs listed straight to Alias + StockX from a scan — never inventory (presell-listings.md).
   // eBay (admin + superadmin): the PH workspace's eBay page, reachable from the admin app.
   // SHEIN: one page; which sections show depends on who it is (sheinPage.js). The endpoints refuse anyone else.

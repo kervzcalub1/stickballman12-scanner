@@ -8723,3 +8723,7 @@ dt .pr-when { display: block; }
 .oef-tag.ok { color: #6bbf8a; border-color: rgba(107,191,138,.5); }
 .oef-text { margin: 6px 0 0; padding: 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
 .oef-text mark { background: #f2c94c; color: #111; border-radius: 3px; padding: 0 2px; }
+.oef-barcode { margin: 4px 0 0; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; background: rgba(107,191,138,.10); border: 1px solid rgba(107,191,138,.35); overflow-wrap: anywhere; }
+.oef-files { margin: 4px 2px 0; overflow-wrap: anywhere; }
+.oef-dates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 10px; }
+.oef-date { display: flex; flex-direction: column; gap: 2px; }

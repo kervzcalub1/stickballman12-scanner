@@ -182,7 +182,7 @@ const isGmailHost = (a) => /(^|\.)gmail\.com$/i.test(a.host) || a.provider === '
  * `emails` are oldest first. A mailbox that cannot be reached is an entry in `errors`, and the
  * others are still searched; when NONE could be reached it throws.
  */
-export async function searchMail(term, { gmailOnly = false, perFolder = 10, bodies = true, io = {} } = {}) {
+export async function searchMail(term, { gmailOnly = false, perFolder = 10, bodies = true, attachments = false, since = null, before = null, io = {} } = {}) {
   const q = String(term || '').trim();
   if (q.length < 3) return { emails: [], errors: [] };
   const accounts = (await (io.accounts || enabledMailAccountsWithSecret)()).filter((a) => !gmailOnly || a.provider === 'gmail');
@@ -197,7 +197,14 @@ export async function searchMail(term, { gmailOnly = false, perFolder = 10, bodi
           const lock = await client.getMailboxLock(f.path, { readOnly: true });
           try {
             // Gmail: its own search, the exact phrase (what Make asked). Others: IMAP TEXT.
-            const query = isGmailHost(account) ? { gmraw: `"${q.replace(/"/g, '')}"` } : { text: q };
+            // `since` / `before` (Dates) narrow it. Gmail takes the exact second; IMAP's SINCE / BEFORE
+            // are whole days by the mail server's own clock, so those are asked a day wide each side
+            // and the caller keeps the exact window.
+            const DAY = 86_400_000;
+            const secs = (d) => Math.floor(d.getTime() / 1000);
+            const query = isGmailHost(account)
+              ? { gmraw: `"${q.replace(/"/g, '')}"${since ? ` after:${secs(since) - 1}` : ''}${before ? ` before:${secs(before)}` : ''}` }
+              : { text: q, ...(since ? { since: new Date(since.getTime() - DAY) } : {}), ...(before ? { before: new Date(before.getTime() + DAY) } : {}) };
             const uids = ((await client.search(query, { uid: true })) || []).sort((a, b) => a - b).slice(-perFolder);
             for (const uid of uids) {
               const msg = await client.fetchOne(String(uid), bodies ? { source: { maxLength: MAX_BYTES }, size: true, internalDate: true } : { envelope: true, internalDate: true }, { uid: true });
@@ -208,7 +215,7 @@ export async function searchMail(term, { gmailOnly = false, perFolder = 10, bodi
                 const who = (env.from || [])[0];
                 emails.push({ ...base, subject: env.subject || '', from: who ? `${who.name ? `${who.name} ` : ''}<${who.address || ''}>` : '', date: (env.date || msg.internalDate) ? new Date(env.date || msg.internalDate).toISOString() : '' });
               } else if (msg.source) {
-                emails.push({ ...base, ...(await emailFromSource(msg.source, { mailbox: account.mailbox, folder: f.name, fallbackDate: msg.internalDate })) });
+                emails.push({ ...base, ...(await emailFromSource(msg.source, { mailbox: account.mailbox, folder: f.name, fallbackDate: msg.internalDate, attachments })) });
               }
             }
           } finally { lock.release(); }

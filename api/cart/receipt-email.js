@@ -1,4 +1,6 @@
-// POST /api/cart/receipt-email  { cartId, transactionId, auto? }  -> { ok, found, rows, email, … }
+// POST /api/cart/receipt-email  { cartId, transactionId, auto?, from?, to? }  -> { ok, found, rows, email, widened?, … }
+//   from / to: EST days ('YYYY-MM-DD', both included). The mailbox is searched inside them first,
+//   which is quicker; nothing there → every date is searched and the answer carries `widened`.
 //   auto: the number was READ OFF an uploaded receipt (photo / PDF / paste), not typed. The page
 //   asks by itself then, so an email that has no lines on it is not filed as the receipt — nobody
 //   chose that number, and a tracking email must not land on the request as evidence.
@@ -39,6 +41,7 @@ import { resolveReceiptUpcs, IO as UPC_IO } from '../_lib/receipt-ai.js';
 import { sized } from './receipt-upcs.js';
 import { gtinValid } from '../../src/lib/gtin.js';
 import { mail, MailError } from '../_lib/mail-reader.js';
+import { estDayWindow } from '../../src/lib/orderEmailFinder.js';
 
 const TIMEOUT_MS = 45_000;
 // The scenario caps its own text at ~64 KB; this is a belt for the braces.
@@ -255,8 +258,11 @@ export default async function handler(req, res) {
     // After the access checks, not before: whether this server can search a mailbox is
     // an answer for somebody allowed to ask, and a stranger gets the same 403 either way.
     let payload;
+    let widened = false;
     try {
-      const out = await mail.findReceipt(transactionId, { timeoutMs: TIMEOUT_MS });
+      const win = estDayWindow(String(body.from || ''), String(body.to || ''));
+      const out = await mail.findReceipt(transactionId, { timeoutMs: TIMEOUT_MS, since: win.since, before: win.before });
+      widened = out.widened === true;
       if (!out.found) {
         await logCartEvent({ cartId, kind: 'receipt_email_read', actor: user, body: `No email found for “${transactionId}”${body.auto === true ? ' (the number printed on the uploaded receipt)' : ''}` });
         return send(res, 200, {
@@ -315,7 +321,7 @@ export default async function handler(req, res) {
     });
 
     const { text, ...email } = reading.email;   // the text is on file, not in the answer
-    return send(res, 200, { ok: true, found: true, transactionId, ...reading, email, file });
+    return send(res, 200, { ok: true, found: true, transactionId, ...reading, email, file, ...(widened ? { widened: true } : {}) });
   } catch (e) {
     console.error('[cart/receipt-email]', e.name, e.message);
     return send(res, 500, { ok: false, error: 'Could not search for that receipt.' });

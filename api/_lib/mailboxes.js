@@ -248,8 +248,26 @@ export async function readMail(accountId, folderName, uid) {
  * (`payload`), so every reader of that answer is unchanged.
  * -> { found: false } | { found: true, payload }
  */
-export async function lookupReceipt(tid, { io = {} } = {}) {
-  const { emails } = await (io.search || searchMail)(tid, { perFolder: 5 });
+export async function lookupReceipt(tid, { since = null, before = null, io = {} } = {}) {
+  const search = io.search || searchMail;
+  // A date window (buying requests: from the day the request was opened) makes the search quicker,
+  // above all on Yahoo, where every folder is searched by its text. It only ever NARROWS the first
+  // try: nothing inside it → every date is searched, as before, and the answer says so (`widened`).
+  const windowed = !!(since || before);
+  let emails = [];
+  if (windowed) {
+    const r = await search(tid, { perFolder: 5, ...(since ? { since } : {}), ...(before ? { before } : {}) });
+    // Exact, by the email's own date: a mail server's day filter is whole days on its own clock.
+    emails = r.emails.filter((e) => {
+      const t = Date.parse(e.date);
+      return !Number.isNaN(t) && (!since || t >= since.getTime()) && (!before || t < before.getTime());
+    });
+  }
+  let widened = false;
+  if (!emails.length) {
+    ({ emails } = await search(tid, { perFolder: 5 }));
+    widened = windowed && emails.length > 0;
+  }
   if (!emails.length) return { found: false };
   // Newest first: among emails that read equally well, the parser keeps the first.
   const hits = [...emails].reverse();
@@ -268,7 +286,7 @@ export async function lookupReceipt(tid, { io = {} } = {}) {
   // Which mailbox the chosen email was in ('gmail' / 'yahoo', as the scenario said it).
   const chosen = hits.find((e) => e.folder === payload.email?.folder && e.subject === payload.email?.subject && e.date === payload.email?.date) || hits[0];
   payload.mailbox = chosen.provider;
-  return { found: true, payload };
+  return { found: true, payload, ...(widened ? { widened: true } : {}) };
 }
 
 /** Every email carrying an order or tracking number → [{ subject, from, date, text }], oldest first. */

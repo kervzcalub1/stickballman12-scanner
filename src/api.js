@@ -712,7 +712,7 @@ export const api = {
   cartCardReads: (cartId, action) => post('/api/cart/gift-card-reads', { cartId, action }),
   cartAddGiftCards: (cartId, cards) => post('/api/cart/gift-card', { cartId, cards }),
   // `auto` = the number was read off an uploaded receipt, not typed: an email with no lines on it is then not filed.
-  cartReceiptEmail: (cartId, transactionId, { auto = false } = {}) => post('/api/cart/receipt-email', { cartId, transactionId, ...(auto ? { auto: true } : {}) }),
+  cartReceiptEmail: (cartId, transactionId, { auto = false, from = '', to = '' } = {}) => post('/api/cart/receipt-email', { cartId, transactionId, ...(auto ? { auto: true } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) }),
   cartReceiptEmailFile: (cartId, fileId) => post('/api/cart/receipt-email', { cartId, fileId }),
   // The bytes are PROXIED — the bucket never serves a card photo or a receipt by URL,
   // so there is no `src` an <img> could point at. Both of these fetch WITH the session

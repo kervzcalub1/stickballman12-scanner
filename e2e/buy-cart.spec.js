@@ -1220,6 +1220,37 @@ test('the ITEM format on the page: the review is locked while UPCs are looked up
   }
 });
 
+test('the email search carries a date range: the day the request was opened through today, and it says when the email was outside it', async ({ page }) => {
+  const { estToday, estDate } = await import('../src/lib/format.js');
+  const cartId = Number((await pool.query(
+    `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total, created_at)
+     VALUES ('nike', $1,$2,'E2E Store','E2E: email date range','funded',100,400, now() - interval '6 days') RETURNING id`,
+    [people.buyer.uid, people.buyer.name])).rows[0].id);
+  const opened = estDate((await pool.query('SELECT created_at FROM buy_carts WHERE id = $1', [cartId])).rows[0].created_at);
+  const sent = [];
+  await page.route('**/api/cart/receipt-email', (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, found: true, widened: sent.length === 1, transactionId: 'W112233', store: 'E2E Store', email: { subject: 'Your E2E order W112233' },
+      rows: [{ sku: 'EMAIL-SHOE', size: '9', qty: 1, unitPrice: 80, totalPrice: 80, source: 'email' }], subtotal: 80, tax: 0, statedTotal: 80,
+      check: { ok: true, problems: [], checked: [] } } });
+  });
+  try {
+    await as(page, 'issuer');
+    await page.goto('/ph/gift-card-buying');
+    await page.locator('.bc-table-wrap tr.bc-row', { hasText: 'email date range' }).first().click();
+    const card = page.locator('.bc-receipt');
+    await expect(card.getByLabel('Emails from date')).toHaveValue(opened);
+    await expect(card.getByLabel('Emails to date')).toHaveValue(estToday());
+    await card.getByPlaceholder(/Order \/ transaction number/).fill('W112233');
+    await card.getByRole('button', { name: 'Find it in the email' }).click();
+    await expect(card).toContainText('found OUTSIDE the dates you set');
+    expect({ ...sent[0], cartId: Number(sent[0].cartId) }).toMatchObject({ cartId, transactionId: 'W112233', from: opened, to: estToday() });
+  } finally {
+    await pool.query('DELETE FROM buy_cart_events WHERE cart_id = $1', [cartId]);
+    await pool.query('DELETE FROM buy_carts WHERE id = $1', [cartId]);
+  }
+});
+
 test('one receipt on screen at a time: an email that answers while pasted UPCs are being looked up replaces the paste whole', async ({ page }) => {
   const cartId = Number((await pool.query(
     `INSERT INTO buy_carts (gc_merchant, buyer_user_id, buyer_name, retailer, purpose, status, approved_amount, gc_total)
@@ -6481,7 +6512,8 @@ test('a receipt that prints its order number finds the shop’s email by itself;
     await expect(rows.nth(0).locator('input').first()).toHaveValue('EMAIL-SHOE');
     await expect(card.getByLabel('Total charged')).toHaveValue('80');
     await expect(card).toContainText('Read from the email Your E2E order W998877');
-    expect(asked.map((b) => ({ ...b, cartId: Number(b.cartId) }))).toEqual([{ cartId, transactionId: 'W998877', auto: true }]);
+    // (the date range rides along: the day the request was opened through today — both today here)
+    expect(asked.map(({ from, to, ...b }) => ({ ...b, cartId: Number(b.cartId), dated: !!from && from === to }))).toEqual([{ cartId, transactionId: 'W998877', auto: true, dated: true }]);
     // The upload's own reading is one tap away, whole.
     await card.getByRole('button', { name: 'Use the upload’s reading instead' }).click();
     await expect(rows).toHaveCount(1);

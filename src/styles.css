@@ -8730,3 +8730,8 @@ dt .pr-when { display: block; }
 .bc-email-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; margin-top: 6px; }
 .bc-email-dates label { display: inline-flex; align-items: center; gap: 4px; }
 .bc-email-dates .input { width: auto; padding: 4px 8px; }
+
+/* Sold Pairs (docs/context/sold-pairs.md) */
+.sp-counts { margin: 12px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.sp-table tr.sp-none td { background: rgba(224,143,143,.06); }
+.sp-open { color: #e0a33f; font-weight: 600; }

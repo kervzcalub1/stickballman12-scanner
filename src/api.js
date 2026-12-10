@@ -221,6 +221,8 @@ export const api = {
   mailAccounts: () => get('/api/mail/accounts'),
   mailAccountAction: (body) => post('/api/mail/accounts', body),
   mailSearch: (q) => get(`/api/mail/search?q=${encodeURIComponent(q)}`),
+  // Sold Pairs: a day's Shopify orders, each pair next to our inbound record (read-only).
+  soldPairs: (from, to) => get(`/api/sold-pairs?${new URLSearchParams({ from, to }).toString()}`),
   mailOrderFind: (q, { from = '', to = '' } = {}) => get(`/api/mail/order-find?${new URLSearchParams({ q, ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString()}`),
   mailRead: ({ account, folder, uid }) => get(`/api/mail/search?account=${account}&folder=${encodeURIComponent(folder)}&uid=${uid}`),
   // Product search + sheet

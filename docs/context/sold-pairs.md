@@ -1,0 +1,72 @@
+# Sold Pairs — the day's Shopify orders, each pair next to our inbound record
+
+`/sold-pairs` (Home → Shelves & Stock → **Sold Pairs**; warehouse + admin). Screen
+`src/screens/SoldPairs.jsx`, rule `src/lib/soldPairs.js` (pure), endpoint `api/sold-pairs.js`,
+Shopify read `shopifyOrdersForDays` (`api/_lib/shopify.js`), our read `listItemsForStyleKeys`
+(`api/_lib/db.js`). Tests `e2e/sold-pairs.spec.js`. Asked for by the owner 2026-12-11: "pull
+the orders from Shopify, search the SKU on our own records, when was it inbounded and who
+inbounded it" — so the warehouse can find the pair. **Read-only**: nothing is marked sold,
+nothing is written to Shopify. No table, no `db:setup`.
+
+## What it does
+1. Pick From / To (EST days, both included, today by default, at most 31 days — `MAX_DAYS`).
+2. The server reads the Shopify orders **created** on those days, live, on every press
+   (~3 s for a 170-order day; 250 orders a page through `gqlPaced`). Shopify is asked for a
+   UTC range one day wider and each order is kept by its own EST day (`estDate`), so the edge
+   of the day is right in summer and winter.
+3. One row per **sold pair** (`soldPairs`): a line of 2 is two rows. Cancelled orders are left
+   out and counted; so is a pair taken off an order afterwards (`currentQuantity`). An order
+   with more than 10 different lines shows its first 10 and the page says so (`cut`).
+4. The style code is read from the line **title** (`styleFromTitle` — the variant `sku` is an
+   internal number, `shopify.md`); a title with no code falls back to our copy of the Shopify
+   catalogue (`shopifyCopyForSkus`). Still nothing → the row says "Shopify shows no style code".
+5. Our pairs of those style codes are read in one query and paired by `matchSold`.
+6. **Download CSV** = the rows on screen (after the search box and the Show filter), columns in
+   the owner's order: **Shoe name, SKU, Size, Inbounded (EST), Inbounded by**, then Shelf, 1ID,
+   Pair status, Pairs on hand in this size, Batch, Supplier, Shopify order, Sold on, Ordered
+   (EST), Order shipped, Note. File name `sold-pairs-<from>[-to-<to>].csv`.
+
+7. **Download Excel** (the main button; owner 2026-12-11) = the same rows as a workbook: a
+   **Summary** tab (per platform: sold pairs, matched, no pair found, not shipped yet), then
+   **one tab per platform** (GOAT, StockX, Stadium Goods …, biggest first). `soldSheets` →
+   `buildXlsxBook` (`src/lib/xlsx.js`): dark header band, frozen, filter on; the pair status,
+   shelf, "Order shipped" and Note cells are coloured. Tab columns = the CSV's minus "Sold on".
+
+"Inbounded" = `items.created_at` (the scan at receiving) and "Inbounded by" = `items.created_by`.
+
+## Which of our pairs is shown (the rule — `matchSold`)
+Shopify knows a style and a size, **not a 1ID**. So the pair is picked, the same way every time:
+- **SKU**: compared as letters and digits only; any code of a two-code SKU
+  (`315122-111/CW2288-111`); and `original_sku` (a GS pair received as men's, `receiving.md`).
+- **Size**: `sizeMatchKey` (`src/lib/iiExport.js`) — a women's 9 is `9W` however we stored it.
+  When no pair has exactly that size, a pair with the **same number and another letter** is
+  taken and the row says "Our record says size 9": inside one style code that is one shoe
+  written two ways. A size that is not a shoe size ("L") matches as written.
+- **Order not shipped yet** → a pair still on hand (status not sold / shipped / missing /
+  returned): `in_stock` first, then `needs_shelf`, then the rest; oldest inbound first. None on
+  hand → the last pair marked Sold / Shipped, with the note "No pair on hand: …".
+- **Order already shipped** (`displayFulfillmentStatus = FULFILLED`) → a pair already marked
+  Sold / Shipped (latest change first), else one on hand.
+- **One of our pairs is never shown for two rows** of the same list. When every pair is taken
+  the row says so (`found: 'taken'`).
+- `found`: `here` · `gone` · `size` (we have the SKU, never this size) · `none` (SKU not in our
+  records, or no style code) · `taken`.
+
+It is a **pointer for the floor, not a record of the sale**: two pairs of one size are
+interchangeable, and the page never claims the shown 1ID is the one that shipped.
+
+## Measured (2026-12-10 EST, live Shopify + a copy of prod)
+168 orders → 168 pairs: 99 matched to a pair on our records, 53 with a SKU we never inbounded
+(stock from before the app, pre-sell listings), 14 with the SKU but not the size, 1 with no
+style code. Most matched pairs were `needs_shelf` with no shelf — the shelf column is only as
+good as put-away.
+
+## Gotchas
+- Every batch kind is included (in-store, existing stock, pre-sell flags): this is a warehouse
+  list, **not a PH surface**, so `PH_EXCLUDED_KINDS` does not apply. Empty-box batches
+  (`kind = 'boxes'`) are left out.
+- PH accounts get 403 (the page is in the main app only). Add `ph_team` to `requireRole` and a
+  `/ph/sold-pairs` route if PH should pull the file.
+- The match is by order **created** day. An order placed at 11:58 PM EST is that day's.
+- 10 reads a minute per person (`rateLimit`); a throttled or failed Shopify read is an error on
+  the page, never an empty day.

@@ -8727,3 +8727,6 @@ dt .pr-when { display: block; }
 .oef-files { margin: 4px 2px 0; overflow-wrap: anywhere; }
 .oef-dates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 10px; }
 .oef-date { display: flex; flex-direction: column; gap: 2px; }
+.bc-email-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; margin-top: 6px; }
+.bc-email-dates label { display: inline-flex; align-items: center; gap: 4px; }
+.bc-email-dates .input { width: auto; padding: 4px 8px; }

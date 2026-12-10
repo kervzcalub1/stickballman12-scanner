@@ -2478,3 +2478,14 @@ Inventory and the PH grid use (size suffix → the catalogue's gender → the na
 **Display only:** the size stored, priced and sent to the desk is still the catalogue's `8`,
 with `buy_cart_lines.gender` beside it. Not changed: the Telegram card and the PO still print
 the bare size. Test: `e2e/buy-cart.spec.js` "women's sizes carry a W on the size selector".
+
+## Receipt card: a date range on the email search (2026-12-11)
+Owner: "add date filters to the buying request in the receipt parser so that it will be faster to
+search receipt". Under "Find it in the email": **Look in emails from [date] to [date]** (EST, both
+included) + **Any date**. Starts at **the day the request was opened → today** (my call: a receipt
+cannot be older than its request, and unlike the Order Email Finder a buyer must never be told "no
+email" because of a default). Sent as `from` / `to` with `cart/receipt-email`, by the button AND by
+`autoFind`. The server looks inside the range first and in every date when nothing is there
+(`widened` → the card says "found OUTSIDE the dates you set"); mailboxes.md → "A date window".
+Only our own mailbox connection uses the dates; the Make way back ignores them.
+Tests: `e2e/buy-cart.spec.js` ("the email search carries a date range"), `e2e/mailboxes.spec.js`.

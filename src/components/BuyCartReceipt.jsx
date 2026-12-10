@@ -31,7 +31,7 @@ import { parseReceipt, compareReceiptToApproved, RECEIPT_CHATGPT_PROMPT } from '
 import { receiptCheckSentence, checkReceiptRead } from '../lib/receiptCheck.js';
 import { AUTO_FIND_MIN } from '../lib/receiptOrderNumber.js';
 import { receiptAfterRemoval } from '../lib/buycartRules.js';
-import { estDate, estClock } from '../lib/format.js';
+import { estDate, estClock, estToday } from '../lib/format.js';
 
 const money = (n) => (n == null ? '—' : `$${(Number(n) || 0).toFixed(2)}`);
 
@@ -181,6 +181,13 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
   // The order number off the shop's email. A string, never a number: a leading zero is
   // part of it, and adidas / Nike numbers carry letters and dashes.
   const [txn, setTxn] = useState('');
+  // Which days of mail the number is looked for in (EST, both included). It starts at the day the
+  // request was opened, through today: the receipt cannot be older than its request, and a short
+  // window is a quicker search. Nothing inside it → the server looks in every date by itself.
+  const opened = cart.created_at ? estDate(cart.created_at) : '';
+  const [mailFrom, setMailFrom] = useState(opened);
+  const [mailTo, setMailTo] = useState(() => estToday());
+  const mailDates = useRef({}); mailDates.current = { from: mailFrom, to: mailTo };
   // Which email was read — shown above the rows so a wrong match ("that's the tracking
   // email, not the receipt") is caught by the person who knows, before anything is saved.
   const [emailHit, setEmailHit] = useState(null);
@@ -319,7 +326,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     setTxn(id);
     setAuto({ number: id, state: 'searching' });
     try {
-      const r = await api.cartReceiptEmail(cart.id, id, { auto: true });
+      const r = await api.cartReceiptEmail(cart.id, id, { auto: true, ...mailDates.current });
       if (r.file) onChanged();                       // the email is now on file beside the upload
       if (mine !== readNo.current) return;
       if (!r.found) { setAuto({ number: id, state: 'none' }); return; }
@@ -499,7 +506,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
     lastTxn.current = id; finding.current = true;
     setBusy('email'); setErr(''); setNote(''); setEmailHit(null);
     try {
-      const r = await api.cartReceiptEmail(cart.id, id);
+      const r = await api.cartReceiptEmail(cart.id, id, mailDates.current);
       if (!r.found) { setErr(r.error || 'No email with that number.'); return; }
       applyEmailReading(r, id);
     } catch (ex) {
@@ -527,7 +534,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
         // lookup still out for it) is left exactly as it is: it keeps its lock, its rows and
         // its source. Only the message is new.
         const open = rowsNow.current != null;
-        if (!open) setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
+        if (!open) setEmailHit({ ...r.email, store: r.store, filed: !!r.file, widened: r.widened === true, warnings: r.warnings || [] });
         setErr(`Found an email for ${id}${r.email?.subject ? ` (“${r.email.subject}”)` : ''} but nothing on it read as a purchased item — it may not be the receipt. Check the number, or paste the receipt text instead.${open ? ' The lines on screen are unchanged.' : ''}`);
         if (r.file) onChanged();   // the evidence was still filed; the list should show it
         return;
@@ -536,7 +543,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
       // about itself (lines left out, its own NOTE) goes with that reading.
       newRead();
       setErr('');
-      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, warnings: r.warnings || [] });
+      setEmailHit({ ...r.email, store: r.store, filed: !!r.file, widened: r.widened === true, warnings: r.warnings || [] });
       setRows(unchecked(r.rows));
       setStatedTotal(r.statedTotal != null ? String(r.statedTotal) : '');
       setSubtotal(r.subtotal != null ? String(r.subtotal) : '');
@@ -766,6 +773,13 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               {busy === 'email' ? 'Searching…' : 'Find it in the email'}
             </button>
           </form>
+          <div className="bc-email-dates">
+            <span className="muted sm">Look in emails</span>
+            <label><span className="muted xs">from</span> <input type="date" className="input" value={mailFrom} max={mailTo || estToday()} onChange={(e) => setMailFrom(e.target.value)} aria-label="Emails from date" /></label>
+            <label><span className="muted xs">to</span> <input type="date" className="input" value={mailTo} min={mailFrom || undefined} max={estToday()} onChange={(e) => setMailTo(e.target.value)} aria-label="Emails to date" /></label>
+            {(mailFrom || mailTo) && <button type="button" className="btn xs ghost" onClick={() => { setMailFrom(''); setMailTo(''); }}>Any date</button>}
+            <span className="muted xs">EST. A shorter range is a quicker search; if nothing is in it, every date is searched.</span>
+          </div>
           {busy === 'email' && <ReadProgress stage="email" />}
           <textarea className="input bc-paste-box" rows={6} value={text}
             onChange={(e) => setText(e.target.value)}
@@ -821,7 +835,7 @@ export function BuyCartReceipt({ cart, canUpload, canEdit, canRemove, onChanged,
               Read from the email <b>{emailHit.subject || '(no subject)'}</b>
               {emailHit.from ? ` from ${emailHit.from}` : ''}{emailHit.date && !Number.isNaN(new Date(emailHit.date).getTime()) ? ` · ${estDate(emailHit.date)} ${estClock(emailHit.date)} EST` : ''}
               {emailHit.folder && !/all mail/i.test(emailHit.folder) ? ` · in the ${emailHit.folder} folder` : ''}
-              {emailHit.filed ? ' · filed as the receipt' : ''}. If that is not the receipt, cancel and check the number.
+              {emailHit.filed ? ' · filed as the receipt' : ''}{emailHit.widened ? ' · found OUTSIDE the dates you set' : ''}. If that is not the receipt, cancel and check the number.
             </p>
           )}
           <p className="muted sm">

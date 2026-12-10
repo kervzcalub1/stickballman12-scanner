@@ -109,6 +109,11 @@ searched; all failing throws.
 - `lookupReceipt(tid)` hands every hit to the parser's lookup mode (`parseReceiptLookup`, as `y_list`,
   never empty — an empty one would make the parser call Make's Yahoo helper) and returns the same
   payload the scenario did; `payload.mailbox` stays `gmail` / `yahoo`.
+- **A date window** (2026-12-11, `lookupReceipt(tid, { since, before })`, `mail.findReceipt(n, { since, before })`):
+  the search is asked inside it first (Gmail `after:` / `before:` in epoch seconds; IMAP SINCE / BEFORE a
+  day wide, then kept to the exact window by each email's date). Nothing inside → every date is searched
+  as before and the answer carries `widened: true`. So a window can only make a lookup quicker, never
+  lose a receipt. Our own connection only; the Make scenario takes no dates. Used by buying requests.
 - `orderEmails(term)`: **Gmail All Mail only**, ≤ 60 — the same scope as scenario 7082222, on purpose
   (costs and parcel tracking were tuned on it). So these two need a **Gmail** mailbox connected
   (`mailDirect().gmail`); without one they stay on Make.

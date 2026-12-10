@@ -87,14 +87,16 @@ export class MailReader {
   /**
    * An order / transaction number → the shop's email, read as a receipt.
    * -> { found: false, via } | { found: true, payload, via }      via = 'direct' | 'make'
+   * `since` / `before` (Dates) look in that window first — quicker — and in every date when nothing
+   * is there (`widened: true`). Our own connection only: the Make scenario takes no dates.
    * Throws MailError: unconfigured (nothing to ask), misconfigured, timeout, failed.
    */
-  async findReceipt(number, { timeoutMs = 45_000 } = {}) {
+  async findReceipt(number, { timeoutMs = 45_000, since = null, before = null } = {}) {
     const id = String(number || '').trim();
     const hook = this.receiptHook();
     let why = null;
     if ((await mailDirect()).on) {
-      try { return { ...(await lookupReceipt(id)), via: 'direct' }; }
+      try { return { ...(await lookupReceipt(id, { since, before })), via: 'direct' }; }
       catch (e) { why = e; console.warn('[mail] our mailboxes could not answer a receipt lookup:', e.message); }
     }
     if (!hook) throw new MailError(why ? 'failed' : 'unconfigured', why ? 'The mailbox search is not working right now.' : 'Finding receipts by email is not configured on this server.');

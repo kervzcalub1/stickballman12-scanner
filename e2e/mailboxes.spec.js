@@ -178,6 +178,33 @@ test.describe('searching, read by us', () => {
     expect(out.found).toBe(true);
     expect(out.payload.mailbox).toBe('yahoo');
   });
+  test('a receipt by its number inside a date window: the window first, every date when nothing is in it', async () => {
+    const since = new Date('2026-12-09T05:00:00.000Z');
+    const before = new Date('2026-12-10T05:00:00.000Z');
+    const mk = (date) => ({ provider: 'gmail', mailbox: 'b@x.com', folder: '[Gmail]/All Mail', subject: `R ${date}`, from: 'a@b.c', date, text: 'x', html: '' });
+    const parse = async ({ tid, y_list }) => ({ body: JSON.stringify({ ok: true, transaction_id: tid, email: { folder: y_list[0].folder, subject: y_list[0].subject, date: y_list[0].date }, n: y_list.length, items: [] }) });
+    // Inside the window: one search, asked with the window, and only the emails truly inside it are read.
+    let asked = [];
+    const inside = await lookupReceipt('T123', { since, before, io: { parse,
+      search: async (_t, o) => { asked.push(o); return { emails: [mk('2026-12-09T04:00:00.000Z'), mk('2026-12-09T15:00:00.000Z'), mk('2026-12-10T06:00:00.000Z')] }; } } });
+    expect(asked).toEqual([{ perFolder: 5, since, before }]);
+    expect(inside.found).toBe(true);
+    expect(inside.widened).toBeUndefined();
+    expect(inside.payload.n).toBe(1);
+    expect(inside.payload.email.date).toBe('2026-12-09T15:00:00.000Z');
+    // Nothing inside it: every date is searched, and the answer says so.
+    asked = [];
+    const wide = await lookupReceipt('T123', { since, before, io: { parse,
+      search: async (_t, o) => { asked.push(o); return { emails: o.since ? [] : [mk('2026-11-01T15:00:00.000Z')] }; } } });
+    expect(asked).toEqual([{ perFolder: 5, since, before }, { perFolder: 5 }]);
+    expect(wide).toMatchObject({ found: true, widened: true });
+    // Nowhere at all.
+    expect(await lookupReceipt('T123', { since, io: { parse, search: async () => ({ emails: [] }) } })).toEqual({ found: false });
+    // No window: one search, as before.
+    asked = [];
+    await lookupReceipt('T123', { io: { parse, search: async (_t, o) => { asked.push(o); return { emails: [mk('2026-11-01T15:00:00.000Z')] }; } } });
+    expect(asked).toEqual([{ perFolder: 5 }]);
+  });
   test('a refused login is explained, and the password is never in the message', () => {
     const msg = mailErrorText({ authenticationFailed: true, responseText: 'Invalid credentials (Failure)' }, 'gmail');
     expect(msg).toMatch(/APP PASSWORD/);

@@ -32,6 +32,20 @@ nothing is written to Shopify. No table, no `db:setup`.
    `buildXlsxBook` (`src/lib/xlsx.js`): dark header band, frozen, filter on; the pair status,
    shelf, "Order shipped" and Note cells are coloured. Tab columns = the CSV's minus "Sold on".
 
+8. **Oldest / latest inbound** (owner 2026-12-11): every row also carries the oldest and the
+   latest inbound WE HAVE ON RECORD for that SKU + size — date and who — and how many were
+   ever inbounded in it (`oldestAt/By`, `latestAt/By`, `records`). It counts every pair, sold
+   and shipped ones too (it is the history of the size, not what is on hand), and is filled even
+   when every pair is already taken by another row. On the page: one column; in the CSV and on
+   every Excel platform tab: four columns right after "Inbounded by".
+9. **The SKU is a link** → `/inventory?q=<SKU>&size=<size>` (`inventoryLink`). Inventory searches
+   the SKU (all time — a `q` with no dates), then opens each row that has that size narrowed to
+   it (`?size=`, read ONCE in `Inventory.jsx`; sizes compared without spaces / case / "US").
+   The other sizes are the chips on the row; "Show all" widens. The size is NOT put in the
+   search box: Inventory's search matches VIN / SKU / name / UPC / shelf, not size, so a size
+   there would empty the result. That effect is a hook and must stay ABOVE the detail view's
+   early return in `Inventory.jsx` (below it, the single-pair view crashes — it did, once).
+
 "Inbounded" = `items.created_at` (the scan at receiving) and "Inbounded by" = `items.created_by`.
 
 ## Which of our pairs is shown (the rule — `matchSold`)

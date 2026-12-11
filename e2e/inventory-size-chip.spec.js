@@ -71,3 +71,21 @@ test('tapping a size chip narrows the row to that size, and again widens it', as
   // …and the row stayed open throughout — a chip never toggles the accordion shut.
   await expect(detail).toBeVisible();
 });
+
+// Sold Pairs links a SKU here as `?q=<SKU>&size=<size>` (docs/context/sold-pairs.md): the search
+// is the SKU, the row opens narrowed to that size, and the other sizes are still one click away.
+test('a link that names a size opens the SKU with that size picked', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto(`/inventory?q=${SKU}&size=9w`);            // the spelling differs: sizes match loosely
+  const detail = page.locator('.inv-detail').first();
+  await expect(detail).toBeVisible();
+  await expect(page.getByPlaceholder(/Scan a VIN or shelf/i)).toHaveValue(SKU);
+  await expect(detail.locator('.inv-unit-row')).toHaveCount(1);
+  await expect(detail.locator('.szq-chip.pick.on')).toHaveText(/9W/);
+  await detail.getByRole('button', { name: /Show all 4/ }).click();
+  await expect(detail.locator('.inv-unit-row')).toHaveCount(4);
+  // The single-pair view (its own early return) still opens: the new code must not break it.
+  await page.goto(`/inventory?q=${SKU}`);
+  await expect(page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first()).toBeVisible();
+  await expect(page.locator('.szq-chip.pick.on')).toHaveCount(0);
+});

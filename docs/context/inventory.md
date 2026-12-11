@@ -444,3 +444,8 @@ URL, so the mount effect reads it and clears the default week. ‹ › and Today
 `GET /api/items/query` answers `capped` + `limit` (2,000): it asks for one row more than it
 shows, and the page prints "Showing the first 2,000 pairs — more match" above totals that
 then cover only those rows. E2E: `e2e/inventory-alltime-batch-search.spec.js`.
+
+## A link that names a size (`?q=<SKU>&size=<size>`, 2026-12-11)
+Sold Pairs links each SKU here (`sold-pairs.md`). `?size=` is read once after the search
+answers: every row that has that size is opened narrowed to it (the same thing as tapping its
+size chip). It is not a search term. Test: `e2e/inventory-size-chip.spec.js`.

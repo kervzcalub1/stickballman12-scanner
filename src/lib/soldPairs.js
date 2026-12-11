@@ -105,7 +105,7 @@ export function matchSold(pairs = [], items = []) {
   }
   const used = new Set();
   return pairs.map((p) => {
-    const row = { ...p, vin: '', inboundedAt: null, inboundedBy: '', shelf: '', status: '', batch: '', supplier: '', onHand: 0, found: 'none', note: '' };
+    const row = { ...p, vin: '', inboundedAt: null, inboundedBy: '', oldestAt: null, oldestBy: '', latestAt: null, latestBy: '', records: 0, shelf: '', status: '', batch: '', supplier: '', onHand: 0, found: 'none', note: '' };
     if (!p.sku) { row.note = 'Shopify shows no style code for this shoe'; return row; }
     const same = byCode.get(codeKey(p.sku)) || [];
     if (!same.length) { row.note = 'No pair with this SKU in our records'; return row; }
@@ -113,6 +113,11 @@ export function matchSold(pairs = [], items = []) {
     let loose = false;
     if (!fits.length) { fits = same.filter((it) => sizeFit(p, it) === 'number'); loose = fits.length > 0; }
     if (!fits.length) { row.found = 'size'; row.note = 'We have this SKU, but never in this size'; return row; }
+    // The oldest and the latest inbound we have on record for this SKU + size — every pair, whatever
+    // became of it (owner, 2026-12-11): the age of the stock, and who to ask about each end of it.
+    const byAge = [...fits].sort((a, b) => time(a.created_at) - time(b.created_at));
+    const first = byAge[0]; const last = byAge[byAge.length - 1];
+    Object.assign(row, { oldestAt: first.created_at, oldestBy: first.created_by || '', latestAt: last.created_at, latestBy: last.created_by || '', records: fits.length });
     const here = fits.filter((it) => !NOT_HERE.includes(it.status));
     row.onHand = here.length;
     const free = (list) => list.filter((it) => !used.has(it.vin));
@@ -139,16 +144,20 @@ export function matchSold(pairs = [], items = []) {
 
 export const stamp = (t) => (t ? `${estDate(t)} ${estTime(t)}` : '');
 
+/** Inventory, searched for this SKU with this size picked (the other sizes stay one click away). */
+export const inventoryLink = (sku, size) => `/inventory?${new URLSearchParams({ q: String(sku || '').trim(), ...(String(size || '').trim() ? { size: String(size).trim() } : {}) }).toString()}`;
+
 // The file. The owner's order first: shoe name, SKU, size, inbounded, inbounded by.
 export const CSV_COLS = [
   ['name', 'Shoe name'], ['sku', 'SKU'], ['size', 'Size'], ['inbounded', 'Inbounded (EST)'], ['inboundedBy', 'Inbounded by'],
+  ['oldest', 'Oldest inbound (EST)'], ['oldestBy', 'Oldest inbound by'], ['latest', 'Latest inbound (EST)'], ['latestBy', 'Latest inbound by'],
   ['shelf', 'Shelf'], ['vin', '1ID'], ['statusLabel', 'Pair status'], ['onHand', 'Pairs on hand in this size'],
   ['batch', 'Batch'], ['supplier', 'Supplier'], ['order', 'Shopify order'], ['channel', 'Sold on'],
   ['ordered', 'Ordered (EST)'], ['shippedLabel', 'Order shipped'], ['note', 'Note'],
 ];
 export function soldCsv(rows = [], statusLabel = (s) => s) {
   return toCsv(CSV_COLS, rows.map((r) => ({
-    ...r, inbounded: stamp(r.inboundedAt), ordered: stamp(r.orderedAt),
+    ...r, inbounded: stamp(r.inboundedAt), oldest: stamp(r.oldestAt), latest: stamp(r.latestAt), ordered: stamp(r.orderedAt),
     statusLabel: r.status ? statusLabel(r.status) : '', shippedLabel: r.shipped ? 'Yes' : 'No',
   })));
 }
@@ -157,7 +166,7 @@ export const soldCsvName = (from, to) => `sold-pairs-${from}${to && to !== from 
 // ── The Excel file: a Summary tab, then one tab per platform (owner, 2026-12-11) ──────
 // Same rows and the same column order as the CSV, minus "Sold on" (the tab says it). Built by
 // src/lib/xlsx.js: dark header band, frozen, filter on, columns sized to their text.
-// A tone is given the row's CELLS (xlsx.js), so these read by position: 5 shelf · 6 1ID · 7 status · 13 shipped · 14 note.
+// A tone is given the row's CELLS (xlsx.js), so these read by position: 9 shelf · 10 1ID · 11 status · 17 shipped · 18 note.
 const sheetName = (s, taken) => {
   const base = String(s || 'Shopify').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 28) || 'Shopify';
   let name = base; let n = 2;
@@ -174,15 +183,17 @@ export function soldSheets(rows = [], statusLabel = (s) => s) {
   const columns = [
     { label: 'Shoe name', type: 'text', maxWidth: 52 }, { label: 'SKU', type: 'text' }, { label: 'Size', type: 'text' },
     { label: 'Inbounded (EST)', type: 'text' }, { label: 'Inbounded by', type: 'text' },
-    { label: 'Shelf', type: 'text', tone: (c) => (c[5] ? 'info' : null) }, { label: '1ID', type: 'text' },
-    { label: 'Pair status', type: 'text', tone: (c) => (!c[6] ? null : /^(sold|shipped|missing|returned)$/i.test(c[7]) ? 'warn' : 'good') },
+    { label: 'Oldest inbound (EST)', type: 'text' }, { label: 'Oldest inbound by', type: 'text' },
+    { label: 'Latest inbound (EST)', type: 'text' }, { label: 'Latest inbound by', type: 'text' },
+    { label: 'Shelf', type: 'text', tone: (c) => (c[9] ? 'info' : null) }, { label: '1ID', type: 'text' },
+    { label: 'Pair status', type: 'text', tone: (c) => (!c[10] ? null : /^(sold|shipped|missing|returned)$/i.test(c[11]) ? 'warn' : 'good') },
     { label: 'Pairs on hand in this size', type: 'int' },
     { label: 'Batch', type: 'text' }, { label: 'Supplier', type: 'text' }, { label: 'Shopify order', type: 'text' },
     { label: 'Ordered (EST)', type: 'text' },
-    { label: 'Order shipped', type: 'text', tone: (c) => (c[13] === 'Yes' ? 'muted' : 'warn') },
-    { label: 'Note', type: 'text', maxWidth: 60, tone: (c) => (c[14] ? 'bad' : null) },
+    { label: 'Order shipped', type: 'text', tone: (c) => (c[17] === 'Yes' ? 'muted' : 'warn') },
+    { label: 'Note', type: 'text', maxWidth: 60, tone: (c) => (c[18] ? 'bad' : null) },
   ];
-  const cells = (r) => [r.name, r.sku, r.size, stamp(r.inboundedAt), r.inboundedBy, r.shelf, r.vin, r.status ? statusLabel(r.status) : '', r.onHand,
+  const cells = (r) => [r.name, r.sku, r.size, stamp(r.inboundedAt), r.inboundedBy, stamp(r.oldestAt), r.oldestBy, stamp(r.latestAt), r.latestBy, r.shelf, r.vin, r.status ? statusLabel(r.status) : '', r.onHand,
     r.batch, r.supplier, r.order, stamp(r.orderedAt), r.shipped ? 'Yes' : 'No', r.note];
   return [
     {

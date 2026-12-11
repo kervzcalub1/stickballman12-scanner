@@ -372,7 +372,7 @@ function EndedTab({ onSignOut }) {
       {!ends ? <p className="muted">Loading…</p> : !ends.length ? <p className="muted">Nothing ended from here yet.</p> : (
         <div className="ebl-orphans">
           {ends.map((e) => (
-            <div key={e.id} className="ebl-orphan">
+            <div key={e.id} className="ebl-orphan ebl-ended">
               <span className={`ebl-note ${e.ok ? 'ok' : 'bad'}`}>{e.ok ? 'Ended' : 'Failed'}</span>
               <span className="ebl-orphan-main">
                 <span className="ebl-title">{e.title || `#${e.item_id}`}</span>

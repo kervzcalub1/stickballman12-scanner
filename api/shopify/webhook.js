@@ -8,12 +8,16 @@
 //   products/delete — the product is off on SHEIN Listings at once.
 //   Every one of these also refreshes Shopify Listings' stored copy of that product
 //   (api/_lib/listings-watch.js — the page no longer reads Shopify live on open).
+//   orders/create · orders/updated (· cancelled, fulfilled, paid, edited if subscribed) — the order is
+//     read again by id and saved to the stored order copies at once: the cancellations order index and
+//     POIZON orders (api/_lib/shopify-orders-hook.js). Their timed syncs stay on as the backstop.
 // No app login: Shopify's HMAC over the raw body is the proof. Answers 200 at once and works after.
 import { applySecurity, rateLimit, send } from '../_lib/util.js';
 import { shopifyWebhookValid, shopifySkuForInventoryItem } from '../_lib/shopify.js';
 import { queuePush } from '../_lib/shein-live.js';
 import { listingProductChanged, listingProductDeleted } from '../_lib/shein-listing.js';
 import { ebaySyncEnqueue } from '../_lib/db.js';
+import { queueShopifyOrder } from '../_lib/shopify-orders-hook.js';
 import { queueShopifyListingProduct, shopifyListingStockChanged, shopifyListingProductDeleted } from '../_lib/listings-watch.js';
 
 // What each topic calls — swappable in tests (e2e/shein-listings.spec.js proves the inventory path
@@ -22,6 +26,8 @@ export const HOOK = {
   shopifySkuForInventoryItem, queuePush, listingProductChanged, listingProductDeleted, ebaySyncQueue: ebaySyncEnqueue,
   // Shopify Listings' stored copy (api/_lib/listings-watch.js): the changed product is re-read and saved.
   shopifyListing: { product: queueShopifyListingProduct, stock: shopifyListingStockChanged, deleted: shopifyListingProductDeleted },
+  // The stored order copies (api/_lib/shopify-orders-hook.js): the order is queued, read by id, saved.
+  orderChanged: queueShopifyOrder,
 };
 
 // eBay Sync (docs/context/ebay-sync.md) hears the same topics, BESIDE SHEIN's path: it only inserts into
@@ -36,6 +42,13 @@ const toListingCopy = (hook, fn, arg) => {
 };
 
 export async function routeShopifyWebhook(topic, body, hook = HOOK) {
+  // An order was made or changed. Only queues (no Shopify call, no DB here); a deleted order has nothing to read.
+  if (topic.startsWith('orders/')) {
+    if (topic === 'orders/delete' || !hook.orderChanged) return { ignored: true };
+    let queued = false;
+    try { queued = !!hook.orderChanged(body); } catch (e) { console.error('[shopify-orders-hook] queue', e.message); }
+    return { order: queued ? 'queued' : 'ignored' };
+  }
   if (topic === 'inventory_levels/update' && body?.inventory_item_id) toListingCopy(hook, 'stock', body.inventory_item_id);
   if ((topic === 'products/create' || topic === 'products/update') && body?.id) toListingCopy(hook, 'product', body.id);
   if (topic === 'products/delete' && body?.id) toListingCopy(hook, 'deleted', body.id);

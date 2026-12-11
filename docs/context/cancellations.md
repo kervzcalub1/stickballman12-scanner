@@ -292,7 +292,9 @@ the nested lists cost ~11 points an order and a query may ask for 1,000), `order
 `numbers_canon`, `trackings`, `lines` (style from the title via `styleFromTitle`, size, name).
 Our own web store and POIZON are not kept. First run = 30 days (~110 pages, a few minutes, in
 runs of 80 pages); then every 5 min (`SHOPIFY_ORDER_INDEX_MIN`); rows older than 75 days are
-dropped. **Production only** by default (`SHOPIFY_ORDER_INDEX=on|off`); state in
+dropped. A changed order is also saved within seconds by the orders webhook
+(`api/_lib/shopify-orders-hook.js`, `shopify.md` "Orders in real time"); the timed run is the backstop.
+**Production only** by default (`SHOPIFY_ORDER_INDEX=on|off`); state in
 `app_settings.shopify_order_index_sync`. Read-only on Shopify. `knownOrdersFor` asks it LAST,
 so an order we hold first-hand (eBay, SHEIN, pre-sell) is the one a number matches; a database
 without the table yet answers "no match", not an error.

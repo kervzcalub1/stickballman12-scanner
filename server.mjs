@@ -248,6 +248,13 @@ import('./api/_lib/shopify-order-index.js')
   .then(() => import('./api/_lib/sg-slips.js')).then((m) => m.startSgSlipsWorker())
   .catch((e) => console.error('[shopify-order-index] failed to start:', e.message));
 
+// Shopify orders in real time — makes sure the orders/create + orders/updated webhooks exist, so
+// both stored order copies above are saved the moment an order changes (docs/context/shopify.md).
+// On wherever a timed order sync is on (production by default); SHOPIFY_ORDERS_HOOK=on|off overrides.
+import('./api/_lib/shopify-orders-hook.js')
+  .then((m) => m.startShopifyOrdersHook())
+  .catch((e) => console.error('[shopify-orders-hook] failed to start:', e.message));
+
 // Order cancellations — answers a batch of photos a restart cut off (docs/context/cancellations.md).
 // Production only by default: dev and prod share one Telegram bot.
 import('./api/_lib/cancellations-worker.js')

@@ -15,7 +15,7 @@ import {
   dbConfigured, getPresellListing, getPresellStock, setPresellStockQty, upsertPresellStock, updatePresellListing, movePresellListing,
   updatePresellStockDetails, getPoBrief, setPresellCompBase, setPresellLock, presellPoCap, bumpPresellStockPo, movePresellStockPo,
   getPoBoxBrief, setPresellBoxLines, addPresellBoxUnknown, presellPoBoxGrid, createPo, linkPresellToNewPo, poCodesByTracking, deleteEmptyPo,
-  insertPresellEntry,
+  insertPresellEntry, setPresellStockPoSplit, trimPresellStockPo, presellStockLinks,
 } from '../_lib/db.js';
 import { registerTracking } from '../_lib/tracking.js';
 import { cleanCostStack, cleanShelf, parseTrackingList, presellUnitCost } from '../../src/lib/presellDetails.js';
@@ -63,7 +63,36 @@ async function detailsAction(res, b, actor) {
   const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
   const common = {};
   if (has('supplier')) common.supplier = String(b.supplier ?? '').trim().slice(0, 80) || null;
-  if (has('poId')) {
+  // SEVERAL ORDERS (owner, 2026-12-12): poSplit = { [stockId]: [{ poId, qty }] } sets each
+  // size's pairs per purchase order exactly, and wins over poId. Checked in full before
+  // anything is written.
+  let split = null;
+  if (b.poSplit && typeof b.poSplit === 'object') {
+    split = new Map();
+    const known = new Map();
+    for (const id of ids) {
+      const raw = b.poSplit[id];
+      if (!Array.isArray(raw)) continue;
+      const stock = await getPresellStock(id);
+      if (!stock) continue;
+      if (raw.length > 12) return send(res, 400, { ok: false, error: 'At most 12 purchase orders for one size.' });
+      const by = new Map();
+      for (const l of raw) {
+        const poId = Number(l?.poId); const qty = Number(l?.qty);
+        if (!Number.isSafeInteger(poId) || poId <= 0) return send(res, 400, { ok: false, error: 'Which purchase order?' });
+        if (!Number.isInteger(qty) || qty < 0 || qty > 999) return send(res, 400, { ok: false, error: `Size ${stock.size}: the pairs on each order have to be a whole number.` });
+        if (by.has(poId)) return send(res, 400, { ok: false, error: 'The same purchase order is picked twice.' });
+        if (!known.has(poId)) known.set(poId, await getPoBrief(poId));
+        if (!known.get(poId)) return send(res, 400, { ok: false, error: 'That purchase order no longer exists.' });
+        by.set(poId, qty);
+      }
+      const total = [...by.values()].reduce((n, q) => n + q, 0);
+      if (total > Number(stock.qty)) {
+        return send(res, 400, { ok: false, code: 'split_over', error: `Size ${stock.size} has ${stock.qty} pair${Number(stock.qty) === 1 ? '' : 's'} — ${total} were put on orders.` });
+      }
+      split.set(id, [...by].map(([poId, qty]) => ({ poId, qty })));
+    }
+  } else if (has('poId')) {
     const poId = Number(b.poId) > 0 ? Number(b.poId) : null;
     if (poId && !(await getPoBrief(poId))) return send(res, 400, { ok: false, error: 'That purchase order no longer exists.' });
     common.po_id = poId;
@@ -75,7 +104,7 @@ async function detailsAction(res, b, actor) {
   const cost = b.cost && typeof b.cost === 'object' ? b.cost : null;
   const stack = cost ? cleanCostStack(cost.costStack) : null;
   const shelfFor = cost?.shelf && typeof cost.shelf === 'object' ? cost.shelf : {};
-  if (!Object.keys(common).length && !cost) return send(res, 400, { ok: false, error: 'Nothing to change.' });
+  if (!Object.keys(common).length && !cost && !split?.size) return send(res, 400, { ok: false, error: 'Nothing to change.' });
   const rows = [];
   for (const id of ids) {
     const stock = await getPresellStock(id);
@@ -92,6 +121,7 @@ async function detailsAction(res, b, actor) {
     if (Object.prototype.hasOwnProperty.call(common, 'po_id') && Number(stock.po_id || 0) !== Number(common.po_id || 0)) {
       await movePresellStockPo(id, stock.po_id ? Number(stock.po_id) : null, common.po_id, Number(stock.qty));
     }
+    if (split?.has(id)) await setPresellStockPoSplit(id, split.get(id), actor);
     rows.push(await updatePresellStockDetails(id, patch, actor));
   }
   if (!rows.length) return send(res, 404, { ok: false, error: 'Those stock rows no longer exist.' });
@@ -224,7 +254,11 @@ async function stockAction(res, b, actor) {
       }
     }
     await setPresellStockQty(id, qty, actor);
-    if (stock.po_id && delta) await bumpPresellStockPo(id, Number(stock.po_id), delta);
+    // Fewer pairs on a size that is on SEVERAL orders: the newest order gives them back (the
+    // oldest is the one already selling), and only as far as the orders hold more than the row.
+    const onMany = delta < 0 && (await presellStockLinks([id])).filter((l) => Number(l.qty) > 0).length > 1;
+    if (onMany) await trimPresellStockPo(id);
+    else if (stock.po_id && delta) await bumpPresellStockPo(id, Number(stock.po_id), delta);
     // History: more pairs entered on an existing size (a cut isn't an entry). Best effort.
     if (delta > 0) {
       await insertPresellEntry({ kind: 'pairs', inTransit: !!stock.in_transit, supplier: stock.supplier, poId: stock.po_id ? Number(stock.po_id) : null,

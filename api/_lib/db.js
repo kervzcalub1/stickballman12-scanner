@@ -11978,7 +11978,8 @@ export async function presellPoOptions() {
   return await db()`
     SELECT p.id, p.po_code, p.supplier_name, p.status, p.tag_code, p.created_at,
            ARRAY(SELECT b.tracking_number FROM po_boxes b WHERE b.po_id = p.id AND b.tracking_number IS NOT NULL AND b.tracking_number <> ''
-                  ORDER BY b.box_number NULLS LAST, b.id) AS tracking_numbers
+                  ORDER BY b.box_number NULLS LAST, b.id) AS tracking_numbers,
+           ARRAY(SELECT x.batch_code FROM batches x WHERE x.po_id = p.id ORDER BY x.id) AS batch_codes
       FROM purchase_orders p
      WHERE p.status <> 'closed'
      ORDER BY (p.status = 'reconciled'), p.created_at DESC LIMIT 400`;
@@ -12105,6 +12106,79 @@ export async function bumpPresellStockPo(stockId, poId, delta) {
     ON CONFLICT (stock_id, po_id) DO UPDATE SET qty = greatest(0, presell_stock_po.qty + ${delta})`;
 }
 
+// SEVERAL ORDERS FOR ONE SIZE (owner, 2026-12-12): one supplier, the same shoe on more than
+// one purchase order, landing on different days. presell_stock_po already holds pairs per
+// (row, order); these let ✎ Cost & shipment set that split by hand.
+// Every order a row is on, oldest order first, with the pairs listed against each.
+export async function presellStockLinks(stockIds) {
+  const ids = [...new Set((stockIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+  if (!ids.length) return [];
+  return await db()`
+    SELECT x.stock_id, x.po_id, x.qty, p.po_code, p.status
+      FROM presell_stock_po x JOIN purchase_orders p ON p.id = x.po_id
+     WHERE x.stock_id = ANY(${ids}::bigint[]) ORDER BY x.stock_id, x.po_id`;
+}
+// Set a row's orders exactly: `links` = [{ poId, qty }] (qty > 0). Orders not named are
+// unlinked. The row keeps pointing at its current order while that one is still named, else
+// at the NEWEST one (pairs added later are most likely the latest buy). Sales are then
+// re-counted, oldest order first (reassignPresellSalesPo).
+export async function setPresellStockPoSplit(stockId, links, actor) {
+  const sql = db();
+  const want = (links || []).filter((l) => Number(l.qty) > 0);
+  const ids = want.map((l) => Number(l.poId));
+  const row = (await sql`SELECT po_id FROM presell_stock WHERE id = ${stockId}`)[0];
+  if (!row) return;
+  const current = ids.includes(Number(row.po_id)) ? Number(row.po_id) : (ids.length ? Math.max(...ids) : null);
+  const queries = [sql`DELETE FROM presell_stock_po WHERE stock_id = ${stockId} AND NOT (po_id = ANY(${ids}::bigint[]))`];
+  for (const l of want) {
+    queries.push(sql`
+      INSERT INTO presell_stock_po (stock_id, po_id, qty) VALUES (${stockId}, ${Number(l.poId)}, ${Number(l.qty)})
+      ON CONFLICT (stock_id, po_id) DO UPDATE SET qty = EXCLUDED.qty`);
+  }
+  // What was posted as "at risk" was about the old split; the new one is said afresh.
+  queries.push(sql`UPDATE presell_stock SET po_id = ${current}, at_risk_alerted = NULL, updated_by = ${actor}, updated_at = now() WHERE id = ${stockId}`);
+  await sql.transaction(queries);
+  await reassignPresellSalesPo(stockId);
+}
+// Which order each sale of a row counts against: the oldest order fills first (it lands
+// first), in the order the pairs sold. Sales past what the orders hold stay on the row's
+// current order. A cancelled sale is no sale and keeps what it had.
+export async function reassignPresellSalesPo(stockId) {
+  const sql = db();
+  const links = await sql`SELECT po_id, qty FROM presell_stock_po WHERE stock_id = ${stockId} AND qty > 0 ORDER BY po_id`;
+  if (!links.length) return;
+  const current = (await sql`SELECT po_id FROM presell_stock WHERE id = ${stockId}`)[0]?.po_id ?? null;
+  const sales = await sql`
+    SELECT id FROM presell_sales WHERE stock_id = ${stockId} AND ship_state IS DISTINCT FROM 'cancelled'
+     ORDER BY sold_at NULLS LAST, id`;
+  const by = new Map();
+  let i = 0; let used = 0;
+  for (const s of sales) {
+    while (i < links.length && used >= Number(links[i].qty)) { i += 1; used = 0; }
+    const po = i < links.length ? Number(links[i].po_id) : (current != null ? Number(current) : null);
+    if (i < links.length) used += 1;
+    if (po == null) continue;
+    if (!by.has(po)) by.set(po, []);
+    by.get(po).push(Number(s.id));
+  }
+  for (const [po, ids] of by) await sql`UPDATE presell_sales SET po_id = ${po} WHERE id = ANY(${ids}::bigint[]) AND po_id IS DISTINCT FROM ${po}`;
+}
+// A row's pairs were cut (Pairs…): its orders can't hold more than the row does. The
+// newest order gives pairs back first.
+export async function trimPresellStockPo(stockId) {
+  const sql = db();
+  const row = (await sql`SELECT qty FROM presell_stock WHERE id = ${stockId}`)[0];
+  if (!row) return;
+  const links = await sql`SELECT po_id, qty FROM presell_stock_po WHERE stock_id = ${stockId} ORDER BY po_id DESC`;
+  let over = links.reduce((n, l) => n + Number(l.qty), 0) - Number(row.qty);
+  for (const l of links) {
+    if (over <= 0) break;
+    const take = Math.min(over, Number(l.qty));
+    if (take > 0) await sql`UPDATE presell_stock_po SET qty = qty - ${take} WHERE stock_id = ${stockId} AND po_id = ${l.po_id}`;
+    over -= take;
+  }
+}
+
 // Where each pre-sell link stands against its PO: one row per (stock row, PO) — a link in
 // presell_stock_po, or a row pointing at the PO with nothing recorded against it yet.
 //   listed     pairs pre-listed against THIS PO by this row; listed_all = every row of the size
@@ -12141,6 +12215,11 @@ export async function presellPoStatus(poIds) {
       SELECT coalesce(i.original_sku, i.sku) AS sku, coalesce(i.original_size, i.size) AS size, count(*)::int AS n
         FROM items i JOIN batches b ON b.id = i.batch_id
        WHERE b.po_id = ${poId} GROUP BY 1, 2`;
+    // The batch(es) the order is being / was received on (owner, 2026-12-12: "which one is
+    // already there, and on what batch") — `open` = still being received.
+    const batches = (await sql`
+      SELECT b.id, b.batch_code, b.status, (SELECT count(*) FROM items i WHERE i.batch_id = b.id)::int AS pairs
+        FROM batches b WHERE b.po_id = ${poId} ORDER BY b.id`).map((b) => ({ id: Number(b.id), batch_code: b.batch_code, open: b.status === 'open', pairs: b.pairs }));
     const lineSkus = (await sql`SELECT sku FROM po_lines WHERE po_id = ${poId}`).map((r) => rcCodes(r.sku));
     const canon = rcCodeGroups([...lineSkus, ...recv.map((r) => rcCodes(r.sku)), ...mine.map((l) => rcCodes(l.sku))]);
     const canonOf = (k, z) => `${canon(rcCodes(k))}|${rcSizeNum(z)}`;
@@ -12162,6 +12241,7 @@ export async function presellPoStatus(poIds) {
         over_cap: expected != null && (listedBy.get(k) || 0) > expected,
         sold: l.sold, received, arrived_any: Number(l.arrived_qty) || 0,
         // Never more than the sales still waiting to ship: one that shipped found its pair.
+        batches,
         landed, at_risk: landed ? Math.min(Number(l.unshipped) || 0, Math.max(0, l.sold - received)) : 0,
         at_risk_alerted: l.at_risk_alerted == null ? null : Number(l.at_risk_alerted),
       });
@@ -12645,7 +12725,14 @@ export async function recordPresellSale({ listing, platform, orderId, priceCents
     VALUES (${listing.stock_id}, ${listing.id}, ${platform}, ${orderId}, ${priceCents}, ${payoutCents}, ${soldAt}::timestamptz, ${JSON.stringify(raw || {})}::jsonb,
             -- The PO the row is listed against at the moment of the sale, so "sold for this
             -- PO" still counts after the row is re-pointed (store-orders-plan §8b).
-            (SELECT po_id FROM presell_stock WHERE id = ${listing.stock_id}))
+            -- A size on SEVERAL orders: the oldest order that still has an unsold pair (it lands
+            -- first), else the order the row points at.
+            coalesce((SELECT x.po_id FROM presell_stock_po x
+                       WHERE x.stock_id = ${listing.stock_id}
+                         AND x.qty > (SELECT count(*) FROM presell_sales ps
+                                       WHERE ps.stock_id = x.stock_id AND ps.po_id = x.po_id AND ps.ship_state IS DISTINCT FROM 'cancelled')
+                       ORDER BY x.po_id LIMIT 1),
+                     (SELECT po_id FROM presell_stock WHERE id = ${listing.stock_id})))
     ON CONFLICT (platform, order_id) DO NOTHING RETURNING id`;
   if (!ins[0]) return null;
   await sql.transaction([

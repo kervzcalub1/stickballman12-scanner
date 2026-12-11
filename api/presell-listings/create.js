@@ -6,7 +6,7 @@
 // Nothing touches inventory or Shopify. Prices are whole US dollars per platform.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, upsertPresellStock, getPoBrief, presellPoCap, bumpPresellStockPo, presellStockBySkuSize, insertPresellEntry } from '../_lib/db.js';
-import { topUp } from '../_lib/presell-create.js';
+import { topUp, fitPresellLinesToOrders } from '../_lib/presell-create.js';
 import { aliasListingKey } from '../_lib/alias.js';
 import { stockxConfigured } from '../_lib/stockx.js';
 import { cleanCostStack, cleanShelf, parseTrackingList, presellUnitCost } from '../../src/lib/presellDetails.js';
@@ -78,22 +78,7 @@ export default async function handler(req, res) {
     // the shelf price alone (owner, 2026-10-25: shelf is a cost on its own).
     l.unitCost = presellUnitCost(l.shelfPrice, costStack || had?.cost_stack || null);
   }
-  {
-    const adding = new Map();
-    for (const l of lines) {
-      if (!l.poId) continue;
-      const po = await getPoBrief(l.poId);
-      const k = `${l.poId}|${l.sku}|${l.size}`;
-      const cap = await presellPoCap(l.poId, l.sku, l.size);
-      const before = adding.get(k) || 0;
-      adding.set(k, before + l.qty);
-      if (!cap.hasList) { if (!warnings.length) warnings.push(`⚠ ${po.po_code} has no list yet — nothing to check these pairs against.`); continue; }
-      if (cap.listed + before + l.qty > cap.expected) {
-        return send(res, 409, { ok: false, code: 'over_po', error:
-          `${po.po_code} lists ${cap.expected} of ${l.sku} size ${l.size} — ${cap.listed + before} already pre-listed, you're adding ${l.qty}.` });
-      }
-    }
-  }
+  warnings.push(...await fitPresellLinesToOrders(lines));
   if (lines.some((l) => l.want.alias) && !aliasListingKey()) return send(res, 503, { ok: false, error: 'Alias listing is not configured on the server.' });
   if (lines.some((l) => l.want.stockx) && !stockxConfigured()) return send(res, 503, { ok: false, error: 'StockX is not configured on the server.' });
 
@@ -118,7 +103,7 @@ export default async function handler(req, res) {
     for (const l of lines) {
       const stock = await upsertPresellStock({ sku: l.sku, size: l.size, name: l.name, image: l.image, upc: l.upc, addQty: l.qty, inTransit, transitNote, expectedOn,
         shelfPrice: l.shelfPrice, unitCost: l.unitCost, costStack: l.shelfPrice != null ? costStack : null, supplier, poId, trackingNumbers }, actor);
-      if (l.poId) await bumpPresellStockPo(Number(stock.id), l.poId, l.qty);
+      if (l.poId && l.poQty > 0) await bumpPresellStockPo(Number(stock.id), l.poId, l.poQty);
       const row = { sku: l.sku, size: l.size, stockId: Number(stock.id) };
       out.push(row); // pushed first: its pairs are in Stock now, so the history keeps it even if a listing call throws
       for (const [platform, priceCents] of Object.entries(l.want)) {

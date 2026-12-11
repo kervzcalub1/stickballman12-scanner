@@ -168,11 +168,20 @@ export async function checkReleased(opts = {}) {
 // ORDERS AT RISK (store-orders-plan §4.9 b). Once a PO has landed, a pair sold against it
 // that never arrived on it is an order we can't fill — say so in the pre-sell group, once
 // per change of the number (presell_stock.at_risk_alerted), and again when it clears.
-// Only the row's CURRENT PO is checked: that is the one its listings are selling against.
+// The row's CURRENT PO is checked, and — for a size split over several orders — every other
+// order that still has pairs listed against it (owner, 2026-12-12: the older order lands
+// first, and it is not the current one). A row's number is the sum over its landed orders;
+// a link left at 0 pairs (re-pointed long ago) stays out, as before.
 export async function checkAtRisk(opts = {}) {
   if (!(opts.enabled ?? arrivalsEnabled())) return [];
-  const status = (await presellPoStatus(await presellLinkedPoIds())).filter((x) => x.current && x.landed);
-  const changed = status.filter((x) => x.at_risk !== (x.at_risk_alerted ?? 0));
+  const status = (await presellPoStatus(await presellLinkedPoIds())).filter((x) => (x.current || x.listed > 0) && x.landed);
+  const total = new Map();
+  for (const x of status) total.set(x.stock_id, (total.get(x.stock_id) || 0) + x.at_risk);
+  const split = new Set(status.filter((x) => !x.current).map((x) => x.stock_id));
+  // One order: as before. Several: every landed order of a row whose total changed that has
+  // something to say (at risk, or the row is now fully covered).
+  const changed = status.filter((x) => total.get(x.stock_id) !== (x.at_risk_alerted ?? 0)
+    && (!split.has(x.stock_id) || x.at_risk > 0 || total.get(x.stock_id) === 0));
   if (!changed.length) return [];
   const RULE = '━━━━━━━━━━━━━━━━';
   const lines = [{ b: '⚠️ PRE-SOLD ORDERS AT RISK — the shipment came in short' }, ''];
@@ -187,6 +196,6 @@ export async function checkAtRisk(opts = {}) {
   lines.push('Find the pairs, or cancel / refund those orders before the ship-by date.');
   let sent = true;
   try { await (opts.send || sendPresellSale)(lines); } catch (e) { sent = false; console.error('[presell-arrival] at-risk message failed:', e.message); }
-  if (sent) for (const x of changed) await setPresellAtRiskAlerted(x.stock_id, x.at_risk);
+  if (sent) for (const x of changed) await setPresellAtRiskAlerted(x.stock_id, total.get(x.stock_id));
   return changed;
 }

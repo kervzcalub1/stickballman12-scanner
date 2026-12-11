@@ -134,6 +134,11 @@ the pre-sell listings come down one for one.
 Joey's manifests were wrong, so pairs that never existed were pre-sold. `presell_stock` is one
 row per SKU + size across every purchase, so `presell_stock_po (stock_id, po_id, qty)` records
 how many of a row's pairs were listed against EACH order.
+- **Since 2026-12-12 List new no longer refuses** (owner: a pasted message has to go through):
+  `fitPresellLinesToOrders` (presell-create.js) books only the pairs that FIT against the order
+  (`poQty`), lists the rest ON NO ORDER and returns a warning naming them; the Stock tab shows
+  "⚠ N on no order". The Stock tab's **Pairs…** raise still refuses. The text below describes
+  the count; read "refuse" as that for `create`.
 - **The cap:** `create` (with a `poId`) and the Stock tab's `qty` raise refuse (409
   `over_po`) when pairs listed against the order for that SKU + size would pass what the order
   lists: "PO-1234 lists 5 of DZ5485-612 size 10 — 3 already pre-listed, you're adding 4."
@@ -159,6 +164,47 @@ how many of a row's pairs were listed against EACH order.
   `checkAtRisk` (watcher, every 15 min, `PRESELL_WATCH=on` only) posts to the pre-sell group
   when a row's number changes, and again when it clears (`presell_stock.at_risk_alerted`).
 - Tests: `e2e/po-presell-guard.spec.js`.
+
+## One size on SEVERAL orders (owner, 2026-12-12)
+One supplier, the same shoe on more than one purchase order, landing on different days.
+`presell_stock_po` already held pairs per (row, order); now the split is set by hand.
+- **✎ Cost & shipment → ＋ Another purchase order**: a grid, a row per ticked size, a column per
+  order (the first = the PO picker above), pairs typed per cell; "n of qty · m on no order";
+  Save is held while a size has more pairs on orders than it has. The grid opens by itself for a
+  shoe that already has a split size. `POST action {action:'details', stockIds, poSplit:
+  { [stockId]: [{ poId, qty }] }}` — sets that row's links EXACTLY (0 pairs = unlinked; `[]` =
+  on no order), wins over `poId`, 400 `split_over` when the sum passes the row's qty, checked
+  for every row before anything is written (`setPresellStockPoSplit`). Over an order's own cap is
+  allowed and shown as over (same as re-pointing).
+- **The row's current order** (`presell_stock.po_id`, where Pairs… raises are booked) stays while
+  it is still in the split, else the newest order.
+- **Sales count against the OLDEST order first** (lowest PO id — it lands first):
+  `recordPresellSale` picks the oldest link with an unsold pair, else the current order; saving a
+  split re-counts the row's existing sales the same way, in the order they sold
+  (`reassignPresellSalesPo`; cancelled sales keep theirs).
+- **Pairs… cut** on a split size: the NEWEST order gives pairs back, only as far as the orders
+  hold more than the row (`trimPresellStockPo`). One order: as before.
+- **At risk**: `checkAtRisk` also looks at a row's non-current orders that still have pairs
+  listed (the older order lands first and is not the current one); `at_risk_alerted` = the sum
+  over the row's landed orders.
+- **Stock tab**: `po_links` on every row (`list?tab=stock`): a line per order when there are
+  several ("PO-12: 8 pairs · order lists 8 · sold 6, arrived 8 ✓"), and one 📦 button per order.
+- **📦 At warehouse · B-… chip** (owner, 2026-12-12): each order's line on the Stock tab (and the
+  single-order row) names the batch(es) received on that PO (`batches.po_id`; "Receiving" while
+  one is still open), linked to the Batch page; the PO picker's options say "· at warehouse B-…".
+- List new still takes ONE order per listing run: listing more pairs of a size with a different
+  PO picked adds them against that order (a second link).
+- Tests: `e2e/presell-multi-po.spec.js`.
+
+## Follow the market for all (owner, 2026-12-12)
+List new, under "Alias price for all" / "StockX price for all": one button per market number
+(`MARKET`: Alias — Global Indicator · Lowest Listing · Last Sold · Highest Offer; StockX — Lowest
+Ask · Highest Bid · Sell Faster · Earn More · Beat US). A tap sets EVERY size's price on that
+platform to that size's own number, rounded to the dollar, from the market already loaded for
+the cart (`followAll`; Alias follows the Consigned / With You switch). A size with no such
+number keeps its price and is counted ("2 had none"); a button is disabled when no size has
+the number. It fills the price once — nothing keeps following after listing (that is ⚔ Compete).
+Tests: `e2e/presell-follow-market.spec.js`.
 
 ## Paste a message (2026-10-10)
 **📋 Paste message** next to Find: Alex's shape (`src/lib/presellPaste.js`) = a style code

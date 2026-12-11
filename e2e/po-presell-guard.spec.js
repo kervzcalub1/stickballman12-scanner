@@ -53,17 +53,27 @@ const create = (request, items, poId = po.id) => request.post('/api/presell-list
 const setQty = (request, stockId, qty) => request.post('/api/presell-listings/action', { headers: PH, data: { stockId, action: 'qty', qty } });
 const listed = async (stockId, poId = po.id) => (await q('SELECT qty FROM presell_stock_po WHERE stock_id = $1 AND po_id = $2', [stockId, poId]))[0]?.qty ?? null;
 
-test('listing more pairs than the order lists is refused, naming the order, the size and the numbers', async ({ request }) => {
-  const r = await create(request, [{ size: '9', qty: 2 }]);
-  expect(r.status()).toBe(409);
-  const b = await r.json();
-  expect(b.code).toBe('over_po');
-  expect(b.error).toBe(`${po.po_code} lists 3 of ${SKU} size 9 — 2 already pre-listed, you're adding 2.`);
-  // Two lines of the same size in one go count together.
-  const two = await create(request, [{ size: '10', qty: 1 }, { size: '10', qty: 2 }]);
-  expect(two.status()).toBe(409);
-  expect((await two.json()).error).toMatch(/lists 2 of .* size 10 — 1 already pre-listed, you're adding 2/);
-  // Nothing was written.
+// 2026-12-12 (owner): this used to refuse the whole run (409 over_po), which stopped a pasted
+// message dead. Now the run goes through; only what FITS counts against the order.
+// Tested on the helper the endpoint calls — the endpoint itself would go on to a marketplace.
+test('pairs past what the order lists go through ON NO ORDER, with a warning naming them', async () => {
+  const { fitPresellLinesToOrders } = await import('../api/_lib/presell-create.js');
+  // Size 9: the order lists 3, 2 already pre-listed → 1 of the 2 fits.
+  const one = [{ sku: SKU, size: '9', qty: 2, poId: Number(po.id) }];
+  const w = await fitPresellLinesToOrders(one);
+  expect(one[0].poQty).toBe(1);
+  expect(w).toHaveLength(1);
+  expect(w[0]).toContain('1 pair is more than the order lists — listed ON NO ORDER');
+  expect(w[0]).toContain(`${SKU} size 9: 1 (${po.po_code} lists 3)`);
+  // Two lines of the same size in one go count together: the order lists 2 of size 10.
+  const two = [{ sku: SKU, size: '10', qty: 1, poId: Number(po.id) }, { sku: SKU, size: '10', qty: 2, poId: Number(po.id) }];
+  await fitPresellLinesToOrders(two);
+  expect(two.map((l) => l.poQty)).toEqual([1, 1]);
+  // What fits says nothing; a line on no order is left alone.
+  const fine = [{ sku: SKU, size: '9', qty: 1, poId: Number(po.id) }, { sku: SKU, size: '9', qty: 7, poId: null }];
+  expect(await fitPresellLinesToOrders(fine)).toEqual([]);
+  expect(fine.map((l) => l.poQty)).toEqual([1, 7]);
+  // Nothing is written by the check itself.
   expect(await listed(row9.id)).toBe(2);
 });
 

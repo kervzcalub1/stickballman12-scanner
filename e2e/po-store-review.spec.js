@@ -114,15 +114,21 @@ test('the supplier can\'t change a store\'s tracking number once pairs were rece
   expect((await r.json()).error).toMatch(/already been received/);
 });
 
-test('pre-sell: a row listed against an order stays capped by it even when no order is picked', async ({ request }) => {
+// 2026-12-12 (owner): past the order's list is no longer a refusal — the extra pairs go on NO
+// order. Tested on the helpers the endpoint calls (the endpoint would go on to a marketplace).
+test('pre-sell: a row listed against an order still counts against it when no order is picked', async () => {
   const [row] = await q(`INSERT INTO presell_stock (sku, size, name, qty, po_id) VALUES ($1, '9', 'E2E RV Shoe', 10, $2) RETURNING id`, [SKU, po.id]);
   await q('INSERT INTO presell_stock_po (stock_id, po_id, qty) VALUES ($1, $2, 10)', [row.id, po.id]);
-  // The order lists 10 of size 9 (Dallas); all 10 are pre-listed. Adding one with NO PO picked
-  // used to slip in on the same row, uncounted.
-  const r = await request.post('/api/presell-listings/create', { headers: PH,
-    data: { activate: false, items: [{ sku: SKU, size: '9', qty: 1, alias: { price: 150 } }] } });
-  expect(r.status()).toBe(409);
-  expect((await r.json()).error).toBe(`${po.po_code} lists 10 of ${SKU} size 9 — 10 already pre-listed, you're adding 1.`);
+  // The order lists 10 of size 9 (Dallas); all 10 are pre-listed. One more with NO PO picked
+  // belongs to the row's order (create.js), where nothing fits: it is listed on no order.
+  const { presellStockBySkuSize } = await import('../api/_lib/db.js');
+  const { fitPresellLinesToOrders } = await import('../api/_lib/presell-create.js');
+  const had = await presellStockBySkuSize(SKU, '9');
+  expect(Number(had.po_id)).toBe(Number(po.id));
+  const lines = [{ sku: SKU, size: '9', qty: 1, poId: Number(had.po_id) }];
+  const w = await fitPresellLinesToOrders(lines);
+  expect(lines[0].poQty).toBe(0);
+  expect(w[0]).toContain(`${SKU} size 9: 1 (${po.po_code} lists 10)`);
 });
 
 test('pre-sell: re-pointing a row to another order moves its count there', async ({ request }) => {

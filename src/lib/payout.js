@@ -455,7 +455,7 @@ export const PAYOUT_SNAPSHOT_WINDOW_HOURS = 48;
 //
 // ONLY for a pair the arrival worker will never reach (older than its window + an hour).
 // Receiving sets the Alias price at commit, so without this a pair scanned a minute ago
-// would read "at PH's price" and then flip to "when it arrived" when its real record lands.
+// would read "first record" and then flip to "when it arrived" when its real record lands.
 export function giSnapshot(item, now = Date.now()) {
   const gi = num(item?.global_indicator);
   const t = item?.created_at ? new Date(item.created_at).getTime() : NaN;

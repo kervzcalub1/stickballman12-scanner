@@ -7638,6 +7638,8 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 /* A long verdict ("Re-created in Shopify — new one is on eBay too") pushed the page 69px sideways at 390. */
 .ebl-orphan-main .ebl-note { white-space: normal; }
 .ebl-orphan-main .ebl-note + .ebl-note { margin-top: 2px; }
+/* The Ended log: a status and the text, no photo — without this the text falls into the 56px photo column. */
+.ebl-orphan.ebl-ended { grid-template-columns: 56px minmax(0, 1fr); cursor: default; }
 .ebc-body .input.mt { width: 100%; }
 .ebc-body { padding-top: 2px; }
 .ebc-actions { margin-bottom: 4px; }

@@ -846,6 +846,23 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     </div>
   );
 
+  // (A hook, so it sits ABOVE the detail view's early return.)
+  // A link that names a size (`?q=<SKU>&size=10`, from Sold Pairs): once the search has answered,
+  // open each row that has that size, narrowed to it. Done ONCE — after that the chips are the
+  // person's own, and "Show all" or another size chip is one click away.
+  const sizeFromLink = useRef(readParam('size'));
+  useEffect(() => {
+    const want = sizeFromLink.current;
+    const list = data?.rows || [];
+    if (!want || !list.length) return;
+    sizeFromLink.current = '';
+    const same = (v) => String(v ?? '').trim().replace(/^us\s*/i, '').replace(/\s+/g, '').toLowerCase();
+    for (const g of groupPhRows(list)) {
+      const hit = (g.sizes || []).find((z) => same(z.size) === same(want));
+      if (hit && sizePick[g.key] !== hit.size) pickSize(g, hit.size);
+    }
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* ----- detail view ----- */
   if (mode === 'detail') {
     const it = detail?.item;

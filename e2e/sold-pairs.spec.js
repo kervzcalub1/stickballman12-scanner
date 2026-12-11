@@ -6,7 +6,7 @@ import { test, expect } from '@playwright/test';
 import { signToken } from '../api/_lib/util.js';
 import { loginAs } from './helpers/auth.js';
 import { estToday } from '../src/lib/format.js';
-import { dayRange, channelName, soldPairs, matchSold, soldCsv, soldCsvName, soldSheets, soldXlsxName, CSV_COLS } from '../src/lib/soldPairs.js';
+import { dayRange, channelName, soldPairs, matchSold, soldCsv, soldCsvName, soldSheets, soldXlsxName, inventoryLink, CSV_COLS } from '../src/lib/soldPairs.js';
 import { buildXlsxBook } from '../src/lib/xlsx.js';
 
 const auth = (u) => ({ Authorization: `Bearer ${signToken(u)}` });
@@ -71,6 +71,8 @@ test.describe('which of our pairs is shown', () => {
     expect(rows.map((r) => r.vin)).toEqual(['V-OLD-SHELF', 'V-NEW-SHELF', 'V-OLD-FLOOR', '']);
     expect(rows[0]).toMatchObject({ inboundedBy: 'Brent', inboundedAt: '2026-11-02T15:00:00Z', shelf: 'MNH-WH-A1-01', onHand: 3, found: 'here', batch: 'B-1', supplier: 'Joey' });
     expect(rows[3]).toMatchObject({ found: 'taken', onHand: 3 });
+    // The oldest and latest inbound on record for the SKU + size are on every row, the unmatched one too.
+    for (const r of rows) expect(r).toMatchObject({ oldestAt: '2026-10-01T15:00:00Z', oldestBy: 'Emma', latestAt: '2026-11-20T15:00:00Z', latestBy: 'Emma', records: 3 });
     expect(rows[3].note).toMatch(/already matched to another order/);
   });
   test('a shipped order takes a pair already marked Sold or Shipped; an open one takes a pair on hand', () => {
@@ -98,6 +100,17 @@ test.describe('which of our pairs is shown', () => {
     expect(matchSold([sold('9')], [item('V1', 'AA1111-001', '9.5')])[0]).toMatchObject({ vin: '', found: 'size', note: 'We have this SKU, but never in this size' });
     expect(matchSold([sold('L')], [item('V1', 'AA1111-001', 'l')])[0].vin).toBe('V1');      // clothing: as written
   });
+  test('oldest and latest inbound count every pair on record, sold ones too, and only this size', () => {
+    const items = [
+      item('V-SOLD', 'AA1111-001', '10', { status: 'shipped', created_at: '2026-08-01T15:00:00Z', created_by: 'Brent' }),
+      item('V-HERE', 'AA1111-001', '10', { created_at: '2026-11-01T15:00:00Z', created_by: 'Emma' }),
+      item('V-11', 'AA1111-001', '11', { created_at: '2026-12-01T15:00:00Z', created_by: 'Alex' }),
+    ];
+    expect(matchSold([sold('10')], items)[0]).toMatchObject({ vin: 'V-HERE', oldestAt: '2026-08-01T15:00:00Z', oldestBy: 'Brent', latestAt: '2026-11-01T15:00:00Z', latestBy: 'Emma', records: 2 });
+    expect(matchSold([sold('9')], items)[0]).toMatchObject({ oldestAt: null, latestAt: null, records: 0 });
+    expect(inventoryLink('IB6651-001', '10.5W')).toBe('/inventory?q=IB6651-001&size=10.5W');
+    expect(inventoryLink('IB6651-001', '')).toBe('/inventory?q=IB6651-001');
+  });
   test('no style code, and a SKU we never inbounded, say so', () => {
     expect(matchSold([sold('9', { sku: '' })], [])[0].note).toBe('Shopify shows no style code for this shoe');
     expect(matchSold([sold('9')], [item('V1', 'ZZ9999-001', '9')])[0]).toMatchObject({ vin: '', found: 'none', note: 'No pair with this SKU in our records' });
@@ -107,25 +120,28 @@ test.describe('which of our pairs is shown', () => {
 test.describe('the file', () => {
   test('shoe name, SKU, size, inbounded, inbounded by come first; times are EST', () => {
     expect(CSV_COLS.slice(0, 5).map(([, l]) => l)).toEqual(['Shoe name', 'SKU', 'Size', 'Inbounded (EST)', 'Inbounded by']);
-    const csv = soldCsv([{ name: 'Dunk, "Panda"', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent', shelf: 'A1', vin: 'V1', status: 'in_stock', onHand: 2, batch: 'B-1', supplier: 'Joey', order: '#1', channel: 'GOAT', orderedAt: '2026-12-10T05:15:05Z', shipped: false, note: '' }], () => 'In Stock').split('\n');
-    expect(csv[0].startsWith('Shoe name,SKU,Size,Inbounded (EST),Inbounded by,Shelf,1ID,')).toBe(true);
+    const csv = soldCsv([{ name: 'Dunk, "Panda"', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent', oldestAt: '2026-08-02T03:30:00Z', oldestBy: 'Emma', latestAt: '2026-11-02T03:30:00Z', latestBy: 'Brent', shelf: 'A1', vin: 'V1', status: 'in_stock', onHand: 2, batch: 'B-1', supplier: 'Joey', order: '#1', channel: 'GOAT', orderedAt: '2026-12-10T05:15:05Z', shipped: false, note: '' }], () => 'In Stock').split('\n');
+    expect(csv[0].startsWith('Shoe name,SKU,Size,Inbounded (EST),Inbounded by,Oldest inbound (EST),Oldest inbound by,Latest inbound (EST),Latest inbound by,Shelf,1ID,')).toBe(true);
+    expect(csv[1]).toContain(',Brent,2026-08-01 11:30');
+    expect(csv[1]).toContain(',Emma,2026-11-01 10:30');
     // 03:30 UTC on the 2nd is 10:30 PM on the 1st in New York.
     expect(csv[1]).toContain('"Dunk, ""Panda""",AA1111-001,10,2026-11-01 10:30');
-    expect(csv[1]).toContain(',Brent,A1,V1,In Stock,2,B-1,Joey,#1,GOAT,2026-12-10 12:15');
+    expect(csv[1]).toContain(',Brent,A1,V1,In Stock,2,B-1,Joey,#1,GOAT,2026-12-10 12:15');   // latest by, then the shelf
     expect(soldCsvName('2026-12-10', '2026-12-10')).toBe('sold-pairs-2026-12-10.csv');
     expect(soldCsvName('2026-12-09', '2026-12-10')).toBe('sold-pairs-2026-12-09-to-2026-12-10.csv');
   });
 });
 
 test.describe('the Excel file', () => {
-  const r = (channel, more = {}) => ({ name: 'Dunk', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent', shelf: 'A1', vin: 'V1', status: 'in_stock', onHand: 2, batch: 'B-1', supplier: 'Joey', order: '#1', channel, orderedAt: '2026-12-10T05:15:05Z', shipped: false, note: '', ...more });
+  const r = (channel, more = {}) => ({ name: 'Dunk', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent', oldestAt: '2026-08-02T03:30:00Z', oldestBy: 'Emma', latestAt: '2026-11-02T03:30:00Z', latestBy: 'Brent', records: 2, shelf: 'A1', vin: 'V1', status: 'in_stock', onHand: 2, batch: 'B-1', supplier: 'Joey', order: '#1', channel, orderedAt: '2026-12-10T05:15:05Z', shipped: false, note: '', ...more });
   test('a Summary tab, then one tab per platform, biggest first, with the owner’s columns first', () => {
     const sheets = soldSheets([r('StockX'), r('GOAT'), r('GOAT', { vin: '', status: '', note: 'No pair with this SKU in our records' }), r('GOAT', { shipped: true })], () => 'In Stock');
     expect(sheets.map((s) => s.sheetName)).toEqual(['Summary', 'GOAT', 'StockX']);
     expect(sheets[0].rows).toEqual([['GOAT', 3, 2, 1, 2], ['StockX', 1, 1, 0, 1], ['All platforms', 4, 3, 1, 3]]);
     expect(sheets[1].columns.slice(0, 5).map((c) => c.label)).toEqual(['Shoe name', 'SKU', 'Size', 'Inbounded (EST)', 'Inbounded by']);
     expect(sheets[1].rows).toHaveLength(3);
-    expect(sheets[1].rows[0].slice(0, 8)).toEqual(['Dunk', 'AA1111-001', '10', expect.stringContaining('2026-11-01 10:30'), 'Brent', 'A1', 'V1', 'In Stock']);
+    expect(sheets[1].columns.slice(5, 9).map((c) => c.label)).toEqual(['Oldest inbound (EST)', 'Oldest inbound by', 'Latest inbound (EST)', 'Latest inbound by']);
+    expect(sheets[1].rows[0].slice(0, 12)).toEqual(['Dunk', 'AA1111-001', '10', expect.stringContaining('2026-11-01 10:30'), 'Brent', expect.stringContaining('2026-08-01 11:30'), 'Emma', expect.stringContaining('2026-11-01 10:30'), 'Brent', 'A1', 'V1', 'In Stock']);
     const col = (label) => sheets[1].columns.find((c) => c.label === label);
     expect(col('Note').tone(sheets[1].rows[1])).toBe('bad');
     expect(col('Pair status').tone(sheets[1].rows[0])).toBe('good');
@@ -152,10 +168,10 @@ test.describe('the endpoint', () => {
 });
 
 test.describe('the page', () => {
-  const row = (more) => ({ name: 'Nike Dunk Low (AA1111-001)', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent Hoffmaster', shelf: 'MNH-WH-A2-04', vin: 'SBM-R-000111', status: 'in_stock', onHand: 2, batch: 'B-100333', supplier: 'Joey', order: '#38433', channel: 'GOAT', orderedAt: '2026-12-10T05:15:46Z', shipped: false, found: 'here', note: '', ...more });
+  const row = (more) => ({ name: 'Nike Dunk Low (AA1111-001)', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent Hoffmaster', oldestAt: '2026-08-19T14:00:00Z', oldestBy: 'Wynter Ancrum', latestAt: '2026-11-02T03:30:00Z', latestBy: 'Brent Hoffmaster', records: 4, shelf: 'MNH-WH-A2-04', vin: 'SBM-R-000111', status: 'in_stock', onHand: 2, batch: 'B-100333', supplier: 'Joey', order: '#38433', channel: 'GOAT', orderedAt: '2026-12-10T05:15:46Z', shipped: false, found: 'here', note: '', ...more });
   const answer = (from, to) => ({
     ok: true, from, to, orders: 3, cancelled: 1, removed: 0, cut: 0, complete: true, at: '2026-12-10T20:00:00Z',
-    rows: [row(), row({ name: 'Jordan 4 Bred (IX8180-001)', sku: 'IX8180-001', size: '5.5', inboundedAt: null, inboundedBy: '', shelf: '', vin: '', status: '', onHand: 0, batch: '', supplier: '', order: '#38438', found: 'none', note: 'No pair with this SKU in our records' }),
+    rows: [row(), row({ name: 'Jordan 4 Bred (IX8180-001)', sku: 'IX8180-001', size: '5.5', inboundedAt: null, inboundedBy: '', oldestAt: null, oldestBy: '', latestAt: null, latestBy: '', records: 0, shelf: '', vin: '', status: '', onHand: 0, batch: '', supplier: '', order: '#38438', found: 'none', note: 'No pair with this SKU in our records' }),
       row({ order: '06-417RZYJAXV', channel: 'StockX', shipped: true, vin: 'SBM-R-000222', shelf: '' })],
   });
 
@@ -173,6 +189,11 @@ test.describe('the page', () => {
     await expect(first).toContainText('Brent Hoffmaster');
     await expect(first).toContainText('MNH-WH-A2-04');
     await expect(first).toContainText('SBM-R-000111');
+    await expect(first).toContainText('Oldest 2026-08-19 · Wynter Ancrum');
+    await expect(first).toContainText('Latest 2026-11-01 · Brent Hoffmaster');
+    await expect(first).toContainText('4 inbounded in this size');
+    // The SKU opens Inventory searched for it, with the size picked.
+    await expect(first.getByRole('link', { name: 'AA1111-001' })).toHaveAttribute('href', '/inventory?q=AA1111-001&size=10');
     await expect(page.getByText('No pair with this SKU in our records')).toBeVisible();
 
     await page.getByLabel('Show').selectOption('none');

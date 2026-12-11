@@ -13,7 +13,7 @@ import { estToday, estDate, estTime } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { downloadCSV } from '../lib/csv.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
-import { dayRange, soldCsv, soldCsvName, soldSheets, soldXlsxName, MAX_DAYS } from '../lib/soldPairs.js';
+import { dayRange, soldCsv, soldCsvName, soldSheets, soldXlsxName, inventoryLink, MAX_DAYS } from '../lib/soldPairs.js';
 
 const SHOWS = [
   ['all', 'Every sold pair'],
@@ -65,7 +65,7 @@ export function SoldPairs({ onHome, onSignOut }) {
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase();
     return all.filter((r) => fits(r, show) && (!term
-      || [r.name, r.sku, r.size, r.vin, r.shelf, r.inboundedBy, r.order, r.channel, r.batch, r.supplier].some((v) => String(v || '').toLowerCase().includes(term))));
+      || [r.name, r.sku, r.size, r.vin, r.shelf, r.inboundedBy, r.oldestBy, r.latestBy, r.order, r.channel, r.batch, r.supplier].some((v) => String(v || '').toLowerCase().includes(term))));
   }, [all, show, q]);
   const found = all.filter((r) => r.vin).length;
   const open = all.filter((r) => !r.shipped).length;
@@ -133,16 +133,23 @@ export function SoldPairs({ onHome, onSignOut }) {
                   <div className="bc-scroll">
                     <table className="table iix-table sp-table">
                       <thead><tr>
-                        <th>Shoe name</th><th>SKU</th><th>Size</th><th>Inbounded</th><th>Inbounded by</th><th>Shelf</th><th>1ID</th><th>On hand</th><th>Order</th>
+                        <th>Shoe name</th><th>SKU</th><th>Size</th><th>Inbounded</th><th>Inbounded by</th><th>Oldest / latest inbound</th><th>Shelf</th><th>1ID</th><th>On hand</th><th>Order</th>
                       </tr></thead>
                       <tbody>
                         {rows.map((r, i) => (
                           <tr key={`${r.order}|${r.sku}|${r.size}|${i}`} className={r.vin ? '' : 'sp-none'}>
                             <td>{r.name || <span className="muted">no name</span>}{r.note && <div className="iix-bad xs">{r.note}</div>}</td>
-                            <td>{r.sku || <span className="iix-bad">none</span>}</td>
+                            <td>{r.sku ? <a className="sp-link" href={inventoryLink(r.sku, r.size)} title={`Open Inventory for ${r.sku}, size ${r.size}`}>{r.sku}</a> : <span className="iix-bad">none</span>}</td>
                             <td>{r.size || '—'}</td>
                             <td>{when(r.inboundedAt)}</td>
                             <td>{r.inboundedBy || <span className="muted">—</span>}{r.batch && <div className="muted xs">{r.batch}{r.supplier ? ` · ${r.supplier}` : ''}</div>}</td>
+                            <td>{!r.records ? <span className="muted">—</span> : r.records === 1 ? <span className="muted sm">Only this one on record</span> : (
+                              <>
+                                <div><span className="muted xs">Oldest</span> {estDate(r.oldestAt)}{r.oldestBy && <span className="muted xs"> · {r.oldestBy}</span>}</div>
+                                <div><span className="muted xs">Latest</span> {estDate(r.latestAt)}{r.latestBy && <span className="muted xs"> · {r.latestBy}</span>}</div>
+                                <div className="muted xs">{r.records} inbounded in this size</div>
+                              </>
+                            )}</td>
                             <td>{r.shelf ? <b>{r.shelf}</b> : r.vin ? <span className="muted">not on a shelf</span> : <span className="muted">—</span>}</td>
                             <td>{r.vin ? <>{r.vin}<div><StatusPill status={r.status} /></div></> : <span className="muted">—</span>}</td>
                             <td>{r.onHand}</td>

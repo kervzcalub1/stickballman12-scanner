@@ -8732,6 +8732,10 @@ dt .pr-when { display: block; }
 .bc-email-dates .input { width: auto; padding: 4px 8px; }
 
 /* Sold Pairs (docs/context/sold-pairs.md) */
+/* Nine columns: the page takes the width a laptop has, so the Order column is not behind a sideways scroll. */
+@media (min-width: 1024px) { .app.sp-page { max-width: 1360px; } }
 .sp-counts { margin: 12px 0 0; font-size: 14px; overflow-wrap: anywhere; }
 .sp-table tr.sp-none td { background: rgba(224,143,143,.06); }
 .sp-open { color: #e0a33f; font-weight: 600; }
+.sp-link { color: #8fb0ff; text-decoration: underline; text-underline-offset: 2px; }
+.sp-link:hover { color: #b9ccff; }

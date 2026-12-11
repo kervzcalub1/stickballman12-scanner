@@ -134,7 +134,7 @@ test.describe('eBay Sync page', () => {
     await page.getByRole('tab', { name: 'Linked Inventory' }).click();
     await expect(page.getByText('Duplicate:')).toBeVisible();
     await page.getByRole('tab', { name: 'Profiles' }).click();
-    await expect(page.getByText('STICKBALLMAN12')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'STICKBALLMAN12 (default)' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save profile' })).toHaveCount(0);
   });
 

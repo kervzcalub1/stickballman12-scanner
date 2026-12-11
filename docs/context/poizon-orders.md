@@ -25,6 +25,8 @@ own copy:
   - State: `app_settings.poizon_orders_sync` `{ state, cursor, lastAt, read, found, error, by }`.
 - `api/_lib/poizon-orders-worker.js`: every 10 min (`POIZON_ORDERS_MIN`), **production only** by
   default; `POIZON_ORDERS_WATCH=on|off` overrides. On a dev machine, press **Check now**.
+- **Real time too:** an `orders/create` / `orders/updated` webhook saves a changed POIZON order within
+  seconds (`api/_lib/shopify-orders-hook.js`, `shopify.md` "Orders in real time"); the 10-min run is the backstop.
 - `GET /api/poizon/orders?from&to` → orders sold in the EST range **plus every one still to ship**
   (last 60 days). `POST /api/poizon/orders` → start a read in the background. PH + admin.
 

@@ -1126,6 +1126,27 @@ export async function shopifyOrdersChangedPage(sinceIso, after = null) {
   const conn = r.data?.orders;
   return { ok: true, orders: (conn?.edges || []).map((e) => e.node), next: conn?.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null };
 }
+// The same fields as ORDERS_INDEX, for orders named by id — what an orders/* webhook reads
+// (api/_lib/shopify-orders-hook.js). A read by id has no search-index lag, so a brand-new order is there.
+const ORDERS_INDEX_BY_IDS = `query OrdersIndexByIds($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Order {
+    id name createdAt updatedAt cancelledAt note tags sourceName sourceIdentifier
+    app { name }
+    channelInformation { channelDefinition { channelName } }
+    customAttributes { key value }
+    lineItems(first: 5) { edges { node { title variantTitle sku customAttributes { key value } } } }
+    fulfillments(first: 5) { trackingInfo { number company } }
+  } }
+}`;
+export async function shopifyOrdersIndexByIds(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const r = await gqlPaced(ORDERS_INDEX_BY_IDS, { ids: ids.slice(i, i + 50) });
+    if (!r.ok) return failure(r, 'orders');
+    out.push(...(r.data?.nodes || []).filter(Boolean));
+  }
+  return { ok: true, orders: out };
+}
 export async function shopifyOrdersByIds(ids) {
   const out = [];
   for (let i = 0; i < ids.length; i += 50) {

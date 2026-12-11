@@ -102,6 +102,31 @@ check the token before anything else.
   are not a physical count; they can be stale in both directions, and the warehouse is
   the only place to get a number worth acting on.
 
+## Orders in real time (`api/_lib/shopify-orders-hook.js`)
+Shopify tells us when an order is made or changes; before this, the two stored order copies only
+caught up on a timer (order index 5 min, POIZON orders 10 min).
+
+`orders/create` · `orders/updated` → `POST /api/shopify/webhook` → `queueShopifyOrder` → 3 s later the
+queued orders are **read by id** (50 at a time) → `upsertShopifyOrderIndex` (cancellations) +, for
+POIZON's, `shopifyOrdersByIds` → `upsertPoizonOrders`.
+
+- **Read by id, never from the body.** The webhook body is REST: no app name, no channel name — the
+  two things both copies are keyed on. A read by id also has no search-index lag.
+- **Coalesced.** One order gets several pushes in its first seconds (created, paid, the connector's
+  attributes); ids wait 3 s in a Set and are read once.
+- **The timed syncs are untouched** and stay the backstop: webhooks are "at least once, usually", a
+  failed read is logged and dropped, and nothing here moves their cursors or `lastAt` (so
+  `shopifyIndexFresh` means what it did).
+- **The server subscribes by itself** (`startShopifyOrdersHook`, 2 min after start, again every 6 h
+  — Shopify drops a subscription whose endpoint kept failing). The address is the one Shopify already
+  posts our stock / product webhooks to; `APP_URL` / `PUBLIC_URL` / `APP_BASE_URL` only when none is
+  registered yet. Result in `app_settings.shopify_orders_hook`; log lines start `[shopify-orders-hook]`.
+- **On wherever a timed order sync is on** (production by default); `SHOPIFY_ORDERS_HOOK=on|off`
+  overrides. Off on a dev machine: nothing is queued and nothing is subscribed.
+- **Not covered:** the sales feed (`shopifySales`: advisor, velocity, restock) is still a 30-minute
+  cache — one new order would mean re-reading up to 90 days. Sold Pairs reads Shopify live on each ask.
+- Tests: `e2e/shopify-orders-hook.spec.js`.
+
 ## Getting a token
 Legacy custom apps were retired on 2026-01-01, so this is a **Dev Dashboard** app
 ("Stickballman12 AI"). Those don't hand you a `shpat_…` token in the UI — you get a

@@ -156,9 +156,10 @@ test.describe('the Excel file', () => {
 });
 
 test.describe('the endpoint', () => {
-  test('signed-in warehouse or admin only; bad days are refused before Shopify is asked', async ({ request }) => {
+  test('signed-in warehouse, PH team or admin only; bad days are refused before Shopify is asked', async ({ request }) => {
     expect((await request.get('/api/sold-pairs')).status()).toBe(401);
-    expect((await request.get('/api/sold-pairs', { headers: PH })).status()).toBe(403);
+    // PH is let in (owner, 2026-12-10): it gets past the gate to the day check, never a 403.
+    expect((await request.get('/api/sold-pairs?from=2026-12-10&to=2026-12-01', { headers: PH })).status()).toBe(400);
     expect((await request.get('/api/sold-pairs', { headers: SUP })).status()).toBe(403);
     expect((await request.post('/api/sold-pairs', { headers: WH, data: {} })).status()).toBe(405);
     const bad = await request.get('/api/sold-pairs?from=2026-12-10&to=2026-12-01', { headers: WH });
@@ -233,5 +234,16 @@ test.describe('the page', () => {
     await page.goto('/');
     await page.getByText('Sold Pairs', { exact: true }).click();
     await expect(page).toHaveURL(/\/sold-pairs/);
+  });
+
+  test('the PH team has the same page at /ph/sold-pairs, and its SKU links stay inside /ph', async ({ page }) => {
+    await page.route('**/api/sold-pairs**', (r) => r.fulfill({ json: answer(estToday(), estToday()) }));
+    await loginAs(page, 'ph_team');
+    await page.goto('/');
+    await page.getByText('Sold Pairs', { exact: true }).click();
+    await expect(page).toHaveURL(/\/ph\/sold-pairs/);
+    const link = page.locator('a.sp-link').first();
+    await expect(link).toBeVisible();
+    expect(await link.getAttribute('href')).toMatch(/^\/ph\/inventory\?q=/);
   });
 });

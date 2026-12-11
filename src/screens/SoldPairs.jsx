@@ -26,7 +26,8 @@ const fits = (r, show) => (show === 'open' ? !r.shipped
     : show === 'none' ? !r.vin : true);
 const when = (t) => (t ? <>{estDate(t)}<div className="muted xs">{estTime(t)} EST</div></> : <span className="muted">—</span>);
 
-export function SoldPairs({ onHome, onSignOut }) {
+// `inventoryBase`: the PH team's Inventory lives at /ph/inventory.
+export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
   const today = estToday();
   const [from, setFrom] = useQueryParam('from', today);
   const [to, setTo] = useQueryParam('to', today);
@@ -139,7 +140,7 @@ export function SoldPairs({ onHome, onSignOut }) {
                         {rows.map((r, i) => (
                           <tr key={`${r.order}|${r.sku}|${r.size}|${i}`} className={r.vin ? '' : 'sp-none'}>
                             <td>{r.name || <span className="muted">no name</span>}{r.note && <div className="iix-bad xs">{r.note}</div>}</td>
-                            <td>{r.sku ? <a className="sp-link" href={inventoryLink(r.sku, r.size)} title={`Open Inventory for ${r.sku}, size ${r.size}`}>{r.sku}</a> : <span className="iix-bad">none</span>}</td>
+                            <td>{r.sku ? <a className="sp-link" href={inventoryLink(r.sku, r.size, inventoryBase)} title={`Open Inventory for ${r.sku}, size ${r.size}`}>{r.sku}</a> : <span className="iix-bad">none</span>}</td>
                             <td>{r.size || '—'}</td>
                             <td>{when(r.inboundedAt)}</td>
                             <td>{r.inboundedBy || <span className="muted">—</span>}{r.batch && <div className="muted xs">{r.batch}{r.supplier ? ` · ${r.supplier}` : ''}</div>}</td>

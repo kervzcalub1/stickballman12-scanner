@@ -145,7 +145,7 @@ export function matchSold(pairs = [], items = []) {
 export const stamp = (t) => (t ? `${estDate(t)} ${estTime(t)}` : '');
 
 /** Inventory, searched for this SKU with this size picked (the other sizes stay one click away). */
-export const inventoryLink = (sku, size) => `/inventory?${new URLSearchParams({ q: String(sku || '').trim(), ...(String(size || '').trim() ? { size: String(size).trim() } : {}) }).toString()}`;
+export const inventoryLink = (sku, size, base = '/inventory') => `${base}?${new URLSearchParams({ q: String(sku || '').trim(), ...(String(size || '').trim() ? { size: String(size).trim() } : {}) }).toString()}`;
 
 // The file. The owner's order first: shoe name, SKU, size, inbounded, inbounded by.
 export const CSV_COLS = [

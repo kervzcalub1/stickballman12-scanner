@@ -1,6 +1,7 @@
 # Sold Pairs — the day's Shopify orders, each pair next to our inbound record
 
-`/sold-pairs` (Home → Shelves & Stock → **Sold Pairs**; warehouse + admin). Screen
+`/sold-pairs` (Home → Shelves & Stock → **Sold Pairs**; warehouse + admin) and `/ph/sold-pairs`
+(PH home → Look Up → **Sold Pairs**; PH team, same component, since 2026-12-10). Screen
 `src/screens/SoldPairs.jsx`, rule `src/lib/soldPairs.js` (pure), endpoint `api/sold-pairs.js`,
 Shopify read `shopifyOrdersForDays` (`api/_lib/shopify.js`), our read `listItemsForStyleKeys`
 (`api/_lib/db.js`). Tests `e2e/sold-pairs.spec.js`. Asked for by the owner 2026-12-11: "pull
@@ -76,11 +77,14 @@ style code. Most matched pairs were `needs_shelf` with no shelf — the shelf co
 good as put-away.
 
 ## Gotchas
-- Every batch kind is included (in-store, existing stock, pre-sell flags): this is a warehouse
-  list, **not a PH surface**, so `PH_EXCLUDED_KINDS` does not apply. Empty-box batches
+- Every batch kind is included (in-store, existing stock, pre-sell flags): this is a look-up of
+  what sold, **not a PH listing path**, so `PH_EXCLUDED_KINDS` does not apply. Empty-box batches
   (`kind = 'boxes'`) are left out.
-- PH accounts get 403 (the page is in the main app only). Add `ph_team` to `requireRole` and a
-  `/ph/sold-pairs` route if PH should pull the file.
+- **PH has the page too** (owner, 2026-12-10): `requireRole(['warehouse', 'ph_team'])`, route
+  `soldpairs` in `PH_PATHS` / `PHTeam.jsx`, card in `PH_HOME_SECTIONS` (Look Up). The SKU link
+  goes to `/ph/inventory` (`inventoryBase` prop → `inventoryLink(sku, size, base)`). Rows are
+  NOT filtered by batch kind for PH: PH already sees every pair on `/ph/inventory`, so this
+  shows nothing new, and it is a look-up, not a listing path. Suppliers still get 403.
 - The match is by order **created** day. An order placed at 11:58 PM EST is that day's.
 - 10 reads a minute per person (`rateLimit`); a throttled or failed Shopify read is an error on
   the page, never an empty day.

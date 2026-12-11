@@ -1,4 +1,4 @@
-// GET /api/sold-pairs?from=YYYY-MM-DD&to=YYYY-MM-DD   (warehouse + admin; the days are EST, both included)
+// GET /api/sold-pairs?from=YYYY-MM-DD&to=YYYY-MM-DD   (warehouse + PH team + admin; the days are EST, both included)
 //   -> { ok, from, to, rows: [{ name, sku, size, inboundedAt, inboundedBy, shelf, vin, status, onHand,
 //        batch, supplier, order, channel, orderedAt, shipped, found, note }],
 //        orders, cancelled, removed, cut, complete, at }
@@ -19,7 +19,8 @@ export const io = { orders: shopifyOrdersForDays, copy: shopifyCopyForSkus, item
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'GET') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  if (!requireRole(req, res, ['warehouse'])) return;
+  // PH too (owner, 2026-12-10): they already see every pair in /ph/inventory, so nothing new is shown.
+  if (!requireRole(req, res, ['warehouse', 'ph_team'])) return;
   // Each press pages Shopify's orders for the days asked: not something to poll.
   if (!rateLimit(req, { windowMs: 60_000, max: 10 }))
     return send(res, 429, { ok: false, error: 'Too many reads in a minute. Wait a moment and press again.' });

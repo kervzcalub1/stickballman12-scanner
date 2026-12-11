@@ -6,7 +6,7 @@ import {
   RULES, numericField, coerceToMask, styleCode, shoeSize, candidateKeys, pickUnique, gtinOk, gtinField,
   diffRules, auditEntry, auditLine, digitLookalikes,
 } from '../src/lib/ocrNormalize.js';
-import { ordersFromText, slipDetails, confusableKeys, matchOurOrder, ocrLines, flagsFor } from '../src/lib/cancellations.js';
+import { ordersFromText, slipDetails, confusableKeys, matchOurOrder, ocrLines, flagsFor, platformFromText, matchSgSlip } from '../src/lib/cancellations.js';
 import { pickTurn } from '../api/_lib/cancelOcr.js';
 
 test('a digits-only field: I l | → 1, O Q D → 0, S → 5, B → 8, Z → 2 — and nothing else', () => {
@@ -208,4 +208,112 @@ test('the page line appears only while the row still holds the value it explains
   // A person typed the number over: that line is retired, the others stay.
   expect(ocrLines({ ...row, order_number: 'GSXX8F44T00000N' }).length).toBe(2);
   expect(ocrLines({ order_number: '1', ocr: null })).toEqual([]);
+});
+
+// The NEW Alias slip (live 2026-12-10): "ORDER #361781952" top left, the logo on the same
+// line, "SNEAKERS SKU" over the code. These are the three reads of the real photo (row #196,
+// recorded with no order number and the SKU "X8180-001") and of a second slip (row #212).
+const NEW_ALIAS = [
+  ['ORD ER', '#361781952', 'dL|ds', 'q m] SHIP WITH UPS', 'UPS', '1ZWY82100311684570', 'DROPC C OFF AT UPS BY', 'December 8',
+    'Fallure to drop off by thie date will result In an auto cancellation of your', 'order.', 'SHE SKU', '=', 'X8180 001',
+    "rdan 4 Retro OG 'Bred' 2026", 'T IS PACKING SLIP WITH THE CORRECT ITEM', 'BGESTION: BOX'],
+  ['$#361781952 daLlas_', 'k 0 40 SHIPWITHUPS', ': = 1ZWY82100311584570', 's AT AT UPS BY', 'Decem ber 8', 'order.', 'xe1eC [I', 'IX8180 001',
+    "Alr Jordan 4 Retro OG 'Bred' 2026", 'PON', 'SUGGESTION: BOX Ol'],
+  ['UPS', '1ZWYB82100311584570', 'OFF AT UPS BY', 'December 8', 'order.', 'seen [A', '1X8180 001', 'SUGGESTION: BOX', '#361781952 dLias_'],
+].map((l) => l.join('\n'));
+
+test('the new Alias slip: the number after "#" is the order, whatever was read around it', () => {
+  for (const hint of ['alias', null]) {
+    for (const read of NEW_ALIAS) {
+      // The third read holds no word that names the platform: without /alias it is not guessed.
+      const got = ordersFromText(read, hint).map((o) => o.order_number);
+      if (hint || platformFromText(read)) expect(got).toEqual(['361781952']);
+    }
+  }
+  expect(ordersFromText('ORDER #919972422\ndLids_\nSHIP WITH UPS\n1ZWYB2100338137502\nDROP OFF AT UPS BY\nDecember 11\nSNEAKERS SKU\nJi1281\nSIZE\nUSM7.5').map((o) => [o.platform, o.order_number, o.size]))
+    .toEqual([[null, '919972422', 'US M 7.5']]);
+  // The tracking number and the date are never the order.
+  expect(ordersFromText('SHIP WITH UPS\nUPS\n1ZWY82100311584570\nDecember 8', 'alias')).toEqual([]);
+});
+
+test('the new Alias slip names its platform by what only it prints', () => {
+  expect(platformFromText(NEW_ALIAS[0])).toBe('alias');             // "OFF AT UPS BY" is cut; "auto cancellation of your" is whole
+  expect(platformFromText(NEW_ALIAS[1])).toBe('alias');             // the logo, read "daLlas_"
+  expect(platformFromText('ORDER #919972422\ndLids_\nDROP OFF AT UPS BY')).toBe('alias');
+  expect(platformFromText('SNEAKERS SKU\nJI1281')).toBe('alias');
+  expect(platformFromText('STADIUM GOODS\nDROP OFF AT UPS BY')).toBeNull();   // two marketplaces → not guessed
+  expect(platformFromText('Dallas, TX 75201')).toBeNull();
+});
+
+test('an unlabelled style code: the reads vote, each put right by position first', () => {
+  expect(slipDetails(NEW_ALIAS.join('\n----\n')).sku).toBe('IX8180-001');   // X8180 001 · IX8180 001 · 1X8180 001
+  expect(slipDetails('SKU\n1X8180 001').sku).toBe('IX8180-001');
+  expect(slipDetails('ITEM\nSKU\nFZ1094 002\nSIZE\nUS M 9.5').sku).toBe('FZ1094-002');
+});
+
+test('an Alias label: its own SKU line is never a second order', () => {
+  // Rows #184, #195, #203 (live 2026-12-10): the label was recorded under its order number AND its SKU.
+  const a = 'ITEM\naLlas_\nSALES CHANNEL\nSneakers.com\nORDER #\n793593835\nSKU\n849559 302\nSIZE\nUSM12';
+  const b = 'ITEM\nSALES CHANNEL\nGOAT\nORDER #\n889457924\n109884 111\nUS W 8.5';
+  const c = 'ITEM aLias_\nSALES CHANNEL\nGOAT\n| ORDER #\n| 757401960\n| 921826 021';
+  expect(ordersFromText(a, 'alias').map((o) => o.order_number)).toEqual(['793593835']);
+  expect(ordersFromText(b, 'alias').map((o) => o.order_number)).toEqual(['889457924']);
+  expect(ordersFromText(c, 'alias').map((o) => o.order_number)).toEqual(['757401960']);
+  expect(ordersFromText('ITEM\naLias_\nSKU\n849559 302', 'alias')).toEqual([]);          // under its caption, alone
+  // An order number printed large on a line of its own is still read (the old label).
+  expect(ordersFromText('ITEM\naLias_\n176889923\nDD1391 100', 'alias').map((o) => o.order_number)).toEqual(['176889923']);
+});
+
+// Stadium Goods (live, 14 days to 2026-12-10): 15 of the 20 photos no number was read off. The
+// number was in the text, a character or two off — these are the real reads, against an index
+// shaped like ours. Slip numbers run in sequence: the neighbours are on file too.
+const SG_INDEX = [
+  { number: 'AMA00394016', shop: '#36968', lines: [{ style: 'DD9682-103', size: '7.5W' }] },
+  { number: 'WAL00007826', shop: '#35570', lines: [{ style: 'FD8315-500', size: '9.5W' }] },
+  { number: 'FAR02105263', shop: '#37220', lines: [{ style: 'IZ2563-133', size: '9W' }] },
+  { number: 'FAR02105283', shop: '#37231', lines: [{ style: 'DV3853-102', size: '10' }] },      // the number as misread IS a neighbour's order… see below
+  { number: 'FAR02105293', shop: '#37240', lines: [{ style: 'HQ2593-604', size: '8' }] },
+  { number: 'WAL00011153', shop: '#37109', lines: [{ style: 'DV3853-102', size: '10' }] },
+  { number: 'WAL00011133', shop: '#37100', lines: [{ style: 'CT0079-101', size: '11' }] },
+  { number: 'FAR02107615', shop: '#37388', lines: [{ style: 'IU1287-001', size: '7Y' }] },
+  { number: 'FAR02107000', shop: '#37330', lines: [{ style: 'HV1992-001', size: '11' }] },
+];
+const without = (n) => SG_INDEX.filter((x) => x.number !== n);
+
+test('a Stadium Goods slip number: as printed, or look-alikes away → the one order of ours that fits', () => {
+  expect(matchSgSlip('Ament Number\nFAR02107000\nINDSS_CKRS00004005', SG_INDEX)).toEqual({ number: 'FAR02107000', raw: 'FAR02107000', how: 'exact' });
+  expect(matchSgSlip('CR 300003971 FAR021 07000', SG_INDEX)?.number).toBe('FAR02107000');          // a space inside the number
+  expect(matchSgSlip('AMAQ0394016\nSKU: DD9682 103', SG_INDEX)).toEqual({ number: 'AMA00394016', raw: 'AMAQ0394016', how: 'alike' });
+  expect(matchSgSlip('Fultllment Number\nWALO0007826', SG_INDEX)?.number).toBe('WAL00007826');
+  // The fulfilment number is never the slip number, whatever stands in it.
+  expect(matchSgSlip('SONDSS_CKRS00003734\nFulfillment Number', SG_INDEX)).toBeNull();
+  // Two of our slips on one photo: not chosen between.
+  expect(matchSgSlip('FAR02107000\nAMAQ0394016\nFAR02107615', SG_INDEX)).toBeNull();
+});
+
+test('a Stadium Goods slip number a digit off: only when the SHOE on the slip is that order’s', () => {
+  // Row #152: "FAR02105283" on all three reads, the truth FAR02105263. The slip's "IZ2563 133" reads "122563 133".
+  const slip = 'FAR02105283\nSKU: 122563 133\nSIZE: 9W\nBRAND: NIKE';
+  expect(matchSgSlip(slip, without('FAR02105283'))).toEqual({ number: 'FAR02105263', raw: 'FAR02105283', how: 'near' });
+  // The same read with no shoe on the slip names nobody: 263 and 293 are both one digit away.
+  expect(matchSgSlip('FAR02105283', without('FAR02105283'))).toBeNull();
+  // A different shoe on the slip: not that order.
+  expect(matchSgSlip('FAR02105283\nSKU: DD1391 100', without('FAR02105283'))).toBeNull();
+  // The right shoe in another SIZE: not that order.
+  expect(matchSgSlip('FAR02105283\nSKU: 122563 133\nSIZE: 11W', without('FAR02105283'))).toBeNull();
+  // Row #156: "WALQ0011133" → with Q as 0 it is exactly a NEIGHBOUR's slip. The shoe on the slip
+  // is not that neighbour's, so it is not taken; the order that close WITH this shoe is.
+  expect(matchSgSlip('WALQ0011133\nSKU: DV3853 102\nSIZE: 10', SG_INDEX)).toEqual({ number: 'WAL00011153', raw: 'WALQ0011133', how: 'near' });
+  expect(matchSgSlip('WALQ0011133', SG_INDEX)?.number).toBe('WAL00011133');   // no shoe read: the look-alike is all there is
+  // Two orders that close with the same shoe: no guess.
+  const twin = [...without('FAR02105283'), { number: 'FAR02105203', shop: '#37001', lines: [{ style: 'IZ2563-133', size: '9W' }] }];
+  expect(matchSgSlip(slip, twin)).toBeNull();
+  // A character too many (row #209, "FAR021076156"): which one is not known → the shoe decides, or nothing.
+  expect(matchSgSlip('FAR021076156', SG_INDEX)).toBeNull();
+  expect(matchSgSlip('FAR021076156\nSKU: IU1287 001', SG_INDEX)?.number).toBe('FAR02107615');
+});
+
+test('an Alias number of 8 digits under a caption that ends in "#"', () => {
+  expect(ordersFromText('ITEM\naLlas_\nDRDFR #\n22190315\nSKU\nHQ4307 003\nSIZE\nUS M 11', 'alias').map((o) => o.order_number)).toEqual(['22190315']);
+  expect(ordersFromText('ITEM\naLlas_\n22190315', 'alias')).toEqual([]);     // alone on a line: too little to go on
 });

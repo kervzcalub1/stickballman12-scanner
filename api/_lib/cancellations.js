@@ -26,7 +26,7 @@ import { readCancellationLocally, canOpenImage } from './cancelOcr.js';
 import { decodeSlipBarcode } from './cancelBarcode.js';
 import { shopifyIndexFresh } from './shopify-order-index.js';
 import { candidateKeys, pickUnique, auditEntry, RULES } from '../../src/lib/ocrNormalize.js';
-import { platformFromText, slipDetails, splitCommand, plainFromHtml, refText } from '../../src/lib/cancellations.js';
+import { platformFromText, slipDetails, splitCommand, plainFromHtml, refText, matchSgSlip } from '../../src/lib/cancellations.js';
 import { cancelMessage, cancelMessageAll, dayCounts, cancellationsCsv, batchReplyText, batchReplyNeedsLook, typedDetails, pickerKeyboard } from '../../src/lib/cancellations.js';
 import {
   PLATFORMS, cleanSku, cleanOrderNo, orderKey, flagsFor, platformFromNumber, platformLabel,
@@ -337,6 +337,13 @@ export async function fillDetails(orders, named, { text = '', typed = false, gue
         sku: shoe.sku ? null : auditEntry(o.read?.sku, f.sku),
         size: shoe.size ? null : auditEntry(o.read?.size, String(f.size || '').replace(/^US\s*[MW]?\s*/i, '').replace(/[A-Z]+$/i, ''), [RULES.SIZE_DECIMAL]),
       };
+      // A Stadium Goods slip number a digit or two off, settled by the shoe on the slip.
+      if (o.sg_how === 'near') {
+        ocr.order_number = auditEntry(o.raw, f.order_number, [RULES.UNIQUE_ORDER_CANDIDATE_MATCH]);
+        f.read_as = o.raw;
+        f.note = `Read as ${o.raw} on the photo; our Stadium Goods order ${f.order_number} is the only one that close with this shoe, so recorded as that.`;
+        f.extra_flags.push('auto_corrected');
+      }
       f.ocr = Object.fromEntries(Object.entries(ocr).filter(([, v]) => v));
       if (m?.corrected) f.extra_flags.push('auto_corrected');
     }
@@ -401,6 +408,21 @@ export async function sgSlipNumberOnFile(text, io = {}) {
     return hits.length === 1 ? hits[0] : null;
   } catch { return null; }   // the slip columns aren't there yet (before db:setup): no match
 }
+/**
+ * The same, and past "exact": look-alike characters, or a digit or two off where the slip's SHOE
+ * is that order's (matchSgSlip) → { number, raw, how: 'exact' | 'alike' | 'near' } or null.
+ * `exactOnly` = the sender named ANOTHER marketplace: only the number as printed counts.
+ */
+export async function sgSlipOnFile(text, { exactOnly = false, ...io } = {}) {
+  if (!/[A-Za-z]{3}\s?[0-9OQDILSBZ|]{4}/.test(String(text || ''))) return null;
+  try {
+    const hit = matchSgSlip(text, await (io.index || sgSlipIndex)());
+    return hit && (!exactOnly || hit.how === 'exact') ? hit : null;
+  } catch { return null; }
+}
+
+const sgSlipOrder = (hit, text) => ({ platform: 'sg', order_number: hit.number, ...slipDetails(text), confidence: hit.how === 'near' ? 0.8 : 0.95, unclear: [], agreed: true,
+  why: hit.how === 'exact' ? 'slip number on file' : `slip number on file (${hit.how})`, ...(hit.how === 'exact' ? {} : { raw: hit.raw, sg_how: hit.how }) });
 
 export async function fileCancellationPhoto(buf, { photoId = null, who, caption = null, platform = null, resolvePlatform = null, tgChatId = null, tgMessageId = null, requirePlatform = false }) {
   const reason = caption ? String(caption).trim().slice(0, 300) || null : null;
@@ -437,15 +459,23 @@ export async function fileCancellationPhoto(buf, { photoId = null, who, caption 
       if (code) {
         read = { what: '', text: local?.text || '', by: 'barcode',
           orders: [{ platform: 'sg', order_number: code, ...slipDetails(local?.text || ''), confidence: 0.99, unclear: [], agreed: true, why: 'barcode' }] };
-      } else if ((code2 = await sgSlipNumberOnFile(local?.text || ''))) {
-        // The small print under the barcode, read letter for letter, AND that exact number is
-        // one of our Stadium Goods orders' slips. Exact only: slip numbers run in sequence, so
-        // "one character off" names a neighbour's order as often as this one (measured 2026-11-28).
-        read = { what: '', text: local.text, by: 'ocr',
-          orders: [{ platform: 'sg', order_number: code2, ...slipDetails(local.text), confidence: 0.95, unclear: [], agreed: true, why: 'slip number on file' }] };
+      } else if ((code2 = await sgSlipOnFile(local?.text || ''))) {
+        // The small print under the barcode, and that number is one of our Stadium Goods orders'
+        // slips: as printed, or (2026-12-11) a look-alike / a digit or two off where the slip's
+        // shoe is that order's. Slip numbers run in sequence, so a near number ALONE names a
+        // neighbour's order as often as this one (measured 2026-11-28) — the shoe is the check.
+        read = { what: '', text: local.text, by: 'ocr', orders: [sgSlipOrder(code2, local.text)] };
       } else {
         hintLine = "The order number is the barcode, and it can't be read at this size. Send the photo as a File (not compressed), or closer";
       }
+    }
+    // Sent with no platform, or under another one, and the slip's wordmark wasn't read — but the
+    // text holds a slip number of ours (rows #214, #215, live 2026-12-10: read letter for letter,
+    // on file, and never looked up because nothing said "Stadium Goods"). Another marketplace
+    // named → only the number exactly as printed.
+    if (!read && local?.text && (hint || worded) !== 'sg') {
+      const hit = await sgSlipOnFile(local.text, { exactOnly: !!(hint || worded) });
+      if (hit) read = { what: '', text: local.text, by: 'ocr', orders: [sgSlipOrder(hit, local.text)] };
     }
     // No order number, but a tracking number one of OUR orders shipped under (an eBay FedEx
     // label prints only the tracking number): that order — before any AI.

@@ -297,6 +297,63 @@ dropped. **Production only** by default (`SHOPIFY_ORDER_INDEX=on|off`); state in
 so an order we hold first-hand (eBay, SHEIN, pre-sell) is the one a number matches; a database
 without the table yet answers "no match", not an error.
 
+### Fewer photos with no number: where the misses come from (measured 2026-12-11)
+The last 14 days on production: 150 rows from photos, **25 with no order number read**. Three
+were Kicks Crew (fixed 11-29), one the Temu slip upside down (fixed 12-09), one the new Alias
+slip (below). Of the other 20, **15 are Stadium Goods slips**, one an Alias number of 8 digits
+under a misread "ORDER #", one SHEIN, three photos with almost no text on them.
+
+**Stadium Goods — `matchSgSlip` (pure, `src/lib/cancellations.js`), called by `sgSlipOnFile`.**
+The number under the barcode is small print; on most misses it WAS in the text, a character or
+two off. It is now matched against the slip numbers on file in three steps, the first that fits:
+
+| Step | Read | Taken when |
+|---|---|---|
+| `exact` | FAR02107000 (a space inside is fine) | it is one of ours — the only such number on the photo |
+| `alike` | AMAQ0394016, WALO0007826 | with look-alikes folded (Q O D → 0 …) exactly ONE of ours fits — and, where the slip's SKU was read, that order has that shoe |
+| `near` | FAR02105283 for …263; a character too many ("FAR021076156") | one or two digits away, and exactly ONE of ours that close carries **the slip's SKU** (not in a different size). Flagged `auto_corrected`, note "Read as … on the photo", raw kept in `ai_raw.ocr` |
+
+Slip numbers run in sequence, so a near number alone names a neighbour's order as often as this
+one (measured 2026-11-28) — **the shoe is the check**, and without a SKU read off the slip
+`near` never fires. Style codes are compared with look-alikes folded: the slip's "IZ2563 133"
+reads "122563 133" on every pass. The lookup also runs **whatever platform was sent or not
+sent** (rows #214, #215: the number read letter for letter, on file, never looked up because no
+"/sg" and no wordmark); under another marketplace's name only `exact` counts.
+
+Measured on production, read-only: of the 9 Stadium Goods misses whose true number is known
+(typed later), **7 now come out right, 0 wrong**, 2 have no number in the text at all; #214 and
+#215 match exactly. Against all 34 Stadium Goods rows of 30 days with a known number: 29 agree
+(19 exact, 4 alike, 6 near), **0 disagree**, 5 no match. What still misses: a slip whose small
+print isn't in the text (send as a File, closer), and a near number with no SKU read.
+
+**Slip numbers on file** (checked): every Stadium Goods order since 2026-11-28 has one. The 208
+without are old — 178 from Oct 21–28 carry no slip link at all, 30 (to Nov 22) answer 404.
+Nothing to fix there.
+
+**Alias, 8 digits:** a number of 8 digits on its own line counts right under a caption ending in
+"#" ("ORDER #" read as "DRDFR #", row #117). **SHEIN (row #132): not helped** — the number read
+"GSU LAASSSOOMY OK" for GSUIAA58500MY0K, five characters wrong, and that order is not in our
+records, so there is nothing to check a guess against.
+
+### The NEW Alias slip — "ORDER #361781952" top left (owner, 2026-12-11; live rows of 2026-12-10)
+Alias now prints a second slip: **ORDER #** and the number on one line at the top left, the
+logo top right, then SHIP WITH UPS + tracking, "DROP OFF AT UPS BY <date>", "SNEAKERS SKU" over
+the style code, the shoe's name, SIZE. No "ITEM", no "SALES CHANNEL", no GOAT / Sneakers.com.
+What went wrong on live, and the rule for each (all in `src/lib/cancellations.js`):
+
+| Live | What was read | Rule now |
+|---|---|---|
+| Row #196: no order number at all | "ORD ER ⏎ #361781952", "$#361781952 daLlas_", "#361781952 dLias_" — the word ORDER cut off the number, or the logo read onto its line | on a packing label, **"#" + 8-10 digits is the order number**; `ORDER_WORD` also takes "ORD ER" |
+| Row #212: no platform (sent without one) | the logo reads "dLids_" / "dLias_" / "daLlas_", and the slip prints no GOAT | `PLATFORM_WORDS` alias: "DROP OFF AT UPS BY", "SNEAKERS SKU", "auto cancellation of your", and the logo's misreads **with their underscore** |
+| Row #196: SKU "X8180-001" | three reads: "X8180 001", "IX8180 001", "1X8180 001" | an unlabelled style code is **voted** (`votedStyleCode`): each read shaped by position first (`styleCode`), a read that fits no shape doesn't count → IX8180-001 |
+| Rows #184, #195, #203: one label recorded TWICE (old label too) | the SKU line "849559 302" / "109884 111" is nine digits on a line of its own, like an order number | a line of **six digits, a space, three** is the SKU — not an order — when it sits under the "SKU" caption or the label already gave a number |
+
+Measured: the live reads of rows #183, #192, #196, #202, #212 replayed through the rules → one
+order each, the right number; the owner's copy of the photo read end to end → 361781952,
+IX8180-001. **Not read on that photo: the size** ("US M 6" came out of no pass) — it comes from
+our own order when the number matches (it does: Shopify #37471). Nothing is fixed on old rows
+by this; a row is put right by hand or by sending the photo again.
+
 ### A photo taken sideways or upside down; a number sent under the wrong platform (live 2026-12-04)
 Row #160: a Temu slip photographed **upside down**, sent under `/sg`. Nothing was read (the
 text came back as "MG'L :3ZIS" for "SIZE: 7.5W"); the number was typed in a reply; the row

@@ -808,6 +808,13 @@ test('Stadium Goods: the slip number is read from the order\'s own packing slip,
   expect(await sgSlipNumberOnFile('STADIUM GOODS\nFAR02077818', { index })).toBe(null);
   expect(await sgSlipNumberOnFile('FAR02077816 FAR02077817', { index })).toBe(null);
   expect(await sgSlipNumberOnFile('FAR02077816', { index: async () => { throw new Error('column "slip_numbers" does not exist'); } })).toBe(null);
+  // 2026-12-11: past "exact" — look-alikes, and a digit off where the slip's shoe is that order's.
+  const { sgSlipOnFile } = await import('../api/_lib/cancellations.js');
+  expect((await sgSlipOnFile('far02077816', { index }))?.how).toBe('exact');
+  expect((await sgSlipOnFile('FARO2O77816', { index }))?.how).toBe('alike');
+  expect(await sgSlipOnFile('FARO2O77816', { index, exactOnly: true })).toBe(null);     // another marketplace was named
+  expect(await sgSlipOnFile('nothing like a slip number', { index })).toBe(null);
+  expect(await sgSlipOnFile('FAR02077816', { index: async () => { throw new Error('column "slip_numbers" does not exist'); } })).toBe(null);
 
   // How it is told to the platform: our Shopify order and the slip's number, as one.
   const sg = { platform: 'sg', order_number: 'FAR02077816', platform_ref: refText('#34788', 'CK5191830247'), sku: 'KZ9011', size: '8', flags: [] };

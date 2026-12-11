@@ -171,7 +171,7 @@ export function cleanSku(v) {
 //      A "/" inside that line is a 7 (measured: two of eight preparations of the real label
 //      of 2026-10-20 read 176889923 as "1/6889923").
 // Never a tracking number (1Z…, 92/93/94… USPS, a "TRK#" or "TRACKING" line), a phone or a ZIP.
-const ORDER_WORD = /\b(?:order|ord)\s*(?:#|no\.?|number|num|id)?\s*[:#]?\s*/i;
+const ORDER_WORD = /\b(?:ord\s?er|ord)\s*(?:#|no\.?|number|num|id)?\s*[:#]?\s*/i;
 const TRACKING_LINE = /\b(?:trk|tracking|track(?:ing)?\s*#|ups|usps|fedex)\b/i;
 const looksLikeTracking = (k) => /^1Z[0-9A-Z]{14,16}$/.test(k) || /^9[2-5]\d{18,24}$/.test(k) || /^\d{20,}$/.test(k);
 // OCR's usual misreads INSIDE a number: O→0, I/l/|→1, S→5, B→8 — applied only to a token
@@ -195,6 +195,27 @@ const SG_ORDER_RUN = /\b[A-Z]{3}\d{8}\b/g;
 // on three photos, and no order number at all. The S may read as a 5.
 const KC_NO = /\bK[S5]\s?(\d{7})\b/g;
 const styleCodeIn = (upper) => STYLE_CODE.exec(String(upper || '').replace(SG_ORDER_RUN, ' ').replace(KC_NO, ' '));
+// Every style code in the text, each shaped by position; the value most reads give wins (the
+// first on a tie). null when none fits a known shape — the caller falls back to the first match.
+function votedStyleCode(upper) {
+  const text = String(upper || '').replace(SG_ORDER_RUN, ' ').replace(KC_NO, ' ');
+  const raws = [];
+  for (const line of text.split('\n')) {
+    const m = STYLE_CODE.exec(line);
+    // A whole line of six and three with a letter in it: a code whose first letter read as a digit.
+    const w = m ? null : /^[^A-Z0-9]*([A-Z0-9]{6})[ -](\d{3})$/.exec(line.trim());
+    if (m) raws.push(`${m[1]}-${m[2]}`);
+    else if (w && /[A-Z]/.test(w[1]) && /\d/.test(w[1])) raws.push(`${w[1]}-${w[2]}`);
+  }
+  const votes = new Map();
+  for (const r of raws) {
+    const v = styleCode(r).value;
+    if (v) votes.set(v, { n: (votes.get(v)?.n || 0) + 1, raw: votes.get(v)?.raw === v ? v : r });
+  }
+  let best = null;
+  for (const [value, x] of votes) if (!best || x.n > best.n) best = { value, ...x };
+  return best ? { value: best.value, raw: best.raw } : null;
+}
 const SIZE_RE = /\bUS\s*([MW])?\s*(\d{1,3}(?:[.,]5)?)\s*([MWY])?\b/i;
 // OCR drops the point in "9.5" often; no shoe is a size 95, so 95 → 9.5 and 105 → 10.5.
 const fixSize = fixSizeNumber;
@@ -213,7 +234,10 @@ const TEMU_NO = /(?<![A-Z0-9])P[O0]{1,2}\s?-?\s?(\d{3})\s?-\s?((?:[0-9OILSB]\s?)
 // print no name — their NUMBER is the mark (PO-211-…, GS…). Words are read, never logos.
 // Only an unambiguous slip names a platform: two different marketplaces on one photo → null.
 const PLATFORM_WORDS = [
-  ['alias', /\b(?:alias|goat)\b|sneakers\s*\.\s*com/i],
+  // The new Alias slip (2026-12-10) prints neither GOAT nor Sneakers.com, and its logo reads as
+  // "dLids_", "dLias_", "daLlas_" — so it is known by what only it prints: "DROP OFF AT UPS BY",
+  // "SNEAKERS SKU", "Failure to drop off by this date will result in an auto cancellation".
+  ['alias', /\b(?:alias|goat)\b|sneakers\s*\.\s*com|\bdrop\s*off\s*at\s*ups\s*by\b|\bsneakers\s*sku\b|\bauto\s*cancell?ation\s*of\s*your\b|\bd?[ad]l[il1|][ad]s_/i],
   // The wordmark, or what only its slip prints: "Fulfillment Number" over "SONDSS_CKRS…" (two
   // of eleven real slips came with no wordmark read and needed the buttons, 2026-11-25).
   ['sg', /stadium\s*goods|\bSONDSS|\bfu[a-z]{2,7}ment\s+number\b/i],
@@ -243,11 +267,15 @@ export function slipDetails(text) {
   // An adidas code has no colour part: "SKU: IF6562" on a line of its own (Kicks Crew). A
   // labelled value beats a style code spotted elsewhere (the slip's Stock ID "S001213…" is one).
   const one = labelled ? null : SKU_ONE.exec(up);
-  const s = labelled || (one ? null : styleCodeIn(up));
+  // No label on it (an Alias slip prints the code alone under "SKU"): the code the reads AGREE
+  // on, each put right by position first — "1X8180 001" is IX8180-001, and "X8180 001" (the I
+  // lost) is no style code at all (row #196, 2026-12-10, was recorded as X8180-001).
+  const voted = labelled || one ? null : votedStyleCode(up);
+  const s = labelled || (one || voted ? null : styleCodeIn(up));
   // A LABELLED code is put right by position (letters where a style code has letters, digits
   // where it has digits: "SKU: DH3I62 100" → DH3162-100) — only when it can be ONE shape.
-  const rawSku = s ? `${s[1]}-${s[2]}` : one ? one[1] : null;
-  const shaped = labelled ? styleCode(rawSku).value : null;
+  const rawSku = voted ? voted.raw : s ? `${s[1]}-${s[2]}` : one ? one[1] : null;
+  const shaped = voted ? voted.value : labelled ? styleCode(rawSku).value : null;
   const sku = shaped || (rawSku ? cleanSku(rawSku) : null);
   const z = SIZE_RE.exec(all);
   const zl = z ? null : SIZE_LINE.exec(up);
@@ -377,16 +405,110 @@ export function ordersFromText(text, hint = null) {
   const otherLayout = /\bBRAND\s*[:;]/i.test(all);
   const packingLabel = !otherPlatform && (hint === 'alias' || aliasWords || (!otherLayout && !!styleCodeIn(all.toUpperCase())));
   if (packingLabel) {
+    // The NEW Alias slip (live 2026-12-10, "ORDER #361781952" top left, "SNEAKERS SKU", "DROP OFF
+    // AT UPS BY"): the number sits right after a "#", with the logo read onto the same line
+    // ("#361781952 dLias_") or the word ORDER cut off it ("ORD ER" / "$#361781952 daLlas_").
     for (const line of lines) {
+      if (TRACKING_LINE.test(line)) continue;
+      for (const m of line.matchAll(/(?<![A-Za-z0-9])#\s?([0-9OoIlSBQDZ|]{8,10})(?![A-Za-z0-9])/g)) {
+        const n = fixDigits(m[1]);
+        if (/^\d{8,10}$/.test(n)) add(n, null, 'order #', m[1]);
+      }
+    }
+    // A Nike code of six digits and three ("849559 302", or IO9884 111 read as "109884 111") is
+    // nine digits on a line of its own too. Live 2026-12-10: three labels were recorded twice,
+    // once under their order number and once under their own SKU. It is the SKU, not a second
+    // order, when it sits under the "SKU" caption or the label has already given a number.
+    const skuCaption = (l) => /^(?:\S+ )?[S5]KU$/i.test(l || '');
+    const spacedCode = (l) => /^[|\s]*\d{6}[ -]\d{3}$/.test(l);
+    const cands = [];
+    lines.forEach((line, i) => {
       let t = fixDigits(line.replace(/[|.,;:'"`]+$/g, '').replace(/^[|.,;:'"`]+/g, '').trim()).replace(/\s/g, '');
       if (/^\d+\/\d+$/.test(t) && t.length >= 9 && t.length <= 10) t = t.replace('/', '7');
-      if (/^\d{9,10}$/.test(t)) add(t, null, 'label', line);
-    }
+      // An Alias number may be 8 digits (57495138). Alone on a line that is too little to go on —
+      // but not right under a caption ending in "#" ("ORDER #" read as "DRDFR #", row #117).
+      if (/^\d{8}$/.test(t) && /#\s*$/.test(lines[i - 1] || '')) add(t, null, 'order #', line);
+      if (/^\d{9,10}$/.test(t)) cands.push({ t, line, code: spacedCode(fixLine(line)), underSku: skuCaption(lines[i - 1]) || (/^[|=\]\[]+$/.test(lines[i - 1] || '') && skuCaption(lines[i - 2])) });
+    });
+    const numbered = found.size > 0 || cands.some((c) => !c.code);
+    for (const c of cands) if (!(c.code && (c.underSku || numbered))) add(c.t, null, 'label', c.line);
   }
   const orders = [...found.values()].map((o) => ({ ...o, platform: hint || o.platform || null }));
   // A style code, size and name belong to the order only when the picture shows ONE order.
   const { sku, size, product, read } = orders.length === 1 ? slipDetails(all) : { sku: null, size: null, product: null };
   return orders.map((o) => ({ ...o, sku, size, product, ...(read ? { read } : {}) }));
+}
+
+// ── Stadium Goods: the slip number, against the slip numbers we hold ──────────────────
+// The number under the barcode is small print. Live, 14 days to 2026-12-10: 15 of the 20 photos
+// no number was read off were Stadium Goods slips, and on most the number WAS in the text, a
+// character or two off: "AMAQ0394016" (Q for 0), "WALO00007826" (an O too many), "FAR02105283"
+// (8 for 6). Slip numbers run in sequence, so a near number alone names a neighbour's order as
+// often as this one — the SHOE on the slip is what tells them apart.
+//   exact   the number as printed is one of ours (only one such number on the photo)
+//   alike   only look-alike characters away (Q, O, D for 0 …), and exactly ONE of ours fits
+//   near    one or two digits away — or a character too many in the read ("FAR021076156": which
+//           one is not known) — and exactly ONE of ours within that distance carries the slip's
+//           SKU (and not a different size) — flagged for a person to compare with the photo
+// Anything else: no guess.
+// Two style codes are "the same shoe" with their look-alikes folded: the slip's "IZ2563 133" reads
+// as "122563 133" on every pass (rows #100, #152) and must still agree with our IZ2563-133.
+const sgAlnum = (v) => digitLookalikes(String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
+const sgSizeNum = (v) => { const m = /(\d{1,2}(?:[.,]5)?)/.exec(String(v || '')); return m ? Number(m[1].replace(',', '.')) : null; };
+const hamming = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) d += 1; return d; };
+/** Every way the text prints something that could be a slip number → [{ raw, prefix, digits[], clean }]. */
+export function sgSlipReads(text, prefixes) {
+  const pre = [...new Set(prefixes || [])].filter((p) => /^[A-Z]{3}$/.test(p));
+  if (!pre.length) return [];
+  const re = new RegExp(`(?<![A-Z])(${pre.join('|')})((?:\\s?[0-9OQDILSBZ|]){7,10})(?![0-9])`, 'g');
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    // The fulfilment number ("SONDSS_CKRS00003620") is never the slip number; what stands beside it may be.
+    const line = raw.toUpperCase().replace(/\S*CKR\S*/g, ' ');
+    for (const m of line.matchAll(re)) {
+      const run = m[2].replace(/\s/g, '');
+      const d = digitLookalikes(run);
+      if (!/^\d+$/.test(d)) continue;
+      // Eight digits is the number; nine is one character too many (which one is not known).
+      const digits = d.length === 8 ? [d] : d.length === 9 ? [...new Set([...d].map((_, i) => d.slice(0, i) + d.slice(i + 1)))] : [];
+      if (digits.length) out.push({ raw: `${m[1]}${run}`, prefix: m[1], digits, clean: d.length === 8 && d === run });
+    }
+  }
+  return out;
+}
+/** index = [{ number, shop, ref, lines:[{ style, size }] }] → { number, raw, how } or null. */
+export function matchSgSlip(text, index, shoe = null) {
+  const list = (index || []).filter((x) => /^[A-Z]{3}\d{8}$/.test(x.number || ''));
+  const onFile = new Map(list.map((x) => [x.number, x]));
+  const reads = sgSlipReads(text, list.map((x) => x.number.slice(0, 3)));
+  if (!reads.length) return null;
+  const exact = [...new Set(reads.filter((r) => r.clean).map((r) => r.prefix + r.digits[0]))];
+  const exactHits = exact.filter((n) => onFile.has(n));
+  if (exactHits.length === 1) return { number: exactHits[0], raw: exactHits[0], how: 'exact' };
+  if (exactHits.length > 1) return null;          // two of our slips on one photo: not chosen between
+  const forms = reads.flatMap((r) => r.digits.map((d) => ({ n: r.prefix + d, raw: r.raw, cut: r.digits.length > 1 })));
+  const alike = [...new Map(forms.filter((f) => !f.cut && onFile.has(f.n)).map((f) => [f.n, f])).values()];
+  if (alike.length > 1) return null;
+  const s = shoe || slipDetails(text);
+  const sku = sgAlnum(s.sku);
+  // A look-alike read can land exactly on a NEIGHBOUR's number ("WALQ0011133" for WAL00011153 is
+  // WAL00011133 once Q is a 0): where the slip's shoe was read and is not that order's, it isn't it.
+  const sameShoe = (x) => (x.lines || []).some((l) => sgAlnum(l.style) === sku);
+  if (alike.length === 1 && (!sku || sameShoe(onFile.get(alike[0].n)))) return { number: alike[0].n, raw: alike[0].raw, how: 'alike' };
+  if (!sku) return null;                          // no shoe read: nothing to tell neighbours apart
+  const size = sgSizeNum(s.size);
+  const near = new Map();
+  for (const x of list) {
+    const f = forms.filter((y) => y.n.slice(0, 3) === x.number.slice(0, 3)).map((y) => ({ ...y, d: hamming(y.n, x.number) })).sort((a, b) => a.d - b.d)[0];
+    if (!f || f.d > 2) continue;
+    const lines = (x.lines || []).filter((l) => sgAlnum(l.style) === sku);
+    if (!lines.length) continue;
+    if (size != null && !lines.some((l) => sgSizeNum(l.size) == null || sgSizeNum(l.size) === size)) continue;
+    near.set(x.number, f);
+  }
+  if (near.size !== 1) return null;
+  const [[number, f]] = [...near];
+  return { number, raw: f.raw, how: 'near' };
 }
 
 /** Guess the platform from the number's shape alone — for a number typed to the bot. */

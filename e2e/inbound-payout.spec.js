@@ -455,19 +455,19 @@ test.describe('then and now', () => {
   // The owner's own example (SBM-R-026461: received Nov 19, cost $37.65, PH's Alias price $74):
   // a pair from before arrival pricing existed has no record of that day — but it does carry
   // the Alias price PH set, and that is enough to rate it, said for what it is.
-  test('an older pair with a cost and PH’s Alias price on it is rated at PH’s price — Alias only, and labelled so', async ({ page }) => {
+  test('an older pair with a cost and PH’s Alias price on it is rated as its first record — Alias only, and labelled so', async ({ page }) => {
     const r = (await q(`INSERT INTO items (batch_id, name, sku, size, status, cost, global_indicator, gi_basis, created_at, created_by)
       VALUES ($1,'E2E Now Runner',$2,'11','needs_shelf',37.65,74,'consigned', now() - interval '18 days','e2e') RETURNING id, vin`, [nb, NSKU]))[0];
     await page.route('**/api/payout/criteria', (x) => x.fulfill({ json: { ok: true, criteria: CRITERIA, saved: true, by: 'E2E' } }));
     await page.route('**/api/payout/today', (x) => x.fulfill({ json: { ok: true, quotes: [{ sku: NSKU, size: '11', alias: 85, stockx: 58, stockxInexact: false, at: new Date().toISOString(), cached: false }], failed: [] } }));
     await loginAs(page, 'warehouse');
     await page.goto(`/inventory?vin=${r.vin}`);
-    await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? at PH’s price');
+    await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? first record');
     const then = page.locator('[data-verdict="then"] dd');
     await expect(then).toContainText('Alias: sells at $74.00, we get $66.67');
     await expect(then).not.toContainText('StockX:');                       // never recorded: not shown as "no price found"
     await expect(then.locator('.pr-chip.buy')).toHaveText('Good buy · +$29.02 profit · 77.1% return');
-    await expect(then).toContainText('from the Alias price PH set for this pair — StockX was not recorded then');
+    await expect(then).toContainText('from the Alias price on record for this pair — StockX was not recorded then');
     // Today's rating sits beside it, with both platforms; no "since it arrived" claim against a price that is not an arrival record.
     const now = page.locator('[data-verdict="now"] dd');
     await expect(now).toContainText('Alias: sells at $85.00, we get $76.59');
@@ -564,7 +564,7 @@ test.describe('then and now · QA', () => {
     await loginAs(page, 'warehouse');
     await page.goto(`/inventory?vin=${r.vin}`);
     await expect(page.locator('[data-verdict="then"] dt')).toBeVisible();
-    // FINDING: with no snapshot and a GI set at commit, the label is "at PH's price" now and flips to
+    // FINDING: with no snapshot and a GI set at commit, the label is "first record" now and flips to
     // "when it arrived" once the worker prices it, instead of "checking prices".
     await expect(page.locator('[data-verdict="then"] dt')).toHaveText('Good buy? when it arrived');
   });

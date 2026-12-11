@@ -56,9 +56,9 @@ looked up.
 - **Batch page**: the arrival figures stay; **Check today's prices** (a tap — one check per
   distinct shoe + size in the batch, 12 styles a request) adds today's figures under them,
   the difference, and how many pairs changed rating.
-- **Pairs from before arrival pricing existed** have no snapshot. They are rated **at PH's
-  price**: `items.global_indicator` (the Alias price PH set — 4,998 of 4,999 costed pairs on
-  hand had one on 2026-12-07) through `giSnapshot`, **Alias only**, labelled "at PH's price"
+- **Pairs from before arrival pricing existed** have no snapshot. They are rated as their **first
+  record** (owner 12-11: "at PH's price" was confusing): `items.global_indicator` (the Alias price PH set — 4,998 of 4,999 costed pairs on
+  hand had one on 2026-12-07) through `giSnapshot`, **Alias only**, labelled "first record"
   with "StockX was not recorded then" — never called "when it arrived" (PH may have re-priced
   the pair since), and no "since it arrived" sentence is drawn against it. Nothing is written:
   the fallback is worked out on read. On the Batch page it is `giFallback` in

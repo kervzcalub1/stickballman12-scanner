@@ -71,7 +71,7 @@ export function PayoutLines({ grade, snap, ready = true, criteria = null, dated 
       {/* The EST day, never a slice of the UTC timestamp (CLAUDE.md: everything is EST). */}
       {dated && snap?.priced_at ? <span className="muted sm">prices from {estDate(snap.priced_at)}</span> : null}
       {/* No arrival record for this pair: rated on the Alias price PH has on file, and said so. */}
-      {snap?.fromGi ? <span className="muted sm">from the Alias price PH set for this pair — StockX was not recorded then</span> : null}
+      {snap?.fromGi ? <span className="muted sm">from the Alias price on record for this pair — StockX was not recorded then</span> : null}
     </span>
   );
 }
@@ -86,7 +86,7 @@ export function BatchPayoutCard({ summary: s, ready = true, criteria = null, chi
   const withAsk = s.graded + s.nocost;
   return (
     <div className="card pr-card" data-payout-card="">
-      <h3 className="rows-title">Was this a good buy? <span className="pr-when">{live ? 'at today’s prices' : s.fromGi === s.pairs ? 'at PH’s price' : 'when it arrived'}</span> <span className="muted">({s.pairs} pair{s.pairs === 1 ? '' : 's'})</span></h3>
+      <h3 className="rows-title">Was this a good buy? <span className="pr-when">{live ? 'at today’s prices' : s.fromGi === s.pairs ? 'first record' : 'when it arrived'}</span> <span className="muted">({s.pairs} pair{s.pairs === 1 ? '' : 's'})</span></h3>
       <p className="muted sm">
         What these pairs sell for on Alias (GOAT) and StockX after their fees, {live ? 'checked just now' : 'checked on the day they arrived'}.
         Each pair uses whichever of the two leaves us more. A pair needs a cost to be rated.
@@ -113,7 +113,7 @@ export function BatchPayoutCard({ summary: s, ready = true, criteria = null, chi
       {s.fromGi > 0 && (
         <p className="muted sm" data-from-gi="">
           {s.fromGi === s.pairs ? 'These pairs' : `${s.fromGi} of these pairs`} arrived before prices were recorded on arrival, so {s.fromGi === 1 && s.pairs !== 1 ? 'it is' : 'they are'} rated
-          on the Alias price PH set for each pair. StockX was not recorded for {s.fromGi === 1 && s.pairs !== 1 ? 'it' : 'them'}.
+          on the Alias price on record for each pair. StockX was not recorded for {s.fromGi === 1 && s.pairs !== 1 ? 'it' : 'them'}.
         </p>
       )}
       {s.nocost > 0 && priced > 0 && (
@@ -199,7 +199,7 @@ export function ThenAndNow({ item, snap, criteria = null, ready = true, onSignOu
   return (
     <>
       {showThen && (
-        <div data-verdict="then"><dt>Good buy?<span className="pr-when">{thenSnap?.fromGi ? ' at PH’s price' : ' when it arrived'}</span></dt><dd>
+        <div data-verdict="then"><dt>Good buy?<span className="pr-when">{thenSnap?.fromGi ? ' first record' : ' when it arrived'}</span></dt><dd>
           <PayoutLines grade={then} snap={thenSnap} ready={ready} criteria={criteria} />
         </dd></div>
       )}

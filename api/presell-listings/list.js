@@ -5,7 +5,7 @@
 // Sales by the day sold.
 // Pre-sell Listings (docs/context/presell-listings.md) — the three read views.
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, listPresellStock, listPresellListings, listPresellSales, presellPoOptions, presellPoStatus,
+import { dbConfigured, listPresellStock, listPresellListings, listPresellSales, presellPoOptions, presellPoStatus, presellStockLinks,
   presellBoxesFor, presellPoBoxGrid, withPresellCost, listPresellHistory } from '../_lib/db.js';
 import { presellHistory } from '../../src/lib/presellHistory.js';
 
@@ -28,16 +28,24 @@ export default async function handler(req, res) {
       // Cost resolved the same way as the Sales report (withPresellCost: shelf through the
       // supplier's preset when none was picked by hand).
       const rows = await withPresellCost(await listPresellStock({ q, from, to }));
-      const st = new Map((await presellPoStatus(rows.map((r) => r.po_id).filter(Boolean)))
-        .filter((x) => x.current).map((x) => [x.stock_id, x]));
+      // A size can be on SEVERAL orders (owner, 2026-12-12): po_links = each one, oldest first.
+      const links = await presellStockLinks(rows.map((r) => r.id));
+      const all = await presellPoStatus([...rows.map((r) => r.po_id).filter(Boolean), ...links.map((l) => l.po_id)]);
+      const st = new Map(all.filter((x) => x.current).map((x) => [x.stock_id, x]));
+      const linksOf = new Map();
+      for (const x of [...all].sort((a, b) => a.po_id - b.po_id)) {
+        if (!linksOf.has(x.stock_id)) linksOf.set(x.stock_id, []);
+        linksOf.get(x.stock_id).push({ po_id: x.po_id, po_code: x.po_code, qty: x.listed, listed_all: x.listed_all, expected: x.expected,
+          over_cap: x.over_cap, sold: x.sold, received: x.received, landed: x.landed, at_risk: x.at_risk, current: x.current, batches: x.batches });
+      }
       // What's in each box (one of our labels), from the PO — docs/presell-box-tracking-plan.md.
       const boxes = await presellBoxesFor(rows);
       return send(res, 200, { ok: true, rows: rows.map((r) => {
         const x = st.get(Number(r.id));
         const bx = boxes.get(Number(r.id));
-        const b = { boxes: bx?.boxes || [], box_pos: bx?.pos || [] };
+        const b = { boxes: bx?.boxes || [], box_pos: bx?.pos || [], po_links: linksOf.get(Number(r.id)) || [] };
         return x ? { ...r, ...b, po_listed: x.listed_all, po_expected: x.expected, over_cap: x.over_cap,
-          po_sold: x.sold, po_received: x.received, po_landed: x.landed, at_risk: x.at_risk, arrived_any: x.arrived_any } : { ...r, ...b };
+          po_sold: x.sold, po_received: x.received, po_landed: x.landed, at_risk: x.at_risk, arrived_any: x.arrived_any, po_batches: x.batches } : { ...r, ...b };
       }) });
     }
     if (tab === 'boxgrid') {

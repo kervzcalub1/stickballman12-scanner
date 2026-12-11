@@ -114,7 +114,7 @@ function usePresellPos() {
   useEffect(() => { api.presellListingsList({ tab: 'pos' }).then((r) => setPos(r.pos || [])).catch(() => {}); }, []);
   return pos;
 }
-const poLabel = (p) => `${p.po_code} · ${p.supplier_name}${p.tag_code ? ` · ${p.tag_code}` : ''}${p.status && p.status !== 'draft' ? ` (${p.status})` : ''}`;
+const poLabel = (p) => `${p.po_code} · ${p.supplier_name}${p.tag_code ? ` · ${p.tag_code}` : ''}${p.status && p.status !== 'draft' ? ` (${p.status})` : ''}${p.batch_codes?.length ? ` · at warehouse ${p.batch_codes.join(', ')}` : ''}`;
 
 // Where the pairs come from (2026-10-10): supplier, the PO they were bought on, and every
 // tracking number of the shipment — pasted many at once (one per line, commas, spaces,
@@ -288,6 +288,39 @@ function ListNew({ onSignOut, onListed }) {
   const inputRef = useRef(null);
   const aliasOf = useMarket('alias', lines.filter((l) => l.alias), basis, onSignOut);
   const stockxOf = useMarket('stockx', lines.filter((l) => l.stockx), basis, onSignOut);
+  // Follow the market for ALL (owner, 2026-12-12): one tap sets every size's price on a
+  // platform to that size's OWN number (Lowest Ask, Last Sold…). A size with no such number
+  // keeps the price it had, and is counted.
+  const [followed, setFollowed] = useState({});
+  function followAll(platform, key, label) {
+    const of = platform === 'alias' ? aliasOf : stockxOf;
+    const field = `${platform}Price`;
+    const mine = lines.filter((l) => l[platform]);
+    const val = (l) => { const m = of(l.sku, l.size); return m && typeof m === 'object' && Number(m[key]) >= 1 ? String(Math.round(m[key])) : null; };
+    const set = mine.filter((l) => val(l) != null).length;
+    setLines((ls) => ls.map((l) => (l[platform] && val(l) != null ? { ...l, [field]: val(l) } : l)));
+    setFollowed((f) => ({ ...f, [platform]: { key, label, set, skipped: mine.length - set } }));
+  }
+  const followRow = (platform) => {
+    const of = platform === 'alias' ? aliasOf : stockxOf;
+    const mine = lines.filter((l) => l[platform]);
+    const loading = mine.some((l) => of(l.sku, l.size) === 'loading' || of(l.sku, l.size) === undefined);
+    const has = (k) => mine.some((l) => { const m = of(l.sku, l.size); return m && typeof m === 'object' && Number(m[k]) >= 1; });
+    const f = followed[platform];
+    return (
+      <div className="ap-follow" role="group" aria-label={`Follow the ${PLAT[platform]} market for every size`}>
+        <span className="muted xs">or follow {PLAT[platform]}’s market, size by size{loading ? ' (loading…)' : ''}:</span>
+        <div className="ap-follow-btns">
+          {MARKET[platform].map(([k, label]) => (
+            <button key={k} type="button" className={`btn sm ${f?.key === k ? 'primary' : 'ghost'}`} disabled={!has(k)}
+              title={has(k) ? `Set every ${PLAT[platform]} price to that size's ${label}` : `No ${label} loaded for these sizes`}
+              onClick={() => followAll(platform, k, label)}>{label}</button>
+          ))}
+        </div>
+        {f && <span className="xs ap-follow-said">{f.label} set on {f.set} size{f.set === 1 ? '' : 's'}{f.skipped ? ` · ${f.skipped} had none, left as they were` : ''}</span>}
+      </div>
+    );
+  };
 
   function addLine(p, size, upc = null) {
     if (!size) return;
@@ -555,14 +588,14 @@ function ListNew({ onSignOut, onListed }) {
               <div className="ap-basis"><span className="muted xs">Alias prices</span>
                 <Seg label="Alias price basis" value={basis} onChange={(b) => { saveBasis(b); setBasis(b); }} options={[['consigned', 'Consigned'], ['with_you', 'With You']]} />
               </div>
-              <label className="muted sm">Alias price for all
+              <div className="ap-bulk-col"><label className="muted sm">Alias price for all
                 <span className="ap-inline"><input type="number" min="1" step="1" inputMode="decimal" value={allAlias} placeholder="$" onChange={(e) => setAllAlias(e.target.value)} aria-label="Alias price for every pair" />
                   <button type="button" className="btn sm" disabled={!(Number(allAlias) >= 1)} onClick={() => setLines((ls) => ls.map((l) => ({ ...l, aliasPrice: allAlias })))}>Apply</button></span>
-              </label>
-              <label className="muted sm">StockX price for all
+              </label>{followRow('alias')}</div>
+              <div className="ap-bulk-col"><label className="muted sm">StockX price for all
                 <span className="ap-inline"><input type="number" min="1" step="1" inputMode="decimal" value={allStockx} placeholder="$" onChange={(e) => setAllStockx(e.target.value)} aria-label="StockX price for every pair" />
                   <button type="button" className="btn sm" disabled={!(Number(allStockx) >= 1)} onClick={() => setLines((ls) => ls.map((l) => ({ ...l, stockxPrice: allStockx })))}>Apply</button></span>
-              </label>
+              </label>{followRow('stockx')}</div>
             </div>
             <div className="ap-cart">
               {lines.map((l, i) => (
@@ -713,6 +746,7 @@ function StockTab({ onSignOut }) {
                 {rows.map((s) => {
                   const left = pairsLeft(s);
                   const tracks = s.tracking_numbers || [];
+                  const links = s.po_links || [];
                   return (
                     <tr key={s.id}>
                       <td><input type="checkbox" checked={ticked.has(s.id)} onChange={() => tick(s.id)} aria-label={`Tick ${s.sku} size ${s.size}`} /></td>
@@ -730,19 +764,35 @@ function StockTab({ onSignOut }) {
                         )}
                         {(s.supplier || s.po_code || tracks.length > 0) && (
                           <div className="muted xs ap-source-line" title={tracks.join('\n')}>
-                            {[s.supplier, s.po_code, !s.boxes?.length && tracks.length && `${tracks.length} tracking`].filter(Boolean).join(' · ')}
+                            {[s.supplier, links.length > 1 ? links.map((l) => l.po_code).join(' + ') : s.po_code, !s.boxes?.length && tracks.length && `${tracks.length} tracking`].filter(Boolean).join(' · ')}
                           </div>
                         )}
+                        {links.length <= 1 && s.po_code && <PoBatchChip batches={s.po_batches} poCode={s.po_code} />}
                         <BoxBreakdown s={s} onOpen={s.po_id ? () => setBoxesFor({ sku: s.sku, poId: s.po_id }) : null} />
                         {/* Against its order (store-orders-plan §4.9): never pre-list more than
                             the order has, and once it lands, say which sold pairs never came. */}
-                        {s.po_code && s.po_expected != null && (
+                        {links.length > 0 && Number(s.qty) > links.reduce((n, l) => n + l.qty, 0) && (
+                          <div className="xs ap-box-gap" title="Pairs of this size listed past what its order lists, or never put on an order. Nothing checks them when a shipment lands. Move them under ✎ Cost & shipment.">
+                            ⚠ {Number(s.qty) - links.reduce((n, l) => n + l.qty, 0)} on no order
+                          </div>
+                        )}
+                        {/* One size on SEVERAL orders (owner, 2026-12-12): a line per order, oldest first. */}
+                        {links.length > 1 && links.map((l) => (
+                          <div key={l.po_id} className={`xs ap-po-cap ap-po-link${l.over_cap ? ' over' : ''}${l.at_risk ? ' bad' : ''}`}
+                            title="Pairs of this size on this order · what the order lists · sold against it (oldest order first) and received on its shipment">
+                            {l.over_cap ? '⚠ ' : ''}<b>{l.po_code}</b>: {l.qty} pair{l.qty === 1 ? '' : 's'}
+                            {l.expected != null ? ` · order lists ${l.expected}${l.listed_all !== l.qty ? `, pre-listed ${l.listed_all}` : ''}` : ''}
+                            {l.landed ? ` · sold ${l.sold}, arrived ${l.received}${l.at_risk ? ` → ${l.at_risk} at risk` : ' ✓'}` : l.sold ? ` · sold ${l.sold}` : ''}
+                            {' '}<PoBatchChip batches={l.batches} poCode={l.po_code} />
+                          </div>
+                        ))}
+                        {links.length <= 1 && s.po_code && s.po_expected != null && (
                           <div className={`xs ap-po-cap${s.over_cap ? ' over' : ''}`}
                             title="Pairs pre-listed against this order, against what the order lists for this size">
                             {s.over_cap ? '⚠ ' : ''}{s.po_code} lists {s.po_expected} · pre-listed {s.po_listed}
                           </div>
                         )}
-                        {s.po_code && s.po_landed && (
+                        {links.length <= 1 && s.po_code && s.po_landed && (
                           <div className={`xs ap-po-risk${s.at_risk ? ' bad' : ''}`}
                             title="Sold against this order vs received on this order's shipment (other shipments counted separately)">
                             sold {s.po_sold}, arrived on {s.po_code} {s.po_received}
@@ -771,7 +821,9 @@ function StockTab({ onSignOut }) {
                           <button type="button" className="btn sm" onClick={() => setRestoreFor(s.sku)} title="List every size of this shoe that's short, on both platforms, in one go">↺ Restore</button>
                         )}
                         <button type="button" className="btn sm ghost" onClick={() => setDetailsFor({ sku: s.sku, focus: s.id })} title="Cost, supplier, PO, tracking numbers, in transit">✎ Cost &amp; shipment</button>
-                        {s.po_id && <button type="button" className="btn sm ghost" onClick={() => setBoxesFor({ sku: s.sku, poId: s.po_id })} title="Which of the order's boxes each size is in">📦 Boxes</button>}
+                        {links.length > 1
+                          ? links.map((l) => <button key={l.po_id} type="button" className="btn sm ghost" onClick={() => setBoxesFor({ sku: s.sku, poId: l.po_id })} title={`Which of ${l.po_code}'s boxes each size is in`}>📦 {l.po_code}</button>)
+                          : s.po_id && <button type="button" className="btn sm ghost" onClick={() => setBoxesFor({ sku: s.sku, poId: s.po_id })} title="Which of the order's boxes each size is in">📦 Boxes</button>}
                         <button type="button" className="btn sm ghost" onClick={() => setQtyFor(s)}>Pairs…</button>
                       </td>
                     </tr>
@@ -804,6 +856,18 @@ function StockTab({ onSignOut }) {
 const BOX_SOURCE = { supplier: 'the supplier’s list', staff: 'typed for the supplier on the PO', presell: 'typed here (📦 Box contents)',
   only_box: 'the order’s only box — everything is in it' };
 const sizeNumOf = (z) => { const m = String(z || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
+// Which order is already at the warehouse, and on what batch (owner, 2026-12-12).
+const batchesPath = () => (window.location.pathname.startsWith('/ph/') ? '/ph/batches' : '/batches');
+function PoBatchChip({ batches, poCode }) {
+  if (!batches?.length) return null;
+  const open = batches.some((b) => b.open);
+  return (
+    <span className={`ap-transit-chip ap-batch-chip${open ? '' : ' arrived'}`}
+      title={`${poCode} ${open ? 'is being received' : 'was received'} at the warehouse on ${batches.map((b) => `${b.batch_code} (${b.pairs} pair${b.pairs === 1 ? '' : 's'}${b.open ? ', still open' : ''})`).join(', ')}`}>
+      📦 {open ? 'Receiving' : 'At warehouse'} · {batches.map((b, i) => <React.Fragment key={b.id}>{i > 0 && ', '}<a href={`${batchesPath()}?b=${b.id}`}>{b.batch_code}</a></React.Fragment>)}
+    </span>
+  );
+}
 function BoxBreakdown({ s, onOpen }) {
   const boxes = boxOrder(s.boxes || []);
   if (!boxes.length) {
@@ -1163,6 +1227,20 @@ function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }
     tracking: [...new Set(rows.flatMap((r) => r.tracking_numbers || []))].join('\n'),
   }));
   const [sourceDirty, setSourceDirty] = useState(false);
+  // Several orders for one size (owner, 2026-12-12): the first order is the picker above,
+  // the others are added here; pairs[rowId][poId] = pairs of that size on that order.
+  const linked = (r) => (r.po_links || []).filter((l) => l.qty > 0);
+  const [extraPos, setExtraPos] = useState(() => [...new Set(rows.filter((r) => linked(r).length > 1).flatMap((r) => linked(r).map((l) => String(l.po_id))))].filter((id) => id !== String(first.po_id || '')));
+  const [pairs, setPairs] = useState(() => Object.fromEntries(rows.map((r) => [r.id, Object.fromEntries(linked(r).map((l) => [String(l.po_id), String(l.qty)]))])));
+  const [splitDirty, setSplitDirty] = useState(false);
+  const wasSplit = rows.some((r) => linked(r).length > 1);
+  const cols = [...new Set([source.poId, ...extraPos].filter(Boolean).map(String))];
+  const splitOn = extraPos.length > 0;
+  const onOrders = (r) => cols.reduce((n, po) => n + (Number(pairs[r.id]?.[po]) || 0), 0);
+  const splitOver = splitOn ? sorted.filter((r) => picked.has(r.id) && onOrders(r) > Number(r.qty)) : [];
+  const poOpts = [...pos, ...rows.flatMap((r) => r.po_links || []).filter((l) => !pos.some((p) => String(p.id) === String(l.po_id))).map((l) => ({ id: l.po_id, po_code: l.po_code }))]
+    .filter((p, i, a) => a.findIndex((x) => String(x.id) === String(p.id)) === i);
+  const poCode = (id) => poOpts.find((p) => String(p.id) === String(id))?.po_code || 'PO';
   // In transit
   const [inTransit, setInTransit] = useState(!!first.in_transit);
   const [note, setNote] = useState(first.transit_note || '');
@@ -1184,11 +1262,18 @@ function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }
       };
     }
     if (sourceDirty) Object.assign(body, { supplier: source.supplier.trim(), poId: source.poId ? Number(source.poId) : null, trackingNumbers: parseTrackingList(source.tracking) });
+    // Several orders: each size's pairs per order, exactly as typed. Back to one order (or
+    // none) after a split: every pair goes on that one, the other links are dropped.
+    if (splitOn && (sourceDirty || splitDirty)) {
+      body.poSplit = Object.fromEntries(ids.map((id) => [id, cols.map((po) => ({ poId: Number(po), qty: Number(pairs[id]?.[po]) || 0 }))]));
+    } else if (wasSplit && (sourceDirty || splitDirty)) {
+      body.poSplit = Object.fromEntries(sorted.filter((r) => picked.has(r.id)).map((r) => [r.id, source.poId ? [{ poId: Number(source.poId), qty: Number(r.qty) }] : []]));
+    }
     if (transitDirty) Object.assign(body, { inTransit, transitNote: inTransit ? note.trim() : '', expectedOn: inTransit ? expected : '' });
     try { await api.presellListingsAction(body); onDone(); }
     catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); setBusy(false); }
   }
-  const dirty = costDirty || sourceDirty || transitDirty;
+  const dirty = costDirty || sourceDirty || transitDirty || splitDirty;
   const rearm = transitDirty && inTransit && sorted.some((r) => picked.has(r.id) && r.in_transit === false);
   return (
     <Dialog title={`${first.sku} — cost & shipment`} onClose={onClose} busy={busy}>
@@ -1251,6 +1336,59 @@ function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }
         <fieldset className="ap-details-sec">
           <legend>Where it’s from</legend>
           <SourceFields value={source} onChange={(v) => { setSource(v); setSourceDirty(true); }} pos={pos} presets={presets} />
+          {source.poId && !splitOn && (
+            <button type="button" className="linklike sm ap-split-add" onClick={() => { setExtraPos(['']); setSplitDirty(true); }}>
+              ＋ Another purchase order — this shoe came on more than one</button>
+          )}
+          {splitOn && (
+            <div className="ap-split">
+              <div className="muted xs">Pairs of each size on each order. The first order is the one picked above.</div>
+              <div className="ap-split-scroll">
+                <table className="ap-split-table">
+                  <thead><tr>
+                    <th>Size</th>
+                    {source.poId && <th>{poCode(source.poId)}</th>}
+                    {extraPos.map((po, i) => (
+                      <th key={i}>
+                        <span className="ap-inline">
+                          <select className="input" value={po} aria-label={`Purchase order ${i + 2}`}
+                            onChange={(e) => { const v = e.target.value; setExtraPos((x) => x.map((y, j) => (j === i ? v : y))); setSplitDirty(true); }}>
+                            <option value="">— pick an order —</option>
+                            {poOpts.filter((p) => String(p.id) === po || !cols.includes(String(p.id))).map((p) => <option key={p.id} value={p.id}>{p.supplier_name ? poLabel(p) : p.po_code}</option>)}
+                          </select>
+                          <button type="button" className="btn sm ghost" title="Take this order off" aria-label={`Take order ${i + 2} off`}
+                            onClick={() => { setExtraPos((x) => x.filter((_, j) => j !== i)); setSplitDirty(true); }}>✕</button>
+                        </span>
+                      </th>
+                    ))}
+                    <th>On orders</th>
+                  </tr></thead>
+                  <tbody>
+                    {sorted.filter((r) => picked.has(r.id)).map((r) => {
+                      const n = onOrders(r); const rest = Number(r.qty) - n;
+                      return (
+                        <tr key={r.id}>
+                          <td>{r.size}</td>
+                          {[source.poId, ...extraPos].map((po, i) => (source.poId || i > 0) && (
+                            <td key={i}>
+                              <input className="ap-qty" type="number" min="0" max={r.qty} step="1" inputMode="numeric" disabled={!po} placeholder="0"
+                                value={po ? (pairs[r.id]?.[po] ?? '') : ''} aria-label={`Size ${r.size} pairs on ${po ? poCode(po) : 'the order'}`}
+                                onChange={(e) => { const v = e.target.value; setPairs((x) => ({ ...x, [r.id]: { ...x[r.id], [po]: v } })); setSplitDirty(true); }} />
+                            </td>
+                          ))}
+                          <td className={`xs${rest < 0 ? ' ap-split-over' : ''}`}>
+                            {rest < 0 ? `⚠ ${n} of ${r.qty} — ${-rest} too many` : rest > 0 ? `${n} of ${r.qty} · ${rest} on no order` : `${n} of ${r.qty} ✓`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <button type="button" className="linklike xs" onClick={() => { setExtraPos((x) => [...x, '']); setSplitDirty(true); }}>＋ Another order</button>
+              <p className="muted xs">Sales count against the oldest order first, because it lands first. Each order is checked on its own when it arrives.</p>
+            </div>
+          )}
           {!source.poId && <MakePo rows={sorted.filter((r) => picked.has(r.id) && !r.po_id)} source={source} onSignOut={onSignOut} onMade={onDone} />}
         </fieldset>
 
@@ -1274,7 +1412,7 @@ function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }
       {err && <div className="error mt">{err}</div>}
       <div className="modal-actions">
         <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>Cancel</button>
-        <button type="button" className="btn primary" onClick={save} disabled={busy || !dirty || !picked.size}>
+        <button type="button" className="btn primary" onClick={save} disabled={busy || !dirty || !picked.size || splitOver.length > 0}>
           {busy ? 'Saving…' : `Save ${picked.size} size${picked.size === 1 ? '' : 's'}`}</button>
       </div>
     </Dialog>

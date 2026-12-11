@@ -5994,6 +5994,11 @@ details.bc-check-group:not([open]) { padding-bottom: 4px; }
 .ap-bulk { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
 .ap-bulk label { display: flex; flex-direction: column; gap: 4px; }
 .ap-bulk input { width: 110px; }
+.ap-bulk { align-items: flex-start; }
+.ap-bulk-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ap-follow { display: flex; flex-direction: column; gap: 4px; }
+.ap-follow-btns { display: flex; flex-wrap: wrap; gap: 4px; }
+.ap-follow-said { color: #5fc58a; }
 .ap-tablewrap { overflow-x: auto; }
 .ap-lines .ap-qty { width: 64px; }
 .ap-lines .ap-price { width: 100px; }
@@ -6844,6 +6849,20 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 /* Pre-sell rows against their order (PresellListings Stock tab, store-orders-plan §4.9). */
 .ap-po-cap { color: var(--muted); }
 .ap-po-cap.over { color: #c6871a; font-weight: 700; }
+.ap-batch-chip a { color: inherit; }
+.ap-po-link .ap-batch-chip { font-weight: 600; }
+.ap-po-link.bad { color: var(--danger, #c0392b); font-weight: 700; }
+.ap-split { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ap-split-add { margin-top: 8px; }
+.ap-split-scroll { max-width: 100%; overflow-x: auto; }
+.ap-split-table { border-collapse: collapse; font-size: 13px; }
+.ap-split-table th, .ap-split-table td { padding: 4px 8px; text-align: left; vertical-align: middle; white-space: nowrap; }
+.ap-split-table th { font-weight: 600; }
+.ap-split-table .num { text-align: right; }
+.ap-split-table select.input { width: 128px; min-width: 0; }
+.ap-split-table th, .ap-split-table td { padding-left: 0; }
+.ap-split-table .ap-qty { width: 64px; }
+.ap-split-over { color: var(--danger, #c0392b); font-weight: 700; }
 .ap-po-risk { color: var(--muted); }
 .ap-po-risk.bad { color: #e05a5a; font-weight: 700; }
 

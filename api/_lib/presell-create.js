@@ -5,7 +5,7 @@
 // button both come through here.
 import { aliasCatalogBySku } from './alias.js';
 import { stockxVariantFor } from './stockx.js';
-import { openPresellListings, insertPresellListing } from './db.js';
+import { openPresellListings, insertPresellListing, getPoBrief, presellPoCap } from './db.js';
 import { PLATFORMS, presellListable } from './presell.js';
 
 const sizeNumber = (s) => { const m = String(s || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : NaN; };
@@ -65,4 +65,37 @@ export async function topUp(stock, platform, { priceCents, active }, actor, cach
     }
   }
   return out;
+}
+
+// THE ORDER'S LIST (store-orders-plan §4.9; owner 2026-12-12). Pairs listed against a PO can't
+// pass what the order lists for that SKU + size. That used to REFUSE the whole run (409
+// over_po), which stopped a pasted message dead when an order's list was short. Now the run
+// goes through: only the pairs that FIT are counted against the order — so "pre-listed
+// against the order" still never passes its list — and the rest are listed ON NO ORDER, and
+// said. Sets `poQty` on each line (pairs to book against `poId`); returns the warnings.
+// An order with no list yet has nothing to check against: allowed, with a warning.
+export async function fitPresellLinesToOrders(lines) {
+  const warnings = []; const past = []; const adding = new Map();
+  for (const l of lines) {
+    l.poQty = l.qty;
+    if (!l.poId) continue;
+    const po = await getPoBrief(l.poId);
+    const k = `${l.poId}|${l.sku}|${l.size}`;
+    const cap = await presellPoCap(l.poId, l.sku, l.size);
+    const before = adding.get(k) || 0;
+    if (!cap.hasList) {
+      adding.set(k, before + l.qty);
+      if (!warnings.length) warnings.push(`⚠ ${po.po_code} has no list yet — nothing to check these pairs against.`);
+      continue;
+    }
+    l.poQty = Math.min(l.qty, Math.max(0, cap.expected - cap.listed - before));
+    adding.set(k, before + l.poQty);
+    if (l.poQty < l.qty) past.push({ po: po.po_code, sku: l.sku, size: l.size, extra: l.qty - l.poQty, expected: cap.expected });
+  }
+  if (past.length) {
+    const n = past.reduce((t, x) => t + x.extra, 0);
+    const shown = past.slice(0, 6).map((x) => `${x.sku} size ${x.size}: ${x.extra} (${x.po} lists ${x.expected})`).join(' · ');
+    warnings.push(`⚠ ${n} pair${n === 1 ? ' is' : 's are'} more than the order lists — listed ON NO ORDER, so nothing checks ${n === 1 ? 'it' : 'them'} when the shipment lands: ${shown}${past.length > 6 ? ` · +${past.length - 6} more sizes` : ''}. Fix the order's list, or move them under Stock → ✎ Cost & shipment.`);
+  }
+  return warnings;
 }

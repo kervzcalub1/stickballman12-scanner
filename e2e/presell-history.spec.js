@@ -139,12 +139,13 @@ test('List new: the result box names what failed, why, and retries it', async ({
   await page.route('**/api/sku-search', (r) => r.fulfill({ json: { ok: true, product: null } }));
   await page.route('**/api/presell-listings/prices', (r) => r.fulfill({ json: { ok: true, prices: {} } }));
   await page.route('**/api/presell-listings/announce', (r) => r.fulfill({ json: { ok: true } }));
-  await page.route('**/api/presell-listings/create', (r) => r.fulfill({ json: { ok: true, created: 2, failed: 2, warnings: [], lines: [
+  const created = [];
+  await page.route('**/api/presell-listings/create', (r) => { created.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, created: 2, failed: 2, warnings: [], lines: [
     { sku: CODE, size: '9', stockId: 9000001, alias: { wanted: 1, created: 1, results: [{ ok: true }] },
       stockx: { wanted: 1, created: 0, results: [{ ok: false, error: `StockX has no exact match for ${CODE} size 9.` }] } },
     { sku: CODE, size: '10', stockId: 9000002, alias: { wanted: 1, created: 0, results: [{ ok: false, error: 'Timed out — check the marketplace before retrying, it may have been listed.' }] },
       stockx: { wanted: 1, created: 1, results: [{ ok: true }] } },
-  ] } }));
+  ] } }); });
   await page.route('**/api/presell-listings/action', async (r) => {
     actions.push(r.request().postDataJSON());
     await r.fulfill({ json: { ok: true, wanted: 1, created: 1, results: [{ ok: true }] } });
@@ -159,6 +160,9 @@ test('List new: the result box names what failed, why, and retries it', async ({
   await page.getByRole('button', { name: 'List live' }).click();
 
   const box = page.getByRole('dialog', { name: '2 listed · 2 didn’t list' });
+  // Every batch carries its own id (run id + its number), so a repeat of it does nothing.
+  expect(created).toHaveLength(1);
+  expect(created[0].callId).toBe(`${created[0].runId}-0`);
   await expect(box).toContainText('2 listings went through — Alias 1 · StockX 1');
   const rows = page.locator('.ap-res-row');   // the box's title changes as retries land
   await expect(rows).toHaveCount(2);

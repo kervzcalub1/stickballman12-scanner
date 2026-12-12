@@ -3001,6 +3001,19 @@ await sql(`
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
 await sql(`CREATE INDEX IF NOT EXISTS presell_entries_at_idx ON presell_entries (created_at DESC)`);
+// One row per List new create CALL (the browser's own id for that batch), claimed BEFORE the
+// work. 2026-12-12: a batch of 9 pairs of CT8012-900 size 7 reached the server TWICE, 13 s
+// apart (repeated on the way — the app sends each batch once), and both ran: 9 pairs that
+// don't exist were added to stock and listed live on both platforms. A call id seen before
+// does nothing now. `result` = what the first one answered, once it has finished.
+await sql(`
+  CREATE TABLE IF NOT EXISTS presell_create_calls (
+    call_id     TEXT PRIMARY KEY,
+    created_by  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    result      JSONB
+  )`);
 // Regular (non-pre-sell) sale alerts — a TEST switch (app_settings.sales_alert_all_since,
 // flipped on the Sales tab). One row per marketplace order the watcher has alerted on (or
 // decided not to), so every order posts once at most.

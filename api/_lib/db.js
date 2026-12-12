@@ -12873,6 +12873,29 @@ export async function listPresellSales({ limit = 300, from = null, to = null, sk
        AND (${to}::date IS NULL OR (COALESCE(x.sold_at, x.created_at) AT TIME ZONE 'America/New_York')::date <= ${to}::date)
      ORDER BY COALESCE(x.sold_at, x.created_at) DESC LIMIT ${limit}`;
 }
+// ---- One create call runs ONCE (2026-12-13; scripts/db-setup.mjs presell_create_calls) ----
+// Claim the browser's id for this batch before any pair is added. → { first: true } when this
+// is the first time the id is seen; otherwise { first: false, finished, result } — the call
+// that came first is still running (finished false) or has answered `result`.
+// Old rows are swept here (a week is far longer than any repeat arrives).
+export async function claimPresellCreateCall(callId, actor) {
+  const sql = db();
+  const ins = await sql`INSERT INTO presell_create_calls (call_id, created_by) VALUES (${callId}, ${actor})
+                        ON CONFLICT (call_id) DO NOTHING RETURNING call_id`;
+  if (ins[0]) {
+    sql`DELETE FROM presell_create_calls WHERE created_at < now() - interval '7 days'`.catch(() => {});
+    return { first: true };
+  }
+  const rows = await sql`SELECT finished_at, result FROM presell_create_calls WHERE call_id = ${callId}`;
+  return { first: false, finished: !!rows[0]?.finished_at, result: rows[0]?.result || null };
+}
+export async function finishPresellCreateCall(callId, result) {
+  await db()`UPDATE presell_create_calls SET finished_at = now(), result = ${JSON.stringify(result)}::jsonb WHERE call_id = ${callId}`;
+}
+// The call was refused before it did anything (not configured): its id is free again.
+export async function releasePresellCreateCall(callId) {
+  await db()`DELETE FROM presell_create_calls WHERE call_id = ${callId} AND finished_at IS NULL`;
+}
 // ---- History (owner, 2026-11-13): when pairs were entered, which shoes and sizes ----
 // One row per create call / Pairs… raise. Best effort for the caller: never undo a listing
 // because the record failed — callers catch.

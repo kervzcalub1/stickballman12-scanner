@@ -63,3 +63,48 @@ test('the page: PH opens it from home and every tab renders', async ({ page }) =
   await page.getByRole('button', { name: 'Sales', exact: true }).click();
   await expect(page.getByText(/No pre-sell sales yet|Sold/).first()).toBeVisible();
 });
+
+// 2026-12-12 on prod: one batch (CT8012-900 size 7 × 9) reached the server TWICE, 13 s apart,
+// and both ran — 9 pairs that don't exist were added and listed live on both platforms. Each
+// batch now carries its own id; an id seen before adds nothing. Both repeats below are answered
+// from our own table, before any stock row or marketplace is touched (the SKU is not a real one
+// either, so nothing could be listed even if the guard were gone).
+test('a create call that arrives twice runs once: the repeat adds nothing', async ({ request }) => {
+  const pg = (await import('pg')).default;
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const stamp = `${Date.now()}`.slice(-8);
+  const SKU = `E2E-DUP-${stamp}`;
+  const body = (callId) => ({ activate: false, callId, items: [line({ sku: SKU, size: '9', qty: 9 })] });
+  try {
+    // The first copy is still listing → the repeat is refused, and says why.
+    await pool.query(`INSERT INTO presell_create_calls (call_id, created_by) VALUES ($1, 'E2E')`, [`dup-run-${stamp}`]);
+    const running = await create(request, 'ph_team', body(`dup-run-${stamp}`));
+    expect(running.status()).toBe(409);
+    expect(await running.json()).toMatchObject({ ok: false, code: 'duplicate_call' });
+    // The first copy has answered → the repeat gets that same answer, marked as a repeat.
+    const first = { ok: true, lines: [{ sku: SKU, size: '9', stockId: 1 }], created: 18, failed: 0, warnings: [] };
+    await pool.query(`INSERT INTO presell_create_calls (call_id, created_by, finished_at, result) VALUES ($1, 'E2E', now(), $2::jsonb)`, [`dup-done-${stamp}`, JSON.stringify(first)]);
+    const done = await create(request, 'ph_team', body(`dup-done-${stamp}`));
+    expect(done.status()).toBe(200);
+    expect(await done.json()).toEqual({ ...first, duplicate: true });
+    // Neither repeat added a pair.
+    expect((await pool.query('SELECT count(*)::int n FROM presell_stock WHERE sku = $1', [SKU])).rows[0].n).toBe(0);
+    // The claim itself: the first taker wins, exactly once.
+    const { claimPresellCreateCall, finishPresellCreateCall, releasePresellCreateCall } = await import('../api/_lib/db.js');
+    const id = `dup-claim-${stamp}`;
+    expect(await claimPresellCreateCall(id, 'E2E')).toEqual({ first: true });
+    expect(await claimPresellCreateCall(id, 'E2E')).toEqual({ first: false, finished: false, result: null });
+    await finishPresellCreateCall(id, { ok: true, created: 2 });
+    expect(await claimPresellCreateCall(id, 'E2E')).toEqual({ first: false, finished: true, result: { ok: true, created: 2 } });
+    await releasePresellCreateCall(id);            // a finished call is never released
+    expect((await claimPresellCreateCall(id, 'E2E')).first).toBe(false);
+    const free = `dup-free-${stamp}`;
+    await claimPresellCreateCall(free, 'E2E');
+    await releasePresellCreateCall(free);          // refused before it did anything → free again
+    expect(await claimPresellCreateCall(free, 'E2E')).toEqual({ first: true });
+  } finally {
+    await pool.query(`DELETE FROM presell_create_calls WHERE call_id LIKE $1`, [`dup-%-${stamp}`]);
+    await pool.query('DELETE FROM presell_stock WHERE sku = $1', [SKU]);
+    await pool.end();
+  }
+});

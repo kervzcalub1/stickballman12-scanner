@@ -94,7 +94,10 @@ export default async function handler(req, res) {
       const l = lines[i];
       const x = { stock_id: r.stockId, sku: l.sku, name: l.name, image: l.image, size: l.size, qty: l.qty, shelf: l.shelfPrice };
       for (const [p, cents] of Object.entries(l.want)) {
-        x[p] = { price_cents: cents, created: r[p]?.created || 0, failed: (r[p]?.results || []).filter((y) => !y.ok).length };
+        const bad = (r[p]?.results || []).filter((y) => !y.ok);
+        x[p] = { price_cents: cents, created: r[p]?.created || 0, failed: bad.length };
+        // WHY it didn't list (owner, 2026-12-13: "hard to know what failed") — shown on History.
+        if (bad.length) x[p].errors = [...new Set(bad.map((y) => String(y.error || 'No reason given.').slice(0, 200)))].slice(0, 4);
       }
       return x;
     }),

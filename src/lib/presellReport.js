@@ -432,6 +432,7 @@ export function historyReportRows(runs) {
     sku: s.sku, name: s.name || '', size: z.size, qty: z.qty,
     alias: priceRange(z.alias), stockx: priceRange(z.stockx),
     aliasListed: z.alias ? z.alias.created : '', stockxListed: z.stockx ? z.stockx.created : '',
+    aliasFailed: z.alias?.failed || '', stockxFailed: z.stockx?.failed || '',
     inTransit: r.in_transit ? 'yes' : '', supplier: r.supplier || '', po: r.po_code || '', note: r.transit_note || '',
     expected: r.expected_on || '', shelf: n2(z.shelf), source: r.source === 'rebuilt' ? 'rebuilt from listings' : '',
   }))));
@@ -439,7 +440,7 @@ export function historyReportRows(runs) {
 export function historyReportCsv(runs) {
   return toCsv([
     ['date', 'Entered (EST)'], ['time', 'Time'], ['by', 'By'], ['kind', 'What'], ['sku', 'SKU'], ['name', 'Name'], ['size', 'Size'], ['qty', 'Pairs'],
-    ['alias', 'Alias price $'], ['stockx', 'StockX price $'], ['aliasListed', 'Alias listed'], ['stockxListed', 'StockX listed'], ['shelf', 'Shelf $'],
+    ['alias', 'Alias price $'], ['stockx', 'StockX price $'], ['aliasListed', 'Alias listed'], ['stockxListed', 'StockX listed'], ['aliasFailed', "Alias didn't list"], ['stockxFailed', "StockX didn't list"], ['shelf', 'Shelf $'],
     ['inTransit', 'In transit'], ['supplier', 'Supplier'], ['po', 'PO'], ['note', 'Shipment note'], ['expected', 'Expected'], ['source', 'Source'],
   ], historyReportRows(runs));
 }

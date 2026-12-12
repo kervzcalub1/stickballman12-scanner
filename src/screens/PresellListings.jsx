@@ -19,6 +19,7 @@ import { parsePresellPaste } from '../lib/presellPaste.js';
 import { calcPayout, DEFAULT_FEE_PCT } from '../lib/payout.js';
 import { parseTrackingList, saleNet, pairsLeft, listableOn, pairsOwed, closedEarly, presellUnitCost, costBasis, costNote, COST_REASON } from '../lib/presellDetails.js';
 import { COMP_MODES, compFloor } from '../lib/presellCompete.js';
+import { shoeFailures, sizeState } from '../lib/presellHistory.js';
 import { assignWhere, pickGroups, fulfillTotals, urgency, timeLeft, labelLink, WHERE, PROGRESS, progressOf } from '../lib/presellFulfill.js';
 import { boxOrder, boxSummary, boxState, shortTrack } from '../lib/presellBoxes.js';
 
@@ -47,6 +48,9 @@ const money = (cents) => (cents == null ? '—' : `$${(Number(cents) / 100).toLo
 const dollars = (v) => (v == null ? '—' : `$${Math.round(Number(v)).toLocaleString('en-US')}`);
 const when = (ts) => (ts ? `${PH_DATETIME.format(new Date(ts))} EST` : '');
 const lineKey = (sku, size) => `${sku}|${size}`;
+const STILL_IN_STOCK = ' — the pairs are in Stock; retry with “List” there.';
+// A listing call that timed out is "don't know": the platform may have made it.
+const UNSURE = /timed out/i;
 const STATUS = { pending: ['Pending…', 'info'], live: ['Live', 'ok'], off: ['Not live', 'warn'], sold: ['Sold', 'sold'], deleted: ['Deleted', 'muted'], failed: ['Failed', 'bad'] };
 
 // Each platform's own words for its market numbers (owner, 2026-10-07).
@@ -387,7 +391,8 @@ function ListNew({ onSignOut, onListed }) {
     }
     const failed = {};
     const sentQty = {};
-    const total = { created: 0, failed: 0, warnings: [] };
+    const total = { created: 0, failed: 0, warnings: [], fails: [], listedBy: { alias: 0, stockx: 0 }, activate };
+    const priceOf = Object.fromEntries(todo.map((l) => [l.key, { alias: Number(l.aliasPrice), stockx: Number(l.stockxPrice) }]));
     const runStart = new Date().toISOString();
     // One id for the whole run, so the History tab shows a paste sent in batches as ONE entry.
     const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -423,8 +428,20 @@ function ListNew({ onSignOut, onListed }) {
         // A line with failures stays (marked done), its pairs now in Stock — retried from the
         // Stock tab's "List" (re-sending would add the qty twice).
         for (const ln of r.lines || []) {
+          const key = lineKey(ln.sku, ln.size);
           const errs = ['alias', 'stockx'].flatMap((p) => (ln[p]?.results || []).filter((x) => !x.ok).map((x) => `${PLAT[p]}: ${x.error}`));
-          if (errs.length) failed[lineKey(ln.sku, ln.size)] = [...new Set(errs)].join(' · ');
+          if (errs.length) failed[key] = [...new Set([...(failed[key] ? failed[key].split(' · ') : []), ...errs])].join(' · ');
+          // Named one by one for the result box: which size, which platform, why — and a Retry.
+          for (const p of ['alias', 'stockx']) {
+            total.listedBy[p] += ln[p]?.created || 0;
+            const bad = (ln[p]?.results || []).filter((x) => !x.ok);
+            if (!bad.length) continue;
+            const id = `${key}|${p}`;
+            let f = total.fails.find((x) => x.id === id);
+            if (!f) { f = { id, key, sku: ln.sku, size: ln.size, stockId: ln.stockId, platform: p, n: 0, price: priceOf[key]?.[p], error: '', state: 'failed' }; total.fails.push(f); }
+            f.n += bad.length;
+            f.error = [...new Set([...(f.error ? f.error.split(' · ') : []), ...bad.map((x) => x.error)])].join(' · ');
+          }
         }
       }
       setResult(total);
@@ -436,7 +453,7 @@ function ListNew({ onSignOut, onListed }) {
     } finally {
       // Sent pairs leave the cart; a partly sent line keeps only what wasn't sent; failures stay marked.
       setLines((ls) => ls.flatMap((l) => {
-        if (failed[l.key]) return [{ ...l, error: `${failed[l.key]} — the pairs are in Stock; retry with “List” there.`, done: true }];
+        if (failed[l.key]) return [{ ...l, error: `${failed[l.key]}${STILL_IN_STOCK}`, done: true }];
         const left = (Number(l.qty) || 0) - (sentQty[l.key] || 0);
         if (!sentQty[l.key]) return [l];
         return left > 0 ? [{ ...l, qty: String(left) }] : [];
@@ -446,6 +463,19 @@ function ListNew({ onSignOut, onListed }) {
       // what actually went through. Best effort: a Telegram hiccup never undoes a listing.
       if (stockIds.size) api.presellListingsAnnounce({ stockIds: [...stockIds], since: runStart }).catch(() => {});
     }
+  }
+
+  // The result box closes: what a Retry there fixed leaves the cart, what is still failing
+  // keeps its (latest) reason on the line.
+  function closeResult(fails, see) {
+    if (fails?.length) {
+      const touched = new Set(fails.map((f) => f.key));
+      const left = {};
+      for (const f of fails) if (f.state !== 'ok') (left[f.key] = left[f.key] || []).push(`${PLAT[f.platform]}: ${f.error}`);
+      setLines((ls) => ls.flatMap((l) => (!l.done || !touched.has(l.key) ? [l] : left[l.key] ? [{ ...l, error: `${left[l.key].join(' · ')}${STILL_IN_STOCK}` }] : [])));
+    }
+    setResult(null);
+    if (see) onListed();
   }
 
   // 📋 Paste Alex's message: parsed into shoes × sizes × pairs, previewed, then added.
@@ -678,7 +708,8 @@ function ListNew({ onSignOut, onListed }) {
           <button type="button" className="btn primary" onClick={listAll} disabled={listing}>{listing ? (progress || 'Listing…') : activate ? 'List live' : 'Create switched off'}</button>
         </Modal>
       )}
-      {result && (
+      {result && result.fails?.length > 0 && <ListResultDialog result={result} onSignOut={onSignOut} onClose={closeResult} />}
+      {result && !result.fails?.length && (
         <Modal type={result.failed ? 'warn' : 'success'}
           title={result.failed ? `${result.created} listed · ${result.failed} failed` : `${result.created} listing${result.created === 1 ? '' : 's'} created`}
           message={[result.failed ? 'What failed is still shown with the reason — its pairs are in Stock, so retry with “List” there.' : 'StockX may show “Pending…” for a few seconds while it confirms.',
@@ -689,6 +720,71 @@ function ListNew({ onSignOut, onListed }) {
         </Modal>
       )}
     </>
+  );
+}
+
+// What a List new run did, when part of it failed (owner, 2026-12-13: "add clarity on what
+// listing failed… an option to retry it on the floating modal rather than just See them").
+// One row per size + platform that didn't list, with the reason and a Retry. A retry is the
+// Stock tab's "List" call (action 'list' → topUp): it lists only what that size is still
+// missing on that platform, so it can never add pairs or list one twice.
+// A TIMED-OUT listing is "don't know" — the platform may have made it — so those rows are
+// left out of "Retry failed" and say to check the marketplace first.
+function ListResultDialog({ result, onSignOut, onClose }) {
+  const [fails, setFails] = useState(result.fails);
+  const [made, setMade] = useState({ alias: 0, stockx: 0 });
+  const [busy, setBusy] = useState(false);
+  const patch = (id, x) => setFails((fs) => fs.map((f) => (f.id === id ? { ...f, ...x } : f)));
+  async function retry(list) {
+    setBusy(true);
+    for (const f of list) {
+      patch(f.id, { state: 'retrying' });
+      try {
+        const r = await api.presellListingsAction({ stockId: f.stockId, action: 'list', platform: f.platform, price: f.price, activate: result.activate });
+        const bad = (r.results || []).filter((x) => !x.ok);
+        if (r.created) setMade((m) => ({ ...m, [f.platform]: m[f.platform] + r.created }));
+        patch(f.id, bad.length ? { state: 'failed', n: bad.length, error: [...new Set(bad.map((x) => x.error))].join(' · '), tried: true } : { state: 'ok' });
+      } catch (e) {
+        if (e.unauthorized) return onSignOut();
+        // 409 = nothing left to list there: it went through after all.
+        patch(f.id, e.status === 409 ? { state: 'ok' } : { state: 'failed', error: e.message, tried: true });
+      }
+    }
+    setBusy(false);
+  }
+  const open = fails.filter((f) => f.state !== 'ok');
+  const sure = open.filter((f) => f.state === 'failed' && !UNSURE.test(f.error));
+  const missing = open.reduce((n, f) => n + f.n, 0);
+  const listed = { alias: result.listedBy.alias + made.alias, stockx: result.listedBy.stockx + made.stockx };
+  const listedAll = listed.alias + listed.stockx;
+  return (
+    <Dialog title={missing ? `${listedAll} listed · ${missing} didn’t list` : `All ${listedAll} listed`} onClose={() => !busy && onClose(fails, false)} busy={busy}>
+      <p className="sm ap-res-ok">✓ <b>{listedAll}</b> listing{listedAll === 1 ? '' : 's'} went through
+        {listedAll > 0 && <span className="muted"> — {['alias', 'stockx'].filter((p) => listed[p]).map((p) => `${PLAT[p]} ${listed[p]}`).join(' · ')}</span>}</p>
+      <p className="sm">{missing
+        ? <><b className="error">✕ {missing} didn’t list.</b> The pairs are in Stock — only the listing is missing:</>
+        : <b className="ap-res-ok">✓ Everything that failed is listed now.</b>}</p>
+      <ul className="ap-res-list">
+        {fails.map((f) => (
+          <li key={f.id} className={`ap-res-row ${f.state}`}>
+            <div className="ap-res-what">
+              <div><b>{f.sku}</b> · size <b>{f.size}</b> · <b>{PLAT[f.platform]}</b>{f.state !== 'ok' && <> · {f.n} listing{f.n === 1 ? '' : 's'}</>}{f.price >= 1 && <span className="muted"> at ${f.price}</span>}</div>
+              {f.state === 'ok' ? <div className="xs ap-res-ok">✓ Listed</div>
+                : f.state === 'retrying' ? <div className="xs muted">Listing…</div>
+                  : <div className="xs error">{f.tried ? 'Failed again: ' : ''}{f.error}</div>}
+              {f.state === 'failed' && UNSURE.test(f.error) && <div className="xs ap-res-warn">Check {PLAT[f.platform]} first — it may have been listed. Retry only if it isn’t there.</div>}
+            </div>
+            {f.state === 'failed' && <button type="button" className="btn sm" disabled={busy} onClick={() => retry([f])} aria-label={`Retry ${f.sku} size ${f.size} on ${PLAT[f.platform]}`}>↻ Retry</button>}
+          </li>
+        ))}
+      </ul>
+      {(result.warnings || []).map((w) => <p key={w} className="xs muted">{w}</p>)}
+      <div className="modal-actions">
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => onClose(fails, false)}>Keep listing</button>
+        {listedAll > 0 && <button type="button" className={`btn${sure.length ? '' : ' primary'}`} disabled={busy} onClick={() => onClose(fails, true)}>See them</button>}
+        {sure.length > 0 && <button type="button" className="btn primary" disabled={busy} onClick={() => retry(sure)}>{busy ? 'Retrying…' : `↻ Retry failed (${sure.reduce((n, f) => n + f.n, 0)})`}</button>}
+      </div>
+    </Dialog>
   );
 }
 
@@ -2098,6 +2194,75 @@ function shoePrice(sizes, platform) {
   return all.any ? all : null;
 }
 
+// A size chip: red + "✕ Alias" while a listing that failed is still missing, a quiet ✓ once
+// nothing is missing any more.
+function HistSize({ z, entry }) {
+  const st = entry ? sizeState(z) : null;
+  const bad = ['alias', 'stockx'].filter((p) => z[p]?.failed > 0);
+  const title = z.from != null ? `${z.from} → ${z.to} pairs`
+    : st === 'bad' ? `Didn’t list on ${bad.map((p) => PLAT[p]).join(' + ')}`
+      : st === 'fixed' ? `Didn’t list on ${bad.map((p) => PLAT[p]).join(' + ')} at first — nothing is missing now` : undefined;
+  return (
+    <span className={`ap-hist-size${st ? ` ${st}` : ''}`} title={title}>
+      <b>{z.size}</b> × {z.qty}{st === 'bad' && <> · ✕ {bad.map((p) => PLAT[p]).join(' + ')}</>}{st === 'fixed' && <> · ✓ fixed</>}
+    </span>
+  );
+}
+
+// What didn't list on an entry, per platform (owner, 2026-12-13: "it is hard to know what went
+// thru and what failed in the history"): which sizes, why, whether they are STILL missing now
+// (the entry is a snapshot — a later retry doesn't rewrite it, so the server reads the size's
+// state today), and a Retry that lists exactly what is still missing, at the entry's price.
+function HistFailures({ run, shoe, onSignOut, onDone }) {
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState({});
+  const fails = shoeFailures(shoe.sizes);
+  if (!fails.length) return null;
+  async function retry(f) {
+    setBusy(f.platform);
+    let made = 0; const bad = [];
+    for (const z of f.sizes.filter((x) => x.now?.short > 0 && x.stock_id && x.price >= 100)) {
+      try {
+        const r = await api.presellListingsAction({ stockId: z.stock_id, action: 'list', platform: f.platform, price: Math.round(z.price / 100), activate: run.activate !== false });
+        made += r.created || 0;
+        const errs = (r.results || []).filter((x) => !x.ok);
+        if (errs.length) bad.push(`Size ${z.size}: ${[...new Set(errs.map((x) => x.error))].join(' · ')}`);
+      } catch (e) {
+        if (e.unauthorized) return onSignOut();
+        if (e.status !== 409) bad.push(`Size ${z.size}: ${e.message}`);
+      }
+    }
+    setMsg((m) => ({ ...m, [f.platform]: { made, bad } }));
+    setBusy('');
+    onDone();
+  }
+  return fails.map((f) => {
+    const name = PLAT[f.platform];
+    const known = f.sizes.every((z) => z.now);
+    const still = f.sizes.filter((z) => z.now?.short > 0);
+    const m = msg[f.platform];
+    return (
+      <div key={f.platform} className={`ap-hist-fail${known && !still.length ? ' fixed' : ''}`}>
+        <div className="sm"><b className="error">✕ {name} didn’t list {f.failed}</b>
+          <span> — size{f.sizes.length === 1 ? '' : 's'} {f.sizes.map((z) => (z.failed > 1 ? `${z.size} (${z.failed})` : z.size)).join(', ')}</span>
+          {f.created > 0 && <span className="muted"> · the other {f.created} listed</span>}</div>
+        {f.errors.length > 0 && <div className="xs muted">Why: {f.errors.join(' · ')}</div>}
+        {still.length > 0 ? (
+          <div className="ap-hist-now">
+            <span className="xs"><b className="error">Still missing on {name} now:</b> {still.map((z) => (z.now.short > 1 ? `${z.size} (${z.now.short})` : z.size)).join(', ')}</span>
+            <button type="button" className="btn sm" disabled={!!busy} onClick={() => retry(f)} aria-label={`Retry ${shoe.sku} on ${name}`}>
+              {busy === f.platform ? 'Listing…' : `↻ Retry — list ${f.short} on ${name}`}</button>
+          </div>
+        ) : known ? (
+          <div className="xs ap-res-ok">✓ Nothing is missing on {name} now{f.sizes.every((z) => z.now.open > 0) ? ' — listed since.' : ' — listed since, sold, or taken off Stock.'}</div>
+        ) : null}
+        {still.length > 0 && f.errors.some((e) => UNSURE.test(e)) && <div className="xs ap-res-warn">It timed out — check {name} first, it may have been listed there.</div>}
+        {m && <div className={`xs ${m.bad.length ? 'error' : 'ap-res-ok'}`}>{m.made > 0 ? `✓ ${m.made} listed. ` : ''}{m.bad.join(' · ')}{!m.made && !m.bad.length ? 'Nothing was left to list.' : ''}</div>}
+      </div>
+    );
+  });
+}
+
 function HistoryTab({ onSignOut }) {
   const [from, setFrom] = useQueryParam('from', '');
   const [to, setTo] = useQueryParam('to', '');
@@ -2164,19 +2329,19 @@ function HistoryTab({ onSignOut }) {
                           <div><b>{s.sku}</b> <span className="muted xs">{s.name}</span></div>
                           <div className="ap-hist-sizes">
                             {s.sizes.map((z) => (
-                              <span key={z.size} className="ap-hist-size" title={z.from != null ? `${z.from} → ${z.to} pairs` : undefined}>
-                                <b>{z.size}</b> × {z.qty}
-                              </span>
+                              <HistSize key={z.size} z={z} entry={r.source === 'entry'} />
                             ))}
                           </div>
                           {(al || sx) && (
                             <div className="muted xs">
                               {[[al, 'Alias'], [sx, 'StockX']].filter(([p]) => p).map(([p, name]) => (
                                 <span key={name} className="ap-hist-plat">{name} {priceSpan(p) || ''}
-                                  {r.source === 'entry' && p.failed > 0 && <span className="error"> · {p.failed} didn’t list</span>}</span>
+                                  {r.source === 'entry' && p.failed > 0 && <span className="error"> · {p.created} of {p.created + p.failed} listed</span>}
+                                  {r.source === 'entry' && !p.failed && p.created > 0 && <span className="ap-res-ok"> · ✓ {p.created} listed</span>}</span>
                               ))}
                             </div>
                           )}
+                          {r.source === 'entry' && <HistFailures run={r} shoe={s} onSignOut={onSignOut} onDone={load} />}
                         </div>
                       </div>
                     );

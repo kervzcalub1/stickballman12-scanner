@@ -8,6 +8,7 @@ import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, listPresellStock, listPresellListings, listPresellSales, presellPoOptions, presellPoStatus, presellStockLinks,
   presellBoxesFor, presellPoBoxGrid, withPresellCost, listPresellHistory } from '../_lib/db.js';
 import { presellHistory } from '../../src/lib/presellHistory.js';
+import { presellShortNow } from '../_lib/presell-create.js';
 
 const VIEWS = new Set(['all', 'live', 'off', 'pending', 'sold', 'deleted', 'failed']);
 
@@ -67,7 +68,20 @@ export default async function handler(req, res) {
     if (tab === 'history') {
       const sku = String(p.get('sku') || '').trim().slice(0, 60) || null;
       const h = await listPresellHistory({ from, to, sku, limit: from || to || sku ? 5000 : 500 });
-      return send(res, 200, { ok: true, rows: presellHistory(h.entries, h.listings) });
+      const runs = presellHistory(h.entries, h.listings);
+      // What failed THEN may be listed by NOW (retried from Stock, or here): say which
+      // (owner, 2026-12-13). Only sizes that had a failure are read — newest 150 at most.
+      const failed = [];
+      for (const r of runs) for (const s of r.shoes) for (const z of s.sizes) {
+        if (r.source === 'entry' && z.stock_id && (z.alias?.failed > 0 || z.stockx?.failed > 0)) failed.push(z);
+      }
+      const now = await presellShortNow(failed.map((z) => z.stock_id).slice(0, 150));
+      for (const z of failed) {
+        const n = now.get(z.stock_id);
+        if (!n) continue;
+        for (const pl of ['alias', 'stockx']) if (z[pl]?.failed > 0) z[pl].now = n.gone ? { gone: true } : n[pl];
+      }
+      return send(res, 200, { ok: true, rows: runs });
     }
     if (tab === 'pos') return send(res, 200, { ok: true, pos: await presellPoOptions() });
     const platform = ['alias', 'stockx'].includes(p.get('platform')) ? p.get('platform') : null;

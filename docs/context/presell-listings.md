@@ -43,7 +43,7 @@ holds back units of a shipment we own. Here a pair is **never an inventory unit*
   time pairs were ENTERED, newest first — one card per entry: date + time (EST, with the year), who,
   N pairs · N shoes, 🚚 In transit / ＋ Pairs added / Listed not live, supplier · PO · note ·
   expected, then per shoe the sizes as `9 × 3` chips and the Alias / StockX price (range), plus
-  "N didn't list". Filters: dates (EST day entered), SKU (part, any case), **Entered by**; 📄
+  what listed / what didn't (→ "What failed, and Retry" below). Filters: dates (EST day entered), SKU (part, any case), **Entered by**; 📄
   PDF / CSV (one row per size, `historyReportCsv/Pdf`). → see "History" below.
 - **📦 Fulfill**: the sold orders still to ship — label, tracking, ship-by, where the pair is, pick list → `presell-fulfillment.md`.
 
@@ -68,6 +68,28 @@ holds back units of a shipment we own. Here a pair is **never an inventory unit*
 - Read: `GET list?tab=history&from=&to=&sku=` → `rows` = runs (`listPresellHistory` +
   `presellHistory`, `src/lib/presellHistory.js`, pure). 500 newest entries (5,000 with a filter).
   `presell_entries` is in `LIVE_TABLES`. Tests: `e2e/presell-history.spec.js`.
+
+## What failed, and Retry (owner, 2026-12-13)
+"It is hard to know what went thru and what failed" — a failure is now named, never just counted.
+- **List new → result box** (`ListResultDialog`, shown when anything failed; the plain success
+  Modal otherwise): `N listed · M didn't list`, what went through per platform, then ONE ROW per
+  size + platform that didn't list — reason, **↻ Retry** on the row, **↻ Retry failed (n)** for
+  all. Closing it drops the fixed lines from the cart; a line still failing keeps its latest reason.
+- **History card**: size chip red `10.5 × 2 · ✕ StockX` (green `✓ fixed` once nothing is missing);
+  platform line `StockX $190 · 4 of 5 listed` / `Alias $180 · ✓ 5 listed`; a red block per
+  platform: which sizes, **Why** (`lines[].alias/stockx.errors`, stored by `create.js` from
+  2026-12-13 — older entries have no reason), **Still missing on X now: …** + **↻ Retry**, or
+  `✓ Nothing is missing now`. The entry stays a snapshot: "now" is read fresh on every load
+  (`presellShortNow`, `api/_lib/presell-create.js` → `z[platform].now = { short, open }` or
+  `{ gone }`), only for sizes that had a failure, newest 150.
+- **Retry is the Stock tab's List call** (`action 'list'` → `topUp`): it lists what the size is
+  STILL missing on that platform (pairs left − open listings) — never adds pairs, never lists one
+  twice, and may be more than that entry's failures if the size is short for another reason.
+  Price = the run's price for that size, live/off = the run's choice.
+- **A timeout is "don't know"** (the platform may have made the listing): those rows are left
+  out of "Retry failed", and both places say to check the marketplace first.
+- Pure: `shoeFailures`, `sizeState` (`src/lib/presellHistory.js`). History CSV: + "Alias didn't
+  list" / "StockX didn't list". Tests: `e2e/presell-history.spec.js` (marketplace calls mocked).
 
 ## In transit — list it before it lands (Alex, 2026-10-10; BY THE PAIR since 2026-10-11)
 For a hyped shoe still on the truck: list it now; as the real pairs arrive and PH lists them,

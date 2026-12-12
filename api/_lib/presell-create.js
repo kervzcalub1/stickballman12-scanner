@@ -5,7 +5,7 @@
 // button both come through here.
 import { aliasCatalogBySku } from './alias.js';
 import { stockxVariantFor } from './stockx.js';
-import { openPresellListings, insertPresellListing, getPoBrief, presellPoCap } from './db.js';
+import { openPresellListings, insertPresellListing, getPoBrief, presellPoCap, getPresellStock } from './db.js';
 import { PLATFORMS, presellListable } from './presell.js';
 
 const sizeNumber = (s) => { const m = String(s || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : NaN; };
@@ -98,4 +98,24 @@ export async function fitPresellLinesToOrders(lines) {
     warnings.push(`⚠ ${n} pair${n === 1 ? ' is' : 's are'} more than the order lists — listed ON NO ORDER, so nothing checks ${n === 1 ? 'it' : 'them'} when the shipment lands: ${shown}${past.length > 6 ? ` · +${past.length - 6} more sizes` : ''}. Fix the order's list, or move them under Stock → ✎ Cost & shipment.`);
   }
   return warnings;
+}
+
+// What a stock row is STILL missing per platform, right now — the same sum `topUp` lists to
+// (pairs left − open listings), so "N still missing" on History is exactly what Retry will try.
+// → Map stockId → { alias:{ short, open }, stockx:{…} } | { gone: true } (row deleted).
+export async function presellShortNow(stockIds) {
+  const out = new Map();
+  for (const id of [...new Set(stockIds.map(Number).filter((n) => n > 0))]) {
+    const stock = await getPresellStock(id);
+    if (!stock) { out.set(id, { gone: true }); continue; }
+    const can = await presellListable(stock);
+    const open = await openPresellListings(id);
+    const row = {};
+    for (const p of Object.keys(PLATFORMS)) {
+      const n = open.filter((l) => l.platform === p).length;
+      row[p] = { short: Math.max(0, can[p] - n), open: n };
+    }
+    out.set(id, row);
+  }
+  return out;
 }

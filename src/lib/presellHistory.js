@@ -9,7 +9,9 @@
 //     them are one run, a size's pairs = the most listings it got on either platform.
 // Run: { key, at, by, kind, source, activate, in_transit, transit_note, expected_on, supplier,
 //        po_code, pairs, shoes:[{ sku, name, image, sizes:[{ size, qty, from?, to?, shelf,
-//        alias?:{ min, max, created, failed }, stockx?:{…} }] }] }  (prices in cents)
+//        stock_id?, alias?:{ min, max, created, failed, errors?:[reason], now? }, stockx?:{…} }] }] }
+//   (prices in cents). `now` is added by the server read for a platform that had failures:
+//   { short, open } = listings that size is STILL missing there / holds open — or { gone: true }.
 export const REBUILD_GAP_MIN = 15;
 const PLATS = ['alias', 'stockx'];
 const sizeNum = (s) => { const m = String(s || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
@@ -51,12 +53,14 @@ export function runsFromEntries(entries = []) {
     for (const l of Array.isArray(e.lines) ? e.lines : []) {
       const z = sizeLine(shoes, l);
       z.qty += Number(l.qty) || 0;
+      if (z.stock_id == null && Number(l.stock_id) > 0) z.stock_id = Number(l.stock_id);
       if (l.shelf != null && z.shelf == null) z.shelf = Number(l.shelf);
       if (l.from != null) { z.from = z.from ?? Number(l.from); z.to = Number(l.to); }
       for (const p of PLATS) {
         if (!l[p]) continue;
         z[p] = z[p] || { min: null, max: null, created: 0, failed: 0 };
         addPrice(z[p], l[p].price_cents, Number(l[p].created) || 0, Number(l[p].failed) || 0);
+        if (Array.isArray(l[p].errors) && l[p].errors.length) z[p].errors = [...new Set([...(z[p].errors || []), ...l[p].errors.map(String)])];
       }
     }
   }
@@ -104,3 +108,30 @@ export function presellHistory(entries, listings, gapMin) {
 
 // "8 × 2 · 9 × 3" for a shoe's sizes.
 export const sizesText = (sizes) => sizes.map((z) => `${z.size} × ${z.qty}`).join(' · ');
+
+// What didn't list, per platform, for one shoe of a run — the History card's "what failed" block.
+// → [{ platform, failed, created, sizes:[{ size, stock_id, failed, price, now }], errors:[reason],
+//      short }]   short = listings still missing NOW across those sizes (0 when `now` is unknown).
+export function shoeFailures(sizes = []) {
+  const out = [];
+  for (const p of PLATS) {
+    const bad = sizes.filter((z) => z[p]?.failed > 0);
+    if (!bad.length) continue;
+    out.push({
+      platform: p,
+      failed: bad.reduce((n, z) => n + z[p].failed, 0),
+      created: sizes.reduce((n, z) => n + (z[p]?.created || 0), 0),
+      sizes: bad.map((z) => ({ size: z.size, stock_id: z.stock_id ?? null, failed: z[p].failed, price: z[p].max ?? z[p].min ?? null, now: z[p].now || null })),
+      errors: [...new Set(bad.flatMap((z) => z[p].errors || []))],
+      short: bad.reduce((n, z) => n + (Number(z[p].now?.short) || 0), 0),
+    });
+  }
+  return out;
+}
+// A size's state on the card: 'bad' = something failed and is still missing (or unknown),
+// 'fixed' = failed then, nothing missing now, null = everything listed.
+export function sizeState(z) {
+  const failed = PLATS.filter((p) => z[p]?.failed > 0);
+  if (!failed.length) return null;
+  return failed.every((p) => z[p].now && !z[p].now.gone && !(z[p].now.short > 0)) ? 'fixed' : 'bad';
+}

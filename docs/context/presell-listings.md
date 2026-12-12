@@ -69,6 +69,24 @@ holds back units of a shipment we own. Here a pair is **never an inventory unit*
   `presellHistory`, `src/lib/presellHistory.js`, pure). 500 newest entries (5,000 with a filter).
   `presell_entries` is in `LIVE_TABLES`. Tests: `e2e/presell-history.spec.js`.
 
+## Kid shoes: Grade School (3.5Y–7Y) and Pre-School (10.5C–3Y) (owner, 2026-12-13)
+A kid shoe has its own style code, so it is its own stock row. The trap is the SIZE NAME: Alias
+(and the box, and our lists) say `4` / `11`; StockX says `4Y` / `11C`. 378038-900 size 4 listed
+on Alias and failed with "StockX has no exact match for 378038-900 size 4", and Retry with it.
+- **StockX** — `pickVariantBySize` (`api/_lib/stockx.js`, pure; used by `stockxVariantFor`, so
+  List new, **Retry**, Stock → List, ＋ Fill missing, the market prices and ⚔ competition all get
+  it): exact text first, then the same number, then a plain number takes the `Y` / `C` size with
+  that number **when exactly one fits** (two = refused, never guessed). Checked live, read-only:
+  378038-900 `4` → `4Y`, FD1412-612 `11` → `11C`, `2` → `2Y`.
+- **Alias** — the other way round: `4Y` typed → the letter is dropped (`resolveRef`; the market
+  price read in `prices.js` does the same since 2026-12-13).
+- **Arrival of a GS pair received "As men's…"** (`receiving.md`): the pair is stored under the
+  men's code, the box's code in `original_sku/size`. `onItemsReceived` offers each pair under
+  both codes (the box's first) and counts it once; `presellPhListed` / the Stock list's
+  `ph_*_n` and `afterPhSave` match either code. Before, a GS pre-sell that landed and was
+  received as men's was never seen to arrive.
+- Tests: `e2e/presell-history.spec.js` (size lookup), `e2e/presell-in-transit.spec.js` (arrival).
+
 ## What failed, and Retry (owner, 2026-12-13)
 "It is hard to know what went thru and what failed" — a failure is now named, never just counted.
 - **List new → result box** (`ListResultDialog`, shown when anything failed; the plain success
@@ -82,6 +100,14 @@ holds back units of a shipment we own. Here a pair is **never an inventory unit*
   `✓ Nothing is missing now`. The entry stays a snapshot: "now" is read fresh on every load
   (`presellShortNow`, `api/_lib/presell-create.js` → `z[platform].now = { short, open }` or
   `{ gone }`), only for sizes that had a failure, newest 150.
+- **Pair by pair** (owner, 2026-12-13: "pair #4 listed to Alias but failed on StockX, but it was
+  already sold on Alias — no need to retry"): under the reason, one line per pair the failure
+  left without a listing — `Size 4 · Pair #3 — SOLD on Alias at $180 · 03/02/26 — no retry
+  needed` / `Pair #4 — listed on Alias at $180 · not on StockX` / `taken down on Alias too`.
+  Pairs are numbered as on the Listings tab (a size's Alias and StockX listings matched
+  oldest-first) but over EVERY listing ever made (sold + deleted too, `failed` rows left out),
+  so a pair keeps its number after it sells: `presellListingsOfStocks` → `pairTable` →
+  `z.pairs`, `missingPairs` (pure). A sold pair is already out of the Retry count (pairs left).
 - **Retry is the Stock tab's List call** (`action 'list'` → `topUp`): it lists what the size is
   STILL missing on that platform (pairs left − open listings) — never adds pairs, never lists one
   twice, and may be more than that entry's failures if the size is short for another reason.

@@ -45,8 +45,8 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await q(`DELETE FROM presell_entries WHERE run_id = $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(lines) x WHERE x->>'sku' = ANY($2))`, [RUN, [SKU, OLD]]);
-  await q('DELETE FROM presell_stock WHERE sku = ANY($1)', [[SKU, OLD]]);
+  await q(`DELETE FROM presell_entries WHERE run_id = $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(lines) x WHERE x->>'sku' = ANY($2))`, [RUN, [SKU, OLD, `E2E-HP-${stamp}`]]);
+  await q('DELETE FROM presell_stock WHERE sku = ANY($1)', [[SKU, OLD, `E2E-HP-${stamp}`]]);
   await pool.end();
 });
 
@@ -179,4 +179,59 @@ test('List new: the result box names what failed, why, and retries it', async ({
   await expect(cart).toHaveCount(1);
   await expect(cart).toContainText('size 10');
   await expect(cart).toContainText('Alias: Timed out');
+});
+
+// Owner, 2026-12-13: 378038-900 (Grade School) size 4 → "StockX has no exact match for
+// 378038-900 size 4" — and Retry failed the same way. StockX calls that size "4Y".
+test('StockX size lookup: a plain number finds the kid size (4 → 4Y, 11 → 11C), never a guess', async () => {
+  const { pickVariantBySize } = await import('../api/_lib/stockx.js');
+  const gs = ['3.5Y', '4Y', '4.5Y', '5Y'].map((size, i) => ({ id: `g${i}`, size }));
+  const ps = ['10.5C', '11C', '13.5C', '1Y', '2Y', '3Y'].map((size, i) => ({ id: `p${i}`, size }));
+  const mens = ['4', '4.5', '10', '10.5'].map((size, i) => ({ id: `m${i}`, size }));
+  expect(pickVariantBySize(gs, '4')?.size).toBe('4Y');
+  expect(pickVariantBySize(gs, '4.5')?.size).toBe('4.5Y');
+  expect(pickVariantBySize(gs, '4Y')?.size).toBe('4Y');
+  expect(pickVariantBySize(gs, 'US 4')?.size).toBe('4Y');
+  expect(pickVariantBySize(ps, '11')?.size).toBe('11C');
+  expect(pickVariantBySize(ps, '2')?.size).toBe('2Y');
+  expect(pickVariantBySize(mens, '4')?.size).toBe('4');          // an exact size always wins
+  expect(pickVariantBySize(mens, '10.50')?.size).toBe('10.5');   // as before: the same number
+  expect(pickVariantBySize(gs, '9')).toBeNull();                 // not a size this shoe has
+  expect(pickVariantBySize(gs, '4C')).toBeNull();                // a letter that isn't there is not guessed
+  // Two kid sizes with one number: refused rather than picked.
+  expect(pickVariantBySize([{ id: 'a', size: '1Y' }, { id: 'b', size: '1C' }], '1')).toBeNull();
+});
+
+// Owner, 2026-12-13: "see which ones are already sold and what pair was sold — pair #4 listed to
+// Alias but failed on StockX, but pair #4 was already sold on Alias so no need to retry it".
+test('a failure, pair by pair: the pair that SOLD on the other platform needs no retry', async ({ request, page }) => {
+  const PSKU = `E2E-HP-${stamp}`;
+  // 4 pairs: all 4 listed on Alias, only 2 on StockX. Since then pair #3 sold on Alias.
+  const [st] = await q(`INSERT INTO presell_stock (sku, size, name, qty, sold) VALUES ($1, '4', 'E2E Pairs', 4, 1) RETURNING id`, [PSKU]);
+  const id = Number(st.id);
+  const L = (platform, n, status = 'live') => q(`INSERT INTO presell_listings (stock_id, platform, external_id, price_cents, status, sold_at, created_by, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, 'Alex E2E', $7::timestamptz)`,
+  [id, platform, `${PSKU}-${platform}-${n}`, platform === 'alias' ? 18000 : 19000, status, status === 'sold' ? '2026-03-02T16:00:00Z' : null, `2026-03-01T15:00:0${n}Z`]);
+  await L('alias', 1); await L('alias', 2); await L('alias', 3, 'sold'); await L('alias', 4);
+  await L('stockx', 1); await L('stockx', 2);
+  await q(`INSERT INTO presell_entries (run_id, kind, activate, lines, created_by, created_at) VALUES ($1, 'new', true, $2::jsonb, 'Alex E2E', '2026-03-01T15:00:10Z')`,
+    [`${RUN}-p`, JSON.stringify([{ stock_id: id, sku: PSKU, name: 'E2E Pairs', size: '4', qty: 4,
+      alias: { price_cents: 18000, created: 4, failed: 0 }, stockx: { price_cents: 19000, created: 2, failed: 2, errors: ['StockX has no exact match.'] } }])]);
+
+  const [run] = await history(request, { sku: PSKU });
+  const z = run.shoes[0].sizes[0];
+  // 3 pairs left, 2 open on StockX → ONE to retry, not the two that failed.
+  expect(z.stockx.now).toEqual({ short: 1, open: 2 });
+  expect(z.pairs.map((p) => [p.n, p.alias?.status ?? null, p.stockx?.status ?? null])).toEqual(
+    [[1, 'live', 'live'], [2, 'live', 'live'], [3, 'sold', null], [4, 'live', null]]);
+
+  await loginAs(page, 'ph_team');
+  await page.goto(`/ph/presell-listings?tab=history&sku=${PSKU}`);
+  const pairs = page.locator('.ap-hist-pairs li');
+  await expect(pairs).toHaveCount(2);
+  await expect(pairs.nth(0)).toContainText('Size 4 · Pair #3 — SOLD on Alias at $180 · 03/02/26 — no retry needed');
+  await expect(pairs.nth(1)).toContainText('Size 4 · Pair #4 — listed on Alias at $180 · not on StockX');
+  await expect(page.locator('.ap-hist-fail')).toContainText('Still missing on StockX now: 4');
+  await expect(page.getByRole('button', { name: /Retry/ })).toHaveText('↻ Retry — list 1 on StockX');
+  await page.screenshot({ path: 'test-results/presell-history-pairs.png', fullPage: true });
 });

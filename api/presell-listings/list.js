@@ -6,8 +6,8 @@
 // Pre-sell Listings (docs/context/presell-listings.md) — the three read views.
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, listPresellStock, listPresellListings, listPresellSales, presellPoOptions, presellPoStatus, presellStockLinks,
-  presellBoxesFor, presellPoBoxGrid, withPresellCost, listPresellHistory } from '../_lib/db.js';
-import { presellHistory } from '../../src/lib/presellHistory.js';
+  presellBoxesFor, presellPoBoxGrid, withPresellCost, listPresellHistory, presellListingsOfStocks } from '../_lib/db.js';
+import { presellHistory, pairTable } from '../../src/lib/presellHistory.js';
 import { presellShortNow } from '../_lib/presell-create.js';
 
 const VIEWS = new Set(['all', 'live', 'off', 'pending', 'sold', 'deleted', 'failed']);
@@ -76,9 +76,18 @@ export default async function handler(req, res) {
         if (r.source === 'entry' && z.stock_id && (z.alias?.failed > 0 || z.stockx?.failed > 0)) failed.push(z);
       }
       const now = await presellShortNow(failed.map((z) => z.stock_id).slice(0, 150));
+      // …and pair by pair (owner, 2026-12-13): "pair #4 listed on Alias, failed on StockX, but
+      // it already SOLD on Alias — no need to retry it".
+      const ofStock = new Map();
+      for (const l of await presellListingsOfStocks([...now.keys()])) {
+        const k = Number(l.stock_id);
+        if (!ofStock.has(k)) ofStock.set(k, []);
+        ofStock.get(k).push(l);
+      }
       for (const z of failed) {
         const n = now.get(z.stock_id);
         if (!n) continue;
+        if (!n.gone) z.pairs = pairTable(ofStock.get(z.stock_id) || []);
         for (const pl of ['alias', 'stockx']) if (z[pl]?.failed > 0) z[pl].now = n.gone ? { gone: true } : n[pl];
       }
       return send(res, 200, { ok: true, rows: runs });

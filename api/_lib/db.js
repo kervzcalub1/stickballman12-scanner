@@ -12609,8 +12609,11 @@ export async function presellPhListed(stockId) {
     SELECT count(*) FILTER (WHERE i.synced_alias OR i.status IN ('sold', 'shipped'))::int AS alias,
            count(*) FILTER (WHERE i.synced_stockx OR i.status IN ('sold', 'shipped'))::int AS stockx
       FROM presell_stock s
-      JOIN items i ON upper(i.sku) = upper(s.sku)
-                  AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g')
+      -- also by what the BOX says: a GS pair received as men's keeps its GS code in original_sku
+      JOIN items i ON (upper(i.sku) = upper(s.sku)
+                       AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g'))
+                   OR (upper(i.original_sku) = upper(s.sku)
+                       AND regexp_replace(coalesce(i.original_size, i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g'))
       JOIN batches b ON b.id = i.batch_id AND b.batch_code IN (SELECT a.batch_code FROM presell_arrivals a WHERE a.stock_id = s.id)
      WHERE s.id = ${stockId}`;
   return { alias: rows[0]?.alias || 0, stockx: rows[0]?.stockx || 0 };
@@ -12764,12 +12767,18 @@ export async function listPresellStock({ q = null, from = null, to = null } = {}
            (SELECT count(*) FROM presell_sales x WHERE x.stock_id = s.id AND x.ship_state = 'cancelled')::int AS cancelled_n,
            -- Released pairs of an arrived shipment PH has listed per platform (or that sold).
            (SELECT count(*) FILTER (WHERE i.synced_alias OR i.status IN ('sold', 'shipped')) FROM items i JOIN batches b ON b.id = i.batch_id
-             WHERE s.released_qty > 0 AND upper(i.sku) = upper(s.sku)
-               AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g')
+             WHERE s.released_qty > 0
+               AND ((upper(i.sku) = upper(s.sku)
+                     AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g'))
+                 OR (upper(i.original_sku) = upper(s.sku)   -- GS received as men's: the box's code
+                     AND regexp_replace(coalesce(i.original_size, i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g')))
                AND b.batch_code IN (SELECT a.batch_code FROM presell_arrivals a WHERE a.stock_id = s.id))::int AS ph_alias_n,
            (SELECT count(*) FILTER (WHERE i.synced_stockx OR i.status IN ('sold', 'shipped')) FROM items i JOIN batches b ON b.id = i.batch_id
-             WHERE s.released_qty > 0 AND upper(i.sku) = upper(s.sku)
-               AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g')
+             WHERE s.released_qty > 0
+               AND ((upper(i.sku) = upper(s.sku)
+                     AND regexp_replace(coalesce(i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g'))
+                 OR (upper(i.original_sku) = upper(s.sku)   -- GS received as men's: the box's code
+                     AND regexp_replace(coalesce(i.original_size, i.size, ''), '[^0-9.]', '', 'g') = regexp_replace(s.size, '[^0-9.]', '', 'g')))
                AND b.batch_code IN (SELECT a.batch_code FROM presell_arrivals a WHERE a.stock_id = s.id))::int AS ph_stockx_n,
            -- The price each platform had last (for ↺ Restore: re-list at what it was).
            (SELECT x.price_cents FROM presell_listings x WHERE x.stock_id = s.id AND x.platform = 'alias' ORDER BY x.updated_at DESC, x.id DESC LIMIT 1) AS alias_last_cents,
@@ -12872,6 +12881,16 @@ export async function insertPresellEntry(e, actor) {
     INSERT INTO presell_entries (run_id, kind, activate, in_transit, transit_note, expected_on, supplier, po_id, lines, created_by)
     VALUES (${e.runId || null}, ${e.kind || 'new'}, ${e.activate ?? null}, ${!!e.inTransit}, ${e.transitNote || null},
             ${e.expectedOn || null}::date, ${e.supplier || null}, ${e.poId || null}, ${JSON.stringify(e.lines || [])}::jsonb, ${actor})`;
+}
+// Every listing of these stock rows, oldest first — the History tab's "by pair" read
+// (pairTable, src/lib/presellHistory.js). A listing StockX refused ('failed') never existed.
+export async function presellListingsOfStocks(stockIds) {
+  const ids = [...new Set((stockIds || []).map(Number).filter((n) => n > 0))];
+  if (!ids.length) return [];
+  return await db()`
+    SELECT id, stock_id, platform, status, price_cents, created_at, sold_at
+      FROM presell_listings WHERE stock_id = ANY(${ids}::bigint[]) AND status <> 'failed'
+     ORDER BY created_at ASC, id ASC`;
 }
 // → { entries, listings }: history rows in the range, plus the listing rows from BEFORE the
 // first history row (rebuilt into runs by src/lib/presellHistory.js). from / to = EST days;

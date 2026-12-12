@@ -72,18 +72,33 @@ export async function countArrival(stock, n, batchCode, { notify = sendPresellSa
 // Called by insertItems after every receive commit (fire-and-forget).
 export async function onItemsReceived(batchId, items, opts = {}) {
   if (!(opts.enabled ?? arrivalsEnabled())) return [];
-  const counts = new Map();
-  const boxesOf = new Map();   // key → receiving box ids the pairs came out of
+  // A GS pair RECEIVED AS MEN'S (receiving.md) is stored under the men's code, with what the
+  // box says in originalSku / originalSize — and the pre-sell was listed under what the box
+  // says. So each pair is offered under both codes, the box's first, and counted ONCE, for
+  // the first one a waiting pre-sell row carries (2026-12-13: it matched the men's code only,
+  // so a GS pre-sell that landed was never seen to arrive).
+  const pairs = [];
   for (const it of items || []) {
     if (!it?.sku || !it?.size) continue;
-    const k = norm(it.sku, it.size);
-    counts.set(k, (counts.get(k) || 0) + 1);
-    if (it.boxId != null) boxesOf.set(k, new Set([...(boxesOf.get(k) || []), Number(it.boxId)]));
+    const keys = [];
+    if (it.originalSku) keys.push(norm(it.originalSku, it.originalSize || it.size));
+    keys.push(norm(it.sku, it.size));
+    pairs.push({ keys: [...new Set(keys)], boxId: it.boxId });
   }
-  if (!counts.size) return [];
+  if (!pairs.length) return [];
   await closeFinished(opts);
-  const matches = await presellTransitMatches([...counts.keys()].map((k) => { const [sku, size] = k.split('|'); return { sku, size }; }));
+  const asked = [...new Set(pairs.flatMap((p) => p.keys))];
+  const matches = await presellTransitMatches(asked.map((k) => { const [sku, size] = k.split('|'); return { sku, size }; }));
   if (!matches.length) return [];
+  const waiting = new Set(matches.map((m) => norm(m.sku, m.size)));
+  const counts = new Map();
+  const boxesOf = new Map();   // key → receiving box ids the pairs came out of
+  for (const p of pairs) {
+    const k = p.keys.find((x) => waiting.has(x));
+    if (!k) continue;
+    counts.set(k, (counts.get(k) || 0) + 1);
+    if (p.boxId != null) boxesOf.set(k, new Set([...(boxesOf.get(k) || []), Number(p.boxId)]));
+  }
   const batch = batchId ? await batchKindAndCode(batchId) : null;
   if (batch?.kind === 'existing' || batch?.kind === 'rescale') return [];
   let trackOf = new Map();

@@ -405,7 +405,7 @@ function ListNew({ onSignOut, onListed }) {
         let r;
         try {
           r = await api.presellListingsCreate({
-            activate, runId,
+            activate, runId, callId: `${runId}-${i}`,   // this batch's own id: a repeat of it does nothing (create.js)
             inTransit, transitNote: inTransit ? transitNote.trim() : '', expectedOn: inTransit ? expectedOn : '',
             supplier: source.supplier.trim(), poId: source.poId ? Number(source.poId) : null, trackingNumbers: parseTrackingList(source.tracking),
             costStack: stackToSend(stack, presetId, preset, stackEdited),
@@ -418,7 +418,8 @@ function ListNew({ onSignOut, onListed }) {
         } catch (err) {
           // Timed out / failed on the server: it may have finished anyway — count it as sent.
           if (err.unauthorized) throw err;
-          if (!err.status || err.status >= 500) { for (const { l, qty } of b.pieces) sentQty[l.key] = (sentQty[l.key] || 0) + qty; unsure = true; }
+          // …and so does a batch the server says it ALREADY has (sent twice on the way): the first copy is doing it.
+          if (!err.status || err.status >= 500 || err.data?.code === 'duplicate_call') { for (const { l, qty } of b.pieces) sentQty[l.key] = (sentQty[l.key] || 0) + qty; unsure = true; }
           throw err;
         }
         for (const { l, qty } of b.pieces) sentQty[l.key] = (sentQty[l.key] || 0) + qty;

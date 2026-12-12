@@ -1,11 +1,12 @@
 // POST /api/presell-listings/create
-//   { activate, runId?, inTransit?, transitNote?, expectedOn?, supplier?, poId?, trackingNumbers?, costStack?, items:[{ sku, size, qty, name?, image?, upc?, alias?:{ price }, stockx?:{ price } }] }
+//   { activate, runId?, callId?, inTransit?, transitNote?, expectedOn?, supplier?, poId?, trackingNumbers?, costStack?, items:[{ sku, size, qty, name?, image?, upc?, alias?:{ price }, stockx?:{ price } }] }
 //   -> { ok, lines:[{ sku, size, stockId, alias?:{wanted,created,results}, stockx?:{…} }], created, failed }
 // Pre-sell Listings (docs/context/presell-listings.md): `qty` pairs are ADDED to the
 // SKU + size stock row, then each ticked platform is listed up to the pairs left.
 // Nothing touches inventory or Shopify. Prices are whole US dollars per platform.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, upsertPresellStock, getPoBrief, presellPoCap, bumpPresellStockPo, presellStockBySkuSize, insertPresellEntry } from '../_lib/db.js';
+import { dbConfigured, upsertPresellStock, getPoBrief, presellPoCap, bumpPresellStockPo, presellStockBySkuSize, insertPresellEntry,
+  claimPresellCreateCall, finishPresellCreateCall, releasePresellCreateCall } from '../_lib/db.js';
 import { topUp, fitPresellLinesToOrders } from '../_lib/presell-create.js';
 import { aliasListingKey } from '../_lib/alias.js';
 import { stockxConfigured } from '../_lib/stockx.js';
@@ -62,11 +63,34 @@ export default async function handler(req, res) {
   if (!lines.length) return send(res, 400, { ok: false, error: 'Add at least one pair to list.' });
   const pairs = lines.reduce((n, l) => n + l.qty * Object.keys(l.want).length, 0);
   if (pairs > MAX_PAIRS) return send(res, 400, { ok: false, error: `That is ${pairs} listings — at most ${MAX_PAIRS} at a time.` });
+  // ONE CALL RUNS ONCE (2026-12-13). On 12-12 a batch of 9 pairs reached us twice, 13 s apart,
+  // and both ran — 9 pairs that don't exist went into stock and live on both platforms. The
+  // browser names each batch (`callId`); an id seen before adds nothing: it gets the first
+  // call's answer, or a 409 while that one is still listing. Claimed BEFORE any pair is added.
+  // If the claim itself can't be made (table not migrated yet) the listing still goes ahead —
+  // said in the log — rather than stopping the floor.
+  const actor = user.name || user.username || null;
+  const callId = text(b.callId, 80);
+  let claimed = false;
+  if (callId) {
+    try {
+      const c = await claimPresellCreateCall(callId, actor);
+      if (!c.first) {
+        console.warn(`[presell-listings/create] repeated call ${callId} refused (${c.finished ? 'already answered' : 'still running'})`);
+        if (c.finished && c.result) return send(res, 200, { ...c.result, duplicate: true });
+        return send(res, 409, { ok: false, code: 'duplicate_call', error: 'This batch is already being listed — it was sent twice. Nothing was added again.' });
+      }
+      claimed = true;
+    } catch (e) { console.error('[presell-listings/create] call guard off:', e.message); }
+  }
+  const done = (result) => (claimed ? finishPresellCreateCall(callId, result).catch((e) => console.error('[presell-listings/create] call guard:', e.message)) : null);
+  const release = () => (claimed ? releasePresellCreateCall(callId).catch(() => {}) : null);
   // THE CAP (store-orders-plan §4.9): pairs listed against a PO can't exceed what the order
   // lists for that SKU + size — pre-selling pairs the order never had is how Joey's wrong
   // manifests turned into orders we couldn't fill. An order with no list yet is allowed,
   // with a warning: there is nothing to check against.
   const warnings = [];
+  try {
   // The order each line is listed against: the one picked, else the order its stock row is
   // already linked to — pairs added to a linked row without picking a PO still belong to
   // that order, and used to slip past its cap (review 2026-10-25).
@@ -79,10 +103,15 @@ export default async function handler(req, res) {
     l.unitCost = presellUnitCost(l.shelfPrice, costStack || had?.cost_stack || null);
   }
   warnings.push(...await fitPresellLinesToOrders(lines));
-  if (lines.some((l) => l.want.alias) && !aliasListingKey()) return send(res, 503, { ok: false, error: 'Alias listing is not configured on the server.' });
-  if (lines.some((l) => l.want.stockx) && !stockxConfigured()) return send(res, 503, { ok: false, error: 'StockX is not configured on the server.' });
+  } catch (e) {
+    // Nothing was added yet: the id is free again, so sending it again is safe.
+    await release();
+    console.error('[presell-listings/create] before listing:', e.message);
+    return send(res, 500, { ok: false, error: 'Could not start listing — nothing was added. Try again.' });
+  }
+  if (lines.some((l) => l.want.alias) && !aliasListingKey()) { await release(); return send(res, 503, { ok: false, error: 'Alias listing is not configured on the server.' }); }
+  if (lines.some((l) => l.want.stockx) && !stockxConfigured()) { await release(); return send(res, 503, { ok: false, error: 'StockX is not configured on the server.' }); }
 
-  const actor = user.name || user.username || null;
   const cache = {};
   const out = [];
   // History (owner, 2026-11-13): what was entered, by whom, when — written for whatever got
@@ -116,9 +145,13 @@ export default async function handler(req, res) {
   } catch (e) {
     console.error('[presell-listings/create]', e.message);
     await record();
+    // It stays claimed: part of it went through, so the same batch must never run again.
+    await done({ ok: false, error: 'Could not finish listing — check the Listings tab for what went through.', lines: out });
     return send(res, 500, { ok: false, error: 'Could not finish listing — check the Listings tab for what went through.', lines: out });
   }
   await record();
   const all = out.flatMap((r) => ['alias', 'stockx'].flatMap((p) => r[p]?.results || []));
-  return send(res, 200, { ok: true, lines: out, created: all.filter((x) => x.ok).length, failed: all.filter((x) => !x.ok).length, warnings });
+  const result = { ok: true, lines: out, created: all.filter((x) => x.ok).length, failed: all.filter((x) => !x.ok).length, warnings };
+  await done(result);
+  return send(res, 200, result);
 }

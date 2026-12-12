@@ -69,6 +69,22 @@ holds back units of a shipment we own. Here a pair is **never an inventory unit*
   `presellHistory`, `src/lib/presellHistory.js`, pure). 500 newest entries (5,000 with a filter).
   `presell_entries` is in `LIVE_TABLES`. Tests: `e2e/presell-history.spec.js`.
 
+## One create call runs once (2026-12-13)
+12-12 on prod, Aurelia's run: the batch "CT8012-900 size 7 × 9" reached the server **twice**, 13 s
+apart and overlapping (repeated on the way — the app sends each batch once and waits). Both ran:
+9 pairs that don't exist went into Stock and live on both platforms; the result box counted only
+the answer it got (140 for 158).
+- List new sends **`callId` = `runId-<batch number>`** with every batch. `create.js` claims it in
+  **`presell_create_calls`** (PK `call_id`; `claimPresellCreateCall`) after validation and BEFORE
+  any pair is added. Seen before → the first call's stored answer + `duplicate: true`, or **409
+  `duplicate_call`** while the first is still listing. The screen counts a 409 `duplicate_call`
+  as sent (never back in the cart).
+- Released (`releasePresellCreateCall`) only when the call is refused before doing anything
+  (not configured, the order lookup failed); a call that failed part-way STAYS claimed.
+- No `callId` (an old tab) → no guard, as before. Claim can't be made (table missing) → the
+  listing goes ahead and the log says "call guard off". Rows older than 7 days are swept.
+- Tests: `e2e/presell-listings.spec.js` (repeat adds nothing), `presell-history.spec.js` (id sent).
+
 ## Kid shoes: Grade School (3.5Y–7Y) and Pre-School (10.5C–3Y) (owner, 2026-12-13)
 A kid shoe has its own style code, so it is its own stock row. The trap is the SIZE NAME: Alias
 (and the box, and our lists) say `4` / `11`; StockX says `4Y` / `11C`. 378038-900 size 4 listed

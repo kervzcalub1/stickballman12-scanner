@@ -12,6 +12,7 @@
 //        stock_id?, alias?:{ min, max, created, failed, errors?:[reason], now? }, stockx?:{…} }] }] }
 //   (prices in cents). `now` is added by the server read for a platform that had failures:
 //   { short, open } = listings that size is STILL missing there / holds open — or { gone: true }.
+//   A size with a failure also gets `pairs` (pairTable): its listings today, pair by pair.
 export const REBUILD_GAP_MIN = 15;
 const PLATS = ['alias', 'stockx'];
 const sizeNum = (s) => { const m = String(s || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
@@ -121,7 +122,8 @@ export function shoeFailures(sizes = []) {
       platform: p,
       failed: bad.reduce((n, z) => n + z[p].failed, 0),
       created: sizes.reduce((n, z) => n + (z[p]?.created || 0), 0),
-      sizes: bad.map((z) => ({ size: z.size, stock_id: z.stock_id ?? null, failed: z[p].failed, price: z[p].max ?? z[p].min ?? null, now: z[p].now || null })),
+      sizes: bad.map((z) => ({ size: z.size, stock_id: z.stock_id ?? null, failed: z[p].failed, price: z[p].max ?? z[p].min ?? null, now: z[p].now || null,
+        missing: missingPairs(z.pairs, p) })),
       errors: [...new Set(bad.flatMap((z) => z[p].errors || []))],
       short: bad.reduce((n, z) => n + (Number(z[p].now?.short) || 0), 0),
     });
@@ -134,4 +136,27 @@ export function sizeState(z) {
   const failed = PLATS.filter((p) => z[p]?.failed > 0);
   if (!failed.length) return null;
   return failed.every((p) => z[p].now && !z[p].now.gone && !(z[p].now.short > 0)) ? 'fixed' : 'bad';
+}
+
+// A size's listings as PAIRS, the way the Listings tab reads them: its Alias and StockX
+// listings matched oldest-first (pair 1 = the first listing on each platform). Every listing
+// ever made counts — sold and deleted too — so a pair keeps its number after it sells.
+// rows: one stock row's listings, oldest first. → [{ n, alias:{ status, price, sold_at }|null, stockx }]
+export function pairTable(rows = []) {
+  const by = { alias: [], stockx: [] };
+  for (const r of rows) by[r.platform]?.push({ status: r.status, price: r.price_cents != null ? Number(r.price_cents) : null, sold_at: r.sold_at || null });
+  return Array.from({ length: Math.max(by.alias.length, by.stockx.length) }, (_, i) => ({ n: i + 1, alias: by.alias[i] || null, stockx: by.stockx[i] || null }));
+}
+// The pairs of a size that have NO listing on `platform` (what "didn't list" left behind), each
+// with what happened to it on the OTHER platform:
+//   'sold'    sold there — the pair is gone, nothing to retry
+//   'open'    still listed there (live / off / pending) — this is what a Retry fills
+//   'deleted' taken down there too
+// → [{ n, other, state, price, sold_at }]
+export function missingPairs(pairs = [], platform) {
+  const other = platform === 'alias' ? 'stockx' : 'alias';
+  return pairs.filter((p) => !p[platform] && p[other]).map((p) => ({
+    n: p.n, other, price: p[other].price, sold_at: p[other].sold_at,
+    state: p[other].status === 'sold' ? 'sold' : p[other].status === 'deleted' ? 'deleted' : 'open',
+  }));
 }

@@ -66,6 +66,19 @@ test('a receive COUNTS by the pair — arrived pairs cover buyers first, and not
   expect(text).toContain('Inbound and list 3');
 });
 
+// 2026-12-13: a Grade School pre-sell is listed under the GS code; the warehouse may receive
+// the pair "As men's…" (stored under the men's code, the box's code in originalSku/Size).
+test('a GS pair received as men\'s still counts as arrived for its GS pre-sell row — once', async () => {
+  const stock = await listed('3.5Y', { qty: 3 });
+  const { onItemsReceived } = await import('../api/_lib/presell-arrival.js');
+  const f = fakes();
+  const asMens = { sku: `${SKU}-MENS`, size: '3.5', originalSku: SKU, originalSize: '3.5Y' };
+  const out = await onItemsReceived((await batch()).id, [asMens, asMens], f.opts);
+  expect(out).toHaveLength(1);
+  expect(out[0]).toMatchObject({ stockId: stock, n: 2 });
+  expect((await db.query(`SELECT arrived_qty FROM presell_stock WHERE id = $1`, [stock])).rows[0].arrived_qty).toBe(2);
+});
+
 test('PH taking over: with as many listings as pairs left, each listed arrived pair removes one on ITS platform', async () => {
   const { reconcileStock, presellListable } = await import('../api/_lib/presell.js');
   // qty 4, nothing sold, 4 live per platform; 2 arrived → released 2.

@@ -2201,11 +2201,34 @@ function HistSize({ z, entry }) {
   const bad = ['alias', 'stockx'].filter((p) => z[p]?.failed > 0);
   const title = z.from != null ? `${z.from} → ${z.to} pairs`
     : st === 'bad' ? `Didn’t list on ${bad.map((p) => PLAT[p]).join(' + ')}`
-      : st === 'fixed' ? `Didn’t list on ${bad.map((p) => PLAT[p]).join(' + ')} at first — nothing is missing now` : undefined;
+      : st === 'fixed' ? `Didn’t list on ${bad.map((p) => PLAT[p]).join(' + ')} at first — nothing to retry now (listed since, or the pair sold)` : undefined;
   return (
     <span className={`ap-hist-size${st ? ` ${st}` : ''}`} title={title}>
-      <b>{z.size}</b> × {z.qty}{st === 'bad' && <> · ✕ {bad.map((p) => PLAT[p]).join(' + ')}</>}{st === 'fixed' && <> · ✓ fixed</>}
+      <b>{z.size}</b> × {z.qty}{st === 'bad' && <> · ✕ {bad.map((p) => PLAT[p]).join(' + ')}</>}{st === 'fixed' && <> · ✓ settled</>}
     </span>
+  );
+}
+
+// The pairs a failure left without a listing on this platform, as the Listings tab numbers
+// them (Pair #n), and what became of each on the OTHER platform (owner, 2026-12-13: "pair #4
+// listed to Alias but failed on StockX — but it was already sold on Alias, so no need to retry").
+const PAIR_SHOWN = 12;
+function HistPairs({ f, name }) {
+  const rows = f.sizes.flatMap((z) => z.missing.map((m) => ({ ...m, size: z.size })));
+  if (!rows.length) return null;
+  const say = (m) => {
+    const o = PLAT[m.other];
+    if (m.state === 'sold') return <><b className="ap-pair-sold">SOLD on {o}</b>{m.price ? ` at ${money(m.price)}` : ''}{m.sold_at ? ` · ${PH_DATE.format(new Date(m.sold_at))}` : ''} — <b>no retry needed</b></>;
+    if (m.state === 'deleted') return <>taken down on {o} too — nothing to retry</>;
+    return <>listed on {o}{m.price ? ` at ${money(m.price)}` : ''} · <b className="error">not on {name}</b></>;
+  };
+  return (
+    <ul className="ap-hist-pairs xs">
+      {rows.slice(0, PAIR_SHOWN).map((m) => (
+        <li key={`${m.size}-${m.n}`} className={m.state}><b>Size {m.size} · Pair #{m.n}</b> — {say(m)}</li>
+      ))}
+      {rows.length > PAIR_SHOWN && <li className="muted">+ {rows.length - PAIR_SHOWN} more pairs — {rows.filter((m) => m.state === 'sold').length} sold in all</li>}
+    </ul>
   );
 }
 
@@ -2247,6 +2270,7 @@ function HistFailures({ run, shoe, onSignOut, onDone }) {
           <span> — size{f.sizes.length === 1 ? '' : 's'} {f.sizes.map((z) => (z.failed > 1 ? `${z.size} (${z.failed})` : z.size)).join(', ')}</span>
           {f.created > 0 && <span className="muted"> · the other {f.created} listed</span>}</div>
         {f.errors.length > 0 && <div className="xs muted">Why: {f.errors.join(' · ')}</div>}
+        <HistPairs f={f} name={name} />
         {still.length > 0 ? (
           <div className="ap-hist-now">
             <span className="xs"><b className="error">Still missing on {name} now:</b> {still.map((z) => (z.now.short > 1 ? `${z.size} (${z.now.short})` : z.size)).join(', ')}</span>
@@ -2254,7 +2278,11 @@ function HistFailures({ run, shoe, onSignOut, onDone }) {
               {busy === f.platform ? 'Listing…' : `↻ Retry — list ${f.short} on ${name}`}</button>
           </div>
         ) : known ? (
-          <div className="xs ap-res-ok">✓ Nothing is missing on {name} now{f.sizes.every((z) => z.now.open > 0) ? ' — listed since.' : ' — listed since, sold, or taken off Stock.'}</div>
+          <div className="xs ap-res-ok">✓ Nothing to retry on {name}{(() => {
+            const sold = f.sizes.reduce((n, z) => n + z.missing.filter((m) => m.state === 'sold').length, 0);
+            return sold ? ` — ${sold} of these pair${sold === 1 ? '' : 's'} sold on ${PLAT[f.platform === 'alias' ? 'stockx' : 'alias']} already.`
+              : f.sizes.every((z) => z.now.open > 0) ? ' — listed since.' : ' — listed since, sold, or taken off Stock.';
+          })()}</div>
         ) : null}
         {still.length > 0 && f.errors.some((e) => UNSURE.test(e)) && <div className="xs ap-res-warn">It timed out — check {name} first, it may have been listed there.</div>}
         {m && <div className={`xs ${m.bad.length ? 'error' : 'ap-res-ok'}`}>{m.made > 0 ? `✓ ${m.made} listed. ` : ''}{m.bad.join(' · ')}{!m.made && !m.bad.length ? 'Nothing was left to list.' : ''}</div>}

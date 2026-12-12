@@ -393,11 +393,24 @@ export async function stockxVariantFor(sku, size, { upc } = {}) {
   }
   const product = await stockxProductBySku(sku);
   if (!product?.id || !product.exact) return null;
-  const want = normSize(size);
-  const variants = await stockxVariants(product.id);
-  const v = variants.find((x) => x.size === want)
-    || variants.find((x) => Number(x.size) === Number(want) && Number.isFinite(Number(want)));
+  const v = pickVariantBySize(await stockxVariants(product.id), size);
   return v ? { productId: product.id, variantId: v.id, size: v.size } : null;
+}
+// Which variant a size text means. Exact first ("10.5", "5Y"), then the same number.
+// KID SHOES (owner, 2026-12-13: 378038-900 size 4 → "StockX has no exact match"): StockX
+// names Grade School / Pre-School sizes "4Y" / "11C", while Alias, the box label and our own
+// lists say "4" / "11". So a plain number takes the Y / C size with that number — only when
+// exactly ONE fits, never a guess between two. Pure; exported for the tests.
+export function pickVariantBySize(variants, size) {
+  const want = normSize(size);
+  if (!want) return null;
+  const list = Array.isArray(variants) ? variants : [];
+  const exact = list.find((x) => x.size === want)
+    || list.find((x) => Number(x.size) === Number(want) && Number.isFinite(Number(want)));
+  if (exact) return exact;
+  if (!/^\d+(?:\.\d+)?$/.test(want)) return null;
+  const kids = list.filter((x) => { const m = String(x.size || '').match(/^(\d+(?:\.\d+)?)\s*[YC]$/i); return m && Number(m[1]) === Number(want); });
+  return kids.length === 1 ? kids[0] : null;
 }
 
 export const stockxCreateListing = ({ variantId, amount, active }) => sxCall('POST', '/selling/listings', {

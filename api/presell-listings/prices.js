@@ -33,7 +33,9 @@ export default async function handler(req, res) {
       const cat = await aliasCatalogBySku(sku);
       if (!cat?.catalogId) return send(res, 404, { ok: false, error: `Alias doesn't carry ${sku}.` });
       await pool(sizes, async (size) => {
-        const value = Number.isFinite(cat.sizeValues?.[size]) ? cat.sizeValues[size] : size;
+        // "4Y" typed for a kid shoe: Alias names that size "4" (the same fallback listing uses).
+        const num = Number(String(size).match(/\d+(?:\.\d+)?/)?.[0]);
+        const value = Number.isFinite(cat.sizeValues?.[size]) ? cat.sizeValues[size] : Number.isFinite(num) ? num : size;
         try {
           const p = await aliasPriceInsights({ catalogId: cat.catalogId, size: value, consigned });
           prices[size] = { globalIndicator: real(p?.globalIndicator), lowestListing: real(p?.lowestListing), lastSold: real(p?.lastSold), highestOffer: real(p?.highestOffer) };

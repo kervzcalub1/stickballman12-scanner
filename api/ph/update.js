@@ -115,7 +115,9 @@ export default async function handler(req, res) {
 // pre-sell listings come down on that platform (presell-arrival.js onPhSaved). Fire-and-forget:
 // a slow marketplace must never hold up a PH save. Only acts where PRESELL_WATCH=on.
 function afterPhSave(rows) {
-  const pairs = (rows || []).filter((r) => r?.sku && r?.size).map((r) => ({ sku: r.sku, size: r.size }));
+  // …and under what the box says, for a GS pair received as men's (the pre-sell row carries that code).
+  const pairs = (rows || []).filter((r) => r?.sku && r?.size).flatMap((r) => [{ sku: r.sku, size: r.size },
+    ...(r.original_sku ? [{ sku: r.original_sku, size: r.original_size || r.size }] : [])]);
   if (!pairs.length) return;
   import('../_lib/presell-arrival.js')
     .then((m) => m.onPhSaved(pairs))

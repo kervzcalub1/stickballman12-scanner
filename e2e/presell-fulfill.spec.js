@@ -354,3 +354,42 @@ test('📦 Fulfill tab: mark an order printed then packed, and filter by what th
   await page.locator('.ff-order', { hasText: `QAF${stamp}S` }).getByRole('button', { name: `Order QAF${stamp}S: not packed after all` }).click();
   await expect(page.locator('.ff-order', { hasText: `QAF${stamp}S` })).toHaveCount(0);            // back to "printed"
 });
+
+// 2026-12-13: reading StockX's shipping DOCUMENT is "Print & Pack" as far as StockX is concerned —
+// the order moves from Pending to Packed in StockX Pro. The status sync did that for every
+// pre-sell order by itself (215 Packed, none printed by anyone). Checked in StockX Pro: 6 orders
+// whose document the app had read = all Packed; 6 it had not = all Pending, three of those with
+// their DETAIL read. So the sync reads the detail only, and the document waits for a download.
+test('StockX: the status sync reads the order detail only — the document waits for a labels download', async () => {
+  const F = await import('../api/_lib/presell-fulfill.js');
+  const asked = [];
+  const r = await F.readStockxOrder({ id: 1, order_id: 'S-1', has_docs: false }, { configured: () => true, getOrder: async (n) => { asked.push(n); return { ok: true, status: 200, data: SX_ORDER }; } });
+  expect(asked).toEqual(['S-1']);                       // one call: the detail
+  expect(r.ok).toBe(true);
+  expect(r.info).toMatchObject({ ship_state: 'to_ship', tracking_number: '1ZR1H014YW30521120', ship_docs: null });
+  expect(r.info.label_url).toBeTruthy();                // the label itself comes with the detail
+
+  // The download: only StockX orders that have no document yet are asked for, one by one.
+  const docCalls = []; const saved = [];
+  const rows = [
+    { id: 11, platform: 'stockx', order_id: 'S-11', ship_docs: null },
+    { id: 12, platform: 'stockx', order_id: 'S-12', ship_docs: { labelOnly: 'https://l.example/have.pdf' } },
+    { id: 13, platform: 'alias', order_id: 'A-13', ship_docs: null },
+    { id: 14, platform: 'stockx', order_id: 'S-14', ship_docs: null },
+    { id: 15, platform: 'stockx', order_id: 'S-15', ship_docs: null },
+  ];
+  const out = await F.stockxDocsOnDemand(rows, {
+    fetchDoc: async (n) => { docCalls.push(n); return n === 'S-14' ? { ok: false, status: 429 } : { ok: true, status: 200, data: SX_DOCS }; },
+    save: async (id, docs) => { saved.push([id, docs.labelOnly]); },
+  });
+  expect(docCalls).toEqual(['S-11', 'S-14']);            // not the one that has it, not Alias; a 429 stops it
+  expect(out).toEqual({ fetched: 1, left: 2, stoppedBy: 'rate limit' });
+  expect(saved).toEqual([[11, 'https://l.example/labelOnly.pdf']]);
+  expect(rows[0].ship_docs.labelOnly).toBe('https://l.example/labelOnly.pdf');   // used by this very download
+  expect(rows[3].ship_docs).toBeNull();                  // prints from the label picture instead
+  // Out of time: the rest are left, the download still goes out.
+  let t = 0;
+  const slow = await F.stockxDocsOnDemand([{ id: 21, platform: 'stockx', order_id: 'S-21', ship_docs: null }, { id: 22, platform: 'stockx', order_id: 'S-22', ship_docs: null }],
+    { fetchDoc: async () => { t += 50_000; return { ok: true, data: SX_DOCS }; }, save: async () => {}, now: () => t, budgetMs: 45_000 });
+  expect(slow).toEqual({ fetched: 1, left: 1, stoppedBy: 'time' });
+});

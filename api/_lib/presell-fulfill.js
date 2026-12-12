@@ -8,7 +8,7 @@
 //   · StockX: GET /selling/orders/{orderNumber}             → shipment (label, tracking, ship by)
 //             GET /selling/orders/{orderNumber}/shipping-document (once) → instruction PDFs
 // StockX calls go through the shared rate-limited queue (sxFetch); a 429 ends the pass.
-import { presellSalesToTrack, updatePresellSaleShip, settlePresellSaleUnreadable } from './db.js';
+import { presellSalesToTrack, updatePresellSaleShip, settlePresellSaleUnreadable, setPresellSaleDocs } from './db.js';
 import { aliasGetOrder } from './alias.js';
 import { stockxGetOrder, stockxShippingDocument, stockxConfigured } from './stockx.js';
 import { orderShipInfo, stockxDocs, unreadable } from '../../src/lib/presellFulfill.js';
@@ -27,20 +27,46 @@ const live = {
     if (!r.ok) return { ok: false, status: r.status, error: `Alias answered HTTP ${r.status}` };
     return { ok: true, info: orderShipInfo('alias', r.data?.order || r.data) };
   },
-  stockx: async (sale) => {
-    if (!stockxConfigured()) return { ok: false, error: 'StockX is not configured.' };
-    const r = await stockxGetOrder(sale.order_id);
-    if (!r.ok) return { ok: false, status: r.status, error: `StockX answered HTTP ${r.status}` };
-    let docs = null;
-    // The instruction PDFs, once, while it still has to ship (they don't change).
-    if (!sale.has_docs && r.data?.status && orderShipInfo('stockx', r.data).ship_state === 'to_ship') {
-      const d = await stockxShippingDocument(sale.order_id);
-      if (d.status === 429) return { ok: false, status: 429, error: 'StockX: too many requests' };
-      if (d.ok) docs = stockxDocs(d.data);
-    }
-    return { ok: true, info: orderShipInfo('stockx', r.data, docs) };
-  },
+  stockx: (sale) => readStockxOrder(sale),
 };
+
+// One StockX order → what we keep. Reads the order DETAIL and nothing else (see inside).
+export async function readStockxOrder(sale, { getOrder = stockxGetOrder, configured = stockxConfigured } = {}) {
+  if (!configured()) return { ok: false, error: 'StockX is not configured.' };
+  const r = await getOrder(sale.order_id);
+  if (!r.ok) return { ok: false, status: r.status, error: `StockX answered HTTP ${r.status}` };
+  // The order DETAIL only. StockX's shipping DOCUMENT is no longer read here: asking for it
+  // counts as "Print & Pack" on StockX — the order moves from Pending to Packed in StockX Pro
+  // (2026-12-13: of 285 active orders, the 215 Packed ones were the ones this sync had read
+  // the document for, none printed by anyone; the three whose detail alone was read stayed
+  // Pending). The detail already carries the label (PNG), tracking and ship-by. The document
+  // is read when someone actually downloads the labels — stockxDocsOnDemand below.
+  return { ok: true, info: orderShipInfo('stockx', r.data) };
+}
+
+// StockX's shipping document (label-only PDF + the instruction sheets) for orders that have
+// none yet — read only when someone DOWNLOADS labels, which is the moment StockX should show
+// them as Packed. One order at a time (StockX rate limit), inside a time budget so the
+// download never hangs: an order left without its document still prints from the label
+// picture the order detail gave us. Fills `ship_docs` on the rows passed in.
+// → { fetched, left, stoppedBy }
+export async function stockxDocsOnDemand(sales, { fetchDoc = stockxShippingDocument, save = setPresellSaleDocs, budgetMs = 45_000, now = Date.now } = {}) {
+  const todo = (sales || []).filter((s) => s.platform === 'stockx' && !s.ship_docs && s.order_id);
+  const out = { fetched: 0, left: 0, stoppedBy: null };
+  const start = now();
+  for (const [i, s] of todo.entries()) {
+    if (now() - start > budgetMs) { out.stoppedBy = 'time'; out.left = todo.length - i; break; }
+    let d;
+    try { d = await fetchDoc(s.order_id); } catch (e) { d = { ok: false, error: e.message }; }
+    if (d?.status === 429) { out.stoppedBy = 'rate limit'; out.left = todo.length - i; break; }
+    const docs = d?.ok ? stockxDocs(d.data) : null;
+    if (!docs) continue;
+    s.ship_docs = docs;
+    out.fetched++;
+    try { await save(s.id, docs); } catch (e) { console.error('[presell-fulfill] saving the StockX document:', e.message); }
+  }
+  return out;
+}
 
 // One pass. force = re-read everything open now (the button). fetchers = test fakes.
 export async function syncFulfillment({ force = false, fetchers = live, now = Date.now } = {}) {

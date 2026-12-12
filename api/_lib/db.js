@@ -13006,6 +13006,10 @@ export async function markPresellSalesProgress(ids, step, on, by) {
   return r.length;
 }
 // The label links of the named orders of ONE platform (labels PDF, presell-labels.js).
+// StockX's shipping document, read when the labels are downloaded (stockxDocsOnDemand).
+export async function setPresellSaleDocs(id, docs) {
+  await db()`UPDATE presell_sales SET ship_docs = ${JSON.stringify(docs)}::jsonb WHERE id = ${id}`;
+}
 export async function presellSalesForLabels(ids, platform) {
   return await db()`SELECT id, platform, order_id, label_url, ship_docs
                       FROM presell_sales WHERE id = ANY(${ids}::bigint[]) AND platform = ${platform}`;

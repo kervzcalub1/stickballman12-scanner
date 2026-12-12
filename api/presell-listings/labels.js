@@ -9,6 +9,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, presellSalesForLabels, markPresellSalesProgress } from '../_lib/db.js';
 import { mergeLabels, LABELS_MAX } from '../_lib/presell-labels.js';
+import { stockxDocsOnDemand } from '../_lib/presell-fulfill.js';
 
 const PLATFORMS = new Set(['alias', 'stockx']);
 const estYmd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -36,6 +37,13 @@ export default async function handler(req, res) {
     const sales = ids.map((id) => byId.get(id)).filter(Boolean);
     if (!sales.length) return send(res, 404, { ok: false, error: 'None of those orders were found on that platform.' });
 
+    // StockX: its shipping document (label-only PDF, instruction sheets) is read NOW, not by the
+    // status sync — asking for it marks the order Packed on StockX, so it happens only when the
+    // labels are really being downloaded. An order it could not be read for prints its label picture.
+    if (platform === 'stockx') {
+      const d = await stockxDocsOnDemand(sales).catch((e) => ({ error: e.message }));
+      if (d.error || d.stoppedBy) console.warn('[presell-listings/labels] StockX documents:', d.error || `stopped by ${d.stoppedBy}, ${d.left} left`);
+    }
     const { bytes, included, missing } = await mergeLabels(sales, { with: withDoc });
     if (!bytes) {
       return send(res, 502, { ok: false, error: `No label could be downloaded${missing[0] ? ` (${missing[0].reason})` : ''}. Press “Check status now”, then try again.`, missing });

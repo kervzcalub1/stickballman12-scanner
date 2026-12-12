@@ -32,7 +32,7 @@ labelOnly / additionalRequired), `ship_state_at`. Index on the open ones.
   `PRESELL_WATCH=on`: a never-read sale at once, an open one at most every 10 min (in-memory). The
   tab's **↻ Check status now** forces a pass anywhere (waits ≤ 20 s, else finishes on its own).
 - Only sales with `ship_state` NULL or `to_ship`; once shipped/cancelled it's never read again.
-- StockX: the detail call + the shipping document **once** (while to ship), both through the
+- StockX: the detail call only (the shipping document is read at a labels download — see "Reading StockX's shipping document" below; until 2026-12-13 it was read here once), through the
   shared rate-limited queue; a 429 ends the pass.
 - **Writes only when something changed** (`updatePresellSaleShip`) — `presell_sales` is a live
   table, and a write every pass would re-read every open screen for nothing.
@@ -84,6 +84,26 @@ choose which orders go in.
 - No schema change. Checked 2026-11-16 on real links from a prod copy: 4 Alias (288 x 450 pt pages)
   and 4 StockX (label-only PDFs, 812 x 1218 pt = 4 x 6 ratio) merged in 2–3 s. **Not checked: a real
   print on the thermal printer** (StockX pages are large; print "fit to page").
+
+## Reading StockX's shipping document = "Print & Pack" on StockX (2026-12-13)
+Owner: "disable auto generate labels for pre-sell orders". StockX makes the label itself ~10 s
+after the sale (orders the app never opened already had one; no API call creates a label, and
+StockX Pro / account settings have no switch for it). What the app DID cause: **`GET
+/selling/orders/{n}/shipping-document` moves the order from Pending to Packed in StockX Pro**
+(Direct → Shipments). The status sync read that document once for every pre-sell order, so 215
+of 285 active orders sat in Packed with nobody having printed anything. Checked in StockX Pro:
+6 orders whose document the app had read = all Packed; 6 it had not = all Pending, three of
+them with their DETAIL read — so `GET /selling/orders/{n}` alone does not move an order.
+- **The sync reads the order detail only** (`readStockxOrder`): status, ship-by, tracking and
+  the label picture (`shipment.shippingLabelUrl`) all come with it.
+- **The document is read at a labels download** (`stockxDocsOnDemand`, called by
+  `POST /api/presell-listings/labels` for StockX): one order at a time, stops on a 429 or after
+  45 s; an order left without it prints from the label picture. That is also when our own
+  "label printed" stamp is set, so Packed on StockX and Printed here now mean the same thing.
+- A single order's **🏷 Label** link is the label picture until a download has fetched its
+  document; the per-order **Instructions 4×6 / Letter** links appear after that.
+- Orders already Packed from before: StockX Pro has **Back to Pending** (row menu and bulk).
+- Tests: `e2e/presell-fulfill.spec.js`.
 
 ## Monitoring only — what the warehouse has done (2026-11-17, owner)
 The owner's intent for this tab: **watch the orders, handle nothing**. That was already true of

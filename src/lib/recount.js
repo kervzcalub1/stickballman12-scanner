@@ -1,20 +1,29 @@
 // Full warehouse recount — the rules, in one place (docs/context/recount.md).
 //
-// The count on the floor is: scan the shelf, then for EVERY pair on it scan the sticker and
-// then the box. The sticker must be on the shoe it says it is on (same SKU, same size). When
-// it is not, nobody stops to ask: the old sticker comes off, a new one goes on, and the pair
-// is counted under the new one (owner, 2026-11-30). A pair with no sticker gets one the same
-// way. When the count is closed, every pair nobody scanned comes out of live stock.
+// The count on the floor (owner, 2026-12-15, after the warehouse said scanning the shelf
+// does not help them): pick WHERE you are counting, then scan the STICKER on every pair —
+// always the sticker first.
+//   · NEW STOCK = the sticker already belongs to a pair → the screen shows that shoe and
+//     size, and the counter MUST tap "Same shoe, same size" (counted) or "Different shoe or
+//     size" (old sticker off, new one on — owner, 2026-11-30). The check is by eye and it is
+//     mandatory; no box barcode is asked for.
+//   · OLD STOCK = a blank 1ID roll sticker put on an old pair → the screen asks for the box
+//     barcode (UPC), and the pair is made on THAT sticker and counted.
+// A box barcode scanned before any sticker is refused. When the count is closed, every pair
+// nobody scanned comes out of live stock.
 //
 // Pure functions only — the server (api/_lib/db.js, api/recount/*) and the screen
 // (src/screens/Recount.jsx) both read these, so they cannot disagree about a rule.
 import { skuCodes } from './sku.js';
 import { sizeKey } from './shopifyCheck.js';
 
-// A pair in one of these comes back to "In Stock" on its shelf when it is counted. Any
-// other status (pre-sold, held for an issue, a custom tag) is counted and KEEPS its status:
-// the count says the pair is here, it does not decide what happens to it next.
-export const RECOUNT_TO_STOCK = ['needs_shelf', 'in_stock', 'missing'];
+// The count never puts a pair on a shelf and never takes one off: it says the pair is HERE
+// (items.recount_site). The one status it changes: a Missing pair that turns up is back,
+// and nobody knows its shelf yet. Everything else keeps its status (In Stock keeps its
+// shelf; pre-sold, held for an issue, no box, a custom tag stay what they were).
+export const RECOUNT_STATUS_CHANGE = { missing: 'needs_shelf' };
+// A pair made at the count (old stock, or a new sticker) has no shelf yet.
+export const RECOUNT_NEW_PAIR_STATUS = 'needs_shelf';
 
 // Closing a count takes out every live pair nobody scanned. These are already not live
 // stock, or cannot wear a sticker to scan, so closing leaves them alone.
@@ -24,11 +33,25 @@ export const RECOUNT_SKIP_KINDS = ['boxes'];
 
 // Why a pair got a new sticker. The keys are stored (recount_scans.reason).
 export const NEW_STICKER_REASONS = {
-  no_sticker: 'No sticker on the pair',
+  no_sticker: 'No sticker on the pair',   // counts before 2026-12-15 (box scanned first); nothing makes it now
   wrong_sticker: 'Sticker was on the wrong shoe or size',
   duplicate_sticker: 'A second pair wearing the same sticker',
   shipped_on_shelf: 'Our record said shipped, but the pair is on the shelf',
   not_in_system: 'Sticker not in the system',
+  old_stock: 'Old stock: sticker had no shoe',
+};
+// "Old stock" on the Progress tab: pairs the system did not hold before this count — a blank
+// sticker put on an old pair (`no_sticker` = the same thing in rows from before 2026-12-15).
+// Every other counted pair is "new stock": it already wore a sticker of ours.
+export const OLD_STOCK_REASONS = ['old_stock', 'no_sticker'];
+// A scanned sticker waits on the server for its answer (recount_pending). How long: long
+// enough for a slow counter to find the box and a fresh sticker; after that the scan is
+// logged as never answered and the sticker has to be scanned again.
+export const RECOUNT_PENDING_MINUTES = 15;
+// What the sticker scan must have found for a pair to be MADE for this reason. `no_sticker`
+// is not here: nothing makes it any more (the key above is kept for old rows).
+export const ADD_REASON_NEEDS = {
+  old_stock: 'blank', wrong_sticker: 'check', duplicate_sticker: 'already', shipped_on_shelf: 'shipped', not_in_system: 'gone',
 };
 // Only this one retires the old sticker's record: the others either have no record
 // (no sticker, not in the system) or the record belongs to another pair (duplicate, shipped).
@@ -50,28 +73,14 @@ export function sameSku(a, b) {
 export const sameSize = (a, b) => !!sizeKey(a) && sizeKey(a) === sizeKey(b);
 
 /**
- * Sticker against box. `item` = the pair the sticker belongs to, `box` = what the box's
- * barcode says ({ sku, size }), or null when the barcode could not be read.
- *   'match'    same shoe, same size — counted with no tap
- *   'differ'   the SKU or the size is different — a person decides which one is right
- *   'unsure'   the box could not be read, or it gave no size — check by eye
- */
-export function compareStickerToBox(item, box) {
-  if (!item || !box || !box.sku) return 'unsure';
-  if (!sameSku(item.sku, box.sku)) return 'differ';
-  if (!box.size) return 'unsure';
-  return sameSize(item.size, box.size) ? 'match' : 'differ';
-}
-
-/**
  * What a scanned sticker is, for this count. `item` = the items row (with `kind` from its
  * batch) or null when no pair wears that number.
- *   check       show the pair, then check it against its box
+ *   check       a live pair not counted yet — show it; a person says same or different
  *   already     counted earlier in this count
  *   sold        sold and waiting to ship — it stays for the picker, it is not counted
  *   shipped     our record says it left; the pair in hand gets a new sticker
  *   not_a_pair  an empty shoe box, or a pair waiting for a box swap
- *   gone        no pair wears this number
+ *   gone        no pair wears this number (see stickerWithNoPair)
  */
 export function stickerStateForCount(item, recountId) {
   if (!item) return 'gone';
@@ -82,21 +91,39 @@ export function stickerStateForCount(item, recountId) {
   return 'check';
 }
 
-// What counting does to a pair's status. No box = it cannot stand on a shelf, so it is
-// counted where it is and its place in the No Box queue is kept.
+/**
+ * A sticker no pair wears. `stock` = its vin_stock state ('available' | 'assigned' | 'void' |
+ * 'unknown'), `isRoll` = it is a pre-printed roll number (SBM-R-…).
+ *   blank          one of our blank roll stickers: old stock — ask for the box barcode
+ *   void           a roll sticker that was voided — take a fresh one
+ *   not_in_system  a dated number, or a roll number that was used and removed: numbers are
+ *                  never reused, so the pair gets a new roll sticker
+ * A roll number vin_stock has never heard of counts as blank, as it does at intake.
+ */
+export function stickerWithNoPair(stock, isRoll) {
+  if (!isRoll) return 'not_in_system';
+  if (stock === 'void') return 'void';
+  if (stock === 'assigned') return 'not_in_system';
+  return 'blank';
+}
+
+// What counting does to a pair's status. A pair with no box is counted where it is and its
+// place in the No Box queue is kept.
 export function statusAfterCount(item) {
-  if (item.with_box === false || item.status === 'no_box') return { status: item.status, shelve: false };
-  return { status: RECOUNT_TO_STOCK.includes(item.status) ? 'in_stock' : item.status, shelve: true };
+  if (item.with_box === false || item.status === 'no_box') return item.status;
+  return RECOUNT_STATUS_CHANGE[item.status] || item.status;
 }
 
 // One line a person can read for a row of the scan log.
 export function scanLine(s) {
   const shoe = [s.name || s.sku, s.size ? `size ${s.size}` : ''].filter(Boolean).join(' · ');
   if (s.result === 'counted') return `Counted${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'moved') return `Moved to this shelf${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'moved') return `Moved to another shelf${shoe ? ` — ${shoe}` : ''}`;   // counts before 2026-12-15
+  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `Old stock added${shoe ? ` — ${shoe}` : ''}`;
   if (s.result === 'new_sticker') return `New sticker${shoe ? ` — ${shoe}` : ''}${s.replaced_vin ? ` (was ${s.replaced_vin})` : ''}`;
   if (s.result === 'retired') return `Old sticker removed${s.note ? ` — ${s.note}` : ''}`;
   if (s.result === 'refused') return `Not counted — ${s.note || 'see the note'}`;
+  if (s.result === 'site_moved') return `Location corrected — ${s.note || ''}`;
   return s.result;
 }
 

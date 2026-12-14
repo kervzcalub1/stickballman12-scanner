@@ -8677,6 +8677,27 @@ dt .pr-when { display: block; }
 .rcn-flash--warn { background: rgba(224, 168, 120, 0.16); color: #e0a878; border: 1px solid rgba(224, 168, 120, 0.6); }
 .rcn-flash--err { background: rgba(255, 107, 107, 0.14); color: var(--err); border: 1px solid rgba(255, 107, 107, 0.55); }
 .rcn-pair--warn { border-color: rgba(224, 168, 120, 0.6); }
+/* WHERE the counter is: a banner nobody can miss, one colour per location. */
+.rcn-where { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; border: 2px solid var(--where, #4f7cff); background: color-mix(in srgb, var(--where, #4f7cff) 18%, transparent); }
+.rcn-where > div { display: flex; flex-direction: column; min-width: 0; }
+.rcn-where-lbl { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.rcn-where-name { font-size: 22px; font-weight: 800; line-height: 1.2; color: var(--where, #4f7cff); display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.rcn-where-sub { font-size: 12px; color: var(--muted); }
+.rcn-where .btn { flex: none; min-height: 44px; }
+.rcn-where--manheim { --where: #4f7cff; }
+.rcn-where--up_to_hill { --where: #2ecc71; }
+.rcn-where--kreadys_farm { --where: #e0a458; }
+.rcn-where--cristines_section { --where: #c77dff; }
+.rcn-move { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 10px; }
+.rcn-move select, .rcn-move input { width: 100%; min-height: 44px; font-size: 16px; }
+/* The mandatory answer: two large buttons, one under the other on a phone. */
+.rcn-answer .btn { flex: 1 1 100%; min-height: 60px; font-size: 17px; font-weight: 700; }
+/* "Counting at": the one choice before any scan. 16px stops iOS zooming the page on focus. */
+.rcn-site { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+.rcn-site select { width: 100%; min-height: 48px; font-size: 18px; font-weight: 700; }
+/* Old stock: the screen ASKS for the box barcode — the biggest thing on a phone. */
+.rcn-ask { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: rgba(79, 124, 255, 0.16); border: 2px solid rgba(79, 124, 255, 0.7); font-size: 20px; line-height: 1.25; }
+.rcn-ask-head { font-size: 22px; font-weight: 800; }
 .rcn-pair--new { border-color: rgba(79, 124, 255, 0.6); }
 .rcn-pair-head { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
 .rcn-pair-head--box { margin-top: 14px; }

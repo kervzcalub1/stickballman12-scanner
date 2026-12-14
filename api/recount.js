@@ -1,5 +1,9 @@
-// GET  /api/recount            -> { ok, recount, progress }      the open count (else the newest), with its numbers
-// POST /api/recount { action } -> start | close | reopen          admins only
+// GET  /api/recount            -> { ok, recount, progress, pending }   the open count (else the newest), with its
+//                                 numbers, and the sticker THIS person scanned and has not answered yet
+//                                 (so a refresh brings the card back)
+// POST /api/recount { action } -> start | close | reopen | move_site   admins only
+//        move_site { id, username, from, to, since?, until? }  the pairs one person counted at the wrong
+//                  location go to the right one (`since` / `until` = EST 'YYYY-MM-DDTHH:MM', both optional)
 //
 // Full warehouse recount (docs/context/recount.md). Everyone on the floor reads the
 // progress; only an admin starts a count, closes it, or undoes a close. Closing is the one
@@ -8,8 +12,12 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, requireAdmin } from './_lib/util.js';
 import {
   dbConfigured, currentRecount, getRecount, getOpenRecount, startRecount, recountProgress,
-  closeRecount, reopenRecount,
+  closeRecount, reopenRecount, recountExpirePending, recountPendingFor, recountMoveSite,
 } from './_lib/db.js';
+import { pendingOut } from './_lib/recount-view.js';
+import { cleanInboundSite, inboundSiteLabel } from '../src/lib/inboundSites.js';
+
+const EST_MINUTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -22,8 +30,14 @@ export default async function handler(req, res) {
       if (!user) return;
       if (!rateLimit(req, { windowMs: 60_000, max: 240 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
       const recount = await currentRecount();
-      const progress = recount ? await recountProgress(recount, user.username || String(user.uid || '')) : null;
-      return send(res, 200, { ok: true, recount, progress });
+      const username = user.username || String(user.uid || '');
+      let pending = null;
+      if (recount?.status === 'open') {
+        await recountExpirePending(recount.id);   // scans nobody answered become "not counted" rows
+        pending = await pendingOut(await recountPendingFor(recount.id, username));
+      }
+      const progress = recount ? await recountProgress(recount, username) : null;
+      return send(res, 200, { ok: true, recount, progress, pending });
     }
 
     const user = requireAdmin(req, res);
@@ -48,7 +62,7 @@ export default async function handler(req, res) {
       if (String(body.confirm || '').trim().toUpperCase() !== 'CLOSE')
         return send(res, 400, { ok: false, error: 'Type CLOSE to close the count.' });
       // The number on the admin's screen must still be the number: someone may have
-      // scanned 200 more pairs since the page was read, or none of the shelves at all.
+      // scanned 200 more pairs since the page was read, or nobody has scanned at all.
       const now = await recountProgress(recount);
       if (Number(body.expectNotFound) !== now.remaining)
         return send(res, 409, { ok: false, remaining: now.remaining,
@@ -56,6 +70,20 @@ export default async function handler(req, res) {
       const summary = await closeRecount(recount, by);
       if (!summary) return send(res, 409, { ok: false, error: 'That count is already closed.' });
       return send(res, 200, { ok: true, summary, recount: await getRecount(recount.id) });
+    }
+
+    // The pairs one person counted at the wrong location go to the right one.
+    if (body.action === 'move_site') {
+      const from = cleanInboundSite(body.from); const to = cleanInboundSite(body.to);
+      const username = String(body.username || '').trim().slice(0, 80);
+      if (!username) return send(res, 400, { ok: false, error: 'Pick whose pairs to move.' });
+      if (!from || !to || from === to) return send(res, 400, { ok: false, error: 'Pick the location they were counted at, and a different one to move them to.' });
+      const since = body.since ? String(body.since) : null; const until = body.until ? String(body.until) : null;
+      if ((since && !EST_MINUTE.test(since)) || (until && !EST_MINUTE.test(until)) || (since && until && since > until))
+        return send(res, 400, { ok: false, error: 'The times are not right. Leave them empty to move everything.' });
+      const r = await recountMoveSite({ recount, username, from, to, fromLabel: inboundSiteLabel(from), toLabel: inboundSiteLabel(to),
+        since, until, by: { username: user.username || '', name: by } });
+      return send(res, 200, { ok: true, moved: r, progress: await recountProgress(recount, user.username) });
     }
 
     if (body.action === 'reopen') {

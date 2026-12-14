@@ -98,6 +98,7 @@ async function toManifest(page, poCode) {
   await page.locator('.po-picker input').fill(poCode);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(poCode);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 }

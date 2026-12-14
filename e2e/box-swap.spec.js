@@ -83,6 +83,7 @@ test('inbound: a PO shoe marked Box swap needs no sticker, prints nothing, and l
   await page.getByRole('button', { name: /Receive against a purchase order/i }).click();
   await page.locator('.po-picker input').fill(PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 

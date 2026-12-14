@@ -1035,7 +1035,7 @@ export async function createBatch(h, createdBy) {
   const rows = await db()`
     INSERT INTO batches
       (buyer_name, supplier_name, tracking_number, no_tracking, date_received,
-       default_cost, notes, special_rules, kind, origin, duplicate_of, po_id, pre_sell, pre_sell_scope, manifest_received, status, created_by, committed_at)
+       default_cost, notes, special_rules, kind, origin, duplicate_of, po_id, pre_sell, pre_sell_scope, manifest_received, inbound_site, status, created_by, committed_at)
     VALUES
       (${h.buyer || null}, ${h.supplier || null}, ${h.tracking || null}, ${h.noTracking === true},
        ${h.dateReceived || null}, ${h.defaultCost ?? null}, ${h.notes || null},
@@ -1045,7 +1045,7 @@ export async function createBatch(h, createdBy) {
        -- always had it, which is the only reason this hadn't bitten.
        ${h.specialRules || null}, ${['receiving', 'rescale', 'instore', 'existing', 'boxes'].includes(h.kind) ? h.kind : 'receiving'},
        ${h.origin || null}, ${h.duplicateOf ?? null}, ${h.poId ?? null}, ${h.preSell === true}, ${preSellScope(h)},
-       ${manifestFlag(h)}, 'committed', ${createdBy || null}, now())
+       ${manifestFlag(h)}, ${h.inboundSite || null}, 'committed', ${createdBy || null}, now())
     RETURNING id, batch_code
   `;
   return rows[0];
@@ -1086,7 +1086,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
   const queries = items.map((it) => sql`
     INSERT INTO items
       (vin, batch_id, box_id, name, sku, size, dimensions, upc, image_url, cost, shelf_price, source, status, with_box, goat_only, pre_sell, no_sticker, gender, colorway, notes, created_by,
-       original_sku, original_size)
+       original_sku, original_size, inbound_site)
     VALUES
       (coalesce(${it.vin || null},
         'SBM-' || to_char(coalesce(${dateReceived}::date, current_date), 'YYMMDD')
@@ -1097,7 +1097,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
        ${it.source || 'manual'}, ${it.status || 'needs_shelf'}, ${it.withBox !== false}, ${it.goatOnly === true},
        ${it.preSell === true}, ${it.preSell === true && it.noSticker === true},
        ${it.gender || null}, ${it.colorway || null}, ${it.notes || null}, ${createdBy || null},
-       ${it.originalSku || null}, ${it.originalSize || null})
+       ${it.originalSku || null}, ${it.originalSize || null}, ${it.inboundSite || null})
     RETURNING id, vin
   `);
   const results = await sql.transaction(queries);
@@ -1612,13 +1612,13 @@ export async function createOpenBatch(h, createdBy) {
   const rows = await db()`
     INSERT INTO batches
       (buyer_name, supplier_name, no_tracking, date_received, default_cost, notes, special_rules,
-       kind, batch_tag, expected_boxes, po_id, po_link_source, po_linked_at, pre_sell, pre_sell_scope, manifest_received, status, created_by)
+       kind, batch_tag, expected_boxes, po_id, po_link_source, po_linked_at, pre_sell, pre_sell_scope, manifest_received, inbound_site, status, created_by)
     VALUES
       (${h.buyer || null}, ${h.supplier || null}, ${h.noTracking === true}, ${h.dateReceived || null},
        ${h.defaultCost ?? null}, ${h.notes || null}, ${h.specialRules || null},
        ${h.kind === 'boxes' ? 'boxes' : 'receiving'}, ${h.batchTag || null}, ${h.expectedBoxes ?? null}, ${h.poId ?? null},
        ${h.poId ? 'receiving' : null}, ${h.poId ? new Date() : null}, ${h.preSell === true}, ${preSellScope(h)}, ${manifestFlag(h)},
-       'open', ${createdBy || null})
+       ${h.inboundSite || null}, 'open', ${createdBy || null})
     RETURNING id, batch_code
   `;
   return rows[0];
@@ -1987,7 +1987,7 @@ export async function listOpenBatches() {
 // Commit one box's items: insert them (with box_id + intake events), mark the
 // box received, then auto-complete the batch when received == expected.
 // Returns { vins, created, autoCompleted }.
-export async function commitBoxItems({ batchId, boxId, items, createdBy, dateReceived }) {
+export async function commitBoxItems({ batchId, boxId, items, createdBy, dateReceived, inboundSite = null }) {
   // Atomically CLAIM the box (compare-and-swap) BEFORE inserting items. Two
   // concurrent commits for the same box would otherwise both pass the handler's
   // status pre-check and both insert → duplicate items (TOCTOU). Only the request
@@ -2003,7 +2003,7 @@ export async function commitBoxItems({ batchId, boxId, items, createdBy, dateRec
     RETURNING id
   `;
   if (!claim.length) { const e = new Error('This box was already submitted.'); e.conflict = true; throw e; }
-  const withBox = items.map((it) => ({ ...it, boxId }));
+  const withBox = items.map((it) => ({ ...it, boxId, inboundSite }));
   const created = await insertItems(batchId, withBox, createdBy, dateReceived);
   await insertIntakeEvents(created.map((r) => r.id), createdBy, 'receiving');
   // Auto-complete: every box received AND we've reached the expected count.

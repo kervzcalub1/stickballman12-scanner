@@ -50,6 +50,7 @@ test('the Review step rates every pair in the box: good buy, no cost, prices not
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(`E2E-GB-${stamp}`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.scanbar')).toBeVisible();
 

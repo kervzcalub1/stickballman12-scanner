@@ -206,6 +206,7 @@ test('Receiving: ListingPhotos shows "PH edited on file" banner for a SKU with p
   // used to be a click-then-fallback that swallowed the refusal, so the test failed one
   // step later with "scan bar not found" and hid the real reason for weeks.
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   // Scan straight into the cart, then open THAT shoe's photos — listing photos
   // hang off the cart row now, not off the scan flow.

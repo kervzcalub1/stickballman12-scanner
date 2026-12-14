@@ -24,6 +24,7 @@ import { registerWarehouseTracking } from '../_lib/tracking.js';
 import { enrichGlobalIndicators, normalizeItems, toCost, parseUnitIssues } from '../_lib/intake.js';
 import { normalizeLocationCode } from '../_lib/locations.js';
 import { VIN_RE, duplicateVin } from '../_lib/vins.js';
+import { cleanInboundSite } from '../../src/lib/inboundSites.js';
 
 const MAX_ITEMS = 2000;
 
@@ -150,9 +151,13 @@ export default async function handler(req, res) {
   // already had. `preSellScope` says how much of the shipment it covers: 'all' holds
   // every pair (the old behaviour, and still the common one), 'some' holds only the
   // shoes the warehouse marked on the cart.
+  // Where it was received (Receiving, Step 1). The screen requires it; an unknown value is refused.
+  const inboundSite = isShipment ? cleanInboundSite(header.inboundSite) : null;
+  if (isShipment && header.inboundSite && !inboundSite)
+    return send(res, 400, { ok: false, error: 'Pick where you are inbounding from.' });
   const preSell = isShipment && header.preSell === true;
   const preSellScope = preSell ? (header.preSellScope === 'some' ? 'some' : 'all') : null;
-  const items = normalizeItems(rawItems, { defaultCost, noBoxVins, preSellAll: preSellScope === 'all' });
+  const items = normalizeItems(rawItems, { defaultCost, noBoxVins, preSellAll: preSellScope === 'all' }).map((it) => ({ ...it, inboundSite }));
   // Saying "only some of it" and then marking nothing is not a shipment with no pre-sell
   // in it — it is a half-finished answer, and committing it would file the whole thing as
   // ordinary stock and list somebody else's pairs. The client blocks it at Review; this
@@ -184,6 +189,7 @@ export default async function handler(req, res) {
     poId,
     preSell,
     preSellScope,
+    inboundSite,
   };
 
   try {

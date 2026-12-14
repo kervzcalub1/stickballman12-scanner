@@ -51,6 +51,7 @@ test('a scanned cart commits real units: one VIN each, box status from the stick
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(`E2E-QA-RAPID-${Date.now()}`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click(); // the manifest question is required
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   // Two of the same shoe with a box…
@@ -114,6 +115,7 @@ test('the cart clears between boxes of a multi-box batch — no bleed, no stale 
 
   // Box 1: scan one pair in, then step back out to the box list without committing.
   await rows.nth(0).locator('input').first().fill(`E2E-QA-BOX1-${Date.now()}`);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await rows.nth(0).getByRole('button', { name: /Add items/i }).click();
   await scan(page, SKU_A);
   await expect(page.locator(`.recv-item[data-sku="${SKU_A}"]`)).toBeVisible({ timeout: 10_000 });
@@ -162,6 +164,7 @@ test('the manual-add modal still works for a code nothing resolves', async ({ pa
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(`E2E-QA-MANUAL-${Date.now()}`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click(); // the manifest question is required
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   await page.getByRole('button', { name: '+ Add manually' }).click();
@@ -209,6 +212,7 @@ test('two sizeless scans of one shoe fold together once the same size is typed',
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(`E2E-QA-MERGE-${Date.now()}`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click(); // the manifest question is required
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   await scan(page, SKU_A);

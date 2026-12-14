@@ -40,6 +40,7 @@ test('the question is required, "No" flags the batch, and the audit is signed of
   await page.locator('.track-field input').first().fill(TRACK);
 
   // Unanswered, Step 1 refuses to move on.
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.error')).toContainText('came with a manifest');
   await expect(page.getByText('Shipment details')).toBeVisible();

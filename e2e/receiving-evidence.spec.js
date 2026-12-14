@@ -48,6 +48,7 @@ test('a clean receive is asked for the label photo, not blocked; the photo is ke
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(TRACK);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await page.locator('.scanbar input').first().fill(SKU);
   await page.locator('.scanbar').getByRole('button', { name: 'Add' }).click();
@@ -103,6 +104,7 @@ test('carried in by hand ("No tracking number"): no photos are asked for, even w
   // No tracking number AND no manifest: nothing to review it against, so no audit (2026-11-24).
   await expect(page.locator('.manifest-q')).toContainText('no manifest review');
   await expect(page.locator('.manifest-q')).not.toContainText('flagged for an audit');
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await page.locator('.scanbar input').first().fill(sku);
   await page.locator('.scanbar').getByRole('button', { name: 'Add' }).click();

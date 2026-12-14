@@ -19,6 +19,18 @@ onto that pair; ticking a row by hand is the fallback. Full rules: `docs/context
 and `purchase-orders.md` → "Scan-first, any order".
 
 ## 4-step wizard (receiving / in-store) / 2-step (rescale)
+0. **Inbounding from (required, 2026-12-15)** — the first field of Step 1 on a SHIPMENT
+   (`!noShipment`: single batch, new multi-box batch, and a box of an open batch; not
+   rescale / in-store / existing). Options live in `src/lib/inboundSites.js` and nowhere
+   else: Manheim (Main) · Up to Hill · Kready's Farm · Cristine's Section (House); the KEY
+   is stored. `goStep2` and `openBoxSlot` refuse until one is picked ("Pick where you are
+   inbounding from."). Saved on **`batches.inbound_site`** (commit / create-open) and on
+   **every pair, `items.inbound_site`** (`insertItems`) — a multi-box batch can have its
+   boxes received in different places, so box-commit sends its own `inboundSite` and falls
+   back to the batch's. Blank on page load, kept after a commit (one person, one place per
+   shift). **The server does not require it** (dozens of direct API callers and tests post
+   without one) — it only refuses an unknown value; NULL = received before the question
+   existed. Shown on the Batch page header ("Inbounded from …").
 1. **Shipment details** — buyer defaults to `stickballman12`; supplier + date
    required. **`api/batches/commit` now enforces supplier AND tracking # server-side**
    for a receiving batch (400 if either is blank) — a batch must be traceable to its

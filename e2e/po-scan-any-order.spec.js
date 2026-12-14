@@ -135,6 +135,7 @@ test('the box is scanned in the order it comes out, and Review says what differs
   await page.locator('.po-picker input').fill(PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(PO_CODE);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 
@@ -237,6 +238,7 @@ test('in raw-1ID mode the sticker follows the pair just scanned, not the first r
   await page.locator('.po-picker input').fill(PO_RAW);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(PO_RAW);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 
@@ -276,6 +278,7 @@ test('raw-1ID: a typed SKU opens the size + quantity picker, and the stickers go
   await page.locator('.po-picker input').fill(PO_RAW);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(PO_RAW);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 

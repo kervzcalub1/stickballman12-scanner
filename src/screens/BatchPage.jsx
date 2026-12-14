@@ -15,6 +15,7 @@ import { BatchLinkOnlineModal } from '../components/OnlineOrderLinkBatch.jsx';
 import { batchMatchesSearch } from '../lib/postatus.js';
 import { estTime } from '../lib/format.js';
 import { issueTypeLabel } from '../lib/constants.js';
+import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { ReceivingEvidence } from '../components/ReceivingEvidence.jsx';
@@ -451,7 +452,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
               <div className="batch-page-code">{b.batch_code} {isOpen ? <span className="badge open">Open</span> : <span className="badge done">Done</span>} <PreSellChip on={b.pre_sell} /> <AuditChip b={b} /></div>
               {/* A stated "no tracking number" is worth showing — otherwise this batch
                   looks like one whose tracking simply never got typed in. */}
-              <div className="muted sm">{b.supplier_name || '—'} · {shortDate(b.date_received || b.created_at)}{b.batch_tag ? <> · <Icon name="tag" /> {b.batch_tag}</> : ''}{b.tracking_number ? <> · {b.tracking_number}</> : b.no_tracking ? <> · no tracking #</> : ''}</div>
+              <div className="muted sm">{b.supplier_name || '—'} · {shortDate(b.date_received || b.created_at)}{b.batch_tag ? <> · <Icon name="tag" /> {b.batch_tag}</> : ''}{b.tracking_number ? <> · {b.tracking_number}</> : b.no_tracking ? <> · no tracking #</> : ''}{inboundSiteLabel(b.inbound_site) ? <> · Inbounded from {inboundSiteLabel(b.inbound_site)}</> : ''}</div>
             {/* Against an order, or not — stated on the batch as well as on each pair,
                 because "which PO was this?" is asked of the shipment more often than of
                 a single shoe. Inside the left column: `.batch-page-head` is a flex row,

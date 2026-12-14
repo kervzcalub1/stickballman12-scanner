@@ -16,9 +16,10 @@ test.afterAll(async () => { await pool.end(); });
 async function step1(page) {
   await loginAs(page, 'warehouse');
   await page.goto('/receiving');
-  await page.locator('.batch-form select').first().selectOption('Nike');
+  await page.locator('.batch-form label:has-text("Supplier") select').selectOption('Nike');
   await page.locator('.no-track-check input').check();          // keeps the tracking half out of the way
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
 }
 
 test('ticking pre-sell asks nothing more — Next goes straight to scanning', async ({ page }) => {

@@ -54,6 +54,7 @@ test('a scanned row and a ticked row say which they are, and the tick means DONE
   await page.getByRole('button', { name: /Receive against a purchase order/i }).click();
   await page.locator('.po-picker input').fill(PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
 
   const bar = page.locator('.po-scan-bar');

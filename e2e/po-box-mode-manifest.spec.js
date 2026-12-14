@@ -71,6 +71,7 @@ test('continuing box 2 from the Batch page shows THAT label’s manifest, and sc
   await page.goto(`/batches?b=${batchId}`);
   const row2 = page.locator('.box-row-wrap').filter({ hasText: 'Box 2' });
   await row2.getByRole('button', { name: 'Add items' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   // The list the carton is checked against — box 2's, not box 1's.

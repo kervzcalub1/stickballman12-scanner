@@ -70,6 +70,7 @@ async function intoBox(page, po) {
   await page.getByRole('button', { name: /Receive against a purchase order/i }).click();
   await page.getByText(po.po_code, { exact: false }).first().click();
   await expect(page.getByText(/Receiving against/)).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: /^Add items$/ }).first().click();
   await page.waitForTimeout(1200);
 }
@@ -134,6 +135,7 @@ test('a checklist opened before its lines arrived catches up', async ({ page }) 
   await page.getByText(po.po_code, { exact: false }).first().click();
   release();
   await expect(page.getByText(/Receiving against/)).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: /^Add items$/ }).first().click();
 
   // Box 1 DOES have a declared line, so its checklist must show it however the timing fell.

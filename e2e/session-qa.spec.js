@@ -64,9 +64,10 @@ test.describe.serial('Session QA · Receiving GOAT-only', () => {
     await expect(page.getByText('Shipment details')).toBeVisible();
 
     // Step 1 — pick a supplier (buyer/date are pre-filled) + a tracking # (required server-side).
-    await page.locator('select').first().selectOption({ index: 1 });
+    await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
     await page.getByPlaceholder('Type, scan, or upload a photo').fill(`QA-GOAT-${Date.now()}`);
     await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click(); // the manifest question is required
+    await page.getByTestId('inbound-site').selectOption('manheim');
     await page.getByRole('button', { name: 'Next →' }).click();
     await expect(page.getByText('Items (0 units)')).toBeVisible();
 

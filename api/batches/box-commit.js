@@ -14,6 +14,7 @@ import {
 import { cleanEvidence } from '../../src/lib/receivingEvidence.js';
 import { normalizeItems, parseUnitIssues, enrichGlobalIndicators, toCost } from '../_lib/intake.js';
 import { duplicateVin } from '../_lib/vins.js';
+import { cleanInboundSite } from '../../src/lib/inboundSites.js';
 
 const MAX_ITEMS = 2000;
 
@@ -61,6 +62,8 @@ export default async function handler(req, res) {
     const items = normalizeItems(rawItems, { defaultCost, noBoxVins, preSellAll });
     const { created, vins, autoCompleted } = await commitBoxItems({
       batchId, boxId, items, createdBy, dateReceived: found.batch.date_received,
+      // Each box says where IT was received; an older client sends none, so fall back to the batch's.
+      inboundSite: cleanInboundSite(body.inboundSite) || found.batch.inbound_site || null,
     });
 
     // Per-unit defect issues → item_events(type='issue') for the matching VINs.

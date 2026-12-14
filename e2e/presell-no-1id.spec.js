@@ -87,10 +87,11 @@ async function toScanBar(page) {
   });
   await loginAs(page, 'warehouse');
   await page.goto('/receiving');
-  await page.locator('.batch-form select').first().selectOption('Nike');
+  await page.locator('.batch-form label:has-text("Supplier") select').selectOption('Nike');
   await page.locator('.no-track-check input').check();
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
   await page.locator('.presell-check input').check();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.scanbar')).toBeVisible();
 }

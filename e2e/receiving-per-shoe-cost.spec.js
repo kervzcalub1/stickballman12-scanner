@@ -101,6 +101,7 @@ test('each shoe carries its own cost; blank stays blank and 0 is a real 0', asyn
   await page.locator('.track-field input').first().fill(`E2E-COST-${stamp}`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click(); // the manifest question is required
   // No batch default on purpose — the card has to say so.
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.scanbar')).toBeVisible();
 
@@ -188,6 +189,7 @@ test('a box received against a PO inherits the cost the supplier declared per si
   await page.locator('.po-picker input').fill(PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(PO_CODE);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
 
@@ -251,6 +253,7 @@ test('a pair from a buying request lands at the request’s costs, with shipping
   await page.locator('.po-picker input').fill(code);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(code);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
   for (const row of await page.locator('.po-manifest-size').all()) await row.locator('input[type="checkbox"]').check();
@@ -294,6 +297,7 @@ test('a PO shelf price lands as shelf + the supplier preset’s costs', async ({
   await page.locator('.po-picker input').fill(PRESET_PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(PRESET_PO_CODE);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
   for (const row of await page.locator('.po-manifest-size').all()) await row.locator('input[type="checkbox"]').check();
@@ -340,6 +344,7 @@ test('with no supplier preset the cost is left blank, and the shelf price is sti
   await page.locator('.po-picker input').fill(NOPRESET_PO_CODE);
   await page.locator('.po-picker').getByRole('button', { name: 'Find' }).click();
   await expect(page.locator('.po-receive-banner')).toContainText(NOPRESET_PO_CODE);
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Add items' }).first().click();
   await expect(page.locator('.po-manifest')).toBeVisible();
   for (const row of await page.locator('.po-manifest-size').all()) await row.locator('input[type="checkbox"]').check();

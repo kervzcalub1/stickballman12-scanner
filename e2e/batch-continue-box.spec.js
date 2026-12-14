@@ -84,6 +84,7 @@ test('a pending box offers "Add items", and scans land in THAT box', async ({ pa
   await page.route('**/api/sku-search', (r) => r.fulfill({
     json: { ok: true, product: { name: 'E2E Continue Runner', sku: SKU, upc: null, image: null, brand: 'Nike', colorway: 'Black/White', sizes: ['9', '9.5'], gender: 'Men', source: 'alias' } },
   }));
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   // Rapid scan: the code goes straight into the cart, no dialog in between.
   await page.locator('.scanbar input').first().fill(SKU);
@@ -152,6 +153,7 @@ test('a submitted box can be reopened, and the extra pairs land in THAT box', as
   await page.route('**/api/sku-search', (r) => r.fulfill({
     json: { ok: true, product: { name: 'E2E Continue Runner', sku: SKU, upc: null, image: null, brand: 'Nike', colorway: 'Black/White', sizes: ['9', '9.5', '10'], gender: 'Men', source: 'alias' } },
   }));
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   // Two pairs: each unsized scan lands as its own "size?" row, then both are sized.
   const needSize = page.locator(`.recv-item[data-sku="${SKU}"] .sz.need`);
@@ -207,6 +209,7 @@ test('continuing a box shows what is already in it', async ({ page, request }) =
   const row2 = page.locator('.box-row-wrap').filter({ hasText: 'Box 2' });
   await row2.getByRole('button', { name: 'Edit box' }).click();
   await page.getByRole('button', { name: 'Reopen & edit' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   // The three pairs that are already in the box, named and counted per size.
@@ -248,6 +251,7 @@ test('Edit box: a size, the style code and a pair too many are fixed off the box
   // A received box confirms the reopen first; a pending one goes straight in.
   const reopen = page.getByRole('button', { name: 'Reopen & edit' });
   if (await reopen.count()) await reopen.click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   const panel = page.locator('.box-existing');
   await expect(panel.locator('.box-existing-size')).toHaveCount(3);   // 9, 9.5, 10

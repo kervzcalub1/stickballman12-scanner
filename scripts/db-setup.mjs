@@ -780,6 +780,11 @@ await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS duplicate_of   BIGINT RE
 // which is a different fact from `tracking_number IS NULL` — the latter is just
 // an empty field, and a receiving batch can't otherwise commit without one.
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS no_tracking    BOOLEAN NOT NULL DEFAULT false`);
+// Where the shipment was received (src/lib/inboundSites.js) — picked on Receiving, Step 1.
+// On the batch for the page that shows it, and on every pair because a multi-box batch can
+// have its boxes received in different places. NULL = received before the question existed.
+await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
+await sql(`ALTER TABLE items   ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
 await sql(`CREATE INDEX IF NOT EXISTS batches_tracking_idx ON batches (tracking_number)`);
 
 // One row per physical box in a batch; each box carries its own tracking number.

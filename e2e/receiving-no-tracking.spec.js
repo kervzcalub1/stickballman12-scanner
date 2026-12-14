@@ -70,9 +70,10 @@ test.describe('Receiving · no tracking number (wizard)', () => {
   test('Next is blocked with an empty tracking #, and the checkbox unblocks it', async ({ page }) => {
     await loginAs(page, 'warehouse');
     await page.goto('/receiving');
-    await page.locator('.batch-form select').first().selectOption('Nike');
+    await page.locator('.batch-form label:has-text("Supplier") select').selectOption('Nike');
 
     // Blocked HERE, on step 1 — not after every shoe has been scanned in.
+    await page.getByTestId('inbound-site').selectOption('manheim');
     await page.getByRole('button', { name: 'Next →' }).click();
     await expect(page.locator('.error')).toContainText(/tracking/i);
     await expect(page.locator('.batch-form')).toBeVisible();

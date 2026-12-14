@@ -60,6 +60,7 @@ test('an online order’s parcel says what it holds, and its pairs land at the o
   await expect(banner).toContainText(`OO-${String(orderId).padStart(4, '0')}`, { timeout: 10_000 });
   await expect(banner).toContainText(`${SKU} US 9 ×2`);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
 
   for (let i = 0; i < 2; i += 1) {
@@ -120,6 +121,7 @@ test('a multi-box receive costs each box from its own online order', async ({ pa
   await rows.nth(0).locator('.box-build-track input').fill(`1ZOOMA${stamp}`);
   await rows.nth(1).locator('.box-build-track input').fill(`1ZOOMB${stamp}`);
   await page.waitForTimeout(1200);   // the lookup's pause
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await rows.nth(1).getByRole('button', { name: 'Add items' }).click();
 
   await expect(page.locator('.oo-recv-banner')).toHaveCount(1);
@@ -155,6 +157,7 @@ test('a box that doesn’t match its online order: short / not on order on Revie
   await page.locator('.track-field input').first().fill(T);
   await expect(page.locator('.oo-recv-banner').first()).toContainText(code, { timeout: 10_000 });
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   // Two of the three 9s came out, the 8 didn't.
   for (let i = 0; i < 2; i += 1) {
@@ -232,6 +235,7 @@ test('received first, tracking number later: the short parcel is found, a case o
   await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
   await page.locator('.track-field input').first().fill(T);
   await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
   await page.getByRole('button', { name: 'Next →' }).click();
   for (let i = 0; i < 3; i += 1) {
     await page.locator('.scanbar input').first().fill(S);

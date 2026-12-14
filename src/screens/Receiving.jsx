@@ -23,6 +23,7 @@ import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
 import { opensCase, needsPairs } from '../lib/inboundIssues.js';
+import { INBOUND_SITES } from '../lib/inboundSites.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
@@ -280,6 +281,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     // "Did this package come with a manifest?" — null until answered. A shipment
     // received WITHOUT one is flagged for an audit against its tracking number's order.
     manifestReceived: null,
+    // Where this is being received (src/lib/inboundSites.js). Blank until picked — required on
+    // a shipment; kept after a commit, because a person stays in one place for a shift.
+    inboundSite: '',
     // 'some' whenever Pre-sell is ticked (per-shoe checkboxes, every shoe ticked to start),
     // null otherwise. 'all' is no longer offered, but batches received with it keep it.
     preSellScope: null,
@@ -2619,6 +2623,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // here so the batch can be created with them on the first commit.
   function openBoxSlot(i) {
     setError('');
+    if (!header.inboundSite) { setError(SITE_MISSING); return; }
     if (!activeBatch) {
       if (!String(header.supplier).trim()) { setError('Select a supplier first.'); return; }
       if (!String(header.buyer).trim()) { setError('Enter the buyer first.'); return; }
@@ -2653,8 +2658,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     finally { setCommitting(false); }
   }
 
+  const SITE_MISSING = 'Pick where you are inbounding from.';
   function goStep2() {
     setError('');
+    // Asked of every shipment, a box of an open batch included: the boxes of one batch
+    // can be received in different places.
+    if (!noShipment && !header.inboundSite) { setError(SITE_MISSING); return; }
     // Box-mode inherits supplier/buyer/date from the batch — only the box tracking matters.
     if (!noShipment && !isBoxMode && !String(header.supplier).trim()) { setError('Select a supplier.'); return; }
     if (!noShipment && !isBoxMode && !String(header.buyer).trim()) { setError('Enter the buyer.'); return; }
@@ -2809,7 +2818,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         untieOk.current = false; setUntieAsk(null);
         const res = await api.boxCommit({
           batchId, boxId: box.id, items: out, unitIssues: flatUnitIssues,
-          issues: issuePayload(), evidence: evidencePayload(),
+          issues: issuePayload(), evidence: evidencePayload(), inboundSite: header.inboundSite,
         });
         setShowConfirm(false);
         // Raw 1ID mode: the pair already wears its number, so there is nothing to
@@ -3028,6 +3037,14 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                         </>
                       )}
                     </div>
+                  )}
+                  {!noShipment && (
+                    <label>Inbounding from *
+                      <select value={header.inboundSite} onChange={(e) => setH('inboundSite', e.target.value)} data-testid="inbound-site">
+                        <option value="">Select where you are inbounding from…</option>
+                        {INBOUND_SITES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                      </select>
+                    </label>
                   )}
                   {!noShipment && !isBoxMode && <label>Buyer *<input value={header.buyer} onChange={(e) => setH('buyer', e.target.value)} /></label>}
                   {!noShipment && !isBoxMode && (

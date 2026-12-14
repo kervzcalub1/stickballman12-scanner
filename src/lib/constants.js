@@ -165,8 +165,8 @@ export const HOME_SECTIONS = [
   { title: 'Shelves & Stock', accent: 'orders', cards: [
     { key: 'shelve', icon: '📍', title: 'Shelve / Put-away', sub: 'Scan a shelf, then scan shoes onto it' },
     { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which shelf a shoe is on' },
-    // The full warehouse count (recount.md): shelf, then every pair's sticker and box.
-    { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: scan the shelf, then the sticker and the box of every pair on it' },
+    // The full warehouse count (recount.md): pick the location, then scan every pair's sticker.
+    { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: pick where you are counting, scan the sticker on every pair and check it is the right shoe' },
     { key: 'inventory', icon: '🔎', title: 'Inventory', sub: 'Search, scan & print labels' },
     // Admin only: the file carries every pair's cost and re-lists the whole warehouse (ii-export.md).
     { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },

@@ -19,8 +19,9 @@ export function eventLabel(e) {
   // Full warehouse recount (recount.md).
   if (e.type === 'recounted') {
     const d = e.details || {};
-    const how = d.newSticker ? ` with a new sticker${d.replaced ? ` (was ${d.replaced})` : ''}` : d.wasMissing ? ' — it was marked Missing' : '';
-    return `Counted at the recount${d.name ? ` “${d.name}”` : ''}${d.label ? ` on ${d.label}` : ''}${how} (by ${by})`;
+    const how = d.newSticker === 'old_stock' ? ' — old stock, added on a blank sticker'
+      : d.newSticker ? ` with a new sticker${d.replaced ? ` (was ${d.replaced})` : ''}` : d.wasMissing ? ' — it was marked Missing, it needs a shelf' : '';
+    return `Counted at the recount${d.name ? ` “${d.name}”` : ''}${d.siteLabel ? ` at ${d.siteLabel}` : d.label ? ` on ${d.label}` : ''}${how} (by ${by})`;
   }
   if (e.type === 'recount_not_found') return `Not found at the recount${e.details?.name ? ` “${e.details.name}”` : ''} — taken out of stock (closed by ${by})`;
   if (e.type === 'recount_reopened') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} opened again — put back as it was (by ${by})`;

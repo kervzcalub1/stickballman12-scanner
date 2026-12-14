@@ -1,10 +1,10 @@
-// GET /api/recount/report?id=&list=remaining|changes|refused|shelves|not_found  -> { ok, rows }
+// GET /api/recount/report?id=&list=remaining|counted|changes|refused|sites|not_found  -> { ok, rows }
 // The lists behind the recount's numbers (docs/context/recount.md), whole — the page turns
 // them into CSV files. Warehouse reads them too; what a pair cost is for admins only.
 import { send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
 import { dbConfigured, getRecount, currentRecount, recountReport } from '../_lib/db.js';
 
-const LISTS = ['remaining', 'changes', 'refused', 'shelves', 'not_found'];
+const LISTS = ['remaining', 'counted', 'changes', 'refused', 'sites', 'not_found'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);

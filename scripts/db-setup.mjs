@@ -4101,11 +4101,15 @@ await sql(`ALTER TABLE recounts ADD CONSTRAINT recounts_status_check CHECK (stat
 await sql(`CREATE UNIQUE INDEX IF NOT EXISTS recounts_one_open ON recounts ((true)) WHERE status = 'open'`);
 // Every scan the Recount screen makes that DID something, and every one it refused —
 // append-only, written by the server. `result`:
-//   counted        the pair's own sticker, checked against the box, counted on a shelf
-//   moved          already counted, scanned again on another shelf (the shelf follows the pair)
+//   counted        the pair's own sticker was scanned and a person said it is on the right shoe:
+//                  counted where the counter is (`site`)
+//   moved          (shelf flow, before 2026-12-15) counted, scanned again on another shelf
 //   retired        a sticker that was on the wrong shoe: its record removed (Deleted archive)
 //   new_sticker    a pair that got a new sticker (reason says why)
-//   refused        not counted, `note` says why (sold and waiting to ship, held for an issue, …)
+//   refused        not counted, `note` says why (sold and waiting to ship, a box barcode scanned
+//                  before the sticker, a sticker shown and cancelled or never answered, …)
+//   site_moved     an admin corrected the location of one person's scans (`note` says how many,
+//                  from where, to where)
 // `item_id` is NOT a foreign key: a retired sticker's row is gone, and the scan still happened.
 await sql(`
   CREATE TABLE IF NOT EXISTS recount_scans (
@@ -4156,6 +4160,37 @@ await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_at TIMESTAMPTZ`)
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recounted_by TEXT`);
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_missing_id BIGINT`);
 await sql(`CREATE INDEX IF NOT EXISTS items_recount_idx ON items (recount_id)`);
+// Since 2026-12-15 the count does not scan a shelf: the counter picks WHERE they are counting
+// (one of src/lib/inboundSites.js) and the pair keeps the shelf it had. `items.recount_site` =
+// where the count last saw the pair; `recount_scans.site` = where each scan was made.
+// (recount_scans.location_id / location_code are from the shelf flow and are not written now.)
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_site TEXT`);
+await sql(`ALTER TABLE recount_scans ADD COLUMN IF NOT EXISTS site TEXT`);
+// The sticker a counter has scanned and not answered yet — kept on the SERVER so the later
+// call (count / box / add / skip) can only be about a sticker this person really scanned, at
+// the location they were at when they scanned it, and so a refresh brings the card back.
+// `state` = what the scan found (check | blank | already | shipped | gone); `token` is what
+// the later call presents; ONE unanswered row per person per count (the unique index).
+// `outcome` once answered: counted | added | skipped | expired | stale. Read on page load
+// only, never live — not in LIVE_TABLES.
+await sql(`
+  CREATE TABLE IF NOT EXISTS recount_pending (
+    id           BIGSERIAL PRIMARY KEY,
+    token        TEXT NOT NULL UNIQUE,
+    recount_id   BIGINT NOT NULL REFERENCES recounts(id) ON DELETE CASCADE,
+    username     TEXT NOT NULL,
+    user_name    TEXT,
+    vin          TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    detail       TEXT,
+    site         TEXT NOT NULL,
+    item_id      BIGINT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    answered_at  TIMESTAMPTZ,
+    outcome      TEXT
+  )
+`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS recount_pending_one_open ON recount_pending (recount_id, username) WHERE answered_at IS NULL`);
 
 // ── eBay Sync (docs/ebay-sync-plan.md, docs/context/ebay-sync.md) ─────────────────────
 // Our own replacement for DPL's Shopify <-> eBay work. Every switch ships in shadow: nothing is

@@ -3,77 +3,177 @@
 Screen `/recount` (`src/screens/Recount.jsx`) — Home → Shelves & Stock → **Recount**.
 Warehouse + admin (PH never reaches it; the endpoints 403 a `ph_team` token). Rules:
 `src/lib/recount.js` (pure, shared by server and screen). Server: `api/recount.js`,
-`api/recount/scan.js`, `api/recount/report.js`, the "Full warehouse recount" block at the
-end of `api/_lib/db.js`. Tests: `e2e/recount.spec.js`. Printed SOP: `SOP-RECOUNT.pdf` (source `SOP-RECOUNT.source.html`,
-pictures `sop-recount/`, re-made by `scripts/capture-recount-sop.mjs` + `scripts/sop-pdf.mjs`).
+`api/recount/scan.js`, `api/recount/report.js`, `api/_lib/recount-view.js` (what the screen is
+told about a pair / a waiting scan), the "Full warehouse recount" block at the end of
+`api/_lib/db.js`. Tests: `e2e/recount.spec.js`. In-app help: the `recount` article in
+`src/lib/sop/articles.warehouse.js`. Printed SOP: `SOP-RECOUNT.pdf` (source
+`SOP-RECOUNT.source.html`, pictures `sop-recount/`, made by `scripts/capture-recount-sop.mjs` +
+`scripts/sop-pdf.mjs`) — ⚠️ **the PDF and its capture script still describe the shelf flow**
+(before 2026-12-15) and must be redone before the count.
 
 ## Why
 Year-end count, **Dec 30–31, 2026** (decided 2026-11-30 with Alex + JK): stock value has to
 be right on Jan 1; Alex believes 15 %+ of shelf pairs are not in the system, and stickers are
 not always on the shoe they say. All listings are taken down for the two days; after the count
-everything on the shelf is relisted by one bulk upload (`ii-export.md`).
+everything counted is relisted by one bulk upload (`ii-export.md`).
 
-## On the floor: three scans, no "save"
-1. **Shelf** barcode, once. It stays (and lives in `?shelf=`, so a refresh keeps it).
-2. **Sticker** (VIN) on a pair → the card shows the shoe, SKU and size the sticker belongs to.
-3. **Box** barcode of that pair → the server compares (`compareStickerToBox`):
-   - **match** → counted in that same call, no tap;
-   - **differ** → both shown side by side; a person taps *The box is right — new sticker* or
-     *The sticker is right — count it*. Never decided by the app: the box lookup can be wrong,
-     and a wrong "differ" would retire a good sticker;
-   - **unsure** (barcode not known / gave no size) → *Same shoe, same size* / *Different*, by eye.
+## Owner decisions, 2026-12-15 (after talking to the warehouse)
+- **No shelf scan.** The warehouse said scanning the shelf does not help them. The counter
+  picks a **location** instead (one of the four `INBOUND_SITES`, `src/lib/inboundSites.js`).
+  The count records where a pair was seen; it never puts a pair on a shelf or takes it off.
+- **New stock / old stock.** New stock = the sticker (VIN) is already in the system. Old stock
+  = a blank pre-printed 1ID roll sticker put on an old, unstickered pair.
+- **The sticker-vs-box barcode check on every pair was dropped.** In its place: *"every VIN is
+  verified against the shoe is a user physical check, and it's mandatory"* — the counter looks
+  at the pair and taps **Same** or **Different**. No box barcode is asked for on a pair that
+  has a sticker.
+- **Always the sticker first.** *"If they scanned the box UPC first before the VIN, reject that
+  reading and tell user to start by scanning the VIN first."* The box-first `no_sticker` path
+  is gone.
 
-A pair is counted **the moment it is scanned** (one small transaction per pair). There is
+## On the floor
+1. **Counting at** — a required dropdown at the top of the Count tab. Nothing scans until one
+   is picked (`Pick where you are counting first.`). It lives in `?site=<key>`, so a refresh
+   keeps it; after a pick the focus goes back to the scan field (a gun types into whatever has
+   focus). Once picked it is a **large banner in the location's own colour** ("Counting at ·
+   Kready's Farm · You counted 12 here") with a *Change* button — always on screen, because a
+   location left on the wrong value files every pair in the wrong place.
+   - It cannot be changed while a pair is in hand.
+   - **Leaving a location you have counted at asks first**: "You counted N pairs at X. Switch
+     to Y?" (N = this person's pairs there in this count, `progress.my_sites`).
+   - The location is **bound when the sticker is scanned** (stored on the waiting scan); the
+     answer is recorded there whatever the screen says later.
+   - A whole run counted at the wrong location is fixed by an admin: Progress → *Correct a
+     location* (below).
+2. **Scan the sticker (VIN).** What happens next depends on what the sticker is:
+
+| The sticker… | `vin` answers | The screen |
+|---|---|---|
+| belongs to a live pair, not counted yet | `check` | Shows the shoe, SKU, size, photo. **Nothing is counted.** Two large buttons: **✓ Same shoe, same size — count it** (`count`) / **✗ Different shoe or size** (→ new sticker, `wrong_sticker`). *Cancel* = not counted, logged. |
+| is a blank roll sticker (`SBM-R-…`, no pair) | `blank` | Large: **"This sticker has no shoe yet. Scan the box barcode (UPC)."** → the box scan (and a size tap if the barcode gives none) **makes the pair on that sticker** and counts it (`old_stock`). |
+| was counted earlier in this count | `already` | Where / when / by whom. **Scanned twice — nothing to do** / **A second pair with this sticker → new sticker** (`duplicate_sticker`). |
+| is sold, waiting to ship | `sold` | Not counted, left for the picker (logged). |
+| says shipped | `shipped` | The pair in hand gets a new sticker (`shipped_on_shelf`). |
+| is an empty shoe box / box-swap pair | `not_a_pair` | Not counted (logged). |
+| is a number no pair wears, and not a blank one | `gone` | New roll sticker (`not_in_system`). VINs are never reused. A voided roll sticker says so. |
+
+- **While a card waits for its answer, the next scan does nothing**: "Answer this pair first…"
+  — on the screen and on the server (one waiting scan per person). The waiting pair is neither
+  counted nor dropped. A card closed with *Cancel* (or the device Back button) writes a
+  `refused` scan — "sticker scanned, then cancelled without an answer" — so it shows on
+  Progress → *Scans not counted*.
+- **A refresh does not lose the card**: the scan waits on the server, and the Count tab gets
+  it back on load (`GET /api/recount` → `pending`), at the location it was scanned at. A scan
+  nobody answers within **15 minutes** (`RECOUNT_PENDING_MINUTES`) is closed and logged as
+  `refused` — "sticker scanned, never answered" (written the next time the count is read or
+  scanned by anyone).
+- **A box barcode (UPC) is accepted only after a sticker**: right after a blank sticker (old
+  stock), or inside a new-sticker flow (to say which shoe the pair really is). On its own it is
+  refused — "Scan the sticker (VIN) first, then the box." — by the server too (`box` with no
+  `token` → 409 + a `refused` scan "box barcode scanned before the sticker"). No shoe lookup.
+- A shelf barcode: "No need to scan the shelf."
+
+A pair is counted **the moment it is answered** (one small transaction per pair). There is
 nothing to submit, so nothing is lost to a dead phone — the complaint behind this feature was
 an intake left unsubmitted on a warehouse phone.
 
-How the box is read (`readBox`, cheapest first): the pair's **own** barcode (`items.upc`, no
-lookup) → pairs we already hold with that barcode (`recountBoxFromStock`, refused when our own
-pairs disagree) → the receiving catalogue (`resolveUpc`). Most stickered pairs never leave the
-first step, which is what keeps it fast.
+How a box is read (`readBox`, cheapest first): pairs we already hold with that barcode
+(`recountBoxFromStock`, refused when our own pairs disagree) → the receiving catalogue
+(`resolveUpc`). A barcode nobody knows: tap **Type**, enter the SKU from the box label
+(`api.searchSku`), then tap the size.
 
-## A pair gets a NEW sticker (`action: 'add'`)
-Owner's rule (2026-11-30): *"If either one is different, remove the old VIN and add a new one,
-then rescan it."* Nobody stops to ask. The new sticker is always a pre-printed **1ID roll
-sticker** (`SBM-R-…`, `vin-stock.md`) — nothing is printed during the count.
+## A pair is MADE at the count (`action: 'add'`)
+Always on a pre-printed **1ID roll sticker** (`SBM-R-…`, `vin-stock.md`) — nothing is printed
+during the count.
 
-| `reason` | How you get there | Old sticker's record |
-|---|---|---|
-| `no_sticker` | box scanned with no sticker scanned first | — |
-| `wrong_sticker` | box ≠ sticker, or *Different shoe or size* | **retired**: `deleteItems` → Deleted archive, reason "Wrong sticker at recount (…) — pair now wears SBM-R-…" |
-| `duplicate_sticker` | sticker already counted, *A second pair with this sticker* | kept (the first pair wears it) |
-| `shipped_on_shelf` | sticker's record says shipped | kept (that sale happened) |
-| `not_in_system` | no pair wears the sticker | — |
+| `reason` | How you get there | Sticker used | Old sticker's record |
+|---|---|---|---|
+| `old_stock` | blank sticker scanned, then its box | **the one scanned first** | — |
+| `wrong_sticker` | *Different shoe or size* on a pair's card | a new one | **retired**: `deleteItems` → Deleted archive, reason "Wrong sticker at recount (…) — pair now wears SBM-R-…" |
+| `duplicate_sticker` | sticker already counted, *A second pair with this sticker* | a new one | kept (the first pair wears it) |
+| `shipped_on_shelf` | sticker's record says shipped | a new one | kept (that sale happened) |
+| `not_in_system` | a non-blank number no pair wears | a new one | — |
+| `no_sticker` | *(counts before 2026-12-15: box scanned first)* — **nothing makes it now, and `add` refuses it**; a pair with no sticker gets a blank one and comes in as `old_stock`. The label stays for old rows. | | |
 
-- A `wrong_sticker` replacement **claims the old pair first** (marks it counted in this count,
-  one UPDATE): two phones replacing the same sticker, or one counting while the other replaces,
-  cannot both win — the loser gets a 409. The claim is given back if the new pair cannot be made.
-- The new pair goes in **first** (a sticker already on another pair fails on the unique VIN
-  before anything else is touched), **then** the old record is retired.
-- New pairs are filed under ONE batch per count, `kind='existing'`, origin `Recount: <name>`
-  (made on first use; `recounts.batch_id`). So they follow every `existing-stock.md` rule:
-  never the PH team's, flags read as synced, no price fetched.
+- **One transaction** (`recountAddPair`) for everything about the pair: the count is still
+  open → the waiting scan is answered → (`wrong_sticker`) the old sticker's row is locked and
+  must still be live and not counted → the new pair goes in (a sticker already on another pair
+  fails here, on the unique VIN) → its history → the roll sticker is marked used → the old
+  record is archived to `deleted_items` and removed → the scan-log rows. A failure anywhere
+  rolls **all** of it back, and the waiting scan still waits, so the same answer can be given
+  again. Only the count's batch is made beforehand (shared, idempotent). It is written against
+  one connection, not through `insertItems` / `deleteItems` (those run their own transactions).
+- Two phones replacing the same wrong sticker, or one tapping *Same* while the other replaces:
+  the row lock makes the second wait; it then finds the old pair gone or counted and gets a
+  409. A sticker already counted as right cannot be replaced as wrong afterwards.
+- Every pair made here is `needs_shelf` with **no shelf**, filed under ONE batch per count,
+  `kind='existing'`, origin `Recount: <name>` (made on first use; `recounts.batch_id`). So they
+  follow every `existing-stock.md` rule: never the PH team's, flags read as synced, no price
+  fetched.
 - **Cost:** blank — except a `wrong_sticker` replacement of the **same SKU** (only the size was
   wrong), which keeps the old pair's cost. A different shoe's cost is not this pair's cost.
 - Size is picked by **tapping** (catalogue sizes, else the US chart with Men's / W / Y / C) —
-  never a text field: a gun types into whatever has focus, and the next scan is the sticker.
+  never a text field: a gun types into whatever has focus.
 
-## What a sticker scan can answer (`stickerStateForCount`)
-`check` (show it, then the box) · `already` (counted in this count — *same pair, moved here* /
-*second pair → new sticker* / *scanned twice*) · `sold` (waiting to ship: **not counted**, left
-for the picker) · `shipped` (new sticker) · `not_a_pair` (an empty shoe box, a box-swap pair) ·
-`gone` (no pair wears it; a blank roll sticker says "scan the box first").
+## What counting does to a pair (`statusAfterCount`, `recountCountItem`)
+- Sets `recount_id / recounted_at / recounted_by` and **`recount_site`** (where it was counted).
+- **Never sets or clears a shelf.** `in_stock` stays In Stock on the shelf it had;
+  `needs_shelf` stays; **`missing` → `needs_shelf`** (found again, shelf unknown). Any other
+  status (pre-sold, held for an issue, a custom tag) and a **no-box** pair keep their status.
+- So after the count most pairs are `needs_shelf` with no shelf — shelving is a separate job.
 
-What counting does to the pair (`statusAfterCount`): `needs_shelf` / `in_stock` / `missing` →
-**In Stock on that shelf**. Any other status (pre-sold, held for an issue, a custom tag) is
-counted and **keeps its status**. A pair with **no box** is counted where it is and stays in
-the No Box queue (it cannot stand on a shelf).
+## The waiting scan (`recount_pending`) — why the API cannot skip the flow
+A sticker scan that needs an answer (`check · blank · already · shipped · gone`) is **stored on
+the server**: recount, user, VIN, what the scan found, and the **site**. The scan returns its
+`token`. Every later call about that pair presents the token, and the server checks:
+it is **this user's**, in **this count**, **unanswered**, **not older than 15 minutes**, and
+the action **fits what the scan found** (`ADD_REASON_NEEDS` in `src/lib/recount.js`):
+
+| Call | The scan must have found |
+|---|---|
+| `count` | `check` |
+| `add old_stock` | `blank` — and the pair goes on **the scanned sticker**, no other |
+| `add wrong_sticker` | `check` |
+| `add duplicate_sticker` | `already` |
+| `add shipped_on_shelf` | `shipped` |
+| `add not_in_system` | `gone` |
+| `box`, `skip` | any waiting scan |
+
+- The location recorded is **the one stored on the scan**, never one sent with the later call.
+- **One waiting scan per person** (partial unique index): another sticker → 409 `answerFirst`
+  with the waiting card; the same sticker again → the same token (`resumed`).
+- Answering **consumes** the scan, inside the same transaction as the write. A double tap:
+  one wins. A scan whose pair changed under it (someone else counted or removed it) is closed
+  as `stale` so the counter is never stuck on it.
+- `outcome`: `counted · added · skipped · expired · stale`.
+
+## Server contract (`POST /api/recount/scan`, warehouse + admin)
+No count open → 409 `noCount`. A count or an add that meets a Close → 409 `noCount`
+"The count was just closed." A dead / foreign / answered / expired token → 409 `stale`.
+
+| `action` | In | Out |
+|---|---|---|
+| `vin` | `vin`, `site` (400 `needSite` without a valid one) | `{ state, token, vin, site, siteLabel, expiresAt }` + `item` / `counted` / `sticker` as in the table above. `sold` / `not_a_pair`: no token, logged. **Nothing is counted.** |
+| `count` | `token` | `{ item, counted: { site, status, wasMissing } }` — `checked_by = 'eye'` |
+| `skip` | `token` | `{ ok }` — the scan is closed; logged as `refused` (not for `already`) |
+| `box` | `token`, `upc` | `{ box \| null }`; no `token` → 409 `needSticker`, logged |
+| `add` | `token`, `reason`, `shoe { sku, size, name?, upc?, image? }`, `newVin` (a fresh roll sticker; not for `old_stock`) | `{ vin, shoe, counted, retired }` |
+
+`GET /api/recount` → `{ recount, progress, pending }` — `pending` = this person's waiting scan.
+The shelf flow's `move` action and the automatic `compareStickerToBox` verdict are removed.
+
+## Count / add against Close
+`count` and `add` take **`FOR SHARE` on the count's row and re-check it is open inside the
+transaction that writes the pair** (`recountStillOpen`); Close takes `FOR UPDATE` on the same
+row before its not-scanned snapshot. So either Close waits for the scan (and sees the pair as
+scanned), or the scan waits for Close and then writes nothing (409). A pair can no longer be
+both Missing and counted. Counts do not block each other.
 
 ## Closing (admin, "Close the count" tab)
 Closing is the only step that takes stock out. Every pair that should have been scanned and
 was not becomes **`missing`** ("Not found at the recount" in its history), leaves its shelf
 (`location_id` NULL, `location_code` kept as the last shelf), and is recorded in
-`recount_not_found` with what it was.
+`recount_not_found` with what it was. Nothing in it depends on where a pair was counted.
 
 - In scope = status not in `sold · shipped · used · missing · returned · box_swap`, batch kind
   not `boxes`, `no_sticker = false`, and **created before the count started** — anything
@@ -92,17 +192,40 @@ was not becomes **`missing`** ("Not found at the recount" in its history), leave
 
 ## Tables
 `recounts` (one open at a time — partial unique index) · `recount_scans` (append-only log:
-`counted | moved | new_sticker | retired | refused`, with who / shelf / reason) ·
-`recount_not_found` · `items.recount_id / recounted_at / recounted_by / recount_missing_id`.
-`recounts` + `recount_scans` are in `LIVE_TABLES` (the Progress tab updates by itself).
-**Needs `db:setup` on prod before the code deploys.**
+`counted | new_sticker | retired | refused | site_moved`, with who / **`site`** / reason; `moved` and
+`location_id / location_code` are from the shelf flow and are not written now) ·
+`recount_not_found` · `items.recount_id / recounted_at / recounted_by / recount_missing_id /
+`**`recount_site`**. `recounts` + `recount_scans` are in `LIVE_TABLES` (the Progress tab
+updates by itself). **`recount_pending`** (the waiting scans; read on page load only, so NOT in `LIVE_TABLES`).
+**`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
+`db:setup` on prod before the code deploys.**
 
 ## Progress + lists
-Progress tab (everyone): pairs counted, not scanned yet, new stickers, wrong stickers removed,
-shelves with a scan, scans not counted, by person. CSV lists: not scanned yet / not found,
-sticker changes, pairs per shelf, scans not counted. Cost columns for admins only.
+Progress tab (everyone): pairs counted, not scanned yet, **new stock** (already had a sticker
+of ours) vs **old stock** (made at this count: reason `old_stock`, plus historical
+`no_sticker`), stickers replaced, wrong stickers removed, scans not counted; **By location**
+(pairs / new / old per site, from `items.recount_site`; "Location not recorded" = counted
+before the column existed); by person. New stock = counted − old stock, so a pair whose
+sticker was replaced is new stock.
+
+**Correct a location** (Progress tab, admin; `POST /api/recount { action: 'move_site' }`):
+pick a person, the location their pairs were counted at, the right one, and optionally two EST
+times — every scan of theirs at A in that window moves to B, with `items.recount_site` of the
+pairs those scans counted or made. One `site_moved` log row says who moved how many, from, to.
+Works on an open or a closed count.
+
+CSV lists (`/api/recount/report?list=`): `remaining` (not scanned yet) / `not_found` ·
+`counted` (every counted pair: location, new or old stock, status, shelf on file) · `sites`
+(pairs per location) · `changes` (sticker changes, with location) · `refused` (scans not
+counted, with location). Cost columns for admins only. The old `shelves` list is gone.
 
 ## Not built (asked for, or open)
+- **Waiting on the owner (do not build yet):** an extra confirmation on the *Same shoe* tap; an
+  eye-check tap for old-stock pairs; an undo for a mistaken *Same* tap; pairs inbounded on the
+  count day.
+- The printed SOP (`SOP-RECOUNT.pdf`) for this flow.
+- The II Export still lists every sellable pair we hold, not "what was counted" — after a
+  close the two are the same except for the II Export's own exclusions (`ii-export.md`).
 - Inventory showing only available pairs by default (owner, 2026-12-03).
 - Taking every listing down / the Shopify compare after the II upload.
 - Enforcing "no inbounding on the count days" (it is a rule on paper only).

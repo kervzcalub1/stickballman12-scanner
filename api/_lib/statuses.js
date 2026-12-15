@@ -9,7 +9,7 @@
 //   shipped      Shipped
 //   sold         Sold
 //   returned     Returned
-//   missing      Missing
+//   missing      Probably Sold (label since 2026-12-16; the key stays `missing`)
 //   issue        Issue
 //   used         Used on a pair   (empty shoe boxes only — the carton is spent)
 //   box_swap     Box swap pending (received with no box, set aside for its box + VIN

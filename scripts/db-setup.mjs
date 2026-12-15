@@ -4177,6 +4177,10 @@ await sql(`
     PRIMARY KEY (recount_id, item_id)
   )
 `);
+// The location the pair's shelf belonged to when the count closed ('' = a shelf with none;
+// NULL = no shelf, or a row from before 2026-12-16). Undo puts a pair back on its shelf only
+// if the shelf is still at that location.
+await sql(`ALTER TABLE recount_not_found ADD COLUMN IF NOT EXISTS prev_shelf_site TEXT`);
 // On the pair: which count last saw it (and where, when, who), and which count closed it
 // as not found. `recount_missing_id` is cleared the moment the pair turns up again.
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_id BIGINT`);

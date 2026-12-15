@@ -140,7 +140,7 @@ export function matchSold(pairs = [], items = []) {
     const notes = [];
     if (loose) notes.push(`Our record says size ${pick.size}`);
     if (!p.shipped && GONE.includes(pick.status)) notes.push('No pair on hand: this one is already marked ' + (pick.status === 'sold' ? 'Sold' : 'Shipped'));
-    if (!p.shipped && (pick.status === 'missing' || pick.status === 'returned')) notes.push(`No pair on hand: this one is marked ${pick.status === 'missing' ? 'Missing' : 'Returned'}`);
+    if (!p.shipped && (pick.status === 'missing' || pick.status === 'returned')) notes.push(`No pair on hand: this one is marked ${pick.status === 'missing' ? 'Probably Sold' : 'Returned'}`);
     row.note = notes.join('. ');
     return row;
   });

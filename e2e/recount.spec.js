@@ -48,7 +48,8 @@ const WH = { uid: 'e2e-wh', username: 'e2e_wh', name: 'E2E Warehouse', role: 'wa
 const WH2 = { uid: 'e2e-wh2', username: `e2e_wh2_${N}`, name: 'E2E Second Phone', role: 'warehouse' };
 const PH = { uid: 'e2e-ph', username: 'e2e_ph', name: 'E2E PH', role: 'ph_team' };
 const auth = (u) => ({ authorization: `Bearer ${signToken(u)}`, 'content-type': 'application/json' });
-const VINS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(V);
+const VINS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(V);
+const SHELF2 = `E2E-RC2-${N}`;                  // a REAL shelf row, at Kready's Farm (V13 is on it)
 const ROLLS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(R);
 
 let batchId = null; let recountId = null; let foreignOpen = false;
@@ -75,6 +76,11 @@ test.beforeAll(async () => {
   await mk(9, 'I', '9.5', 'needs_shelf');    // "Same" tapped twice at once
   await mk(10, 'J', '10.5', 'needs_shelf');  // its replacement fails half way, then works
   await mk(11, 'K', '13', 'needs_shelf');    // counted while the count is being closed
+  await mk(12, 'L', '9', 'pre_sold');        // sold before it landed: a close never takes it out
+  await mk(13, 'M', '10', 'in_stock');       // on a real shelf at Kready's Farm; scanned at Manheim, never counted
+  await mk(14, 'O', '11', 'needs_shelf');    // nobody counts it; it is SOLD between the close and the undo
+  const [{ id: shelfId }] = await q(`INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label) VALUES ($1, 'kreadys_farm', 'Kready''s Farm', 'E2E', 'Z9', 1, 'Z9-01') RETURNING id`, [SHELF2]);
+  await q('UPDATE items SET location_id = $1, location_code = $2 WHERE vin = $3', [shelfId, SHELF2, V(13)]);
   await q(`INSERT INTO vin_stock (vin, status, printed_by) SELECT unnest($1::text[]), 'available', 'e2e'`, [ROLLS]);
 });
 
@@ -92,6 +98,7 @@ test.afterAll(async () => {
     await q('DELETE FROM recounts WHERE id = $1', [recountId]);   // its scans and waiting scans go with it
   }
   if (batchId) { await q('DELETE FROM items WHERE batch_id = $1', [batchId]); await q('DELETE FROM batches WHERE id = $1', [batchId]); }
+  await q('DELETE FROM locations WHERE code = $1', [SHELF2]).catch(() => {});
   await q(`DELETE FROM deleted_items WHERE vin = ANY($1)`, [[...VINS, ...ROLLS]]);
   await q(`DELETE FROM vin_stock WHERE vin = ANY($1)`, [ROLLS]);
   await pool.end();
@@ -132,6 +139,24 @@ test('nothing to scan until an admin starts the count; PH has no access', async 
   recountId = (await started.json()).recount.id;
   const twice = await request.post('/api/recount', { headers: auth(ADMIN), data: { action: 'start', name: 'second' } });
   expect(twice.status()).toBe(409);
+
+  // NOTHING COUNTED: the count cannot be closed, whatever is typed (2026-12-15: a count was
+  // closed 39 seconds after it started and took 21,438 pairs out).
+  const first = await (await request.get('/api/recount', { headers: auth(ADMIN) })).json();
+  expect(first.progress.counted).toBe(0);
+  expect(first.closing.check.blocked).toMatch(/Nothing has been counted/);
+  expect(first.closing.byStatus.some((r) => r.status === 'pre_sold')).toBeFalsy();
+  expect(first.closing.byStatus.reduce((n, r) => n + r.n, 0)).toBe(first.progress.remaining);
+  expect((await (await request.get('/api/recount', { headers: auth(WH) })).json()).closing).toBeNull();   // admins only
+  const empty = await request.post('/api/recount', { headers: auth(ADMIN), data: { action: 'close', id: recountId, confirm: 'CLOSE', expectNotFound: first.progress.remaining, confirmNumber: String(first.progress.remaining) } });
+  expect(empty.status()).toBe(409);
+  expect((await empty.json()).blocked).toBe(true);
+  expect((await q('SELECT status FROM recounts WHERE id = $1', [recountId]))[0].status).toBe('open');
+  expect((await item(V(5))).status).toBe('in_stock');
+  await loginAs(page, 'admin');
+  await page.goto('/recount?tab=close');
+  await expect(page.getByTestId('rcn-close-blocked')).toContainText('cannot be closed');
+  await expect(page.getByRole('button', { name: /Close the count — take/ })).toHaveCount(0);
 });
 
 test('nothing is counted or made without a sticker scan of your own: the API cannot skip the flow', async ({ request }) => {
@@ -517,6 +542,22 @@ test('sold is not counted; shipped and not-in-the-system stickers ask for a new 
   await expect(page.locator('.rcn-flash--err')).toContainText(/No need to scan the shelf|Scan the sticker \(VIN\) on the pair/);
 });
 
+test('a pair whose shelf is on file at another location says so before it is counted', async ({ page, request }) => {
+  test.skip(!recountId, 'count not started');
+  await loginAs(page, 'warehouse');
+  await open(page, 'manheim');
+  await scan(page, V(13));
+  const warn = page.getByTestId('rcn-shelf-elsewhere');
+  await expect(warn).toContainText('Kready');
+  await expect(warn).toContainText('Manheim (Main)');
+  await page.getByRole('button', { name: /Cancel — this pair is not counted/ }).click();
+  expect((await item(V(13))).recount_id).toBeNull();
+  // A pair on a shelf at the SAME location carries no warning.
+  const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'kreadys_farm' });
+  expect(same.state).toBe('check'); expect(same.shelfElsewhere).toBeUndefined();
+  await call(request, WH, { action: 'skip', token: same.token });
+});
+
 test('progress per location with new and old stock, an admin corrects a location, lists, and closing takes out only what nobody scanned — then Undo puts it back', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   // Counted: V1 + V7 (Up to Hill) · V9 + V11 + R1 + R2, the last two old stock (Manheim) ·
@@ -600,12 +641,37 @@ test('progress per location with new and old stock, an admin corrects a location
   const noWord = await request.post('/api/recount', { headers: auth(ADMIN), data: { action: 'close', id: recountId, confirm: 'yes', expectNotFound: rem.rows.length } });
   expect(noWord.status()).toBe(400);
 
+  // A pre-sold pair is never in what a close takes out.
+  expect(vins).not.toContain(V(12));
+  expect(vins).toEqual(expect.arrayContaining([V(13), V(14)]));
+
   // On a developer's copy of production this would mark thousands of real pairs Missing.
   test.skip(rem.rows.length > 300, `${rem.rows.length} pairs in scope here — the close itself is exercised on CI's empty database`);
+  // Under 90 % counted: CLOSE is not enough, the number of pairs coming out must be typed too.
+  const g = await (await request.get('/api/recount', { headers: auth(ADMIN) })).json();
+  expect(g.closing.check).toMatchObject({ blocked: null, needNumber: true });
+  const noNumber = await request.post('/api/recount', { headers: auth(ADMIN), data: { action: 'close', id: recountId, confirm: 'CLOSE', expectNotFound: rem.rows.length } });
+  expect(noNumber.status()).toBe(400);
+  expect((await noNumber.json()).needNumber).toBe(true);
+  const wrongNumber = await request.post('/api/recount', { headers: auth(ADMIN), data: { action: 'close', id: recountId, confirm: 'CLOSE', expectNotFound: rem.rows.length, confirmNumber: String(rem.rows.length + 5) } });
+  expect(wrongNumber.status()).toBe(400);
+  expect((await q('SELECT status FROM recounts WHERE id = $1', [recountId]))[0].status).toBe('open');
+
   await page.goto('/recount?tab=close');
+  await expect(page.getByTestId('rcn-close-preview')).toContainText('In Stock');
+  await expect(page.getByTestId('rcn-close-low')).toContainText('% of the pairs have been counted');
   await page.getByPlaceholder('CLOSE').fill('close');
-  await page.getByRole('button', { name: /Close the count — take/ }).click();
+  const closeBtn = page.getByRole('button', { name: /Close the count — take/ });
+  await expect(closeBtn).toBeDisabled();                       // the number is not typed yet
+  await page.getByTestId('rcn-close-number').fill(String(rem.rows.length));
+  await closeBtn.click();
   await expect(page.getByLabel('Result')).toContainText('Not found');
+  await expect(page.getByLabel('Result')).toContainText('Probably Sold');
+  expect((await item(V(12))).status).toBe('pre_sold');          // not scanned, and left alone
+  expect((await item(V(13))).status).toBe('missing');
+  // While it is closed: V13's shelf is handed to another location, and V14 is sold.
+  await q(`UPDATE locations SET site_key = 'manheim' WHERE code = $1`, [SHELF2]);
+  await q(`UPDATE items SET status = 'sold' WHERE vin = $1`, [V(14)]);
   const e = await item(V(5));
   expect(e.status).toBe('missing'); expect(Number(e.recount_missing_id)).toBe(recountId);
   const a = await item(V(1));
@@ -621,4 +687,13 @@ test('progress per location with new and old stock, an admin corrects a location
   const back = await item(V(5));
   // It was "in stock" with no shelf on file; In Stock means on a shelf, so it comes back needing one.
   expect(back.status).toBe('needs_shelf'); expect(back.recount_missing_id).toBeNull();
+  // The shelf moved to another location while the count was closed: the pair is back, but not on it.
+  const m = await item(V(13));
+  expect(m.status).toBe('needs_shelf'); expect(m.location_id).toBeNull();
+  // The pair sold since is left as it is, and the admin is told which one.
+  expect((await item(V(14))).status).toBe('sold');
+  const undone = page.getByTestId('rcn-undone');
+  await expect(undone).toContainText('1 pairs were NOT put back');
+  await expect(undone).toContainText(V(14));
+  await expect(undone).toContainText('Needs Shelf');
 });

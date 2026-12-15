@@ -116,7 +116,7 @@ export const REFERENCE_ARTICLES = [
       { do: 'Pre-Sold — spoken for before it is shipped.' },
       { do: 'Bought Without Box — received with no box. Not sellable, and hidden from the listing grid.' },
       { do: 'Sold and Shipped — gone. Both are terminal.' },
-      { do: 'Returned, Missing, Issue — the exception states.' },
+      { do: 'Returned, Probably Sold, Issue — the exception states.' },
     ],
     rules: [
       'In Stock means on a shelf. You cannot set it by hand — the app opens the Move-to-shelf scanner instead, because a pair that is In Stock nowhere is not information anybody can use.',

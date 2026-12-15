@@ -1976,6 +1976,12 @@ button.ph-plat-chip { cursor: pointer; }
 /* Location chip — where a unit is shelved (pin icon + e.g. A2-04). */
 .loc-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 600; color: #7bc99a;
   background: rgba(123, 201, 154, 0.12); border: 1px solid rgba(123, 201, 154, 0.4); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+/* Inventory: the chip sits beside the status pill, and the old green read as "In Stock". A
+   saved location wears its own colour (--chip, src/lib/inboundSites.js siteColour - the same
+   as the Recount banner); a shelf code or "N locations" is a neutral slate. */
+.loc-chip--site {
+  --chip: #9aa5b8; color: var(--chip);
+  background: color-mix(in srgb, var(--chip) 14%, transparent); border-color: color-mix(in srgb, var(--chip) 45%, transparent); }
 .loc-chip.sm { font-size: 11px; padding: 0 6px; }
 /* Resolved shelf confirmation inside the "Move to shelf" modal */
 /* Hierarchical shelf picker (ShelfPicker) — search + Site→Area→Bay→Shelf drill. */
@@ -8691,7 +8697,7 @@ dt .pr-when { display: block; }
 .rcn-where-sub { font-size: 12px; color: var(--muted); }
 .rcn-where .btn { flex: none; min-height: 44px; }
 .rcn-where--manheim { --where: #4f7cff; }
-.rcn-where--up_to_hill { --where: #2ecc71; }
+.rcn-where--up_to_hill { --where: #17b8b0; }
 .rcn-where--kreadys_farm { --where: #e0a458; }
 .rcn-where--cristines_section { --where: #c77dff; }
 .rcn-move { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 10px; }
@@ -8718,6 +8724,13 @@ dt .pr-when { display: block; }
 .rcn-size-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .rcn-size-num { font-size: 30px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .rcn-note { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); font-size: 14px; line-height: 1.4; }
+.rcn-note--warn { background: rgba(224, 143, 143, 0.12); border: 1px solid rgba(224, 143, 143, 0.55); }
+.rcn-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+.rcn-preview-head { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.rcn-preview ul, .rcn-skipped { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.rcn-preview li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.rcn-skipped { margin-top: 8px; max-height: 240px; overflow: auto; }
+.rcn-skipped li { padding: 3px 0; overflow-wrap: anywhere; }
 .rcn-pair > .muted.sm { margin: 12px 0 0; }
 .rcn-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .rcn-actions .btn { min-height: 46px; }

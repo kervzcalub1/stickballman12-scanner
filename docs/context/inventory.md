@@ -123,6 +123,11 @@ its history over one character.
   UPC / colorway. **A shelf code** (`MNH-WH-A2-04`, typed or scanned) returns that
   **shelf's contents** (`queryItems` matches `location_code`); rows/detail show a
   **📍 location chip**. See `locations.md`.
+  The chip is coloured **by location** (2026-12-16; `siteColour`, `src/lib/inboundSites.js` — the
+  same palette as the Recount banner: Manheim blue, Up to Hill teal, Kready's Farm amber,
+  Cristine's Section purple, added places take the next colour). A shelf code or "N locations"
+  is a neutral slate. It was green, which read as the In Stock pill beside it (`.loc-chip--site`,
+  `--chip`). Other pages' `.loc-chip` are unchanged.
 - **A pre-printed 1ID sticker** (`SBM-R-…`) that no pair wears doesn't dead-end in
   "No item found" — the detail view says whether it's **still on the roll, in use,
   voided, or not one of ours**, and a pair wearing one carries a `1ID · in use` chip

@@ -14,7 +14,7 @@ import { SkuEditModal } from '../components/SkuEdit.jsx';
 import { ShopifyCheckButton } from '../components/ShopifyCheck.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { useUnsavedGuard, useMediaQuery, useLive, useInboundSites } from '../hooks.js';
-import { itemSiteLabel } from '../lib/inboundSites.js';
+import { itemSiteLabel, itemSiteKey, siteColour } from '../lib/inboundSites.js';
 import { groupPhRows } from '../lib/ph.js';
 import { isCameraReread, isLocationCode, isRollVin, isUpcCode, isVinCode } from '../lib/codes.js';
 import UpcCheck from '../components/UpcCheck.jsx';
@@ -28,6 +28,8 @@ import { beepOk, beepErr } from '../lib/beep.js';
 // When a pair arrived. Receiving stamps the row when the box is scanned in, so that is
 // the pair's own day (EST); a rescale / in-store / existing-stock row has no such moment
 // and keeps its batch's date. The batch date is a DATE ('YYYY-MM-DD…'), never re-zoned.
+// A location chip's colour: the saved location's own (--chip); none = the neutral slate.
+const siteChip = (key) => (key && siteColour(key) ? { '--chip': siteColour(key) } : undefined);
 const batchDay = (r) => String(r?.date_received || '').slice(0, 10);
 const pairReceived = (r) => {
   const own = (!r?.kind || r.kind === 'receiving') && r?.created_at ? estDate(r.created_at) : '';
@@ -943,9 +945,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                     </dd></div>
                     <div><dt>Status</dt><dd><StatusPill status={it.status} /></dd></div>
                     <div><dt>Location</dt><dd>{itemSiteLabel(it)
-                      ? <span className="loc-chip" data-testid="item-site" title={it.location_code ? `Shelf on file: ${it.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(it)}</span>
+                      ? <span className="loc-chip loc-chip--site" style={siteChip(itemSiteKey(it))} data-testid="item-site" title={it.location_code ? `Shelf on file: ${it.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(it)}</span>
                       : it.location_code
-                      ? <span className="loc-chip" title={it.location_code}><Icon name="pin" /> {it.location_warehouse ? `${it.location_warehouse} · ` : ''}{it.location_label || it.location_code}</span>
+                      ? <span className="loc-chip loc-chip--site" title={it.location_code}><Icon name="pin" /> {it.location_warehouse ? `${it.location_warehouse} · ` : ''}{it.location_label || it.location_code}</span>
                       : <span className="muted">Not shelved</span>}</dd></div>
                     <div><dt>Batch</dt><dd>{it.batch_code || '—'}</dd></div>
                     <div><dt>Intake</dt><dd>{it.kind === 'rescale' ? `Rescaled${it.origin ? ` (${it.origin})` : ''}`
@@ -1079,6 +1081,14 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   };
   // Compact summary for a merged row: one place, "N locations", or null.
   const groupLoc = (g) => placesLabel(groupItems(g));
+  // The chip's colour: the location's own when every pair of the group is at ONE saved
+  // location; neutral for a shelf code or "N locations".
+  const placesStyle = (list) => {
+    const places = [...new Set(list.map(placeOf).filter(Boolean))];
+    const keys = [...new Set(list.map(itemSiteKey))];
+    return places.length === 1 && keys.length === 1 && keys[0] ? siteChip(keys[0]) : undefined;
+  };
+  const groupLocStyle = (g) => placesStyle(groupItems(g));
   const toggle = (vin) => setSel((s) => { const n = new Set(s); n.has(vin) ? n.delete(vin) : n.add(vin); return n; });
   const toggleAll = () => setSel((s) => (s.size === rows.length ? new Set() : new Set(rows.map((r) => r.vin))));
   const groupChecked = (g) => g.vins.every((v) => sel.has(v));
@@ -1135,7 +1145,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     <div className="inv-detail">
       <dl className="inv-metrics">
         <div><dt>Date received</dt><dd>{receivedSpan(gItems) || '—'}</dd></div>
-        <div><dt>Location</dt><dd>{locLabel ? <span className="loc-chip" title={locs.join(', ')}><Icon name="pin" /> {locLabel}</span> : <span className="muted">Not shelved</span>}</dd></div>
+        <div><dt>Location</dt><dd>{locLabel ? <span className="loc-chip loc-chip--site" style={placesStyle(gItems)} title={locs.join(', ')}><Icon name="pin" /> {locLabel}</span> : <span className="muted">Not shelved</span>}</dd></div>
         <div><dt>Cost</dt><dd>
           {g.cost != null ? `${g.costMixed ? '~' : ''}$${Number(g.cost).toFixed(2)}` : <span className="muted">no cost</span>}
           {onOpenCosts && g.sku && (
@@ -1210,8 +1220,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             {/* Which shipment this pair is from — the group mixes batches. */}
             {r.batch_code ? <span className="muted sm" title={r.tracking_number ? `Tracking ${r.tracking_number}` : undefined}>
               {r.batch_code}{r.box_number != null ? ` · box ${r.box_number}` : ''}{pairReceived(r) ? ` · ${pairReceived(r)}` : ''}</span> : null}
-            {itemSiteLabel(r) ? <span className="loc-chip sm" data-testid="unit-site" title={r.location_code ? `Shelf on file: ${r.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(r)}</span>
-              : r.location_code ? <span className="loc-chip sm" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
+            {itemSiteLabel(r) ? <span className="loc-chip sm loc-chip--site" style={siteChip(itemSiteKey(r))} data-testid="unit-site" title={r.location_code ? `Shelf on file: ${r.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(r)}</span>
+              : r.location_code ? <span className="loc-chip sm loc-chip--site" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
             {canEditStock && shelvable(r) && <button className="btn sm ghost" onClick={() => openShelve([r], r.name || g.name)} title="Place this unit on a shelf"><Icon name="pin" /> Shelve</button>}
             <button className="btn sm ghost" onClick={() => openDetail(r.vin)}>Details →</button>
           </div>
@@ -1361,7 +1371,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       <div className="dcard-line"><CopyText text={g.sku} className="muted">{g.sku || '—'}</CopyText><span>×{g.qty}</span><ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></div>
                       <button className="dcard-main" onClick={() => toggleRow(g.key)}>
                         <div className="dcard-line"><span className="muted sm"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></span></div>
-                        <div className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}</div>
+                        <div className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm loc-chip--site" style={groupLocStyle(g)} data-testid="group-site" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}</div>
                       </button>
                       {open && invDetail(g)}
                     </div>
@@ -1398,7 +1408,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                           <td className="inv-col-sku"><CopyText text={g.sku}>{g.sku || '—'}</CopyText></td>
                           <td className="ph-sizes"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></td>
                           <td className="inv-col-size"><b>×{g.qty}</b></td>
-                          <td className="inv-col-status"><span className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}<ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></span></td>
+                          <td className="inv-col-status"><span className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm loc-chip--site" style={groupLocStyle(g)} data-testid="group-site" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}<ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></span></td>
                         </tr>
                         {open && (
                           <tr className="inv-drow">

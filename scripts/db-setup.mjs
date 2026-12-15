@@ -4190,6 +4190,47 @@ await sql(`CREATE INDEX IF NOT EXISTS items_recount_idx ON items (recount_id)`);
 // (recount_scans.location_id / location_code are from the shelf flow and are not written now.)
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_site TEXT`);
 await sql(`ALTER TABLE recount_scans ADD COLUMN IF NOT EXISTS site TEXT`);
+
+/* ---- A shelf belongs to a saved location (2026-12-16) ----
+   The Locate Shoe page's top level used to be the distinct `locations.warehouse` TEXT
+   ("Manheim Main Shed", "Kready's Farm"), a second list of places beside the saved one the
+   warehouse picks on Receiving (`inbound_sites`). Now a shelf row carries the KEY of its saved
+   location (`site_key`), and `warehouse` is only that place's name kept as text (shelf labels).
+   Here, after `inbound_sites` is seeded and items.recount_site exists. All of it is idempotent,
+   none of it touches `code` (printed on the shelf tags), `label`, `area`, `bay` or `shelf`. */
+await sql(`ALTER TABLE locations ADD COLUMN IF NOT EXISTS site_key TEXT`);
+await sql(`CREATE INDEX IF NOT EXISTS locations_site_key_idx ON locations (site_key)`);
+// 1. Match each shelf to its saved location: the two old site names, then any shelf whose
+//    text already is a saved name. Only where site_key IS NULL, and only to a key that exists.
+const locSite = [];
+for (const [key, names] of [['manheim', ['Manheim Main Shed', 'Manheim (Main)']], ['kreadys_farm', ["Kready's Farm"]]]) {
+  const r = await pool.query(
+    `UPDATE locations SET site_key = $1
+      WHERE site_key IS NULL AND warehouse = ANY($2::text[]) AND EXISTS (SELECT 1 FROM inbound_sites WHERE key = $1)`, [key, names]);
+  locSite.push(`${key} ${r.rowCount}`);
+}
+const locByLabel = await sql(`
+  UPDATE locations l SET site_key = s.key FROM inbound_sites s
+   WHERE l.site_key IS NULL AND lower(btrim(l.warehouse)) = lower(s.label)`);
+// 2. The text follows the saved name, so nothing prints "Manheim Main Shed" any more. (A rename
+//    on Receiving keeps it in step from here on: renameInboundSite.) The only unique thing on
+//    `locations` is `code`, which this does not write, so it cannot collide. updated_at is left.
+const locText = await sql(`
+  UPDATE locations l SET warehouse = s.label FROM inbound_sites s
+   WHERE s.key = l.site_key AND l.warehouse IS DISTINCT FROM s.label`);
+// 3. A pair that is on a shelf and has no location on record (everything shelved before
+//    2026-12-14) gets the location of its shelf. All statuses; the pair KEEPS its shelf
+//    (location_id / location_code are not written). No updated_at bump and no item_events: this
+//    is not something that happened to the pair, and updated_at orders work lists. One
+//    statement, so the live trigger (statement-level) fires once.
+//    The shelf is found by items.location_id (the real link). NOT by location_code: that is a
+//    copy of the code as text, and a stale copy could name another shelf at another location.
+const pairSite = await sql(`
+  UPDATE items i SET inbound_site = l.site_key FROM locations l
+   WHERE l.id = i.location_id AND l.site_key IS NOT NULL
+     AND nullif(i.inbound_site, '') IS NULL AND nullif(i.recount_site, '') IS NULL`);
+console.log(`  shelf locations: matched to a saved location (${locSite.join(', ')}, by name ${locByLabel.rowCount}), `
+  + `site name text updated on ${locText.rowCount} shelves, pairs given their shelf's location: ${pairSite.rowCount}`);
 // The sticker a counter has scanned and not answered yet — kept on the SERVER so the later
 // call (count / box / add / skip) can only be about a sticker this person really scanned, at
 // the location they were at when they scanned it, and so a refresh brings the card back.
@@ -4753,6 +4794,45 @@ await sql(`
     PRIMARY KEY (buy_id, po_id)
   )`);
 
+/* ---- Count Existing Stock: "Check against Shopify" (existing-stock.md, 2026-12-16) ----
+   The LATEST check of each old-stock SKU (one row per SKU, replaced by the next check) and the
+   runs that made them. A run is done by the server, one SKU at a time; `updated_at` is its
+   heartbeat (a run nobody has touched for 90 s is treated as stopped and can be resumed).
+   Read-only against Shopify. Both are in LIVE_TABLES: the screen follows a run as it goes. */
+await sql(`
+  CREATE TABLE IF NOT EXISTS existing_shopify_checks (
+    sku_key    TEXT PRIMARY KEY,
+    sku        TEXT NOT NULL,
+    rollup     TEXT NOT NULL,
+    summary    TEXT,
+    error      TEXT,
+    sizes      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    products   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    run_id     BIGINT,
+    checked_by TEXT,
+    checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS existing_check_runs (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    status      TEXT NOT NULL DEFAULT 'running',
+    skus        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    total       INT NOT NULL DEFAULT 0,
+    done        INT NOT NULL DEFAULT 0,
+    failed      INT NOT NULL DEFAULT 0,
+    started_by  TEXT,
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+  )`);
+// ONE running check at a time, held by the database (two server processes, or two people
+// pressing at once, cannot both start one). Any run left 'running' beside a newer one is
+// closed first so the index can always be built.
+await sql(`
+  UPDATE existing_check_runs SET status = 'stopped', finished_at = coalesce(finished_at, now())
+   WHERE status = 'running' AND id <> (SELECT max(id) FROM existing_check_runs WHERE status = 'running')`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS existing_check_runs_one_running ON existing_check_runs ((1)) WHERE status = 'running'`);
+
 const LIVE_TABLES = [
   'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
@@ -4785,6 +4865,8 @@ const LIVE_TABLES = [
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',
   'restock_rows',
+  // Count Existing Stock → Check against Shopify: results land one SKU at a time.
+  'existing_shopify_checks', 'existing_check_runs',
 ];
 for (const t of LIVE_TABLES) {
   await sql(`DROP TRIGGER IF EXISTS sb_live ON ${t}`);   // the first, one-trigger version

@@ -1,5 +1,5 @@
 // POST /api/locations/rename-group
-//   { match: { warehouse, area?, bay?, bayPrefix? }, patch: { warehouse?, area?, bay?, bayPrefix? },
+//   { match: { siteKey, area?, bay?, bayPrefix? }, patch: { siteKey?, area?, bay?, bayPrefix? },
 //     dryRun? }
 //   -> { ok, count, liveItems, changes: [{ id, label, from, to }], conflicts?, locations? }
 //
@@ -11,10 +11,18 @@
 // the per-shelf editor meant 189 passes.
 //
 // How much of the path is pinned in `match` decides the scope:
-//   { warehouse }                     → the site
-//   { warehouse, area }               → one area  (area: null is the real "(no area)" folder)
-//   { warehouse, area, bayPrefix }    → one derived row
-//   { warehouse, area, bay }          → one bay
+//   { siteKey }                     → the location (site)
+//   { siteKey, area }               → one area  (area: null is the real "(no area)" folder)
+//   { siteKey, area, bayPrefix }    → one derived row
+//   { siteKey, area, bay }          → one bay
+// THE SITE IS A SAVED LOCATION (2026-12-16). `siteKey` is `inbound_sites.key`; null in `match`
+// is the "Not matched to a location" folder. A location is NOT renamed here (its name is the
+// saved list's, renamed on Receiving, and a rename never touches a shelf code). The only thing
+// a site-scope call may do is hand every shelf of the NOT-MATCHED folder to a saved location
+// (`patch: { siteKey }`), and that keeps every printed code exactly as it is.
+// An area / row / bay may still be moved to another saved location (`patch.siteKey`): those
+// shelves take that location's code prefix. A shelf that stays in its location keeps the site
+// prefix its code already has, and a row none of whose site / area / bay changed keeps its code.
 // `patch` may rename in place or MOVE the node somewhere else (e.g. patch an area onto a bay
 // to relocate that bay). `bayPrefix` in the patch substitutes the prefix on every bay in the
 // row, so Row A → Row B rewrites A1…A5 as B1…B5.
@@ -25,11 +33,12 @@
 // commit. Warehouse + admin.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import {
-  listLocationGroup, findLocationCodeConflicts, countLiveItemsAt, applyLocationMoves, dbConfigured,
+  listLocationGroup, findLocationCodeConflicts, countLiveItemsAt, applyLocationMoves, locationSitePrefix, dbConfigured,
 } from '../_lib/db.js';
 import {
-  buildLocationCode, sitePrefixFor, areaPrefixFor, bayCodeFor, bayRowKey, autoLabelFor,
+  buildLocationCode, codeSitePrefix, areaPrefixFor, bayCodeFor, bayRowKey, autoLabelFor,
 } from '../_lib/locations.js';
+import { findInboundSite, inboundSiteKeys } from '../_lib/inbound-sites.js';
 
 const clean = (s, n) => String(s ?? '').trim().slice(0, n);
 // Only the keys actually present in `match` narrow the scope, so `undefined` (absent) and
@@ -50,35 +59,52 @@ export default async function handler(req, res) {
   const p = body.patch && typeof body.patch === 'object' ? body.patch : {};
   const dryRun = !!body.dryRun;
 
+  if (!('siteKey' in m)) return send(res, 400, { ok: false, error: 'A location is required.' });
   const match = {
-    warehouse: clean(m.warehouse, 80),
+    siteKey: typeof m.siteKey === 'string' && m.siteKey.trim() ? m.siteKey.trim() : null,
     ...('area' in m ? { area: pick(m, 'area', 80) } : {}),
     ...('bay' in m ? { bay: clean(m.bay, 40) } : {}),
     ...('bayPrefix' in m ? { bayPrefix: clean(m.bayPrefix, 40) } : {}),
   };
-  if (!match.warehouse) return send(res, 400, { ok: false, error: 'A warehouse / site is required.' });
   if ('bay' in match && !match.bay) return send(res, 400, { ok: false, error: 'A bay is required.' });
   if ('bayPrefix' in match && !match.bayPrefix) return send(res, 400, { ok: false, error: 'A row is required.' });
 
-  const nextWarehouse = 'warehouse' in p ? clean(p.warehouse, 80) : null;
+  // A location's name is the saved list's. Typing one here would be a second, unsaved name.
+  if ('warehouse' in p) return send(res, 400, { ok: false, error: 'A location is renamed on Receiving (Inbounding from → Rename), not here.' });
+  const siteScope = !('area' in match) && !('bay' in match) && !('bayPrefix' in match);
   const nextArea = 'area' in p ? pick(p, 'area', 80) : undefined;
   const nextBay = 'bay' in p ? clean(p.bay, 40) : null;
   const nextPrefix = 'bayPrefix' in p ? clean(p.bayPrefix, 40) : null;
-  if ('warehouse' in p && !nextWarehouse) return send(res, 400, { ok: false, error: 'Enter a warehouse / site name.' });
   if ('bay' in p && !nextBay) return send(res, 400, { ok: false, error: 'Enter a bay name.' });
   if ('bayPrefix' in p && !nextPrefix) return send(res, 400, { ok: false, error: 'Enter a row name.' });
-  if (!('warehouse' in p) && nextArea === undefined && !('bay' in p) && !('bayPrefix' in p))
+  if (!('siteKey' in p) && nextArea === undefined && !('bay' in p) && !('bayPrefix' in p))
     return send(res, 400, { ok: false, error: 'Nothing to change.' });
+  if (siteScope) {
+    if (match.siteKey != null) return send(res, 400, { ok: false, error: 'A whole location is not moved or renamed here. Rename it on Receiving; move an area, row or bay instead.' });
+    if (!('siteKey' in p) || nextArea !== undefined || 'bay' in p || 'bayPrefix' in p)
+      return send(res, 400, { ok: false, error: 'Pick the location these shelves belong to.' });
+  }
   // Renaming a bay only makes sense one bay at a time — a whole row shares a prefix, not a name.
   if ('bay' in p && !('bay' in match))
     return send(res, 400, { ok: false, error: 'Renaming a bay needs a single bay selected.' });
 
   try {
-    const rows = await listLocationGroup(match);
+    let nextSite = null;
+    if ('siteKey' in p) {
+      nextSite = await findInboundSite(typeof p.siteKey === 'string' ? p.siteKey.trim() : '');
+      if (!nextSite) return send(res, 400, { ok: false, error: 'That location is not in the saved list. Add it on Receiving first.' });
+    }
+    const rows = await listLocationGroup({ ...match, savedKeys: await inboundSiteKeys() });
     if (!rows.length) return send(res, 404, { ok: false, error: 'No shelves found here — it may have been renamed already.' });
+    const nextSitePrefix = nextSite && !siteScope ? await locationSitePrefix(nextSite.key) : null;
 
     const moves = rows.map((r) => {
-      const warehouse = nextWarehouse ?? r.warehouse;
+      const siteChanged = !!nextSite && nextSite.key !== r.site_key;
+      const site_key = nextSite ? nextSite.key : (r.site_key || null);
+      const warehouse = nextSite ? nextSite.label : r.warehouse;
+      // Matching the not-matched folder to a location: the shelves do not move, so every
+      // printed code stays. Only the location they are filed under changes.
+      if (siteScope) return { id: Number(r.id), site_key, warehouse, area: r.area, bay: r.bay, code: r.code, label: r.label, from: r.code };
       const area = nextArea !== undefined ? nextArea : r.area;
       let bay = r.bay;
       if (nextBay) bay = nextBay;
@@ -87,8 +113,9 @@ export default async function handler(req, res) {
         const key = bayRowKey(r.bay);
         bay = `${nextPrefix}${String(r.bay).slice(key.length)}`;
       }
-      const code = buildLocationCode({
-        sitePrefix: sitePrefixFor(warehouse), areaPrefix: areaPrefixFor(area),
+      const same = !siteChanged && (area || null) === (r.area || null) && bay === r.bay;
+      const code = same ? r.code : buildLocationCode({
+        sitePrefix: siteChanged ? nextSitePrefix : codeSitePrefix(r.code), areaPrefix: areaPrefixFor(area),
         bayCode: bayCodeFor(bay), shelf: r.shelf,
       });
       // A label that still matches the auto default describes the POSITION, so it follows the
@@ -96,7 +123,7 @@ export default async function handler(req, res) {
       const label = r.label && r.label !== autoLabelFor(r.bay, r.shelf)
         ? r.label
         : autoLabelFor(bay, r.shelf);
-      return { id: Number(r.id), warehouse, area, bay, code, label, from: r.code };
+      return { id: Number(r.id), site_key, warehouse, area, bay, code, label, from: r.code };
     });
 
     // Two shelves landing on one code — e.g. merging two bays that both have a shelf 04.
@@ -134,7 +161,7 @@ export default async function handler(req, res) {
       // The moved rows, shaped like `locations` list rows, so the client can reprint the
       // affected labels without another round trip.
       locations: moves.map((mv) => ({
-        id: String(mv.id), code: mv.code, warehouse: mv.warehouse, area: mv.area,
+        id: String(mv.id), code: mv.code, site_key: mv.site_key, warehouse: mv.warehouse, area: mv.area,
         bay: mv.bay, label: mv.label,
       })),
     });

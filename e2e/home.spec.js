@@ -64,6 +64,13 @@ test('warehouse home: tools grouped by job, title-only cards, sentence in the ca
   await page.goto('/');
   const titles = (await page.locator('.home-sections .home-section-title').allTextContents());
   expect(titles).toEqual(['Receiving', 'Shelves & Stock', 'Boxes', 'Sell & Ship', 'On the Way', 'Buying & In-Store', 'Setup & Help']);
+  // Count Existing Stock is stock work: under Shelves & Stock, right after Recount
+  // (it sat in the grey Setup & Help section until 2026-12-16).
+  const section = (title) => page.locator('.home-sections .home-section', { has: page.locator('.home-section-title', { hasText: new RegExp(`^${title}$`) }) });
+  const stock = await section('Shelves & Stock').locator('.home-card-title').allTextContents();
+  expect(stock.indexOf('Recount')).toBeGreaterThanOrEqual(0);
+  expect(stock.indexOf('Count Existing Stock')).toBe(stock.indexOf('Recount') + 1);
+  await expect(section('Setup & Help').locator('.home-card-title', { hasText: 'Count Existing Stock' })).toHaveCount(0);
   const wrap = page.locator('.home-sections .home-card-wrap', { hasText: 'Receive New' });
   const receive = wrap.locator('.home-card');
   await expect(receive).toHaveAttribute('aria-description', 'Scan a new shipment into a batch');

@@ -1,8 +1,13 @@
 // GET /api/locations/items?id=123 -> { ok, items }
 // Everything currently stored on a shelf (excl. sold/shipped) — the shelf-contents
 // drawer on the Locations page. Warehouse + admin.
+// GET /api/locations/items?site=<key>&limit=&offset= -> { ok, items, total }
+// The "Not on a shelf" list of a saved location: live pairs whose location is that place and
+// that are not on one of its shelves. `site=__none` = pairs under a location key nobody saved.
+// Paged (100 a page, 500 at most).
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { listItemsAtLocation, dbConfigured } from '../_lib/db.js';
+import { listItemsAtLocation, listItemsAtSite, dbConfigured } from '../_lib/db.js';
+import { findInboundSite, inboundSiteKeys } from '../_lib/inbound-sites.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -12,8 +17,24 @@ export default async function handler(req, res) {
     return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
-  const id = Number(new URL(req.url, 'http://x').searchParams.get('id'));
-  if (!Number.isInteger(id)) return send(res, 400, { ok: false, error: 'A valid location id is required.' });
+  const sp = new URL(req.url, 'http://x').searchParams;
+  if (sp.has('site')) {
+    try {
+      const raw = sp.get('site');
+      const none = raw === '__none';
+      if (!none && !(await findInboundSite(raw))) return send(res, 400, { ok: false, error: 'That location is not in the saved list.' });
+      const r = await listItemsAtSite({
+        siteKey: none ? null : raw, savedKeys: await inboundSiteKeys(),
+        limit: Number(sp.get('limit')) || 100, offset: Number(sp.get('offset')) || 0,
+      });
+      return send(res, 200, { ok: true, items: r.items, total: r.total });
+    } catch (e) {
+      console.error('[locations/items site]', e.message);
+      return send(res, 500, { ok: false, error: 'Could not load the pairs at this location.' });
+    }
+  }
+  const id = Number(sp.get('id'));
+  if (!sp.get('id') || !Number.isInteger(id)) return send(res, 400, { ok: false, error: 'A valid location id is required.' });
   try {
     const items = await listItemsAtLocation(id);
     return send(res, 200, { ok: true, items });

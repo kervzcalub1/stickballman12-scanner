@@ -1,14 +1,16 @@
 // Existing Stock — count old stock (stock that predates this system) into the
-// inventory, shelf by shelf.
+// inventory, one warehouse location at a time.
 //
 // The flow is deliberately NOT the receiving wizard: these pairs have no shipment,
 // no supplier, no tracking and no cost to capture, and there can be thousands of
-// them. So it's a continuous loop — scan the shelf once, then scan pair after pair
-// onto it — closer to Shelve/Put-away than to intake.
+// them. So it's a continuous loop — pick WHERE you are counting once (the saved list of
+// warehouse locations, the same one as Receiving and the Recount), then scan pair after pair.
 //
 // Two things make this kind different (see docs/context/existing-stock.md):
-//  · the pairs are ALREADY on the shelf, so the shelf is part of the count and the
-//    commit shelves them in the same request (no needs_shelf round-trip); and
+//  · every pair is filed under the picked location (items.inbound_site). A SHELF is
+//    optional since 2026-12-16 (the warehouse no longer shelves): with one scanned, the
+//    commit shelves the pairs in the same request, as before, and the shelf must belong
+//    to the picked location; with none, the pairs are saved as "needs shelf"; and
 //  · they were ALREADY listed to II and the stores years ago, so they bypass the PH
 //    team entirely (batches.kind='existing' ∈ PH_EXCLUDED_KINDS) and are recorded
 //    as already-synced.
@@ -18,18 +20,31 @@ import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { TopBar, Modal, LabelSheet } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
-import { useUnsavedGuard } from '../hooks.js';
+import { useUnsavedGuard, useInboundSites } from '../hooks.js';
+import { useQueryParam } from '../lib/urlstate.js';
+import { cleanInboundSite, inboundSiteLabel } from '../lib/inboundSites.js';
 import { isUpcCode, isLocationCode, isRollVin, isVinCode, compareSizes } from '../lib/codes.js';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { ShelfPicker } from '../components/ShelfPicker.jsx';
 import { AliasCodeCheck, aliasOnlyCode } from '../components/AliasCodeCheck.jsx';
+import { ExistingStockList } from './ExistingStockList.jsx';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
 let rowKey = 1;
 
 export function ExistingStock({ navBack, onHome, onSignOut }) {
-  const [location, setLocation] = useState(null);  // the shelf being counted
+  // WHERE the count is: a saved warehouse location's key. Required. Kept in ?site= (as on
+  // the Recount), so it stays through saves and survives a refresh.
+  const siteList = useInboundSites();
+  const [siteParam, setSiteParam] = useQueryParam('site');
+  // ?tab=counted = the list of everything counted so far + the check against Shopify
+  // (ExistingStockList). The count itself stays mounted underneath, so a part-counted list
+  // is not lost by looking at the other tab.
+  const [tabParam, setTab] = useQueryParam('tab');
+  const tab = tabParam === 'counted' ? 'counted' : 'count';
+  const site = cleanInboundSite(siteParam) || '';
+  const [location, setLocation] = useState(null);  // the shelf being counted onto - optional
   const [rows, setRows] = useState([]);            // { key, name, sku, upc, image, size, qty, withBox }
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -77,10 +92,10 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
   // Keep the field hot for a HID scanner gun between scans. Deliberately NOT
   // focused while the camera is open (see the iOS keyboard-trap note in hooks).
   useEffect(() => {
-    if (showCam) return undefined;
+    if (showCam || tab !== 'count') return undefined;
     const t = setTimeout(() => inputRef.current?.focus(), 50);
     return () => clearTimeout(t);
-  }, [showCam, scanSeq, location]);
+  }, [showCam, scanSeq, location, tab]);
 
   useEffect(() => {
     if (!navBack) return undefined;
@@ -90,13 +105,32 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
 
   const total = rows.reduce((n, r) => n + r.qty, 0);
 
+  // Changing WHERE the count is, with pairs not saved yet, would file them under the wrong
+  // place - refused, the same as switching shelves.
+  function pickSite(next) {
+    if (next === site) return;
+    if (rows.length) { setError('Save or clear these pairs before changing the location.'); pulse('err', 'Save these pairs first.'); return; }
+    setError('');
+    setSiteParam(next || '');
+    // A shelf belongs to one location, so the one that was scanned no longer applies.
+    setLocation(null);
+  }
+
   async function setShelf(code) {
     setError('');
+    if (!site) { setError('Pick where you are counting first.'); pulse('err', 'Pick the location first.'); return; }
     if (location && location.code === code) return;
-    if (rows.length) { setError('Save or clear this shelf before switching to another one.'); pulse('err', 'Save this shelf first.'); return; }
+    if (rows.length) { setError('Save or clear these pairs before switching to another shelf.'); pulse('err', 'Save these pairs first.'); return; }
     setBusy(true);
     try {
       const { location: loc } = await api.locationLookup(code);
+      // The shelf has to be AT the picked location (the server checks it again on Save).
+      if ((loc.site_key || null) !== site) {
+        const at = loc.site_key ? inboundSiteLabel(loc.site_key) : '';
+        const msg = `Shelf ${loc.label || loc.code} is ${at ? `at ${at}` : 'not at any saved location'}, not at ${inboundSiteLabel(site)}. Change the location, or scan a shelf at ${inboundSiteLabel(site)}.`;
+        setError(msg); pulse('err', 'That shelf is at another location.');
+        return;
+      }
       setLocation({ code: loc.code, label: loc.label, warehouse: loc.warehouse, area: loc.area, active: loc.active });
       pulse('shelf', `Counting onto ${loc.label || loc.code}. Now scan the pairs on it.`);
       if (loc.active === false) setError(`Heads up: “${loc.code}” is marked inactive — the count will be refused.`);
@@ -115,7 +149,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
   const codeDecisionsRef = useRef(new Map());
   async function addProduct(code) {
     setError('');
-    if (!location) { setError('Scan the shelf first.'); pulse('err', 'Scan the shelf first.'); return; }
+    if (!site) { setError('Pick where you are counting first.'); pulse('err', 'Pick the location first.'); return; }
     setBusy(true);
     try {
       const isUpc = isUpcCode(code);
@@ -219,7 +253,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
   }
 
   async function save() {
-    if (!location || !rows.length) return;
+    if (!site || !rows.length) return;
     setShowConfirm(false);
     setBusy(true); setError('');
     try {
@@ -233,8 +267,9 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
       })));
       const res = await api.batchCommit({
         kind: 'existing',
-        locationCode: location.code,
-        batch: { origin: location.label || location.code },
+        // No shelf: the pairs are filed under the location only and wait as "needs shelf".
+        ...(location ? { locationCode: location.code } : {}),
+        batch: { origin: location ? (location.label || location.code) : inboundSiteLabel(site), inboundSite: site },
         items,
       });
       // Keep the label items ON `done` — the success modal's "Print again" button
@@ -245,7 +280,8 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
         count: res.count,
         batchCode: res.batchCode,
         shelved: res.shelved,
-        label: location.label || location.code,
+        site: inboundSiteLabel(site),
+        label: location ? (location.label || location.code) : '',
         labelItems,
       });
       // The pairs have no VIN stickers yet — that's the one part of this that can't
@@ -265,6 +301,13 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
     <div className="app">
       <TopBar title="Existing Stock" onHome={onHome} onSignOut={onSignOut} />
 
+      <div className="tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'count'} className={`tab ${tab === 'count' ? 'active' : ''}`} onClick={() => setTab('')}>Count</button>
+        <button type="button" role="tab" aria-selected={tab === 'counted'} className={`tab ${tab === 'counted' ? 'active' : ''}`} onClick={() => setTab('counted')}>Counted old stock</button>
+      </div>
+      {tab === 'counted' && <ExistingStockList onSignOut={onSignOut} />}
+
+      <div hidden={tab !== 'count'}>
       <div className="card">
         {flash && (
           <div className={`scan-flash scan-flash--${flash.kind}`} role="status" aria-live="assertive">
@@ -272,17 +315,29 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
             <span>{flash.text}</span>
           </div>
         )}
-        {location ? (
+        {/* 1. WHERE: required, and it stays picked from one save to the next. */}
+        <label className="exist-site">
+          <span className="exist-site-l">Counting at</span>
+          <select data-testid="exist-site" value={site} onChange={(e) => pickSite(e.target.value)}>
+            <option value="">Pick where you are counting…</option>
+            {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+          </select>
+        </label>
+        {!site ? (
+          <p className="muted">Pick <b>where you are counting</b>, then scan the box of every pair there.</p>
+        ) : location ? (
           <div className={`shelve-target${flash?.kind === 'shelf' ? ' flash-ok' : ''}`}>
             <span className="muted sm">Counting onto</span>
             <span className="shelve-loc"><Icon name="pin" /> {location.warehouse}{location.area ? ` · ${location.area}` : ''} · <b>{location.label || location.code}</b></span>
-            <button type="button" className="btn ghost sm" onClick={clearShelf}>Change shelf</button>
+            <button type="button" className="btn ghost sm" onClick={clearShelf}>{rows.length ? 'Clear' : 'No shelf'}</button>
           </div>
         ) : (
-          <p className="muted">Scan the <b>shelf barcode</b> you're standing at, then scan the box of every pair already on it.</p>
+          <p className="muted" data-testid="exist-shelf-optional">
+            Scan the box of every pair. <b>Shelf — optional:</b> if the pairs are on a shelf, scan its barcode first (or tap <b>Pick shelf</b>).
+          </p>
         )}
 
-        {rawVins && location && (
+        {rawVins && site && (
           <div className={`rawvin-beat ${awaitingSticker ? 'awaiting' : ''}`} role="status" aria-live="polite">
             {awaitingSticker
               ? <><b>2 · Scan the 1ID</b> sticker onto {awaitingSticker.name || awaitingSticker.sku || 'that pair'}, then stick it on</>
@@ -298,7 +353,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
               what stops a double-read; the field's job is just to catch every keystroke. */}
           <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
             inputMode={typing ? 'text' : 'none'}
-            placeholder={!location ? 'Scan a shelf barcode (e.g. MNH-WH-A2-04)'
+            placeholder={!site ? 'Pick where you are counting first'
               : rawVins ? (awaitingSticker ? 'Now scan the 1ID sticker' : 'Scan a box UPC — or type a SKU')
               : 'Scan a box UPC — or type a SKU'}
             value={input} onChange={(e) => setInput(e.target.value)} />
@@ -316,7 +371,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera">
             <Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}
           </button>
-          {!location && <button type="button" className="btn ghost" onClick={() => setPickerOpen(true)}><Icon name="pin" /> Pick shelf</button>}
+          {site && !location && <button type="button" className="btn ghost" onClick={() => setPickerOpen(true)}><Icon name="pin" /> Pick shelf</button>}
         </form>
 
         {showCam && (
@@ -328,20 +383,20 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
         {error && <div className="error mt">{error}</div>}
         <p className="muted sm mt">
           These pairs are already listed on II and the stores, so they <b>never reach the PH team</b> and no price is fetched.
-          Each one gets a VIN — print and stick the labels before moving to the next shelf.
+          Each one gets a VIN — print and stick the labels before you move on.
         </p>
       </div>
 
       <div className="batch-bar">
         <button className="btn ghost" onClick={onHome}>← Home</button>
         <div className="batch-totals">
-          <b>{total}</b> pair{total === 1 ? '' : 's'} on this shelf
+          <b>{total}</b> pair{total === 1 ? '' : 's'} {location ? 'on this shelf' : 'counted'}
           {missingSize ? ` · ${missingSize} need a size` : ''}
           {missingStickers ? ` · ${missingStickers} need a 1ID sticker` : ''}
           {missingCheck ? ` · ${missingCheck} need the box’s code checked` : ''}
         </div>
-        <button className="btn primary" disabled={busy || !location || !rows.length || missingSize > 0 || missingStickers > 0 || missingCheck > 0}
-          onClick={() => setShowConfirm(true)}>{busy ? 'Saving…' : 'Save shelf'}</button>
+        <button className="btn primary" disabled={busy || !site || !rows.length || missingSize > 0 || missingStickers > 0 || missingCheck > 0}
+          onClick={() => setShowConfirm(true)}>{busy ? 'Saving…' : location ? 'Save shelf' : 'Save'}</button>
       </div>
 
       {rows.length > 0 && (
@@ -389,18 +444,25 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
                 <label className="check-pill">
                   <input type="checkbox" checked={r.withBox} onChange={(e) => patchRow(r.key, { withBox: e.target.checked })} /> With box
                 </label>
-                {!r.withBox && <div className="muted sm">No box — can’t be shelved; it’ll go to the No Box queue.</div>}
+                {!r.withBox && <div className="muted sm">No box — it’ll go to the No Box queue.</div>}
               </div>
             ))}
           </div>
         </div>
       )}
 
+      </div>
+
       {pickerOpen && <ShelfPicker onPick={(c) => { setPickerOpen(false); setShelf(String(c).trim().toUpperCase()); }} onClose={() => setPickerOpen(false)} />}
 
-      {showConfirm && location && (
-        <Modal type="warn" title={`Count ${total} pair${total === 1 ? '' : 's'} onto ${location.label || location.code}?`}
-          message={`These are recorded as already listed on II, Alias, StockX and Shopify, and will NOT appear for the PH team. Confirm the shelf is ${location.warehouse}${location.area ? ` · ${location.area}` : ''} · ${location.label || location.code}.`}
+      {showConfirm && site && (
+        <Modal type="warn" title={location
+          ? `Count ${total} pair${total === 1 ? '' : 's'} onto ${location.label || location.code}?`
+          : `Count ${total} pair${total === 1 ? '' : 's'} at ${inboundSiteLabel(site)}?`}
+          message={'These are recorded as already listed on II, Alias, StockX and Shopify, and will NOT appear for the PH team. '
+            + (location
+              ? `Confirm the shelf is ${location.warehouse}${location.area ? ` · ${location.area}` : ''} · ${location.label || location.code}.`
+              : `Confirm you are counting at ${inboundSiteLabel(site)}. No shelf is set, so they are saved without one.`)}
           onClose={() => setShowConfirm(false)}>
           <div className="confirm-list">
             {rows.slice(0, 5).map((r) => (
@@ -410,7 +472,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
             ))}
             {rows.length > 5 && <div className="muted sm">+ {rows.length - 5} more</div>}
           </div>
-          <button className="btn primary" onClick={save}>Confirm — count onto this shelf</button>
+          <button className="btn primary" onClick={save}>{location ? 'Confirm — count onto this shelf' : 'Confirm — count them here'}</button>
           <button className="btn ghost" onClick={() => setShowConfirm(false)}>Cancel</button>
         </Modal>
       )}
@@ -419,11 +481,13 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
           rather than stacking two modals. */}
       {done && !labels && (
         <Modal type="success" title={`${done.count} pair${done.count === 1 ? '' : 's'} counted in`}
-          message={`Batch ${done.batchCode} · ${done.shelved?.updated ?? 0} shelved at ${done.label}`
-            + (done.shelved?.noBoxBlocked ? ` · ${done.shelved.noBoxBlocked} had no box and went to the No Box queue instead.` : '.')}
+          message={done.shelved
+            ? `Batch ${done.batchCode} · ${done.site} · ${done.shelved.updated ?? 0} shelved at ${done.label}`
+              + (done.shelved.noBoxBlocked ? ` · ${done.shelved.noBoxBlocked} had no box and went to the No Box queue instead.` : '.')
+            : `Batch ${done.batchCode} · saved at ${done.site}, with no shelf.`}
           onClose={() => setDone(null)}>
           <button className="btn primary" onClick={() => setLabels(done.labelItems)}>Print VIN labels again</button>
-          <button className="btn ghost" onClick={() => { setDone(null); clearShelf(); }}>Next shelf</button>
+          <button className="btn ghost" onClick={() => { setDone(null); clearShelf(); }}>{done.shelved ? 'Next shelf' : 'Count more'}</button>
           <button className="btn ghost" onClick={onHome}>← Home</button>
         </Modal>
       )}

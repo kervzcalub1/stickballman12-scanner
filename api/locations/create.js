@@ -1,9 +1,13 @@
-// POST /api/locations/create { warehouse, area?, bay, shelf? } -> { ok, location }
+// POST /api/locations/create { siteKey, area?, bay, shelf? } -> { ok, location }
 // Add one shelf (manual). The code is built server-side from the parts. Whole-bay
 // spots pass no shelf. Warehouse + admin.
+// `siteKey` is a SAVED location (`inbound_sites.key`, the list on Receiving): a shelf cannot
+// be made under a site that is not in it (400). The row keeps the place's name as text too
+// (`warehouse`), for the shelf label; the code prefix goes by the key, not the name.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { createLocation, dbConfigured } from '../_lib/db.js';
-import { buildLocationCode, sitePrefixFor, areaPrefixFor, bayCodeFor, pad2 } from '../_lib/locations.js';
+import { createLocation, locationSitePrefix, dbConfigured } from '../_lib/db.js';
+import { buildLocationCode, areaPrefixFor, bayCodeFor, pad2 } from '../_lib/locations.js';
+import { findInboundSite } from '../_lib/inbound-sites.js';
 
 const clean = (s, n) => String(s ?? '').trim().slice(0, n);
 
@@ -17,20 +21,23 @@ export default async function handler(req, res) {
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
   const body = await getJsonBody(req);
-  const warehouse = clean(body.warehouse, 80);
+  const siteKey = typeof body.siteKey === 'string' ? body.siteKey.trim() : '';
   const area = clean(body.area, 80) || null;
   const bay = clean(body.bay, 40);
   const shelfRaw = body.shelf;
   const shelf = shelfRaw === '' || shelfRaw == null ? null : Math.max(1, Math.min(99, Number(shelfRaw) || 0));
-  if (!warehouse) return send(res, 400, { ok: false, error: 'Warehouse is required.' });
+  if (!siteKey) return send(res, 400, { ok: false, error: 'Pick the location from the list.' });
   if (!bay) return send(res, 400, { ok: false, error: 'Bay is required.' });
   if (shelfRaw !== '' && shelfRaw != null && !Number.isInteger(shelf)) return send(res, 400, { ok: false, error: 'Shelf must be a number.' });
 
-  const code = buildLocationCode({ sitePrefix: sitePrefixFor(warehouse), areaPrefix: areaPrefixFor(area), bayCode: bayCodeFor(bay), shelf });
   const label = clean(body.label, 40) || (shelf ? `${bay}-${pad2(shelf)}` : bay);
 
+  let code = '';
   try {
-    const location = await createLocation({ code, warehouse, area, bay, shelf, label }, user.name || user.username || '');
+    const site = await findInboundSite(siteKey);
+    if (!site) return send(res, 400, { ok: false, error: 'That location is not in the saved list. Add it on Receiving first.' });
+    code = buildLocationCode({ sitePrefix: await locationSitePrefix(site.key), areaPrefix: areaPrefixFor(area), bayCode: bayCodeFor(bay), shelf });
+    const location = await createLocation({ code, site_key: site.key, warehouse: site.label, area, bay, shelf, label }, user.name || user.username || '');
     if (!location) return send(res, 409, { ok: false, error: `A shelf with code “${code}” already exists.` });
     return send(res, 200, { ok: true, location });
   } catch (e) {

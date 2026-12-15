@@ -24,7 +24,7 @@ import { registerWarehouseTracking } from '../_lib/tracking.js';
 import { enrichGlobalIndicators, normalizeItems, toCost, parseUnitIssues } from '../_lib/intake.js';
 import { normalizeLocationCode } from '../_lib/locations.js';
 import { VIN_RE, duplicateVin } from '../_lib/vins.js';
-import { cleanInboundSite } from '../_lib/inbound-sites.js';
+import { cleanInboundSite, inboundSiteLabel } from '../_lib/inbound-sites.js';
 
 const MAX_ITEMS = 2000;
 
@@ -102,13 +102,37 @@ export default async function handler(req, res) {
   // (`noShelf`) and lands in the normal needs-shelf queue. Everything else counting
   // existing stock is AT the shelf — keep the guard there, so a dropped locationCode
   // fails loudly instead of silently producing a batch of unshelved pairs.
+  //
+  // Since 2026-12-16 the count is filed under a WAREHOUSE LOCATION (the saved list,
+  // `batch.inboundSite`) and the shelf is optional: the Count Existing Stock screen always
+  // sends the location, and a shelf only when one was scanned. So a count is accepted with a
+  // shelf, OR with a saved location, OR with `noShelf` (Box Labels) - never with none of the
+  // three, so a dropped field still fails loudly. An unknown location key is refused (400).
+  // With both, the shelf has to belong to that location (`locations.site_key`).
   let existingLocation = null;
-  if (kind === 'existing' && !(body.noShelf === true && !body.locationCode)) {
-    const code = normalizeLocationCode(body.locationCode);
-    if (!code) return send(res, 400, { ok: false, error: 'Scan a shelf before counting existing stock onto it.' });
-    existingLocation = await getLocationByCode(code);
-    if (!existingLocation) return send(res, 404, { ok: false, error: `Unknown shelf “${code}”.` });
-    if (!existingLocation.active) return send(res, 409, { ok: false, error: `Shelf “${code}” is inactive.` });
+  let existingSite = null;
+  if (kind === 'existing') {
+    if (header.inboundSite) {
+      existingSite = await cleanInboundSite(header.inboundSite);
+      if (!existingSite) return send(res, 400, { ok: false, error: 'Pick where you are counting. That location is not in the saved list.' });
+    }
+    if (body.locationCode || !(existingSite || body.noShelf === true)) {
+      const code = normalizeLocationCode(body.locationCode);
+      if (!code) return send(res, 400, { ok: false, error: 'Pick where you are counting (or scan a shelf) before counting existing stock.' });
+      existingLocation = await getLocationByCode(code);
+      if (!existingLocation) return send(res, 404, { ok: false, error: `Unknown shelf “${code}”.` });
+      if (!existingLocation.active) return send(res, 409, { ok: false, error: `Shelf “${code}” is inactive.` });
+      if (existingSite && existingLocation.site_key !== existingSite) {
+        const at = existingLocation.site_key ? await inboundSiteLabel(existingLocation.site_key) : '';
+        const want = await inboundSiteLabel(existingSite);
+        return send(res, 409, {
+          ok: false,
+          error: `Shelf ${existingLocation.label || code} is ${at ? `at ${at}` : 'not at any saved location'}, not at ${want}. Change the location, or scan a shelf at ${want}.`,
+        });
+      }
+      // A count sent with a shelf and no location (older callers) takes the shelf's.
+      if (!existingSite) existingSite = existingLocation.site_key || null;
+    }
   }
 
   const createdBy = user.name || user.username || '';
@@ -152,7 +176,8 @@ export default async function handler(req, res) {
   // every pair (the old behaviour, and still the common one), 'some' holds only the
   // shoes the warehouse marked on the cart.
   // Where it was received (Receiving, Step 1). The screen requires it; an unknown value is refused.
-  const inboundSite = isShipment ? await cleanInboundSite(header.inboundSite) : null;
+  // Existing stock has one too since 2026-12-16: where it was counted (checked above).
+  const inboundSite = isShipment ? await cleanInboundSite(header.inboundSite) : (kind === 'existing' ? existingSite : null);
   if (isShipment && header.inboundSite && !inboundSite)
     return send(res, 400, { ok: false, error: 'Pick where you are inbounding from.' });
   const preSell = isShipment && header.preSell === true;

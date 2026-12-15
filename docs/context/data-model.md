@@ -23,12 +23,21 @@ access via `api/_lib/db.js` (tagged-template `sql` shim, parameterized).
 - **suppliers** (V6) — vendor names for the receiving dropdown: `name UNIQUE,
   created_by, created_at`. Seeded list + auto-saved custom names (the commit
   upserts whatever supplier was typed). Listed by `GET /api/suppliers`.
+- **locations.site_key** (2026-12-16) — the saved location a shelf belongs to
+  (`inbound_sites.key`); `locations.warehouse` is that place's name as text, kept in step
+  with the saved label. Backfilled by `db:setup`, which also gives every shelved pair with no
+  location its shelf's (`items.inbound_site`). `locations.md` "A shelf belongs to a saved location".
+- **existing_shopify_checks / existing_check_runs** (2026-12-16) — Count Existing Stock →
+  Check against Shopify: the latest answer per old-stock SKU (`sku_key PK, rollup, summary,
+  error, sizes jsonb, products jsonb, checked_by, checked_at`) and the server-side runs
+  (`status, skus, total, done, failed, updated_at` = heartbeat). Both in `LIVE_TABLES`.
+  `existing-stock.md`.
 - **inbound_sites** (2026-12-15) — the warehouse's places: `key PK, label (unique on
   lower(label)), created_by, created_at`. The KEY is what `batches.inbound_site`,
   `items.inbound_site`, `items.recount_site`, `recount_scans.site` and `recount_pending.site`
   hold (no FK — plain text). Seeded with the four original keys (`ON CONFLICT DO NOTHING`);
-  rows are added from Receiving (`POST /api/inbound-sites`), never renamed or deleted by the
-  app. In `LIVE_TABLES`. db.js: `listInboundSites`, `addInboundSite`; server checks go through
+  rows are added and renamed from Receiving (`POST /api/inbound-sites`; a rename also rewrites
+  the name text on that place's shelves, `locations.warehouse`), never deleted by the app. In `LIVE_TABLES`. db.js: `listInboundSites`, `addInboundSite`; server checks go through
   `api/_lib/inbound-sites.js`. **Needs `db:setup` on prod before the code deploys** (without
   the table the server falls back to the four seeded places, and adding one fails).
 - **product_photos** (V6) — per-SKU listing photos (files in Cloudflare R2):

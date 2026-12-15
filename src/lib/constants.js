@@ -28,8 +28,8 @@ export const isAdminRole = (r) => r === 'admin' || r === 'superadmin';
 
 export const SUPPLIERS = ['Sunny', 'Nike', 'Foot Locker', 'DTLR', 'Snipes', 'Champs', 'Finish Line', 'Shoe Palace'];
 
-// Shelf-location warehouses + areas (mirrors api/_lib/locations.js prefix maps).
-export const WAREHOUSES = ['Manheim Main Shed', 'Mount Joy', "Kready's Farm"];
+// Shelf-location areas (mirrors api/_lib/locations.js prefix map). The SITE of a shelf is not
+// a constant any more: it is a saved warehouse location (`inbound_sites`, useInboundSites()).
 export const LOCATION_AREAS = ['Warehouse Rows', 'Pods', 'Office Space', 'Basement Space'];
 
 // Why in-hand stock is being re-scaled (no shipment). Stored on the batch.
@@ -164,9 +164,11 @@ export const HOME_SECTIONS = [
   ] },
   { title: 'Shelves & Stock', accent: 'orders', cards: [
     { key: 'shelve', icon: '📍', title: 'Shelve / Put-away', sub: 'Scan a shelf, then scan shoes onto it' },
-    { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which shelf a shoe is on' },
+    { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which location and shelf a shoe is at' },
     // The full warehouse count (recount.md): pick the location, then scan every pair's sticker.
     { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: pick where you are counting, scan the sticker on every pair and check it is the right shoe' },
+    // Old stock counted in (existing-stock.md). Moved here from Setup & Help on 2026-12-16.
+    { key: 'existing-stock', icon: '📦', title: 'Count Existing Stock', sub: 'Pick where you are counting, then scan the box of every old pair there (never reaches the PH team)' },
     { key: 'inventory', icon: '🔎', title: 'Inventory', sub: 'Search, scan & print labels' },
     // Admin only: the file carries every pair's cost and re-lists the whole warehouse (ii-export.md).
     { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },
@@ -242,10 +244,10 @@ export const HOME_SECTIONS = [
     { key: 'merge', icon: '🔗', title: 'Merge duplicates', sub: 'One supplier entered twice, or one inbound received as two batches — fold them together' },
   ] },
   // Last, and for everyone: the written procedures are a reference you go to
-  // deliberately, and counting old stock in is a one-off project — neither is a queue,
-  // so they sit below the work rather than competing with it. No badge, ever.
+  // deliberately, not a queue, so they sit below the work rather than competing with it.
+  // No badge, ever. (Count Existing Stock was here until 2026-12-16; it is stock work, so
+  // it now sits in Shelves & Stock, after Recount.)
   { title: 'Setup & Help', accent: 'help', cards: [
-    { key: 'existing-stock', icon: '📦', title: 'Count Existing Stock', sub: 'Scan a shelf, then the pairs already on it (never reaches the PH team)' },
     { key: 'sop', icon: '📖', title: 'SOP & Help', sub: 'Step-by-step procedures for every screen, searchable, plus FAQ' },
   ] },
 ];

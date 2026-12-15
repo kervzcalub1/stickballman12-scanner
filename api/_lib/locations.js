@@ -4,11 +4,21 @@
 // (pods) omit the shelf → SITE-AREA-BAY (e.g. MNH-PD-1). See
 // docs/shelf-location-system-plan.md.
 
+// Keyed by the shelf row's `warehouse` TEXT. Since 2026-12-16 a shelf belongs to a SAVED
+// location (`locations.site_key` -> `inbound_sites.key`) and `warehouse` is only that place's
+// name, kept in step with it. Both the new name and the old one ('Manheim Main Shed') map to
+// MNH, so nothing ever derives a different prefix for a Manheim shelf. Used only for a shelf
+// row that is not matched to a saved location; everything else goes by the KEY (below).
 export const SITE_PREFIXES = {
+  'Manheim (Main)': 'MNH',
   'Manheim Main Shed': 'MNH',
   'Mount Joy': 'MTJ',
   "Kready's Farm": 'KRF',
 };
+// The code prefix of a saved location, by its KEY (the key never changes, so a rename from
+// Receiving never moves a prefix). A location that is not listed gets one from its key
+// (`siteKeyPrefixCandidates`); `locationSitePrefix` in db.js picks the one actually in use.
+export const SITE_KEY_PREFIXES = { manheim: 'MNH', kreadys_farm: 'KRF' };
 export const AREA_PREFIXES = {
   'Warehouse Rows': 'WH',
   Pods: 'PD',
@@ -25,6 +35,20 @@ export const pad2 = (n) => String(n).padStart(2, '0');
 export const derivePrefix = (s, len) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, len) || 'X';
 export const sitePrefixFor = (warehouse) => SITE_PREFIXES[warehouse] || derivePrefix(warehouse, 3);
 export const areaPrefixFor = (area) => (area ? (AREA_PREFIXES[area] || derivePrefix(area, 2)) : null);
+// The site segment a printed code already carries ("MNH-WH-A2-04" -> "MNH"). An edit that
+// does not move a shelf to another location rebuilds its code from THIS, never from the name.
+export const codeSitePrefix = (code) => String(code || '').split('-')[0] || '';
+// Prefixes to try for a saved location's first shelf, best first: the fixed one, then the
+// first three LETTERS of its key (letters only: `isLocationCode` wants 2-4 letters before the
+// first dash, or a scanner would not read the tag as a shelf), then variants for when another
+// location already uses that prefix.
+export function siteKeyPrefixCandidates(key) {
+  const letters = String(key || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const base = (letters + 'XX').slice(0, Math.max(2, Math.min(3, letters.length || 2)));
+  const AZ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  const out = [SITE_KEY_PREFIXES[key], base, ...AZ.map((c) => base.slice(0, 2) + c), ...(base.length === 3 ? AZ.map((c) => base + c) : [])];
+  return [...new Set(out.filter(Boolean))];
+}
 // Bay as a code segment: uppercased, spaces stripped ("Pod 1" → "POD1", "A2" → "A2").
 export const bayCodeFor = (bay) => String(bay || '').toUpperCase().replace(/\s+/g, '');
 

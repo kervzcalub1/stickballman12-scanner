@@ -280,6 +280,13 @@ Server reads that now return `inbound_site` / `recount_site`: `queryItems`, `fin
 (`items/find` → `site`), `listItemsForStyleKeys`, `listReceivedItems`, `listIiExportItems`,
 stock-check's pair (`getItemByVin` already had them).
 
+**Since 2026-12-16 a shelved pair has a location too** (`locations.md` "A shelf belongs to a
+saved location"): `db:setup` gave every pair on a shelf with no location on record the
+location of its shelf (`items.inbound_site = locations.site_key`), and `shelveItems` does the
+same from then on (never overwriting one that is set). So the 595 pairs shelved at Manheim
+before locations existed now read **Manheim (Main)** here instead of their shelf code; the
+shelf stays in the chip's tooltip and on Locate Shoe.
+
 **Not changed, on purpose:** shelving itself (Locations page, Shelve, Move to shelf,
 `needs_shelf`, `location_code` writes), search by shelf code, the Recount lists' "Last shelf"
 / "Shelf on file" columns (they sit beside a Location column and mean the shelf), the
@@ -364,7 +371,8 @@ in the same transaction: `purchase_orders.received_batch_id`, `batches.merged_in
 ## Check Shopify (live) — what Shopify holds
 A **🛍 Shopify** button on every SKU row (table + phone card), every rapid-scan row, and a
 single pair's **Listed** line reads Shopify **live at the press** (`GET
-/api/items/shopify-check?sku=` → `shopifyLiveForStyle`, no cache) and lists what it holds:
+/api/items/shopify-check?sku=` → `shopifyLiveForStyle`, no cache; it reads EVERY page of the
+style's variants, 250 a page, and answers an error rather than a partial list past 20 pages) and lists what it holds:
 each product carrying the style (admin link, ARCHIVED/DRAFT marked "not for sale"), every
 size's **quantity and price**, in-stock total on active listings (`shopifyHoldings`,
 `src/lib/shopifyCheck.js`). A row opened from a scanned pair highlights that pair's size.

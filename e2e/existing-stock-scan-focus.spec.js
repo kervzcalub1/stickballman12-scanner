@@ -56,9 +56,11 @@ test.beforeEach(async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.addInitScript(() => localStorage.setItem('sb_prefs', JSON.stringify({ rawVins: true })));
   await stubCatalog(page);
-  await page.goto('/existing-stock');
-  await expect(page.getByPlaceholder(/Scan a shelf barcode/)).toBeVisible({ timeout: 15_000 });
-  await waitHot(page, /shelf barcode/i);
+  // The count starts with WHERE (2026-12-16); the shelf is then optional. Manheim is picked
+  // through the URL, the way a refresh keeps it, and the shelf below is one of Manheim's.
+  await page.goto('/existing-stock?site=manheim');
+  await expect(page.getByPlaceholder(/Scan a box UPC/)).toBeVisible({ timeout: 15_000 });
+  await waitHot(page, /UPC/i);
   await gunScan(page, SHELF);
   await expect(page.getByText(/Counting onto/).first()).toBeVisible({ timeout: 15_000 });
 });

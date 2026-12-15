@@ -85,7 +85,7 @@ export const FAQ = [
   {
     id: 'faq-renamed-shelf-labels-dead',
     q: 'I renamed an area and now none of its shelf tags scan.',
-    a: 'That is expected, and the app told you so before you saved. The site and the area are part of the shelf barcode itself (MNH-WH-A2-04), so renaming either one re-issues the code on every shelf underneath. The shoes never moved and nothing is lost — the tags on the rack are just the old codes now. Reprint them from the print dialog that opens on save, or tick the level on the Locations page and use "Print labels".',
+    a: 'That is expected, and the app told you so before you saved. The area is part of the shelf barcode itself (MNH-WH-A2-04), so renaming it re-issues the code on every shelf underneath. (Renaming a location on Receiving never changes a code.) The shoes never moved and nothing is lost — the tags on the rack are just the old codes now. Reprint them from the print dialog that opens on save, or tick the level on the Locations page and use "Print labels".',
     area: 'putaway', roles: WH, see: 'locations-edit-delete',
     keywords: ['rename', 'area', 'site', 'labels', 'not scanning', 'dead tag', 'reprint', 'barcode changed'],
   },

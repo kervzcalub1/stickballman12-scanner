@@ -3,10 +3,58 @@
 Where each unit is physically stored. Full design/rationale:
 `docs/shelf-location-system-plan.md`.
 
+## A shelf belongs to a saved location (2026-12-16)
+Owner: *"we should match what's on the locate shoe page … with the location drop-downs on the
+inbound … remove what site is here but not on the drop down."* Until then the page's top level
+was the distinct `locations.warehouse` TEXT ("Manheim Main Shed", "Kready's Farm", plus a
+hard-coded "Mount Joy"): a second list of places beside the saved one the warehouse picks on
+Receiving (`inbound_sites`, `receiving.md` item 0).
+
+- **`locations.site_key`** = `inbound_sites.key`. `locations.warehouse` is now only that
+  place's NAME kept as text (shelf labels, the Shelve page line); it follows the saved label:
+  `renameInboundSite` rewrites it in the same transaction, `db:setup` re-syncs it. **A rename
+  never touches `code`.** `WAREHOUSES` (`src/lib/constants.js`) is gone.
+- **`db:setup` backfill** (idempotent, after `inbound_sites` is seeded; never writes `code`,
+  `label`, `area`, `bay`, `shelf`, `updated_at`): (1) `site_key='manheim'` where `warehouse`
+  is 'Manheim Main Shed' / 'Manheim (Main)', `'kreadys_farm'` where it is "Kready's Farm",
+  then any shelf whose text equals a saved label — only where `site_key IS NULL`;
+  (2) `warehouse` := the saved label ('Manheim Main Shed' → 'Manheim (Main)'); (3) **every
+  pair on a shelf with no location on record gets its shelf's**: `items.inbound_site =
+  l.site_key` joined on **`items.location_id`** (the real link — never `location_code`, a text
+  copy that could be stale and name another shelf), where `inbound_site` and `recount_site` are both
+  empty — all statuses, the pair keeps its shelf, no `updated_at` bump, no `item_events`
+  (one statement; the live trigger on `items` is statement-level, so it fires once).
+  It prints what it changed.
+- **Going forward `shelveItems` does the same**: a pair with no `inbound_site` and no
+  `recount_site` takes `location.site_key`; one that has either is never overwritten. That
+  covers every path that sets `location_code` (Shelve, Move to shelf, Inventory put-away,
+  `bulk-status`, the existing-stock commit).
+- **Code prefix goes by the KEY, not the name** (`api/_lib/locations.js`):
+  `SITE_KEY_PREFIXES` (`manheim` → MNH, `kreadys_farm` → KRF), else the first letters of the
+  key (`siteKeyPrefixCandidates`, letters only so `isLocationCode` still reads the tag).
+  `locationSitePrefix(key)` (db.js) returns the prefix that location's shelves already carry,
+  else the first candidate no OTHER location's shelves use. An edit that keeps a shelf in its
+  location rebuilds the code from the prefix the code already has (`codeSitePrefix`), and a
+  save that changes none of site / area / bay / shelf # keeps the code as it is.
+  `SITE_PREFIXES` (by name; both Manheim names → MNH) is only a fallback.
+- **No site that is not in the saved list.** `locations/create`, `bulk`, `update`,
+  `rename-group`, `delete-group` take **`siteKey`**; an unknown key → **400**; free text
+  (`warehouse`) is refused. The page's site pickers are `SiteSelect` (a plain pick; the
+  "＋ Custom…" option remains for AREAS only). A new location is added on Receiving.
+- **A location is not renamed from this page.** `rename-group` with `patch.warehouse` → 400
+  ("renamed on Receiving"). The pencil on a location tile opens a note saying where to rename
+  it, plus "Delete these shelves". An area / row / bay can still be moved to another saved
+  location (`patch.siteKey`; those shelves take that location's prefix, shown in the preview).
+- **"Not matched to a location"**: a shelf whose `site_key` is NULL or not saved (none after
+  the backfill) is shown under a dashed tile of that name, never hidden. Its pencil hands every
+  such shelf to a saved location (`rename-group { match: { siteKey: null }, patch: { siteKey } }`)
+  **without changing a code**.
+
 ## Model
 - **`locations`** table — one row per shelf spot. `code` (UNIQUE) is the scannable
   barcode value, globally unique: **`SITE-AREA-BAY-SHELF`** (e.g. `MNH-WH-A2-04`);
-  whole-bay spots (pods) omit the shelf → `MNH-PD-1`. Plus `warehouse, area, bay,
+  whole-bay spots (pods) omit the shelf → `MNH-PD-1`. Plus `site_key` (the saved location,
+  above), `warehouse` (its name as text), `area, bay,
   shelf, label (big text on the tag, e.g. "A2-04"), active, sort_order`.
 - **`items.location_id`** (FK) + **`items.location_code`** (denormalized snapshot
   for fast search/print). Set together at shelve time.
@@ -14,10 +62,9 @@ Where each unit is physically stored. Full design/rationale:
   `eventLabel` renders "Shelved at A2-04 (box found → With Box)".
 
 ## Code scheme (`api/_lib/locations.js`)
-`SITE-AREA-BAY-SHELF`. Site/area prefixes from `SITE_PREFIXES`/`AREA_PREFIXES`
-(MNH/MTJ/KRF · WH/PD/OF/BS); **custom** sites/areas derive a prefix
-(`sitePrefixFor`/`areaPrefixFor` → `derivePrefix`), e.g. "Downtown Depot · Loft" →
-`DOW-LO-…`. `bayCodeFor` uppercases + strips spaces. `isLocationCode` (mirrored in
+`SITE-AREA-BAY-SHELF`. The site prefix goes by the saved location's KEY (see "A shelf
+belongs to a saved location"); area prefixes from `AREA_PREFIXES` (WH/PD/OF/BS), a **custom**
+area derives one (`areaPrefixFor` → `derivePrefix`), e.g. "Loft" → `LO`. `bayCodeFor` uppercases + strips spaces. `isLocationCode` (mirrored in
 `src/lib/codes.js`) tells a shelf barcode from a VIN / UPC. **Area is per-row +
 tied to its warehouse — sites can have entirely different areas (or none).**
 
@@ -48,19 +95,42 @@ re-added the same VIN. It also fires each code once per appearance (`firedRef`).
 
 ## Locate
 - Inventory rows show a **📍 location chip** (one code, or "N shelves"); item detail
-  shows "Location: 📍 Manheim Main Shed · A2-04" (`getItemByVin` joins `locations`).
+  shows the pair's warehouse location (`inventory.md` "Warehouse location instead of the
+  shelf"); the shelf line reads "Manheim (Main) · A2-04" (`getItemByVin` joins `locations`).
 - Inventory search matches `location_code`, so typing/scanning a shelf code
   (`MNH-WH-A2-04`) returns that **shelf's contents**; the camera routes a shelf
   scan → search vs a VIN → detail.
 
 ## Locations page (`/locations`, `Locations`, warehouse+admin)
 Browse/manage shelves as a **drill-down tile view** (like a desktop file
-manager): Site → Area → (Row) → Bay → Shelf → shoes. Each level is a full-width
+manager): **Location** → Area → (Row) → Bay → Shelf → shoes.
+
+**The top level is the saved list** (`useInboundSites()` for the names, live; `GET
+/api/locations?counts=1` for the numbers), in the dropdown's order, named by the saved label —
+a rename on Receiving shows at once (`useLive` on `inbound_sites`). Every saved location has a
+tile, with or without shelves ("no shelves").
+- **A location tile's count** = live pairs (not sold / shipped / missing) whose location is
+  that place by the `itemSiteKey` rule extended with the shelf: `recount_site`, else
+  `inbound_site`, else the `site_key` of the shelf the pair is on (`locationSiteCounts`,
+  `ITEM_SITE_SQL`). **One pair is in exactly one location**, so the tiles never double count.
+  Area / row / bay / shelf tiles underneath count the pairs on those shelves, as before. The
+  two can differ only for a pair that is on one location's shelf and was counted / received
+  at another: it is counted in the OTHER location's tile and listed there under "Not on a shelf".
+- **"Not on a shelf"** (tile under a location, URL segment `_unshelved`; a location with no
+  shelves opens straight on it): that location's pairs that are on none of its shelves — no
+  shelf, or a shelf of another location (the shelf on file is shown as a chip). `GET
+  /api/locations/items?site=<key>&limit=&offset=` → `{ items, total }` (`listItemsAtSite`),
+  100 a page with "Show more" (500 max a call); `site=__none` = pairs under a key nobody saved.
+  Same row as a shelf's contents (`PairRow`).
+- **URLs**: the location's segment is its KEY slugged (`/locations/manheim/…`,
+  `/locations/up-to-hill`), so a rename cannot break a link. Old links made from the site
+  name (`/locations/manheim-main-shed/…`, `kready-s-farm`) and the slug of the current label
+  still resolve (`findSite`, `LEGACY_SITE_SLUGS`). Each level is a full-width
 **responsive tile grid** (`repeat(auto-fill, minmax(160px,1fr))`) that wraps to
 any screen — **no columns, no horizontal scroll** — so it reads the same on a
 warehouse phone as on a wide monitor. Clicking a tile **pushes a real URL
 segment** so every level is deep-linkable and browser/device **Back** drills up:
-`/locations/manheim-main-shed/warehouse-rows/a/a2/4`. The screen owns its
+`/locations/manheim/warehouse-rows/a/a2/4`. The screen owns its
 sub-path (like `PHTeamApp` owns `/ph/*`): `segsFromPath`/`pathFromSegs` +
 `pushState`, a `popstate` listener, and `resolve()` walks the tree by URL slug →
 current position + breadcrumb `trail`. Segments are slugged real names (unique
@@ -94,7 +164,9 @@ a shoe, not a shelf). The search box runs a **shoe search**
 matches `i.upc` too). Hits are **grouped by SKU** (`.loc-sku-group`): one header
 (thumbnail + name + `SKU · N shelved · M not shelved` summary) then compact
 per-unit rows with **fixed-width aligned columns** — `VIN | US size | status |
-where`. The `where` column is a **shelf chip** (`loc-locate-chip`, `Icon
+where`. The `where` column shows the pair's **location name** (`itemSiteLabel`, else its
+shelf's location; `data-testid="locate-site"` — the same name Inventory shows) and, under it,
+a **shelf chip** (`loc-locate-chip`, `Icon
 name="pin"`) that resolves `location_code` → the shelf's tile path
 (`segsForLocation`, mirrors `resolve()`) and **jumps to that shelf** on click, or
 an amber **"Not shelved yet"** chip — so you know you *have* the pair, it just
@@ -118,18 +190,24 @@ decoded value into the same shoe search, so scanning a VIN label *or* a box UPC
 locates the pair. Browsing the tiles down to a shelf gives the reverse — **what
 shoes are on this shelf**. The **Show** filter is active/inactive/all (browse
 only). **Add** one shelf or
-**bulk-add** a site's bays (one per line, `A1 5`). Warehouse & Area pickers have a
-**"＋ Custom…"** free-text option (`ComboField`) to add a new site/area; the Area
-picker **suggests the selected site's own areas first** (`siteAreas`). Endpoints (query-param style):
+**bulk-add** a location's bays (one per line, `A1 5`). The **Location** picker is a pick from
+the saved list (`SiteSelect`, defaulting to the location you are standing in); the Area picker
+keeps its **"＋ Custom…"** free-text option (`ComboField`) and **suggests the selected
+location's own areas first** (`siteAreas`, keyed by `site_key`). Endpoints (query-param style):
 `GET /api/locations`, `GET /api/locations/items?id=`,
 `POST /api/locations/{create,bulk,update,delete,rename-group,delete-group}`.
 db: `listLocations, getLocationByCode, getLocationById, createLocation, bulkCreateLocations,
 updateLocation, moveLocation, deleteLocation, deleteLocationGroup, listLocationGroup,
 findLocationCodeConflicts, countLiveItemsAt, applyLocationMoves, listItemsAtLocation,
-shelveItems`. Code helpers:
+shelveItems, locationSiteCounts, listItemsAtSite, locationSitePrefix`. Code helpers:
 `api/_lib/locations.js` (`buildLocationCode, bayRowKey, autoLabelFor, …`).
 
-### Edit any level of the tree (site / area / row / bay)
+### Edit any level of the tree (area / row / bay; a location only by its saved name)
+> Since 2026-12-16 the SITE level is a saved location: `match` / `patch` carry **`siteKey`**
+> (null in `match` = the "Not matched" folder), a location is renamed on Receiving and never
+> here, and no edit re-derives a code from a site NAME. What follows describes area / row /
+> bay edits, which are unchanged apart from that.
+
 **Every folder tile carries a pencil** (`.loc-tile-edit`, beside its print checkbox) that opens
 `EditGroupModal`; a shelf tile's pencil opens the per-shelf editor below instead. This exists
 because **the folder levels are not rows in the database.** `locations` holds one row per
@@ -140,14 +218,15 @@ letters, shown only when it usefully subdivides a long bay list). So "rename thi
 passes. That's the gap this closes.
 
 `POST /api/locations/rename-group` → `{ match, patch, dryRun? }`. How much of the path is
-pinned in `match` picks the scope — `{warehouse}` = the site, `+area` = one area (`area: null`
+pinned in `match` picks the scope — `{siteKey}` = the location, `+area` = one area (`area: null`
 is the real "(no area)" folder, hence `coalesce` matching, not `=`), `+bayPrefix` = one derived
 row, `+bay` = one bay. `patch` renames in place **or moves the node** (patch an `area` onto a
 bay to relocate it). `bayPrefix` in the patch substitutes just the prefix, so row A → B rewrites
 `A1…A5` as `B1…B5` and `A10` as `B10`.
 
-- **Barcodes.** The site and area segments are baked into `code` (`MNH-WH-A2-04`), so any of
-  these reissues the code on every shelf beneath and every printed label needs reprinting.
+- **Barcodes.** The area and bay segments are baked into `code` (`MNH-WH-A2-04`), so renaming
+  one reissues the code on every shelf beneath and every printed label needs reprinting (the
+  site segment is kept from the code the shelf already has, unless it moves to another location).
   **`dryRun` runs the real endpoint** and returns `{ count, changedCount, liveItems, changes }`;
   the modal previews `from → to` and the affected-pair count live (debounced 350 ms). The code
   builder stays server-side on purpose — mirroring it in the client would drift.
@@ -173,8 +252,8 @@ below Save/Cancel once they stack at ≤600px — a destructive action shouldn't
 from the one you came for). It opens `DeleteGroupModal`, a separate confirm with its own count.
 
 `POST /api/locations/delete-group` → `{ match, dryRun? }` → `{ count, deleted, liveItems,
-detached, shelves }`. `match` is scoped **exactly as in `rename-group`** (`{warehouse}` = the
-site · `+area` = one area, `area: null` being the real "(no area)" folder · `+bayPrefix` = one
+detached, shelves }`. `match` is scoped **exactly as in `rename-group`** (`{siteKey}` = every
+shelf of the location · `+area` = one area, `area: null` being the real "(no area)" folder · `+bayPrefix` = one
 derived row · `+bay` = one bay), for the same reason: the folders aren't rows, so "delete this
 area" IS "delete the 189 shelves under it". The modal opens on a `dryRun` through the **same
 endpoint that does the write**, so the number on the button is the number that will go.
@@ -198,7 +277,7 @@ steps in step with this section (`docs/context/sop.md`).
 
 ### Edit / move / delete a shelf
 **Edit** opens `EditShelfModal` (a form on the raw `.modal` shell, `.modal.loc-edit-modal` to
-out-specify the base rules) with **Display name + Site / Area / Bay / Shelf #**. Two shapes
+out-specify the base rules) with **Display name + Location (a pick) / Area / Bay / Shelf #**. Two shapes
 behind one endpoint (`locations/update`):
 - **label / active only** — the original cheap patch (`updateLocation`), `codeChanged: false`.
 - **any structural field** — a **move**: the patch is merged onto the current row, the
@@ -293,6 +372,8 @@ when we *have* the UPC is worse than an error.
 
 ## Seed / deploy
 `scripts/seed-manheim-locations.mjs` (`npm run db:seed-manheim`) generates the
-**253** Manheim locations (Warehouse Rows 189 · Pods 4 · Office 8 · Basement 52),
-idempotent. On deploy run `db:setup` **then** `db:seed-manheim`. Other sites are
-added via the Locations page (single / bulk / custom). See `deploy.md`.
+**253** Manheim locations (`site_key='manheim'`) (Warehouse Rows 189 · Pods 4 · Office 8 · Basement 52),
+idempotent. On deploy run `db:setup` **then** `db:seed-manheim`. Shelves of other
+locations are added via the Locations page (single / bulk), under a saved location. See `deploy.md`.
+
+Tests: `e2e/locate-shoe-locations.spec.js`.

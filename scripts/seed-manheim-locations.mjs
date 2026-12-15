@@ -16,11 +16,14 @@ if (!process.env.DATABASE_URL) {
 }
 if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is not configured.'); process.exit(1); }
 
-const { buildLocationCode, pad2, SITE_PREFIXES } = await import('../api/_lib/locations.js');
+const { buildLocationCode, pad2, SITE_KEY_PREFIXES } = await import('../api/_lib/locations.js');
 const { bulkCreateLocations } = await import('../api/_lib/db.js');
 
-const WAREHOUSE = 'Manheim Main Shed';
-const SITE = SITE_PREFIXES[WAREHOUSE]; // MNH
+// The shelves belong to the saved location `manheim` (inbound_sites); `warehouse` is its name
+// as text (db:setup keeps it in step with the saved label).
+const SITE_KEY = 'manheim';
+const WAREHOUSE = 'Manheim (Main)';
+const SITE = SITE_KEY_PREFIXES[SITE_KEY]; // MNH
 
 // bay -> number of shelves (bottom→up). Insertion order = physical/print order.
 const STRUCTURE = [
@@ -51,7 +54,7 @@ for (const grp of STRUCTURE) {
     for (const n of grp.pods) {
       locations.push({
         code: buildLocationCode({ sitePrefix: SITE, areaPrefix: grp.prefix, bayCode: String(n), shelf: null }),
-        warehouse: WAREHOUSE, area: grp.area, bay: `Pod ${n}`, shelf: null, label: `Pod ${n}`, sort_order: sort++,
+        site_key: SITE_KEY, warehouse: WAREHOUSE, area: grp.area, bay: `Pod ${n}`, shelf: null, label: `Pod ${n}`, sort_order: sort++,
       });
     }
     continue;
@@ -60,7 +63,7 @@ for (const grp of STRUCTURE) {
     for (let s = 1; s <= shelves; s++) {
       locations.push({
         code: buildLocationCode({ sitePrefix: SITE, areaPrefix: grp.prefix, bayCode: bay, shelf: s }),
-        warehouse: WAREHOUSE, area: grp.area, bay, shelf: s, label: `${bay}-${pad2(s)}`, sort_order: sort++,
+        site_key: SITE_KEY, warehouse: WAREHOUSE, area: grp.area, bay, shelf: s, label: `${bay}-${pad2(s)}`, sort_order: sort++,
       });
     }
   }

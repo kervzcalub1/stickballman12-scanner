@@ -13,6 +13,7 @@
 // "committed" only ever grows and says nothing about what is on the shelf.
 import { sizeKey } from './shopifyCheck.js';
 import { statusLabel } from '../statuses.js';
+import { itemSiteKey } from './inboundSites.js';
 
 // The pair's own answer, from its record. `events` = item_events, oldest first.
 // tone: 'in' | 'out' | 'warn'.
@@ -22,6 +23,9 @@ export function pairVerdict(item, events = []) {
   // When it reached the status it is in now — the last change TO that status.
   const when = [...events].reverse().find((e) => e.type === 'status_change' && e.details?.status === st)?.created_at || null;
   const shelf = item.location_label || item.location_code || null;
+  // The warehouse location KEY (last counted at, else received at). The screen shows its
+  // saved name and falls back to `shelf` for a pair from before locations were recorded.
+  const site = itemSiteKey(item);
   if (st === 'sold' || st === 'shipped')
     return { tone: 'out', inInventory: false, headline: 'Not in inventory', detail: `Marked ${statusLabel(st)}`, when };
   if (st === 'used')
@@ -29,10 +33,10 @@ export function pairVerdict(item, events = []) {
   if (st === 'missing')
     return { tone: 'warn', inInventory: false, headline: 'Marked missing', detail: 'You’ve found it — tell the office so it can be set back to In Stock', when };
   if (st === 'pre_sold')
-    return { tone: 'warn', inInventory: true, headline: 'In inventory — pre-sold', detail: 'Already sold before it landed; held for its order', when, shelf };
+    return { tone: 'warn', inInventory: true, headline: 'In inventory — pre-sold', detail: 'Already sold before it landed; held for its order', when, shelf, site };
   if (st === 'issue')
-    return { tone: 'warn', inInventory: true, headline: 'In inventory — on hold', detail: 'An open Inbound Issue is holding it', when, shelf };
-  return { tone: 'in', inInventory: true, headline: 'In inventory', detail: statusLabel(st), when, shelf };
+    return { tone: 'warn', inInventory: true, headline: 'In inventory — on hold', detail: 'An open Inbound Issue is holding it', when, shelf, site };
+  return { tone: 'in', inInventory: true, headline: 'In inventory', detail: statusLabel(st), when, shelf, site };
 }
 
 // What Shopify holds for ONE size, across the listings actually for sale (ACTIVE).

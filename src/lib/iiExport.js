@@ -229,6 +229,10 @@ export function iiLine(row, { markup = DEFAULT_MARKUP, sizeFormat = 'ours' } = {
       return code && z ? `${code}|${z}` : `#${row.id}`;
     })(),
     costSource: source, location: row?.location_code || '', locations: row?.location_code ? [row.location_code] : [], status: row?.status || '',
+    // ON SCREEN ONLY (never a file column): the pair's warehouse location KEY (last counted at,
+    // else received at), and its shelf only when it has no such location (older stock).
+    sites: (row?.recount_site || row?.inbound_site) ? [row.recount_site || row.inbound_site] : [],
+    shelvesOnly: !(row?.recount_site || row?.inbound_site) && row?.location_code ? [row.location_code] : [],
     // Shoes only (owner, 2026-12-04). There is no category column, so the test is the SIZE: a pair
     // whose size is not a shoe size ("M", "XL", "6-12") is set aside and shown, in no file.
     notShoe: !isShoeSize(row?.size, { gender: row?.gender, name: row?.name }),
@@ -257,11 +261,13 @@ export function iiLines(rows, opts = {}) {
     const k = l.groupKey;
     let g = out.get(k);
     if (!g) {
-      g = { ...l, key: `c${l.ids[0]}`, ids: [], vins: [], locations: [], quantity: 0, costs: [], unitPrice: 0, gi: null, priceBasis: '' };
+      g = { ...l, key: `c${l.ids[0]}`, ids: [], vins: [], locations: [], sites: [], shelvesOnly: [], quantity: 0, costs: [], unitPrice: 0, gi: null, priceBasis: '' };
       out.set(k, g);
     }
     g.ids.push(...l.ids); g.vins.push(...l.vins); g.quantity += 1;
     for (const loc of l.locations) if (!g.locations.includes(loc)) g.locations.push(loc);
+    for (const s of l.sites) if (!g.sites.includes(s)) g.sites.push(s);
+    for (const s of l.shelvesOnly) if (!g.shelvesOnly.includes(s)) g.shelvesOnly.push(s);
     if (l.costSource !== 'none') g.costs.push(l.cost);
     if (l.unitPrice > g.unitPrice) { g.unitPrice = l.unitPrice; g.gi = l.gi; g.priceBasis = l.priceBasis; }
     if (!g.name && l.name) g.name = l.name;

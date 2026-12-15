@@ -12,6 +12,7 @@ import { eventLabel, dedupeEvents, eventPhotos } from '../lib/history.js';
 import { Icon, NavIcon } from './NavIcons.jsx';
 import { onLiveState } from '../lib/live.js';
 import { compareSizes } from '../lib/codes.js';
+import { itemSiteLabel } from '../lib/inboundSites.js';
 import { priceBasisChip } from '../lib/ph.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { AlertsPanel } from './AlertsPanel.jsx';
@@ -964,7 +965,7 @@ export function RemoveUnitsModal({ title, sku, units, exact = false, onClose, on
               {doomed.map((u) => (
                 <li key={u.vin}>
                   <span className="mono">{u.vin}</span>
-                  <span className="muted sm"> · {u.sku || '—'} · US {u.size || '—'}{u.batch_code ? ` · ${u.batch_code}${u.box_number != null ? ` box ${u.box_number}` : ''}` : ''}{u.location_code ? ` · ${u.location_code}` : ''}{u.status ? ` · ${statusLabel(u.status)}` : ''}</span>
+                  <span className="muted sm"> · {u.sku || '—'} · US {u.size || '—'}{u.batch_code ? ` · ${u.batch_code}${u.box_number != null ? ` box ${u.box_number}` : ''}` : ''}{(itemSiteLabel(u) || u.location_code) ? ` · ${itemSiteLabel(u) || u.location_code}` : ''}{u.status ? ` · ${statusLabel(u.status)}` : ''}</span>
                 </li>
               ))}
             </ul>
@@ -1016,7 +1017,7 @@ export function RemoveUnitsModal({ title, sku, units, exact = false, onClose, on
               {doomed.slice(0, 12).map((u) => (
                 <li key={u.vin}>
                   <span className="mono">{u.vin}</span>
-                  <span className="muted sm"> · US {u.size || '—'}{u.location_code ? ` · ${u.location_code}` : ''}{u.status ? ` · ${statusLabel(u.status)}` : ''}</span>
+                  <span className="muted sm"> · US {u.size || '—'}{(itemSiteLabel(u) || u.location_code) ? ` · ${itemSiteLabel(u) || u.location_code}` : ''}{u.status ? ` · ${statusLabel(u.status)}` : ''}</span>
                 </li>
               ))}
               {doomed.length > 12 && <li className="muted sm">…and {doomed.length - 12} more</li>}

@@ -24,6 +24,8 @@ import { Icon } from '../components/NavIcons.jsx';
 import { PH_DATE, PH_DATETIME } from '../lib/format.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { stickerState } from '../lib/stickerState.js';
+import { inboundSiteLabel } from '../lib/inboundSites.js';
+import { useInboundSites } from '../hooks.js';
 import { pairVerdict, shopifyForSize, shopifySizes, countResult, entryVia } from '../lib/stockCheck.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -266,6 +268,7 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
 }
 
 function Answer({ a, busy, vinOnly, onVinOnly, onPickSize, onRecheck, onCount }) {
+  useInboundSites();   // the saved location names
   const { shoe, pair, sticker, shopify } = a;
   const verdict = pair ? pairVerdict(pair, pair.events) : null;
   const st = !pair && sticker ? stickerState(sticker) : null;
@@ -288,7 +291,7 @@ function Answer({ a, busy, vinOnly, onVinOnly, onPickSize, onRecheck, onCount })
           <div className="muted sm">
             <span className="mono">{pair.vin}</span> · {verdict.detail}
             {verdict.when ? ` · ${PH_DATE.format(new Date(verdict.when))} EST` : ''}
-            {verdict.shelf ? ` · shelf ${verdict.shelf}` : ''}
+            {verdict.site ? ` · ${inboundSiteLabel(verdict.site)}` : verdict.shelf ? ` · shelf ${verdict.shelf}` : ''}
           </div>
         </div>
       )}

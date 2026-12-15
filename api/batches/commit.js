@@ -24,7 +24,7 @@ import { registerWarehouseTracking } from '../_lib/tracking.js';
 import { enrichGlobalIndicators, normalizeItems, toCost, parseUnitIssues } from '../_lib/intake.js';
 import { normalizeLocationCode } from '../_lib/locations.js';
 import { VIN_RE, duplicateVin } from '../_lib/vins.js';
-import { cleanInboundSite } from '../../src/lib/inboundSites.js';
+import { cleanInboundSite } from '../_lib/inbound-sites.js';
 
 const MAX_ITEMS = 2000;
 
@@ -152,7 +152,7 @@ export default async function handler(req, res) {
   // every pair (the old behaviour, and still the common one), 'some' holds only the
   // shoes the warehouse marked on the cart.
   // Where it was received (Receiving, Step 1). The screen requires it; an unknown value is refused.
-  const inboundSite = isShipment ? cleanInboundSite(header.inboundSite) : null;
+  const inboundSite = isShipment ? await cleanInboundSite(header.inboundSite) : null;
   if (isShipment && header.inboundSite && !inboundSite)
     return send(res, 400, { ok: false, error: 'Pick where you are inbounding from.' });
   const preSell = isShipment && header.preSell === true;

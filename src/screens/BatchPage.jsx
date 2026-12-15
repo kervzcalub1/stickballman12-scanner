@@ -17,7 +17,7 @@ import { estTime } from '../lib/format.js';
 import { issueTypeLabel } from '../lib/constants.js';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { useQueryParam } from '../lib/urlstate.js';
-import { useLive } from '../hooks.js';
+import { useLive, useInboundSites } from '../hooks.js';
 import { ReceivingEvidence } from '../components/ReceivingEvidence.jsx';
 import { AuditTake } from '../components/AuditTake.jsx';
 import { evidenceCount } from '../lib/receivingEvidence.js';
@@ -57,6 +57,7 @@ function AuditChip({ b }) {
 // (po/link-batch allows both), so it is NOT tied to `readOnly`.
 const NO_ITEMS = [];
 export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenPo = null, onHome, onSignOut, readOnly = false, canAudit = !readOnly, canLinkPo = true, onlineOrderHref = (id) => `/online-orders?o=${id}` }) {
+  useInboundSites();   // the saved location names; re-renders when they load, so "Inbounded from" is never a bare key
   const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const [open, setOpen] = useState(null);     // open batches
   const [recent, setRecent] = useState(null); // { batches, total, page, pageSize }

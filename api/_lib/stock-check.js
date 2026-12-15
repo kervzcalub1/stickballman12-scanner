@@ -35,6 +35,7 @@ export async function resolveStockCode(code, size = '') {
         events: (d.events || []).filter((e) => e.type === 'status_change')
           .map((e) => ({ type: e.type, details: { status: e.details?.status }, created_at: e.created_at })),
         location_label: it.location_label || null, location_code: it.location_code || null,
+        inbound_site: it.inbound_site || null, recount_site: it.recount_site || null,
       };
       shoe = { sku: it.sku || null, size: it.size || null, name: it.name || null, image: null };
     } else {

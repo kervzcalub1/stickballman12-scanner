@@ -13,7 +13,8 @@ import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
 import { ShopifyCheckButton } from '../components/ShopifyCheck.jsx';
 import { Icon } from '../components/NavIcons.jsx';
-import { useUnsavedGuard, useMediaQuery, useLive } from '../hooks.js';
+import { useUnsavedGuard, useMediaQuery, useLive, useInboundSites } from '../hooks.js';
+import { itemSiteLabel } from '../lib/inboundSites.js';
 import { groupPhRows } from '../lib/ph.js';
 import { isCameraReread, isLocationCode, isRollVin, isUpcCode, isVinCode } from '../lib/codes.js';
 import UpcCheck from '../components/UpcCheck.jsx';
@@ -140,7 +141,7 @@ function ScanSession({ rows, onOpen, onUndo, onClear }) {
                       <>
                         <span className="scan-row-name">{r.item.name || r.item.sku || '—'}</span>
                         <span className="muted sm">
-                          {[r.item.sku, r.item.size ? `size ${r.item.size}` : '', r.item.location_label || 'no shelf']
+                          {[r.item.sku, r.item.size ? `size ${r.item.size}` : '', itemSiteLabel(r.item) || r.item.location_label || 'no shelf']
                             .filter(Boolean).join(' · ')}
                         </span>
                       </>
@@ -222,6 +223,7 @@ function StickerResult({ info, onOpenItem }) {
 // Move to shelf. Those endpoints stay warehouse-only server-side, so this flag hides
 // buttons that would 403 rather than granting anything (docs/context/inventory.md).
 export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome, onSignOut, canEditStock = true }) {
+  useInboundSites();   // the saved location names: re-render when they load or one is added
   const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const today = estToday();
   const [mode, setMode] = useState('list'); // 'list' | 'detail'
@@ -940,7 +942,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       )}
                     </dd></div>
                     <div><dt>Status</dt><dd><StatusPill status={it.status} /></dd></div>
-                    <div><dt>Location</dt><dd>{it.location_code
+                    <div><dt>Location</dt><dd>{itemSiteLabel(it)
+                      ? <span className="loc-chip" data-testid="item-site" title={it.location_code ? `Shelf on file: ${it.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(it)}</span>
+                      : it.location_code
                       ? <span className="loc-chip" title={it.location_code}><Icon name="pin" /> {it.location_warehouse ? `${it.location_warehouse} · ` : ''}{it.location_label || it.location_code}</span>
                       : <span className="muted">Not shelved</span>}</dd></div>
                     <div><dt>Batch</dt><dd>{it.batch_code || '—'}</dd></div>
@@ -1066,11 +1070,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const groups = !shipment ? groupPhRows(rows) : batchSections(rows).flatMap((sec) =>
     groupPhRows(sec.rows).map((g, i) => ({ ...g, key: `${sec.key}|${g.key}`, _head: i === 0 ? sec : null })));
   const groupItems = (g) => rows.filter((r) => g.vins.includes(r.vin));
-  // Compact shelf summary for a merged row: one code, "N shelves", or null.
-  const groupLoc = (g) => {
-    const locs = [...new Set(groupItems(g).map((r) => r.location_code).filter(Boolean))];
-    return locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} shelves`;
+  // Where a pair is, as shown: its warehouse location (last counted at, else received at —
+  // itemSiteLabel), else the shelf it has (stock from before locations were recorded).
+  const placeOf = (r) => itemSiteLabel(r) || r.location_code || null;
+  const placesLabel = (list) => {
+    const locs = [...new Set(list.map(placeOf).filter(Boolean))];
+    return locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} locations`;
   };
+  // Compact summary for a merged row: one place, "N locations", or null.
+  const groupLoc = (g) => placesLabel(groupItems(g));
   const toggle = (vin) => setSel((s) => { const n = new Set(s); n.has(vin) ? n.delete(vin) : n.add(vin); return n; });
   const toggleAll = () => setSel((s) => (s.size === rows.length ? new Set() : new Set(rows.map((r) => r.vin))));
   const groupChecked = (g) => g.vins.every((v) => sel.has(v));
@@ -1117,8 +1125,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const size = sizePick[g.key] || null;
     const gItems = size ? allItems.filter((r) => String(r.size) === String(size)) : allItems;
     const n = gItems.length;
-    const locs = [...new Set(gItems.map((r) => r.location_code).filter(Boolean))];
-    const locLabel = locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} shelves`;
+    const locs = [...new Set(gItems.map(placeOf).filter(Boolean))];
+    const locLabel = placesLabel(gItems);
     const unshelved = gItems.filter(shelvable);
     const ticked = gItems.filter((r) => sel.has(r.vin));
     const batches = [...new Set(gItems.map((r) => r.batch_code).filter(Boolean))];
@@ -1202,7 +1210,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             {/* Which shipment this pair is from — the group mixes batches. */}
             {r.batch_code ? <span className="muted sm" title={r.tracking_number ? `Tracking ${r.tracking_number}` : undefined}>
               {r.batch_code}{r.box_number != null ? ` · box ${r.box_number}` : ''}{pairReceived(r) ? ` · ${pairReceived(r)}` : ''}</span> : null}
-            {r.location_code ? <span className="loc-chip sm" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
+            {itemSiteLabel(r) ? <span className="loc-chip sm" data-testid="unit-site" title={r.location_code ? `Shelf on file: ${r.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(r)}</span>
+              : r.location_code ? <span className="loc-chip sm" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
             {canEditStock && shelvable(r) && <button className="btn sm ghost" onClick={() => openShelve([r], r.name || g.name)} title="Place this unit on a shelf"><Icon name="pin" /> Shelve</button>}
             <button className="btn sm ghost" onClick={() => openDetail(r.vin)}>Details →</button>
           </div>
@@ -1352,7 +1361,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       <div className="dcard-line"><CopyText text={g.sku} className="muted">{g.sku || '—'}</CopyText><span>×{g.qty}</span><ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></div>
                       <button className="dcard-main" onClick={() => toggleRow(g.key)}>
                         <div className="dcard-line"><span className="muted sm"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></span></div>
-                        <div className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Shelf location"><Icon name="pin" /> {groupLoc(g)}</span>}</div>
+                        <div className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}</div>
                       </button>
                       {open && invDetail(g)}
                     </div>
@@ -1389,7 +1398,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                           <td className="inv-col-sku"><CopyText text={g.sku}>{g.sku || '—'}</CopyText></td>
                           <td className="ph-sizes"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></td>
                           <td className="inv-col-size"><b>×{g.qty}</b></td>
-                          <td className="inv-col-status"><span className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Shelf location"><Icon name="pin" /> {groupLoc(g)}</span>}<ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></span></td>
+                          <td className="inv-col-status"><span className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}<ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></span></td>
                         </tr>
                         {open && (
                           <tr className="inv-drow">

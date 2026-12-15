@@ -41,7 +41,7 @@ import { pubItem, pendingOut } from '../_lib/recount-view.js';
 import { resolveUpc } from '../upc-search.js';
 import { VIN_RE, ROLL_VIN_RE, duplicateVin } from '../_lib/vins.js';
 import { normalizeSize } from '../../src/lib/codes.js';
-import { cleanInboundSite, inboundSiteLabel } from '../../src/lib/inboundSites.js';
+import { cleanInboundSite, inboundSiteLabel } from '../_lib/inbound-sites.js';
 import { stickerStateForCount, stickerWithNoPair, statusAfterCount, sameSku, ADD_REASON_NEEDS } from '../../src/lib/recount.js';
 
 const STICKER_FIRST = 'Scan the sticker (VIN) first, then the box.';
@@ -107,7 +107,7 @@ export default async function handler(req, res) {
     // ── a sticker was scanned ──
     if (action === 'vin') {
       // Where the person is counting. Stored on the scan; the answer is recorded there.
-      const site = cleanInboundSite(body.site);
+      const site = await cleanInboundSite(body.site);
       if (!site) return send(res, 400, { ok: false, needSite: true, error: 'Pick where you are counting first.' });
       const vin = String(body.vin || '').trim().toUpperCase();
       if (!VIN_RE.test(vin)) return send(res, 400, { ok: false, error: 'That is not one of our stickers. Scan the SBM- sticker on the box.' });
@@ -153,7 +153,7 @@ export default async function handler(req, res) {
       const item = await recountItemByVin(p.vin);
       const state = stickerStateForCount(item, recount.id);
       if (state !== 'check') return stale(p, state);
-      const siteLabel = inboundSiteLabel(p.site);
+      const siteLabel = await inboundSiteLabel(p.site);
       const r = await recountCountItem({ recount, item, pending: p, siteLabel, checkedBy: 'eye', who });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
@@ -181,7 +181,7 @@ export default async function handler(req, res) {
       const upc = cleanUpc(body.upc);
       if (!upc) return send(res, 400, { ok: false, error: 'That is not a box barcode.' });
       if (!body.token) {
-        await log({ result: 'refused', upc, site: cleanInboundSite(body.site), note: 'box barcode scanned before the sticker' });
+        await log({ result: 'refused', upc, site: await cleanInboundSite(body.site), note: 'box barcode scanned before the sticker' });
         return send(res, 409, { ok: false, needSticker: true, error: STICKER_FIRST });
       }
       const p = await needPending(['check', 'blank', 'already', 'shipped', 'gone']);
@@ -234,7 +234,7 @@ export default async function handler(req, res) {
         image: /^https:\/\//.test(String(s.image || '')) ? String(s.image).slice(0, 500) : null,
         sameSkuAsOld: !!oldItem && sameSku(oldItem.sku, sku), oldVin: reason === 'not_in_system' ? p.vin : null,
       };
-      const siteLabel = inboundSiteLabel(p.site);
+      const siteLabel = await inboundSiteLabel(p.site);
       try {
         const r = await recountAddPair({ recount, pending: p, siteLabel, newVin, shoe, reason, oldItem, who });
         return send(res, 200, { ok: true, vin: r.vin, retired: r.retired,

@@ -2,7 +2,7 @@
 // answer (docs/context/recount.md). Shared by POST /api/recount/scan (the scan itself) and
 // GET /api/recount (a refresh brings the waiting card back).
 import { recountItemByVin } from './db.js';
-import { inboundSiteLabel } from '../../src/lib/inboundSites.js';
+import { inboundSiteLabel } from './inbound-sites.js';
 import { RECOUNT_PENDING_MINUTES } from '../../src/lib/recount.js';
 
 export const pubItem = (it) => (it ? {
@@ -21,12 +21,12 @@ export async function pendingOut(p, item = undefined) {
   if (!p) return null;
   const it = item === undefined ? await recountItemByVin(p.vin) : item;
   return {
-    token: p.token, state: p.state, vin: p.vin, site: p.site, siteLabel: inboundSiteLabel(p.site),
+    token: p.token, state: p.state, vin: p.vin, site: p.site, siteLabel: await inboundSiteLabel(p.site),
     expiresAt: new Date(new Date(p.created_at).getTime() + RECOUNT_PENDING_MINUTES * 60_000).toISOString(),
     ...(it ? { item: pubItem(it) } : {}),
     ...(p.state === 'already' && it ? { counted: {
       at: it.recounted_at, by: it.recounted_by, site: it.recount_site || null,
-      siteLabel: inboundSiteLabel(it.recount_site) || null, sameSite: it.recount_site === p.site,
+      siteLabel: (await inboundSiteLabel(it.recount_site)) || null, sameSite: it.recount_site === p.site,
     } } : {}),
     ...(p.state === 'gone' ? { sticker: p.detail || 'not_in_system' } : {}),
   };

@@ -23,6 +23,14 @@ access via `api/_lib/db.js` (tagged-template `sql` shim, parameterized).
 - **suppliers** (V6) — vendor names for the receiving dropdown: `name UNIQUE,
   created_by, created_at`. Seeded list + auto-saved custom names (the commit
   upserts whatever supplier was typed). Listed by `GET /api/suppliers`.
+- **inbound_sites** (2026-12-15) — the warehouse's places: `key PK, label (unique on
+  lower(label)), created_by, created_at`. The KEY is what `batches.inbound_site`,
+  `items.inbound_site`, `items.recount_site`, `recount_scans.site` and `recount_pending.site`
+  hold (no FK — plain text). Seeded with the four original keys (`ON CONFLICT DO NOTHING`);
+  rows are added from Receiving (`POST /api/inbound-sites`), never renamed or deleted by the
+  app. In `LIVE_TABLES`. db.js: `listInboundSites`, `addInboundSite`; server checks go through
+  `api/_lib/inbound-sites.js`. **Needs `db:setup` on prod before the code deploys** (without
+  the table the server falls back to the four seeded places, and adding one fails).
 - **product_photos** (V6) — per-SKU listing photos (files in Cloudflare R2):
   `sku, angle, url, source, created_by`. `angle ∈ side|diagonal|outsole|top|rear`
   (+ `extra1|extra2` for PH-only extra images). **`source ∈ 'warehouse'|'ph_edited'`**

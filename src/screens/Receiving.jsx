@@ -16,14 +16,14 @@ import { ListingPhotos, PhotoCountButton, invalidatePhotoCount } from '../compon
 import { DefectPhotos } from '../components/DefectPhotos.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { ManifestPrint } from '../components/ManifestPrint.jsx';
-import { useUnsavedGuard, useLive } from '../hooks.js';
+import { useUnsavedGuard, useLive, useInboundSites } from '../hooks.js';
+import { inboundSiteLabel, setInboundSites } from '../lib/inboundSites.js';
 import { isVinCode, isRollVin, isUpcCode, parseTrackingNumber, usSizeChart, compareSizes, isCameraReread, gsToMensSize } from '../lib/codes.js';
 import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
 import { opensCase, needsPairs } from '../lib/inboundIssues.js';
-import { INBOUND_SITES } from '../lib/inboundSites.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
@@ -606,6 +606,29 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     setShowAddSupplier(false);
     setNewSupplier('');
   }
+  // Add-new-location modal ("Inbounding from"). Unlike a supplier, the place is saved the
+  // moment it is added (POST /api/inbound-sites), so it is kept even if this receive is
+  // abandoned; then it is selected. The same name again (any letter case) selects the saved one.
+  const inboundSiteOptions = useInboundSites();
+  const [showAddSite, setShowAddSite] = useState(false);
+  const [newSite, setNewSite] = useState('');
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteError, setSiteError] = useState('');
+  const [renameSiteKey, setRenameSiteKey] = useState(null);   // null = adding a new place; a key = renaming that one
+  async function saveNewSite() {
+    const label = newSite.replace(/\s+/g, ' ').trim();
+    if (label.length < 2 || siteBusy) return;
+    setSiteBusy(true); setSiteError('');
+    try {
+      const r = renameSiteKey ? await api.renameInboundSite(renameSiteKey, label) : await api.addInboundSite(label);
+      setInboundSites(r.sites);            // the dropdown has it before it is selected
+      setH('inboundSite', r.site.key);
+      setShowAddSite(false); setNewSite('');
+    } catch (e) {
+      if (e.unauthorized) { onSignOut?.(); return; }
+      setSiteError(e.message || 'Could not save the location. Try again.');
+    } finally { setSiteBusy(false); }
+  }
   // Supplier dropdown options: seeded list + auto-saved custom names (Feature 1).
   // Falls back to the static SUPPLIERS constant if the fetch fails.
   const [supplierOptions, setSupplierOptions] = useState(SUPPLIERS);
@@ -1146,6 +1169,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     navBack.current = () => {
       if (issueEditorVin) { closeIssueEditor(); return true; }
       if (showAddSupplier) { setShowAddSupplier(false); return true; }
+      if (showAddSite) { if (!siteBusy) setShowAddSite(false); return true; }
       if (pendingSwitch) { setPendingSwitch(null); return true; }
       if (showAdd) { closeAddItem(); return true; }
       if (photoSku) { closePhotoModal(); return true; }
@@ -1162,7 +1186,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       return false;
     };
     return () => { if (navBack) navBack.current = null; };
-  }, [navBack, issueEditorVin, unitIssues, showAddSupplier, pendingSwitch, showAdd, photoSku, scanCam, scanTracking, showPrefs, showConfirm, result, printLabels, tab, step, isMultiBoxNew, activeBatch, activeSlot]);
+  }, [navBack, issueEditorVin, unitIssues, showAddSupplier, showAddSite, siteBusy, pendingSwitch, showAdd, photoSku, scanCam, scanTracking, showPrefs, showConfirm, result, printLabels, tab, step, isMultiBoxNew, activeBatch, activeSlot]);
 
   // Short audible + haptic confirmation that a box registered.
   function scanFeedback(kind) {
@@ -3040,9 +3064,21 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   )}
                   {!noShipment && (
                     <label>Inbounding from *
-                      <select value={header.inboundSite} onChange={(e) => setH('inboundSite', e.target.value)} data-testid="inbound-site">
+                      <select value={header.inboundSite} data-testid="inbound-site"
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '__add__') { setRenameSiteKey(null); setNewSite(''); setSiteError(''); setShowAddSite(true); } // open the add-location modal
+                          else if (v === '__rename__') { setRenameSiteKey(header.inboundSite); setNewSite(inboundSiteLabel(header.inboundSite)); setSiteError(''); setShowAddSite(true); }
+                          else setH('inboundSite', v);
+                        }}>
                         <option value="">Select where you are inbounding from…</option>
-                        {INBOUND_SITES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                        {inboundSiteOptions.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                        {/* A place picked earlier that the list no longer carries still shows. */}
+                        {header.inboundSite && !inboundSiteOptions.some((s) => s.key === header.inboundSite)
+                          && <option value={header.inboundSite}>{inboundSiteLabel(header.inboundSite)}</option>}
+                        <option value="__add__">+ Add new location</option>
+                        {header.inboundSite && inboundSiteOptions.some((s) => s.key === header.inboundSite)
+                          && <option value="__rename__">✎ Rename "{inboundSiteLabel(header.inboundSite)}"</option>}
                       </select>
                     </label>
                   )}
@@ -4269,6 +4305,29 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <div className="modal-actions">
                 <button type="button" className="btn ghost" onClick={() => setShowAddSupplier(false)}>Cancel</button>
                 <button type="submit" className="btn primary" disabled={!newSupplier.trim()}>Add supplier</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showAddSite && (
+        <div className="modal-overlay" onClick={() => { if (!siteBusy) setShowAddSite(false); }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={renameSiteKey ? 'Rename location' : 'Add new location'} onClick={(e) => e.stopPropagation()}>
+            <h3 className="modal-title">{renameSiteKey ? 'Rename location' : 'Add new location'}</h3>
+            <form onSubmit={(e) => { e.preventDefault(); saveNewSite(); }}>
+              <label>Location name
+                {/* No autoFocus, for the same iOS keyboard reason as the supplier modal above. */}
+                <input value={newSite} maxLength={60} placeholder="e.g. Garage" data-testid="new-inbound-site"
+                  onChange={(e) => { setNewSite(e.target.value); setSiteError(''); }} />
+              </label>
+              <p className="muted sm mt">{renameSiteKey
+                ? 'Changes the name everywhere: every shipment and pair already filed under this location will show the new name.'
+                : 'Saved right away and picked for this shipment. Everyone will see it in this list.'}</p>
+              {siteError && <div className="error" role="alert">{siteError}</div>}
+              <div className="modal-actions">
+                <button type="button" className="btn ghost" disabled={siteBusy} onClick={() => setShowAddSite(false)}>Cancel</button>
+                <button type="submit" className="btn primary" disabled={siteBusy || newSite.trim().length < 2}>{siteBusy ? 'Saving…' : renameSiteKey ? 'Save name' : 'Add location'}</button>
               </div>
             </form>
           </div>

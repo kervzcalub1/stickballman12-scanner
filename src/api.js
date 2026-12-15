@@ -295,6 +295,10 @@ export const api = {
   mensFor: (sku, name = '') => get(`/api/items/mens-for?sku=${encodeURIComponent(sku)}${name ? `&name=${encodeURIComponent(name)}` : ''}`),
   // v4 — receiving / batches
   suppliers: () => get('/api/suppliers'),
+  // Warehouse locations ("Inbounding from" / "Counting at"): the saved list, and add one.
+  inboundSites: () => get('/api/inbound-sites'),
+  addInboundSite: (label) => post('/api/inbound-sites', { label }),
+  renameInboundSite: (key, label) => post('/api/inbound-sites', { key, label }),
   checkTracking: (tracking, exceptBatch = null) => get(`/api/batches/check-tracking?tracking=${encodeURIComponent(tracking)}${exceptBatch ? `&exceptBatch=${encodeURIComponent(exceptBatch)}` : ''}`),
   trackingDuplicates: (params = {}) => get(`/api/tracking-duplicates?${new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()}`),
   setTrackingDuplicate: (id, handled, note) => post('/api/tracking-duplicates', { id, handled, note }),

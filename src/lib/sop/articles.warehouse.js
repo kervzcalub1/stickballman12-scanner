@@ -298,7 +298,7 @@ export const WAREHOUSE_ARTICLES = [
     when: 'Only on a count day, after an admin has started the count (the first is December 30 and 31, 2026).',
     steps: [
       { do: 'Home → Shelves & Stock → Recount.' },
-      { do: 'At the top, pick where you are counting under "Counting at" (Manheim, Up to Hill, Kready\'s Farm or Cristine\'s Section). It stays until you change it.', note: 'You do not scan the shelf. The location shows in a big coloured bar at the top. Check it every time you move. To change it, tap "Change".' },
+      { do: 'At the top, pick where you are counting under "Counting at" (for example Manheim, Up to Hill, Kready\'s Farm or Cristine\'s Section). It stays until you change it.', note: 'You do not scan the shelf. The location shows in a big coloured bar at the top. Check it every time you move. To change it, tap "Change". A location that is not in the list is added on the Receiving page: "Inbounding from" → "+ Add new location".' },
       { do: 'New stock (the pair already has a sticker): scan the sticker (VIN). The screen shows the shoe, the SKU and the size that sticker belongs to. Nothing is counted yet.' },
       { do: 'Look at the pair in your hand. Same shoe and same size as the screen? Tap "Same shoe, same size — count it". The screen turns green and says "Counted". Take the next pair.' },
       { do: 'Not the same shoe, or not the same size? Tap "Different shoe or size". Scan the box barcode, cover or peel off the old sticker, put a new 1ID sticker from the roll on the box, and scan the new sticker.' },

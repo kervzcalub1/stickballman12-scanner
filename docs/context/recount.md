@@ -19,7 +19,11 @@ everything counted is relisted by one bulk upload (`ii-export.md`).
 
 ## Owner decisions, 2026-12-15 (after talking to the warehouse)
 - **No shelf scan.** The warehouse said scanning the shelf does not help them. The counter
-  picks a **location** instead (one of the four `INBOUND_SITES`, `src/lib/inboundSites.js`).
+  picks a **location** instead (the saved list `inbound_sites` — the same one as Receiving's
+  "Inbounding from", `useInboundSites()`; since 2026-12-15 the warehouse adds a location from
+  Receiving, there is no add button here; `scan` / `move_site` check a key against the table
+  through `api/_lib/inbound-sites.js`). The banner colour of an added location comes from
+  `ADDED_COLOURS` in `Recount.jsx`; the Close tab's tile reads "n / <saved locations>".
   The count records where a pair was seen; it never puts a pair on a shelf or takes it off.
 - **New stock / old stock.** New stock = the sticker (VIN) is already in the system. Old stock
   = a blank pre-printed 1ID roll sticker put on an old, unstickered pair.

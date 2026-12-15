@@ -6,6 +6,7 @@ import { toCsv } from './manifestCsv.js';
 import { estDate, estClock } from './format.js';
 import { statusLabel } from '../statuses.js';
 import { countResult } from './stockCheck.js';
+import { itemSiteLabel } from './inboundSites.js';
 import { tablePdf } from './presellReport.js';
 
 const VERDICT = { in: 'In inventory', out: 'Not in inventory', warn: 'Check', gone: 'Sticker on no pair', unknown: 'Unknown code' };
@@ -91,7 +92,9 @@ export function receivedRows(items) {
     from: it.supplier_name || it.origin || '', po: it.po_code || '',
     box: it.box_number != null ? `Box ${it.box_number}` : '',
     tracking: it.box_tracking || it.batch_tracking || '',
-    status: it.status ? statusLabel(it.status) : '', location: it.location_code || '',
+    status: it.status ? statusLabel(it.status) : '',
+    // The pair's warehouse location (last counted at, else received at); the shelf for older stock.
+    location: itemSiteLabel(it) || it.location_code || '',
   }));
 }
 // How many pairs, in how many shipments: the line above the list and the PDF's summary.
@@ -102,7 +105,7 @@ export function receivedCsv(items) {
   return toCsv([
     ['date', 'Date (EST)'], ['time', 'Time'], ['by', 'Received by'], ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['name', 'Name'],
     ['batch', 'Batch'], ['kind', 'Type'], ['from', 'Supplier / store'], ['po', 'PO'], ['box', 'Box'], ['tracking', 'Tracking'],
-    ['status', 'Status now'], ['location', 'Shelf'],
+    ['status', 'Status now'], ['location', 'Location'],
   ], receivedRows(items));
 }
 export async function receivedPdf(items, { from, to, who, generatedAt }) {
@@ -116,7 +119,7 @@ export async function receivedPdf(items, { from, to, who, generatedAt }) {
       ['PO', 20], ['Status now', 26]],
     cells: rs.map((r) => [`${r.date} ${r.time}`, r.by, r.vin, r.sku, r.name, r.size, `${r.batch}${r.box ? ` ${r.box}` : ''}`, r.from || '-',
       r.po || '-', r.status]),
-    footer: 'Every pair scanned in at receiving, under the person who saved it. Tracking numbers and shelves are in the CSV.',
+    footer: 'Every pair scanned in at receiving, under the person who saved it. Tracking numbers and locations are in the CSV.',
   });
 }
 

@@ -62,6 +62,8 @@ export default async function handler(req, res) {
         vin: r.vin, size: r.size, status: r.status, upc: r.upc,
         name: r.name, sku: r.sku, colorway: r.colorway,
         withBox: r.with_box, locationCode: r.location_code,
+        // The pair's warehouse location: last counted at, else received at (src/lib/inboundSites.js).
+        site: r.recount_site || r.inbound_site || null,
       })),
     });
   } catch (e) {

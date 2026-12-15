@@ -23,7 +23,7 @@ nothing is written to Shopify. No table, no `db:setup`.
    catalogue (`shopifyCopyForSkus`). Still nothing → the row says "Shopify shows no style code".
 5. Our pairs of those style codes are read in one query and paired by `matchSold`.
 6. **Download CSV** = the rows on screen (after the search box and the Show filter), columns in
-   the owner's order: **Shoe name, SKU, Size, Inbounded (EST), Inbounded by**, then Shelf, 1ID,
+   the owner's order: **Shoe name, SKU, Size, Inbounded (EST), Inbounded by**, then Location (the pair's warehouse location, else its shelf — `inventory.md`), 1ID,
    Pair status, Pairs on hand in this size, Batch, Supplier, Shopify order, Sold on, Ordered
    (EST), Order shipped, Note. File name `sold-pairs-<from>[-to-<to>].csv`.
 

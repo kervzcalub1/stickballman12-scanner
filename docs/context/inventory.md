@@ -257,6 +257,35 @@ still opens the pair). Note for anyone writing tests here: **the detail view has
 - Photos are per-SKU (`product_photos`, R2); see `ph-report.md` for the shared
   `ShoeThumb`/`PhotosModal` and the server-side zip (`api/_lib/zip.js`).
 
+## Warehouse location instead of the shelf (2026-12-15)
+Owner: *"since we require warehouse to select their location, instead of showing which shelf
+the shoe was stored, show the warehouse location they are."* A pair's **warehouse location**
+= `items.recount_site` (where it was last counted) else `items.inbound_site` (where it was
+received) — `itemSiteKey` / `itemSiteLabel` in `src/lib/inboundSites.js`; names come from the
+saved list (`useInboundSites()`, `receiving.md` item 0). Wherever a person is SHOWN where a
+pair is, that name is shown; **a pair with no location on record (everything received before
+2026-12-14) still shows the shelf it has**, and one with neither keeps the screen's old empty
+wording. Switched:
+- Inventory: the row chip (one name, or "N locations"), the opened row's Location line, each
+  pair's chip (`data-testid="unit-site"`; the shelf code stays in its tooltip), the pair card's
+  Location row (`item-site`), a rapid-scan line, the Remove pairs list.
+- Stock Check (the pair's verdict line; `pairVerdict` returns `site` = the key beside `shelf`).
+- Sold Pairs: the column, search, CSV and Excel — header **Location** (was Shelf); rows carry
+  `site` (key) beside `shelf`, `soldWhere(r)` picks.
+- My Scans → Received: the line under the status, and the CSV column **Location** (was Shelf).
+- Box Labels: the found pair's line and the "pick a VIN" list.
+- II Export: the on-screen column **Location** only — the exported file is unchanged.
+
+Server reads that now return `inbound_site` / `recount_site`: `queryItems`, `findStockByCode`
+(`items/find` → `site`), `listItemsForStyleKeys`, `listReceivedItems`, `listIiExportItems`,
+stock-check's pair (`getItemByVin` already had them).
+
+**Not changed, on purpose:** shelving itself (Locations page, Shelve, Move to shelf,
+`needs_shelf`, `location_code` writes), search by shelf code, the Recount lists' "Last shelf"
+/ "Shelf on file" columns (they sit beside a Location column and mean the shelf), the
+advisor's tools (they hand the model the raw row), empty-box shelves (Box Stock / No Box).
+The pick list, the PH grid, Inbound Issues and the Recount card show no shelf at all.
+
 ## Status editing
 - Per-group dropdown + Save → `bulkStatus(vins, status)`.
 - Selling/shipping a unit auto-delists it (clears II/AL/SX/SH) — see `statuses.md`.

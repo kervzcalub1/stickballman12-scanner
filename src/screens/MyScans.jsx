@@ -9,12 +9,13 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, DateRangeBar } from '../components/common.jsx';
-import { useLive } from '../hooks.js';
+import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryDateRange, useQueryParam } from '../lib/urlstate.js';
 import { rangeOf, estDate, estTime } from '../lib/format.js';
 import { scanRows, countRows, countTotals, receivedRows, receivedTotals } from '../lib/scanReport.js';
 
 export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
+  useInboundSites();   // the saved location names, for the Received tab
   const admin = user?.role === 'admin' || user?.role === 'superadmin';
   const ph = user?.role === 'ph_team';
   // PH never scans pairs in, so "Mine" would always be empty for them.
@@ -113,7 +114,7 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
                     </div>
                     <div className="myscans-num myscans-status">
                       <span className="sm">{r.status}</span>
-                      {r.location && <span className="muted xs mono">{r.location}</span>}
+                      {r.location && <span className="muted xs">{r.location}</span>}
                     </div>
                   </li>
                 ))}

@@ -15,7 +15,7 @@ import {
   closeRecount, reopenRecount, recountExpirePending, recountPendingFor, recountMoveSite,
 } from './_lib/db.js';
 import { pendingOut } from './_lib/recount-view.js';
-import { cleanInboundSite, inboundSiteLabel } from '../src/lib/inboundSites.js';
+import { cleanInboundSite, inboundSiteLabel } from './_lib/inbound-sites.js';
 
 const EST_MINUTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
@@ -74,14 +74,14 @@ export default async function handler(req, res) {
 
     // The pairs one person counted at the wrong location go to the right one.
     if (body.action === 'move_site') {
-      const from = cleanInboundSite(body.from); const to = cleanInboundSite(body.to);
+      const from = await cleanInboundSite(body.from); const to = await cleanInboundSite(body.to);
       const username = String(body.username || '').trim().slice(0, 80);
       if (!username) return send(res, 400, { ok: false, error: 'Pick whose pairs to move.' });
       if (!from || !to || from === to) return send(res, 400, { ok: false, error: 'Pick the location they were counted at, and a different one to move them to.' });
       const since = body.since ? String(body.since) : null; const until = body.until ? String(body.until) : null;
       if ((since && !EST_MINUTE.test(since)) || (until && !EST_MINUTE.test(until)) || (since && until && since > until))
         return send(res, 400, { ok: false, error: 'The times are not right. Leave them empty to move everything.' });
-      const r = await recountMoveSite({ recount, username, from, to, fromLabel: inboundSiteLabel(from), toLabel: inboundSiteLabel(to),
+      const r = await recountMoveSite({ recount, username, from, to, fromLabel: await inboundSiteLabel(from), toLabel: await inboundSiteLabel(to),
         since, until, by: { username: user.username || '', name: by } });
       return send(res, 200, { ok: true, moved: r, progress: await recountProgress(recount, user.username) });
     }

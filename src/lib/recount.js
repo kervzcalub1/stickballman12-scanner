@@ -27,7 +27,30 @@ export const RECOUNT_NEW_PAIR_STATUS = 'needs_shelf';
 
 // Closing a count takes out every live pair nobody scanned. These are already not live
 // stock, or cannot wear a sticker to scan, so closing leaves them alone.
-export const RECOUNT_CLOSE_SKIP_STATUSES = ['sold', 'shipped', 'used', 'missing', 'returned', 'box_swap'];
+// `pre_sold` (2026-12-16): a pair sold before it landed is tied to a marketplace order. On
+// 2026-12-15 a close took 727 of them out, and a pair that is out drops off the pre-sell
+// worklist and its release, so the order stalls. A pre-sold pair that IS scanned is counted
+// like any other; one that is not scanned stays pre-sold.
+export const RECOUNT_CLOSE_SKIP_STATUSES = ['sold', 'shipped', 'used', 'missing', 'returned', 'box_swap', 'pre_sold'];
+/**
+ * May this count be closed, and how hard must the admin confirm? (2026-12-16: on 2026-12-15 a
+ * count was closed 39 seconds after it started with nothing scanned, and 21,438 pairs went
+ * out of stock on typing CLOSE.) Pure - the server enforces it, the screen shows the same.
+ *   blocked     a sentence: the close is refused (nothing has been counted)
+ *   needNumber  true when the pairs counted are under RECOUNT_CLOSE_SURE_SHARE of everything
+ *               in scope: the admin must also TYPE the number of pairs that will come out
+ *   share       counted / (counted + not scanned), 0..1
+ * No minimum share blocks a close: the owner expects a large part of the system's stock to be
+ * gone, so a low share can be the truth. It must only never happen by accident.
+ */
+export const RECOUNT_CLOSE_SURE_SHARE = 0.9;
+export function closeCheck({ counted = 0, remaining = 0 } = {}) {
+  const c = Math.max(0, Number(counted) || 0); const r = Math.max(0, Number(remaining) || 0);
+  const share = c + r ? c / (c + r) : 1;
+  if (c === 0 && r > 0) return { blocked: 'Nothing has been counted yet. A count with no pairs scanned cannot be closed.', needNumber: false, share };
+  return { blocked: null, needNumber: r > 0 && share < RECOUNT_CLOSE_SURE_SHARE, share };
+}
+
 // Empty shoe boxes are stock rows too (kind 'boxes'). They are not pairs.
 export const RECOUNT_SKIP_KINDS = ['boxes'];
 

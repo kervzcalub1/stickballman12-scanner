@@ -9,7 +9,7 @@ export const STATUSES = [
   { key: 'shipped',     label: 'Shipped',                    fg: '#86b3e6', bg: 'rgba(134,179,230,0.16)' },
   { key: 'sold',        label: 'Sold',                       fg: '#9aa0e0', bg: 'rgba(154,160,224,0.16)' },
   { key: 'returned',    label: 'Returned',                   fg: '#e9c46a', bg: 'rgba(233,196,106,0.14)' },
-  { key: 'missing',     label: 'Missing',                    fg: '#e08f8f', bg: 'rgba(224,143,143,0.14)' },
+  { key: 'missing',     label: 'Probably Sold',              fg: '#e08f8f', bg: 'rgba(224,143,143,0.14)' },
   { key: 'issue',       label: 'Issue',                      fg: '#e08f8f', bg: 'rgba(224,143,143,0.14)' },
   // Empty shoe boxes only: the carton went onto a pair and is spent. Terminal, so it
   // can never be shelved or handed out again (api/_lib/statuses.js).

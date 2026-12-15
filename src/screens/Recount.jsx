@@ -26,12 +26,12 @@ import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { isAdminRole } from '../lib/constants.js';
 import { isUpcCode, isLocationCode, isRollVin, isVinCode, compareSizes } from '../lib/codes.js';
-import { cleanInboundSite, inboundSiteLabel } from '../lib/inboundSites.js';
+import { cleanInboundSite, inboundSiteLabel, siteColour } from '../lib/inboundSites.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
-import { NEW_STICKER_REASONS, scanLine, toCsv } from '../lib/recount.js';
+import { NEW_STICKER_REASONS, scanLine, toCsv, closeCheck } from '../lib/recount.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -51,18 +51,14 @@ const siteName = (key) => inboundSiteLabel(key) || 'Location not recorded';
 // The banner's colour. The four first locations have theirs in styles.css (.rcn-where--<key>);
 // one added later takes the next of these, by its place in the list, so two locations side
 // by side in the list never share a colour.
-const ADDED_COLOURS = ['#ff6b6b', '#20c5c5', '#f06595', '#94d82d', '#ff922b', '#748ffc'];
-const SEEDED = ['manheim', 'up_to_hill', 'kreadys_farm', 'cristines_section'];
-function whereColour(key, list) {
-  if (SEEDED.includes(key)) return undefined;
-  const i = list.filter((x) => !SEEDED.includes(x.key)).findIndex((x) => x.key === key);
-  return { '--where': ADDED_COLOURS[(i < 0 ? 0 : i) % ADDED_COLOURS.length] };
-}
+// The banner colour of a location: the one palette in src/lib/inboundSites.js (the location
+// chip on Inventory uses the same colours).
+const whereColour = (key, list) => ({ '--where': siteColour(key, list) });
 
 function stageFromPending(p) {
   if (!p?.token) return null;
   const shoe = p.item ? { sku: p.item.sku, size: p.item.size, name: p.item.name, upc: p.item.upc, image: p.item.image } : {};
-  if (p.state === 'check') return { kind: 'check', token: p.token, item: p.item };
+  if (p.state === 'check') return { kind: 'check', token: p.token, item: p.item, shelfElsewhere: p.shelfElsewhere || null, siteLabel: p.siteLabel || '' };
   if (p.state === 'already') return { kind: 'already', token: p.token, item: p.item, counted: p.counted };
   if (p.state === 'blank') return { kind: 'new', reason: 'old_stock', token: p.token, newVin: p.vin, shoe: {} };
   if (p.state === 'shipped') return { kind: 'new', reason: 'shipped_on_shelf', token: p.token, oldVin: p.vin, shoe };
@@ -307,7 +303,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     setBusy(true);
     try {
       const r = await api.recountScan('count', { token: stageRef.current.token });
-      counted(`Counted · ${shoeWords(r.item)}${r.item.noBox ? ' · no box, take it to the No Box area' : ''}${r.counted?.wasMissing ? ' · it was marked Missing: it needs a shelf' : ''}`);
+      counted(`Counted · ${shoeWords(r.item)}${r.item.noBox ? ' · no box, take it to the No Box area' : ''}${r.counted?.wasMissing ? ' · it was marked Probably Sold: it needs a shelf' : ''}`);
     } catch (e) { fail(e); } finally { setBusy(false); }
   }
 
@@ -386,7 +382,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         not_found: [['VIN', 'vin'], ['SKU', 'sku'], ['Size', 'size'], ['Shoe', 'name'], ['Status before', (r) => statusLabel(r.status)], ['Last shelf', 'location_code'],
           ...(admin ? [['Cost', 'cost']] : []), ['Put back', (r) => (r.restored_at ? when(r.restored_at) : '')]],
         counted: [['VIN', 'vin'], ['SKU', 'sku'], ['Size', 'size'], ['Shoe', 'name'], ['Location', (r) => siteName(r.site)], ['Stock', (r) => (r.old_stock ? 'Old stock' : 'New stock')],
-          ['Status', (r) => statusLabel(r.status)], ['Shelf on file', 'location_code'], ...(admin ? [['Cost', 'cost']] : []), ['By', 'who'], ['When (EST)', (r) => when(r.recounted_at)]],
+          ['Status', (r) => statusLabel(r.status)], ['Shelf on file', 'location_code'], ['Shelf is at another location', (r) => (r.shelf_site ? siteName(r.shelf_site) : '')],
+          ...(admin ? [['Cost', 'cost']] : []), ['By', 'who'], ['When (EST)', (r) => when(r.recounted_at)]],
         changes: [['What', (r) => (r.result === 'retired' ? 'Old sticker removed' : r.reason === 'old_stock' ? 'Old stock added' : 'New sticker')], ['Why', (r) => NEW_STICKER_REASONS[r.reason] || r.reason || ''],
           ['VIN', 'vin'], ['Other VIN', 'replaced_vin'], ['SKU', 'sku'], ['Size', 'size'], ['Shoe', 'name'], ['Box barcode', 'upc'], ['Location', (r) => siteName(r.site)],
           ['Note', 'note'], ['By', 'who'], ['When (EST)', (r) => when(r.created_at)]],
@@ -489,6 +486,12 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
                 {stage.item.noBox && <p className="rcn-note">This pair has <b>no box</b>. It is counted, then take it to the No Box area.</p>}
                 {stage.item.held && <p className="rcn-note">This pair is <b>held for an open issue</b>. It is counted and stays held.</p>}
+                {stage.shelfElsewhere && (
+                  <p className="rcn-note rcn-note--warn" role="alert" data-testid="rcn-shelf-elsewhere">
+                    <b>Check where you are.</b> Our record has this pair on shelf {stage.shelfElsewhere.shelf || '—'} at <b>{stage.shelfElsewhere.siteLabel}</b>, and you are counting at <b>{stage.siteLabel}</b>.
+                    {' '}If you are at {stage.shelfElsewhere.siteLabel}, tap Cancel and change the location. If the pair really is here, count it.
+                  </p>
+                )}
                 <p className="rcn-note"><b>Look at the pair in your hand.</b> Is it this shoe, and this size? Nothing is counted until you tap.</p>
                 <div className="rcn-actions rcn-answer">
                   <button type="button" className="btn ok" disabled={busy} onClick={() => confirmSame(stage.item)}>✓ Same shoe, same size — count it</button>
@@ -577,6 +580,9 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <div className="rcn-tile"><span className="rcn-tile-n">{progress.replaced.toLocaleString()}</span><span>Stickers replaced</span></div>
                 <div className="rcn-tile"><span className="rcn-tile-n">{progress.retired.toLocaleString()}</span><span>Wrong stickers removed</span></div>
                 <div className="rcn-tile"><span className="rcn-tile-n">{progress.refused.toLocaleString()}</span><span>Scans not counted</span></div>
+                {progress.shelf_elsewhere > 0 && (
+                  <div className="rcn-tile warn" data-testid="rcn-shelf-elsewhere-n"><span className="rcn-tile-n">{progress.shelf_elsewhere.toLocaleString()}</span><span>Counted at one location, shelf on file at another — check the “Pairs counted” list</span></div>
+                )}
               </div>
             </section>
             <section className="card" aria-label="By location">
@@ -614,7 +620,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         )}
 
         {cur === 'close' && admin && data && (
-          <CloseTab recount={recount} progress={progress} onDone={load} onSignOut={onSignOut} onDownload={download} />
+          <CloseTab recount={recount} progress={progress} closing={data?.closing || null} onDone={load} onSignOut={onSignOut} onDownload={download} />
         )}
       </div>
 
@@ -676,10 +682,12 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
 }
 
 // Admin only: start a count, close it (the one step that takes pairs out of stock), undo a close.
-function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
+function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload }) {
   const siteList = useInboundSites();
   const [name, setName] = useState('Year-end 2026');
   const [word, setWord] = useState('');
+  const [num, setNum] = useState('');
+  const [undone, setUndone] = useState(null);   // what the last Undo did: { restored, shelfLost, skippedCount, skipped }
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
@@ -705,14 +713,14 @@ function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
               <div className="rcn-tile"><span className="rcn-tile-n">{money(sum.countedCost)}</span><span>Cost of counted pairs ({sum.countedNoCost.toLocaleString()} have no cost)</span></div>
               <div className="rcn-tile"><span className="rcn-tile-n">{money(sum.notFoundCost)}</span><span>Cost of pairs not found ({sum.notFoundNoCost.toLocaleString()} have no cost)</span></div>
             </div>
-            <p className="muted sm">Pairs not found are now <b>Missing</b>. A pair that turns up later goes back into stock when it is scanned onto a shelf.</p>
+            <p className="muted sm">Pairs not found are now <b>Probably Sold</b>. A pair that turns up later goes back into stock when it is scanned onto a shelf.</p>
             <div className="rcn-actions">
               <button type="button" className="btn ghost" onClick={() => onDownload('not_found', 'not-found')}>Download the not-found list</button>
               <button type="button" className="btn danger" disabled={busy}
                 onClick={async () => {
                   if (!window.confirm(`Open “${recount.name}” again? Every pair it took out goes back to what it was, unless it has changed since.`)) return;
                   const r = await act('reopen', { id: recount.id });
-                  if (r) setMsg(`Open again. ${r.restored} pairs were put back.`);
+                  if (r) { setUndone(r); setMsg(`Open again. ${r.restored.toLocaleString()} pairs were put back.`); }
                 }}>Undo the close</button>
             </div>
           </section>
@@ -733,8 +741,28 @@ function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
     );
   }
 
+  // The same rule the server enforces (closeCheck): the screen only shows it.
+  const chk = closeCheck(progress);
+  const pct = Math.floor(chk.share * 100);
+  const numOk = !chk.needNumber || num.replace(/[^\d]/g, '') === String(progress.remaining);
+  const siteWords = (k) => (k ? (siteList.find((x) => x.key === k)?.label || k) : 'No location on record');
   return (
     <>
+      {undone && (undone.skippedCount > 0 || undone.shelfLost > 0) && (
+        <section className="card" aria-label="What the undo did" data-testid="rcn-undone">
+          <div className="rcn-pair-head">The undo put back {undone.restored.toLocaleString()} pairs</div>
+          {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back as <b>Needs Shelf</b>: their shelf was removed, or now belongs to another location.</p>}
+          {undone.skippedCount > 0 && (
+            <>
+              <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} pairs were NOT put back</b>, because they changed after the close. They are as they are now:</p>
+              <ul className="rcn-skipped">
+                {undone.skipped.map((s) => <li key={s.vin}><b>{s.vin}</b> · {s.sku || '—'} · {s.size || '—'} · now {s.status === 'removed' ? 'removed from the system' : statusLabel(s.status)}</li>)}
+              </ul>
+              {undone.skippedCount > undone.skipped.length && <p className="muted sm">Showing the first {undone.skipped.length}. The not-found list (CSV) has every one: the rows with no “Put back” time.</p>}
+            </>
+          )}
+        </section>
+      )}
       <section className="card rcn-pair--warn" aria-label="Close the count">
         <div className="rcn-pair-head">Close “{recount.name}”</div>
         <div className="rcn-tiles">
@@ -742,19 +770,51 @@ function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
           <div className="rcn-tile warn"><span className="rcn-tile-n">{progress.remaining.toLocaleString()}</span><span>Not scanned — closing takes these out</span></div>
           <div className="rcn-tile"><span className="rcn-tile-n">{progress.sites.filter((x) => x.site).length} / {siteList.length}</span><span>Locations with a scan</span></div>
         </div>
-        <p className="rcn-note">Closing marks every pair that nobody scanned as <b>Missing</b> and takes it off its shelf. Sold and shipped pairs are not touched. Close only when every location is done.</p>
+        <p className="rcn-note" data-testid="rcn-close-share"><b>{pct}% counted</b> — {progress.counted.toLocaleString()} of {(progress.counted + progress.remaining).toLocaleString()} pairs.</p>
+        <p className="rcn-note">Closing marks every pair that nobody scanned as <b>Probably Sold</b> and takes it off its shelf. Sold, shipped and pre-sold pairs are not touched. Close only when every location is done.</p>
+        {closing && progress.remaining > 0 && (
+          <div className="rcn-preview" data-testid="rcn-close-preview">
+            <div>
+              <div className="rcn-preview-head">What closing takes out, by status</div>
+              <ul>{closing.byStatus.map((r) => <li key={r.status}><span>{statusLabel(r.status)}</span><b>{r.n.toLocaleString()}</b></li>)}</ul>
+            </div>
+            <div>
+              <div className="rcn-preview-head">…and by location on record</div>
+              <ul>{closing.bySite.map((r) => <li key={r.site || '~'}><span>{siteWords(r.site)}</span><b>{r.n.toLocaleString()}</b></li>)}</ul>
+            </div>
+          </div>
+        )}
         <div className="rcn-actions">
           <button type="button" className="btn ghost" onClick={() => onDownload('remaining', 'not-scanned')}>Download the not-scanned list first</button>
         </div>
-        <label className="rcn-field">Type CLOSE to confirm
-          <input value={word} autoCapitalize="characters" onChange={(e) => setWord(e.target.value)} placeholder="CLOSE" />
-        </label>
-        <div className="rcn-actions">
-          <button type="button" className="btn danger" disabled={busy || word.trim().toUpperCase() !== 'CLOSE'}
-            onClick={async () => { const r = await act('close', { id: recount.id, confirm: word, expectNotFound: progress.remaining }); if (r) { setWord(''); setMsg('The count is closed.'); } }}>
-            {busy ? 'Closing…' : `Close the count — take ${progress.remaining.toLocaleString()} pairs out of stock`}
-          </button>
-        </div>
+        {chk.blocked ? (
+          <p className="rcn-note rcn-note--warn" role="alert" data-testid="rcn-close-blocked"><b>This count cannot be closed.</b> {chk.blocked}</p>
+        ) : (
+          <>
+            {chk.needNumber && (
+              <>
+                <p className="rcn-note rcn-note--warn" role="alert" data-testid="rcn-close-low">
+                  <b>Only {pct}% of the pairs have been counted.</b> Closing now takes <b>{progress.remaining.toLocaleString()}</b> pairs out of stock. If that is not what you mean, do not close.
+                </p>
+                <label className="rcn-field">Type the number of pairs that will be taken out ({progress.remaining.toLocaleString()})
+                  <input value={num} inputMode="numeric" onChange={(e) => setNum(e.target.value)} placeholder={String(progress.remaining)} data-testid="rcn-close-number" />
+                </label>
+              </>
+            )}
+            <label className="rcn-field">Type CLOSE to confirm
+              <input value={word} autoCapitalize="characters" onChange={(e) => setWord(e.target.value)} placeholder="CLOSE" />
+            </label>
+            <div className="rcn-actions">
+              <button type="button" className="btn danger" disabled={busy || word.trim().toUpperCase() !== 'CLOSE' || !numOk}
+                onClick={async () => {
+                  const r = await act('close', { id: recount.id, confirm: word, expectNotFound: progress.remaining, confirmNumber: num });
+                  if (r) { setWord(''); setNum(''); setUndone(null); setMsg('The count is closed.'); }
+                }}>
+                {busy ? 'Closing…' : `Close the count — take ${progress.remaining.toLocaleString()} pairs out of stock`}
+              </button>
+            </div>
+          </>
+        )}
       </section>
       {err && <div className="error">{err}</div>}
       {msg && <div className="rcn-flash rcn-flash--ok">{msg}</div>}

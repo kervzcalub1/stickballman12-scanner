@@ -19420,7 +19420,7 @@ export async function startRecount(name, by) {
 const RECOUNT_ITEM_SQL = `
   SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.image_url, i.status, i.with_box, i.cost, i.gender,
          i.location_id, i.location_code, i.recount_id, i.recounted_at, i.recounted_by, i.recount_missing_id,
-         i.recount_site, b.kind, l.label AS location_label
+         i.recount_site, b.kind, l.label AS location_label, l.site_key AS shelf_site
     FROM items i
     LEFT JOIN batches b ON b.id = i.batch_id
     LEFT JOIN locations l ON l.id = i.location_id`;
@@ -19755,11 +19755,32 @@ export async function recountProgress(rc, username = null) {
   ]);
   const bySite = sites.map((r) => ({ ...r, new_stock: r.pairs - r.old_stock }));
   const oldStock = bySite.reduce((n, r) => n + r.old_stock, 0);
+  // Counted at one location while the shelf on file belongs to another: either the counter
+  // had the wrong location picked, or the pair moved and its shelf is stale. Never silent.
+  const [{ n: shelfElsewhere }] = await rawQuery(`
+    SELECT count(*)::int AS n FROM items i JOIN locations l ON l.id = i.location_id
+     WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used')
+       AND l.site_key IS NOT NULL AND nullif(i.recount_site, '') IS NOT NULL AND l.site_key <> i.recount_site`, [rc.id]);
   return {
-    counted: tot.counted, remaining: tot.remaining, ...scans,
+    counted: tot.counted, remaining: tot.remaining, shelf_elsewhere: shelfElsewhere, ...scans,
     old_stock: oldStock, new_stock: tot.counted - oldStock,
     sites: bySite, people, mine, my_sites: mySites,
   };
+}
+
+/**
+ * What a close would take out RIGHT NOW, split so the admin can see it before confirming:
+ * by status and by the location each pair is on record at (the ITEM_SITE_SQL rule; '' = no
+ * location on record). Same scope as the close itself. -> { byStatus:[{status,n}], bySite:[{site,n}] }
+ */
+export async function recountClosePreview(rc) {
+  const from = `FROM items i LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN locations l ON l.id = i.location_id
+                WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}`;
+  const [byStatus, bySite] = await Promise.all([
+    rawQuery(`SELECT i.status, count(*)::int AS n ${from} GROUP BY 1 ORDER BY 2 DESC`, scopeArgs(rc)),
+    rawQuery(`SELECT coalesce(${ITEM_SITE_SQL}, '') AS site, count(*)::int AS n ${from} GROUP BY 1 ORDER BY 2 DESC`, scopeArgs(rc)),
+  ]);
+  return { byStatus, bySite };
 }
 
 /**
@@ -19792,8 +19813,9 @@ export async function recountReport(rc, list, { withCost = false } = {}) {
   if (list === 'counted') {
     return await rawQuery(`
       SELECT i.vin, i.sku, i.size, i.name, i.status, i.recount_site AS site, i.location_code, ${cost},
-             ${RECOUNT_OLD_SQL} AS old_stock, i.recounted_by AS who, i.recounted_at
-        FROM items i
+             ${RECOUNT_OLD_SQL} AS old_stock, i.recounted_by AS who, i.recounted_at,
+             CASE WHEN l.site_key IS NOT NULL AND l.site_key <> i.recount_site THEN l.site_key END AS shelf_site
+        FROM items i LEFT JOIN locations l ON l.id = i.location_id
        WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used')
        ORDER BY i.recount_site NULLS LAST, upper(coalesce(i.sku, '')), i.size, i.vin`, [rc.id]);
   }
@@ -19831,12 +19853,15 @@ export async function closeRecount(rc, by) {
     // A close after an Undo makes a fresh list: nothing of the earlier one is carried over.
     await client.query(`DELETE FROM recount_not_found WHERE recount_id = $1`, [rc.id]);
     const gone = await client.query(`
-      INSERT INTO recount_not_found (recount_id, item_id, vin, sku, size, name, cost, prev_status, prev_location_id, prev_location_code)
-      SELECT $1, i.id, i.vin, i.sku, i.size, i.name, i.cost, i.status, i.location_id, i.location_code
-        FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+      INSERT INTO recount_not_found (recount_id, item_id, vin, sku, size, name, cost, prev_status, prev_location_id, prev_location_code, prev_shelf_site)
+      SELECT $1, i.id, i.vin, i.sku, i.size, i.name, i.cost, i.status, i.location_id, i.location_code,
+             -- which location the shelf belonged to at the close ('' = a shelf with none; NULL = no shelf)
+             CASE WHEN l.id IS NOT NULL THEN coalesce(l.site_key, '') END
+        FROM items i LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN locations l ON l.id = i.location_id
        WHERE i.recount_id IS DISTINCT FROM $1 AND ${RECOUNT_SCOPE}
       ON CONFLICT (recount_id, item_id) DO UPDATE SET restored_at = NULL, prev_status = EXCLUDED.prev_status,
-             prev_location_id = EXCLUDED.prev_location_id, prev_location_code = EXCLUDED.prev_location_code
+             prev_location_id = EXCLUDED.prev_location_id, prev_location_code = EXCLUDED.prev_location_code,
+             prev_shelf_site = EXCLUDED.prev_shelf_site
       RETURNING item_id`, scopeArgs(rc));
     const ids = gone.rows.map((r) => r.item_id);
     if (ids.length) {
@@ -19873,8 +19898,14 @@ export async function closeRecount(rc, by) {
 /**
  * Undo a close: the count is open again and every pair it took out goes back to what it
  * was — but only a pair that is STILL as the close left it (Missing, by this count). One
- * that has since been found, sold or changed by hand is left alone.
- * @returns {{ restored: number } | null} null when another count is open, or this one is not closed.
+ * that has since been found, sold or changed by hand is left alone, and is LISTED (`skipped`)
+ * so the admin sees which pairs did not come back. A pair goes back on its shelf only when the
+ * shelf still exists AND still belongs to the location it belonged to at the close; a shelf
+ * handed to another location since would put the pair in the wrong place, so that pair comes
+ * back as needs-shelf (`shelfLost` counts both cases). Rows closed before `prev_shelf_site`
+ * existed (NULL with a shelf) are only checked for the shelf existing, as before.
+ * @returns {{ restored, shelfLost, skippedCount, skipped:[{vin,sku,size,status}] } | null}
+ *          null when another count is open, or this one is not closed.
  */
 export async function reopenRecount(rc, by) {
   const client = await pool().connect();
@@ -19883,27 +19914,37 @@ export async function reopenRecount(rc, by) {
     const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'closed' FOR UPDATE`, [rc.id]);
     const other = await client.query(`SELECT 1 FROM recounts WHERE status = 'open'`);
     if (!lock.rowCount || other.rowCount) { await client.query('ROLLBACK'); return null; }
+    // `ok` = the shelf is still there and still at the location it was at when the count closed.
     const back = await client.query(`
       UPDATE items i SET recount_missing_id = NULL, updated_at = now(),
-             -- In Stock means "on a shelf": a pair whose shelf is gone comes back as needs-shelf.
-             status = CASE WHEN n.prev_status = 'in_stock' AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id)
-                           THEN 'needs_shelf' ELSE n.prev_status END,
-             location_id = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_id ELSE NULL END,
-             location_code = CASE WHEN EXISTS (SELECT 1 FROM locations l WHERE l.id = n.prev_location_id) THEN n.prev_location_code ELSE NULL END
+             -- In Stock means "on a shelf": a pair whose shelf is gone (or moved) comes back as needs-shelf.
+             status = CASE WHEN n.prev_status = 'in_stock' AND NOT s.ok THEN 'needs_shelf' ELSE n.prev_status END,
+             location_id = CASE WHEN s.ok THEN n.prev_location_id ELSE NULL END,
+             location_code = CASE WHEN s.ok THEN n.prev_location_code ELSE NULL END
         FROM recount_not_found n
+        CROSS JOIN LATERAL (SELECT EXISTS (
+               SELECT 1 FROM locations l WHERE l.id = n.prev_location_id
+                  AND (n.prev_shelf_site IS NULL OR coalesce(l.site_key, '') = n.prev_shelf_site)) AS ok) s
        WHERE n.recount_id = $1 AND n.restored_at IS NULL AND i.id = n.item_id
          AND i.status = 'missing' AND i.recount_missing_id = $1
-      RETURNING i.id`, [rc.id]);
+      RETURNING i.id, (n.prev_location_id IS NOT NULL AND NOT s.ok) AS shelf_lost`, [rc.id]);
     const ids = back.rows.map((r) => r.id);
+    const shelfLost = back.rows.filter((r) => r.shelf_lost).length;
     if (ids.length) {
       await client.query(`UPDATE recount_not_found SET restored_at = now() WHERE recount_id = $1 AND item_id = ANY($2::bigint[])`, [rc.id, ids]);
       await client.query(`
         INSERT INTO item_events (item_id, type, details, created_by)
         SELECT unnest($2::bigint[]), 'recount_reopened', jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null]);
     }
+    // What the close took out and this did NOT put back: changed since (found, sold, edited),
+    // or removed from the system. Their not-found rows stay, un-restored, as the record.
+    const { rows: skipped } = await client.query(`
+      SELECT n.vin, n.sku, n.size, coalesce(i.status, 'removed') AS status
+        FROM recount_not_found n LEFT JOIN items i ON i.id = n.item_id
+       WHERE n.recount_id = $1 AND n.restored_at IS NULL ORDER BY n.vin`, [rc.id]);
     await client.query(`UPDATE recounts SET status = 'open', closed_by = NULL, closed_at = NULL, close_summary = NULL WHERE id = $1`, [rc.id]);
     await client.query('COMMIT');
-    return { restored: ids.length };
+    return { restored: ids.length, shelfLost, skippedCount: skipped.length, skipped: skipped.slice(0, 200) };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;

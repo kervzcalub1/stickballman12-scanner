@@ -277,7 +277,7 @@ export const WAREHOUSE_ARTICLES = [
       { do: 'Home → Put-away → No Box / Not Ready (or the No box card in "Needs attention").' },
       { do: 'Find the box. That is the whole job — we do not sell without a box.' },
       { do: 'Tap "📦 Box found → With Box". The pair becomes sellable again and moves to "Needs shelf".' },
-      { do: 'If the box genuinely cannot be found, use "Other status…" to set the honest state, e.g. Missing.' },
+      { do: 'If the box genuinely cannot be found, use "Other status…" to set the honest state, e.g. Probably Sold.' },
       { do: 'Need a box label to make the pair scan normally? "Print box labels" on this page recreates a real shoe-box label with a vertical UPC barcode.' },
       { do: 'For one-off relabelling — a pair not in this queue, old stock, or a torn label — use the Box Labels page instead. It takes a VIN, a UPC or a SKU.' },
     ],

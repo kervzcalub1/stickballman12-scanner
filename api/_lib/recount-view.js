@@ -10,6 +10,8 @@ export const pubItem = (it) => (it ? {
   image: it.image_url || null, status: it.status, noBox: it.with_box === false || it.status === 'no_box',
   held: it.status === 'issue', locationCode: it.location_code || null, locationLabel: it.location_label || null,
   site: it.recount_site || null,
+  // The location the shelf on file belongs to (null = no shelf, or a shelf with no location).
+  shelfSite: it.location_id ? (it.shelf_site || null) : null,
 } : null);
 
 /**
@@ -24,6 +26,10 @@ export async function pendingOut(p, item = undefined) {
     token: p.token, state: p.state, vin: p.vin, site: p.site, siteLabel: await inboundSiteLabel(p.site),
     expiresAt: new Date(new Date(p.created_at).getTime() + RECOUNT_PENDING_MINUTES * 60_000).toISOString(),
     ...(it ? { item: pubItem(it) } : {}),
+    // The pair's shelf is on record at ANOTHER location than the one being counted at: the
+    // card says so, so a location left on the wrong value is caught at the first such pair.
+    ...(it?.location_id && it.shelf_site && it.shelf_site !== p.site
+      ? { shelfElsewhere: { site: it.shelf_site, siteLabel: await inboundSiteLabel(it.shelf_site), shelf: it.location_label || it.location_code || null } } : {}),
     ...(p.state === 'already' && it ? { counted: {
       at: it.recounted_at, by: it.recounted_by, site: it.recount_site || null,
       siteLabel: (await inboundSiteLabel(it.recount_site)) || null, sameSite: it.recount_site === p.site,

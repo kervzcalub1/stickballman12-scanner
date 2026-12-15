@@ -14,7 +14,7 @@ Defined centrally: `src/statuses.js` (labels/colors, client) + `api/_lib/statuse
 - `shipped` — Shipped
 - `sold` — Sold
 - `returned` — Returned
-- `missing` — Missing
+- `missing` — **Probably Sold** (label since 2026-12-16, owner; it read "Missing" before. The KEY is still `missing` everywhere in code, SQL and CSV filters — only what people read changed)
 - `issue` — Issue
 
 ## Sync flags (cross-store listing, set by PH)

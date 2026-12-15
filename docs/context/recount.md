@@ -22,8 +22,9 @@ everything counted is relisted by one bulk upload (`ii-export.md`).
   picks a **location** instead (the saved list `inbound_sites` — the same one as Receiving's
   "Inbounding from", `useInboundSites()`; since 2026-12-15 the warehouse adds a location from
   Receiving, there is no add button here; `scan` / `move_site` check a key against the table
-  through `api/_lib/inbound-sites.js`). The banner colour of an added location comes from
-  `ADDED_COLOURS` in `Recount.jsx`; the Close tab's tile reads "n / <saved locations>".
+  through `api/_lib/inbound-sites.js`). The banner colour of a location comes from
+  `siteColour` in `src/lib/inboundSites.js` (one palette, shared with Inventory's location chip;
+  Up to Hill is teal, not green, since 2026-12-16); the Close tab's tile reads "n / <saved locations>".
   The count records where a pair was seen; it never puts a pair on a shelf or takes it off.
 - **New stock / old stock.** New stock = the sticker (VIN) is already in the system. Old stock
   = a blank pre-printed 1ID roll sticker put on an old, unstickered pair.
@@ -174,15 +175,37 @@ scanned), or the scan waits for Close and then writes nothing (409). A pair can 
 both Missing and counted. Counts do not block each other.
 
 ## Closing (admin, "Close the count" tab)
+
+### The close guard (2026-12-16 — after a real accident)
+On 2026-12-15 4:15 PM EST a count was started on production and closed **39 seconds later with
+nothing scanned**; typing CLOSE took all 21,438 live pairs out (727 of them pre-sold). Since then
+(`closeCheck`, `src/lib/recount.js`, enforced by `POST /api/recount { action: 'close' }`, shown
+by the Close tab):
+- **Nothing counted → the close is refused** (409 `blocked`), whatever is typed. The tab shows
+  "This count cannot be closed" and no close button.
+- **Under 90 % counted** (`RECOUNT_CLOSE_SURE_SHARE`; counted ÷ (counted + not scanned)) → the
+  admin must ALSO **type the number of pairs that will be taken out** (`confirmNumber`; 400
+  `needNumber` without it). There is deliberately **no minimum share that blocks**: the owner
+  expects a large part of the system's stock to be gone, so a low share can be the truth — it
+  must only never happen by accident.
+- **A preview before anything is typed**: `GET /api/recount` → `closing` (admins, open count
+  only) = `recountClosePreview` — what the close would take out **by status** and **by location
+  on record** (`ITEM_SITE_SQL`; "No location on record" for pairs with none) + `check`. The tab
+  also says "n % counted — x of y pairs".
+- **`pre_sold` is out of scope** (`RECOUNT_CLOSE_SKIP_STATUSES`): a pre-sold pair that is not
+  scanned stays pre-sold (out of stock it would drop off the pre-sell worklist and its release).
+  One that is scanned is counted like any other.
+
 Closing is the only step that takes stock out. Every pair that should have been scanned and
-was not becomes **`missing`** ("Not found at the recount" in its history), leaves its shelf
+was not becomes **`missing`** — shown as **"Probably Sold"** since 2026-12-16 (owner: the key
+stays `missing`, only the label changed, app-wide, `src/statuses.js`) — ("Not found at the recount" in its history), leaves its shelf
 (`location_id` NULL, `location_code` kept as the last shelf), and is recorded in
 `recount_not_found` with what it was. Nothing in it depends on where a pair was counted.
 
-- In scope = status not in `sold · shipped · used · missing · returned · box_swap`, batch kind
+- In scope = status not in `sold · shipped · used · missing · returned · box_swap · pre_sold`, batch kind
   not `boxes`, `no_sticker = false`, and **created before the count started** — anything
   received during the count is never taken out.
-- **Missing, not Sold** (my choice, flagged to the owner — he said "treat as sold/shipped"):
+- **`missing` (labelled "Probably Sold"), not `sold`** (the owner chose the label on 2026-12-16; the status key is unchanged):
   there is no order behind these pairs, and `sold` would put sales in the reports that never
   happened. `missing` is already outside sellable stock and the II Export.
 - Guards: type `CLOSE`; the request carries the not-scanned number the admin saw and is
@@ -190,7 +213,15 @@ was not becomes **`missing`** ("Not found at the recount" in its history), leave
 - A close after an Undo makes a **fresh** not-found list. On Undo, a pair that was In Stock on a
   shelf that no longer exists comes back as needs-shelf (In Stock means on a shelf).
 - **Undo the close** reopens the count and puts back every pair that is still as the close
-  left it (`missing` by this count). One that was found, sold or edited since is left alone.
+  left it (`missing` by this count). One that was found, sold or edited since is left alone
+  **and is listed**: `reopen` answers `{ restored, shelfLost, skippedCount, skipped[≤200] }` and
+  the tab shows "n pairs were NOT put back" with each sticker and what it is now (the not-found
+  CSV has all of them: the rows with no "Put back" time).
+- **A pair goes back on its shelf only if the shelf still exists AND is still at the location
+  it was at when the count closed** (`recount_not_found.prev_shelf_site`, written at close:
+  `''` = a shelf with no location, NULL = no shelf or a row from before 2026-12-16 — those are
+  only checked for the shelf existing). A shelf handed to another location meanwhile → the pair
+  comes back **needs-shelf**, counted in `shelfLost`. Needs `db:setup` (one column).
 - A not-found pair that turns up later: scan it onto a shelf (Shelve or a later count) — it is
   back in stock, as any Missing pair.
 
@@ -203,6 +234,17 @@ was not becomes **`missing`** ("Not found at the recount" in its history), leave
 updates by itself). **`recount_pending`** (the waiting scans; read on page load only, so NOT in `LIVE_TABLES`).
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
+
+## Counted at one location, shelf on file at another (2026-12-16)
+A counter who leaves the wrong location picked files every pair in the wrong place, and
+`itemSiteKey` prefers `recount_site` over the shelf's location, so nothing downstream notices.
+- **On the card**: a `check` scan of a pair whose shelf (`locations.site_key`) is at another
+  saved location than the one being counted at carries `shelfElsewhere { site, siteLabel,
+  shelf }`, and the card says "Check where you are…" in red before Same / Different. Counting is
+  still allowed (the pair may really have moved); the shelf is not changed.
+- **Progress tab**: a tile "Counted at one location, shelf on file at another" (`progress.
+  shelf_elsewhere`, only when > 0), and the `counted` CSV has a column naming the shelf's
+  location for those pairs. The fix for a real mistake is still *Correct a location*.
 
 ## Progress + lists
 Progress tab (everyone): pairs counted, not scanned yet, **new stock** (already had a sticker

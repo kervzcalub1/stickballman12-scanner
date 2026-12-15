@@ -1,4 +1,6 @@
-// GET  /api/recount            -> { ok, recount, progress, pending }   the open count (else the newest), with its
+// GET  /api/recount            -> { ok, recount, progress, pending, closing }   (`closing`: admins, open count only -
+//                                 what a close would take out by status / location, and closeCheck)
+//                                 the open count (else the newest), with its
 //                                 numbers, and the sticker THIS person scanned and has not answered yet
 //                                 (so a refresh brings the card back)
 // POST /api/recount { action } -> start | close | reopen | move_site   admins only
@@ -8,11 +10,14 @@
 // Full warehouse recount (docs/context/recount.md). Everyone on the floor reads the
 // progress; only an admin starts a count, closes it, or undoes a close. Closing is the one
 // step that takes pairs out of live stock, so it asks for the word CLOSE and for the number
-// of pairs it is about to take out — a close made from a stale screen is refused.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole, requireAdmin } from './_lib/util.js';
+// of pairs it is about to take out — a close made from a stale screen is refused. Since
+// 2026-12-16 (`closeCheck`): refused outright with nothing counted, and under 90 % counted the
+// admin must also type the number of pairs coming out (`confirmNumber`).
+import { getJsonBody, send, applySecurity, rateLimit, requireRole, requireAdmin, isPrivileged } from './_lib/util.js';
+import { closeCheck } from '../src/lib/recount.js';
 import {
   dbConfigured, currentRecount, getRecount, getOpenRecount, startRecount, recountProgress,
-  closeRecount, reopenRecount, recountExpirePending, recountPendingFor, recountMoveSite,
+  closeRecount, reopenRecount, recountClosePreview, recountExpirePending, recountPendingFor, recountMoveSite,
 } from './_lib/db.js';
 import { pendingOut } from './_lib/recount-view.js';
 import { cleanInboundSite, inboundSiteLabel } from './_lib/inbound-sites.js';
@@ -37,7 +42,12 @@ export default async function handler(req, res) {
         pending = await pendingOut(await recountPendingFor(recount.id, username));
       }
       const progress = recount ? await recountProgress(recount, username) : null;
-      return send(res, 200, { ok: true, recount, progress, pending });
+      // Admins also get what a close would take out, by status and by location, and whether
+      // the close is allowed - the Close tab shows it before anyone types anything.
+      let closing = null;
+      if (recount?.status === 'open' && isPrivileged(user.role))
+        closing = { ...(await recountClosePreview(recount)), check: closeCheck(progress) };
+      return send(res, 200, { ok: true, recount, progress, pending, closing });
     }
 
     const user = requireAdmin(req, res);
@@ -67,6 +77,13 @@ export default async function handler(req, res) {
       if (Number(body.expectNotFound) !== now.remaining)
         return send(res, 409, { ok: false, remaining: now.remaining,
           error: `The number changed while you were looking: ${now.remaining} pairs have not been scanned. Check the list again, then close.` });
+      // The guard (closeCheck): never with nothing counted; and when a large part of the
+      // stock would come out, the admin types that number - reading it is the point.
+      const chk = closeCheck(now);
+      if (chk.blocked) return send(res, 409, { ok: false, blocked: true, error: chk.blocked });
+      if (chk.needNumber && String(body.confirmNumber ?? '').replace(/[^\d]/g, '') !== String(now.remaining))
+        return send(res, 400, { ok: false, needNumber: true,
+          error: `Only ${Math.floor(chk.share * 100)}% of the pairs have been counted. To close, type the number of pairs that will be taken out: ${now.remaining}.` });
       const summary = await closeRecount(recount, by);
       if (!summary) return send(res, 409, { ok: false, error: 'That count is already closed.' });
       return send(res, 200, { ok: true, summary, recount: await getRecount(recount.id) });
@@ -91,7 +108,7 @@ export default async function handler(req, res) {
       if (await getOpenRecount()) return send(res, 409, { ok: false, error: 'Another count is open. Close it first.' });
       const r = await reopenRecount(recount, by);
       if (!r) return send(res, 409, { ok: false, error: 'That count could not be opened again. Refresh and look again.' });
-      return send(res, 200, { ok: true, restored: r.restored, recount: await getRecount(recount.id) });
+      return send(res, 200, { ok: true, restored: r.restored, shelfLost: r.shelfLost, skippedCount: r.skippedCount, skipped: r.skipped, recount: await getRecount(recount.id) });
     }
 
     return send(res, 400, { ok: false, error: 'Unknown action.' });

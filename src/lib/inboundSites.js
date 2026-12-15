@@ -31,6 +31,21 @@ export function setInboundSites(list) {
 }
 export function onInboundSites(fn) { subs.add(fn); return () => subs.delete(fn); }
 
+/**
+ * A location's own colour - the Recount's "Counting at" banner and the location chip on
+ * Inventory use the same one, so a place always looks the same. The four seeded places have a
+ * fixed colour; a place added later takes the next of ADDED_SITE_COLOURS, by its order in the
+ * saved list. None is the green of the In Stock pill: the chip sits right beside it.
+ */
+export const SITE_COLOURS = { manheim: '#4f7cff', up_to_hill: '#17b8b0', kreadys_farm: '#e0a458', cristines_section: '#c77dff' };
+export const ADDED_SITE_COLOURS = ['#ff6b6b', '#f06595', '#ff922b', '#748ffc', '#d6b84a', '#9aa5b8'];
+export function siteColour(key, list = saved) {
+  if (!key) return null;
+  if (SITE_COLOURS[key]) return SITE_COLOURS[key];
+  const i = list.filter((x) => !SITE_COLOURS[x.key]).findIndex((x) => x.key === key);
+  return ADDED_SITE_COLOURS[(i < 0 ? 0 : i) % ADDED_SITE_COLOURS.length];
+}
+
 /** A known key, or null for anything that is not one. */
 export const cleanInboundSite = (v) => (saved.some((s) => s.key === v) ? v : null);
 

@@ -284,7 +284,7 @@ function StatusMachine() {
       <Box x={460} y={20} w={150} title="In Stock · A2-04" sub="on a shelf" tone="ok" />
       <Box x={660} y={20} w={120} title="Pre-Sold" tone="default" />
       <Box x={460} y={120} w={150} title="Sold / Shipped" sub="TERMINAL" tone="bad" />
-      <Box x={660} y={120} w={120} h={44} title="Returned" sub="Missing · Issue" tone="warn" />
+      <Box x={660} y={120} w={120} h={44} title="Returned" sub="Probably Sold · Issue" tone="warn" />
 
       <Elbow x1={170} y1={47} x2={226} y2={47} midX={200} tone="muted" label="with box" />
       <Elbow x1={170} y1={57} x2={226} y2={137} midX={200} tone="bad" label="no box" />

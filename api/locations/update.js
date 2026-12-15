@@ -1,4 +1,4 @@
-// POST /api/locations/update { id, label?, active?, warehouse?, area?, bay?, shelf? }
+// POST /api/locations/update { id, label?, active?, siteKey?, area?, bay?, shelf? }
 //   -> { ok, location, codeChanged }
 // Two shapes in one endpoint:
 //   • label / active only  → the cheap patch (rename, deactivate). Unchanged behaviour.
@@ -6,13 +6,18 @@
 //     scannable `code` is rebuilt from the new parts (same builder as create), and every
 //     unit on the shelf has its location_code snapshot rewritten. `codeChanged` tells the
 //     client to tell the user to reprint the shelf label.
+// The SITE is a saved location (`siteKey` = `inbound_sites.key`); one that is not in the saved
+// list is refused (400), and free text (`warehouse`) is not taken any more. A shelf that stays
+// in its location keeps the site prefix its printed code already has; a save that changes none
+// of site / area / bay / shelf # keeps the code exactly as it is.
 // Warehouse + admin.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { getLocationById, updateLocation, moveLocation, dbConfigured } from '../_lib/db.js';
-import { buildLocationCode, sitePrefixFor, areaPrefixFor, bayCodeFor, pad2 } from '../_lib/locations.js';
+import { getLocationById, updateLocation, moveLocation, locationSitePrefix, dbConfigured } from '../_lib/db.js';
+import { buildLocationCode, codeSitePrefix, areaPrefixFor, bayCodeFor, pad2 } from '../_lib/locations.js';
+import { findInboundSite } from '../_lib/inbound-sites.js';
 
 const clean = (s, n) => String(s ?? '').trim().slice(0, n);
-const STRUCTURAL = ['warehouse', 'area', 'bay', 'shelf'];
+const STRUCTURAL = ['siteKey', 'warehouse', 'area', 'bay', 'shelf'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -52,7 +57,21 @@ export default async function handler(req, res) {
   }
   if (!current) return send(res, 404, { ok: false, error: 'Location not found.' });
 
-  const warehouse = 'warehouse' in body ? clean(body.warehouse, 80) : current.warehouse;
+  // The site: a saved location's key. Free text is not a site any more (an old tab still
+  // sends `warehouse`; it is ignored unless it would have changed the site, which is refused).
+  let siteKey = current.site_key || null;
+  let warehouse = current.warehouse;
+  let siteChanged = false;
+  if ('siteKey' in body) {
+    let site;
+    try { site = await findInboundSite(typeof body.siteKey === 'string' ? body.siteKey.trim() : ''); }
+    catch (e) { console.error('[locations/update]', e.message); return send(res, 500, { ok: false, error: 'Could not update the shelf.' }); }
+    if (!site) return send(res, 400, { ok: false, error: 'That location is not in the saved list. Add it on Receiving first.' });
+    siteChanged = site.key !== siteKey;
+    siteKey = site.key; warehouse = site.label;
+  } else if ('warehouse' in body && clean(body.warehouse, 80) !== current.warehouse) {
+    return send(res, 400, { ok: false, error: 'Pick the location from the list (reload the page if you do not see one).' });
+  }
   const area = 'area' in body ? (clean(body.area, 80) || null) : current.area;
   const bay = 'bay' in body ? clean(body.bay, 40) : current.bay;
   let shelf = current.shelf;
@@ -65,10 +84,17 @@ export default async function handler(req, res) {
       shelf = n;
     }
   }
-  if (!warehouse) return send(res, 400, { ok: false, error: 'Warehouse is required.' });
   if (!bay) return send(res, 400, { ok: false, error: 'Bay is required.' });
 
-  const code = buildLocationCode({ sitePrefix: sitePrefixFor(warehouse), areaPrefix: areaPrefixFor(area), bayCode: bayCodeFor(bay), shelf });
+  // Nothing structural changed (a rename through the full form): the printed code stays.
+  const structural = siteChanged || (area || null) !== (current.area || null) || bay !== current.bay || (shelf ?? null) !== (current.shelf ?? null);
+  let code = current.code;
+  if (structural) {
+    let sitePrefix;
+    try { sitePrefix = siteChanged ? await locationSitePrefix(siteKey) : codeSitePrefix(current.code); }
+    catch (e) { console.error('[locations/update]', e.message); return send(res, 500, { ok: false, error: 'Could not update the shelf.' }); }
+    code = buildLocationCode({ sitePrefix, areaPrefix: areaPrefixFor(area), bayCode: bayCodeFor(bay), shelf });
+  }
   // A blank label falls back to the same default create uses, so a moved shelf never
   // keeps a name that describes where it used to be.
   const label = 'label' in body
@@ -76,7 +102,7 @@ export default async function handler(req, res) {
     : (current.label || (shelf ? `${bay}-${pad2(shelf)}` : bay));
 
   try {
-    const location = await moveLocation(id, { code, warehouse, area, bay, shelf, label });
+    const location = await moveLocation(id, { code, site_key: siteKey, warehouse, area, bay, shelf, label });
     if (!location) return send(res, 404, { ok: false, error: 'Location not found.' });
     return send(res, 200, { ok: true, location, codeChanged: code !== current.code, previousCode: current.code });
   } catch (e) {

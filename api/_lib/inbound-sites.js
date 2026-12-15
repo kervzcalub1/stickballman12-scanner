@@ -34,6 +34,12 @@ async function findSite(key) {
   return hit || null;
 }
 
+/** The saved place `{ key, label }` for a key, or null. What a SHELF's site is checked against. */
+export async function findInboundSite(key) { return findSite(key); }
+
+/** Every saved key, read fresh - what "not matched to a location" is measured against. */
+export async function inboundSiteKeys() { return (await inboundSites({ fresh: true })).map((s) => s.key); }
+
 /** A saved key, or null for anything that is not one. */
 export async function cleanInboundSite(v) { return (await findSite(v))?.key || null; }
 

@@ -138,6 +138,10 @@ export default defineConfig({
       // run may ever reach the real one. Its "unknown" re-polls are 100× faster here.
       EASYPOST_API_KEY: 'e2e-easypost', FEDEX_CLIENT_ID: 'e2e-fedex', FEDEX_CLIENT_SECRET: 'e2e-fedex-secret',
       FEDEX_API_BASE: 'http://127.0.0.1:5193/fedex', EASYPOST_API_BASE: 'http://127.0.0.1:5193/easypost',
+      // Count Existing Stock → Check against Shopify: the live Shopify read is replaced by a
+      // FAKE on localhost (e2e/existing-stock-shopify.spec.js), so no run asks the real store.
+      // The gap between shoes is 500 ms in real life.
+      EXISTING_CHECK_SHOPIFY_URL: 'http://127.0.0.1:5192/shopify', EXISTING_CHECK_GAP_MS: '40',
       LOSTPKG_POLL_SCALE: '0.01',
       TELEGRAM_CANCEL_CHAT_ID: '-100555',
       // SHEIN: every call from the test server goes to a FAKE SHEIN on localhost

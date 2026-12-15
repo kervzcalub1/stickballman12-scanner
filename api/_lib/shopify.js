@@ -1040,8 +1040,10 @@ export async function shopifyEnsureInventoryWebhook(uri) {
 /* (docs/context/inventory.md). No cache: the press IS the question.   */
 /* ------------------------------------------------------------------ */
 
-const STYLE_LIVE_QUERY = `query StyleLive($q: String!) {
-  productVariants(first: 250, query: $q) {
+const STYLE_LIVE_PAGES = 20;   // 20 x 250 = 5,000 variants for one style code
+const STYLE_LIVE_QUERY = `query StyleLive($q: String!, $after: String) {
+  productVariants(first: 250, query: $q, after: $after) {
+    pageInfo { hasNextPage endCursor }
     edges { node {
       id sku title inventoryQuantity price
       selectedOptions { name value }
@@ -1058,12 +1060,24 @@ export async function shopifyLiveForStyle(code) {
   if (!shopifyConfigured()) return { error: 'Shopify is not connected on this server.', code: 'config' };
   const c = String(code || '').trim().toUpperCase();
   if (!c) return { variants: [] };
-  const r = await gql(STYLE_LIVE_QUERY, { q: c });
-  if (!r.ok) return failure(r, 'read');
+  // EVERY page: a bare search can return more than 250 variants (near-misses included), and a
+  // size left on page 2 would read as "not on Shopify". If it is still not the end after
+  // STYLE_LIVE_PAGES pages, say it could not be read - never answer from part of the list.
+  const edges = [];
+  let after = null;
+  for (let page = 0; ; page++) {
+    if (page >= STYLE_LIVE_PAGES) return { error: `Shopify has too many listings matching ${c} to read them all.`, code: 'too_many' };
+    const r = await gql(STYLE_LIVE_QUERY, { q: c, after });
+    if (!r.ok) return failure(r, 'read');
+    const conn = r.data?.productVariants;
+    edges.push(...(conn?.edges || []));
+    if (!conn?.pageInfo?.hasNextPage) break;
+    after = conn.pageInfo.endCursor;
+  }
   const esc = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const inTitle = new RegExp(`(^|[^A-Z0-9])${esc}([^A-Z0-9-]|$)`);
   const variants = [];
-  for (const { node: v } of r.data?.productVariants?.edges || []) {
+  for (const { node: v } of edges) {
     const title = String(v.product?.title || '');
     if (String(v.sku || '').trim().toUpperCase() !== c && !inTitle.test(title.toUpperCase())) continue;
     const size = (v.selectedOptions || []).find((o) => /size/i.test(o.name))?.value ?? v.title;

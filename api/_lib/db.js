@@ -34,6 +34,7 @@ import {
 // Registration now sends the canonical form of a number, so anything that MATCHES a
 // number has to canonicalise too — see normalizeTrackingNumber for why.
 import { normalizeTrackingNumber } from './tracking.js';
+import { siteKeyPrefixCandidates } from './locations.js';
 
 const { Pool } = pg;
 
@@ -734,9 +735,15 @@ export async function renameInboundSite(key, label, by = null) {
   const other = (await sql`SELECT key, label FROM inbound_sites WHERE lower(label) = lower(${label}) AND key <> ${key} LIMIT 1`)[0];
   if (other) return { taken: other };
   try {
-    const rows = await sql`
+    // The shelves of this place carry its name as text (`locations.warehouse`: shelf labels,
+    // the Shelve page). Same transaction, so the two never disagree. Only the name moves:
+    // `code` (printed on the tags) is not touched, and its prefix goes by the key.
+    const [rows] = await sql.transaction([
+      sql`
       UPDATE inbound_sites SET label = ${label}, renamed_from = ${cur.label}, renamed_by = ${by || null}, renamed_at = now()
-       WHERE key = ${key} RETURNING key, label`;
+       WHERE key = ${key} RETURNING key, label`,
+      sql`UPDATE locations SET warehouse = ${label} WHERE site_key = ${key} AND warehouse IS DISTINCT FROM ${label}`,
+    ]);
     return rows[0] ? { ...rows[0], was: cur.label } : { missing: true };
   } catch (e) {
     if (e.code === '23505') return { taken: { key: null, label } };   // someone took the name a moment ago
@@ -2882,14 +2889,14 @@ export async function listLocations({ warehouse = null, area = null, active = nu
   const lim = Math.min(10000, Math.max(1, Number(limit) || 5000));
   const like = q ? `%${q}%` : null;
   return await db()`
-    SELECT l.id, l.code, l.warehouse, l.area, l.bay, l.shelf, l.label, l.active, l.sort_order,
+    SELECT l.id, l.code, l.site_key, l.warehouse, l.area, l.bay, l.shelf, l.label, l.active, l.sort_order,
            (SELECT count(*)::int FROM items i WHERE i.location_id = l.id AND i.status NOT IN ('sold','shipped')) AS item_count
     FROM locations l
     WHERE (${warehouse}::text IS NULL OR l.warehouse = ${warehouse})
       AND (${area}::text IS NULL OR l.area = ${area})
       AND (${active}::bool IS NULL OR l.active = ${active})
       AND (${like}::text IS NULL OR l.code ILIKE ${like} OR l.label ILIKE ${like} OR l.bay ILIKE ${like})
-    ORDER BY l.warehouse, l.sort_order NULLS LAST, l.code
+    ORDER BY l.site_key NULLS LAST, l.warehouse, l.sort_order NULLS LAST, l.code
     LIMIT ${lim}
   `;
 }
@@ -2907,8 +2914,8 @@ export async function getLocationById(id) {
 // Create one location. Returns the row, or null if the code already existed.
 export async function createLocation(loc, createdBy) {
   const rows = await db()`
-    INSERT INTO locations (code, warehouse, area, bay, shelf, label, active, sort_order, created_by)
-    VALUES (${loc.code}, ${loc.warehouse}, ${loc.area || null}, ${loc.bay}, ${loc.shelf ?? null},
+    INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label, active, sort_order, created_by)
+    VALUES (${loc.code}, ${loc.site_key || null}, ${loc.warehouse}, ${loc.area || null}, ${loc.bay}, ${loc.shelf ?? null},
             ${loc.label || null}, ${loc.active ?? true}, ${loc.sort_order ?? null}, ${createdBy || null})
     ON CONFLICT (code) DO NOTHING
     RETURNING *
@@ -2923,8 +2930,8 @@ export async function bulkCreateLocations(list, createdBy) {
   if (!rows.length) return { inserted: 0, total: 0 };
   const sql = db();
   const queries = rows.map((loc) => sql`
-    INSERT INTO locations (code, warehouse, area, bay, shelf, label, active, sort_order, created_by)
-    VALUES (${loc.code}, ${loc.warehouse}, ${loc.area || null}, ${loc.bay}, ${loc.shelf ?? null},
+    INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label, active, sort_order, created_by)
+    VALUES (${loc.code}, ${loc.site_key || null}, ${loc.warehouse}, ${loc.area || null}, ${loc.bay}, ${loc.shelf ?? null},
             ${loc.label || null}, ${loc.active ?? true}, ${loc.sort_order ?? null}, ${createdBy || null})
     ON CONFLICT (code) DO NOTHING
     RETURNING id
@@ -2964,7 +2971,7 @@ export async function moveLocation(id, next) {
   const res = await sql.transaction([
     sql`
       UPDATE locations SET
-        code = ${next.code}, warehouse = ${next.warehouse}, area = ${next.area ?? null},
+        code = ${next.code}, site_key = ${next.site_key ?? null}, warehouse = ${next.warehouse}, area = ${next.area ?? null},
         bay = ${next.bay}, shelf = ${next.shelf ?? null}, label = ${next.label ?? null},
         updated_at = now()
       WHERE id = ${id}
@@ -2980,13 +2987,19 @@ export async function moveLocation(id, next) {
 // folder ("(no area)"), not "any area", so it's matched through coalesce rather than `=`.
 // `bayPrefix` mirrors the UI's derived Row level (bayRowKey); the SQL repeats that rule
 // rather than importing it, so keep the two in step.
-export async function listLocationGroup({ warehouse, area, bay, bayPrefix } = {}) {
+//
+// The SITE is a saved location's key (`site_key`), never free text. `siteKey: null` is the
+// "Not matched to a location" folder: every shelf whose `site_key` is NULL or is not one of
+// `savedKeys` (the keys of the saved list, passed in by the caller).
+export async function listLocationGroup({ siteKey, savedKeys = [], area, bay, bayPrefix } = {}) {
   const hasArea = area !== undefined;
   const hasBay = bay !== undefined;
   const hasPrefix = bayPrefix !== undefined;
+  const none = siteKey == null;
   return await db()`
     SELECT * FROM locations
-    WHERE warehouse = ${warehouse}
+    WHERE (CASE WHEN ${none}::bool THEN (site_key IS NULL OR NOT (site_key = ANY(${savedKeys}::text[])))
+                ELSE site_key = ${none ? null : siteKey} END)
       AND (${!hasArea}::bool   OR coalesce(area, '') = coalesce(${hasArea ? (area ?? null) : null}, ''))
       AND (${!hasBay}::bool    OR bay = ${hasBay ? bay : null})
       AND (${!hasPrefix}::bool OR upper(coalesce(substring(bay from '^[A-Za-z]+'), bay)) = upper(${hasPrefix ? bayPrefix : null}))
@@ -3016,7 +3029,7 @@ export async function countLiveItemsAt(ids = []) {
 }
 
 // Apply a computed set of moves — a whole subtree's new identity — in ONE transaction.
-// `moves`: [{ id, warehouse, area, bay, code, label }].
+// `moves`: [{ id, site_key, warehouse, area, bay, code, label }].
 //
 // Codes are written in TWO passes, and that isn't defensive padding: `locations.code` is a
 // plain (non-deferrable) UNIQUE, so Postgres checks it per statement. Any rename that shifts
@@ -3033,7 +3046,7 @@ export async function applyLocationMoves(moves = []) {
     ...moves.flatMap((m) => [
       sql`
         UPDATE locations SET
-          code = ${m.code}, warehouse = ${m.warehouse}, area = ${m.area ?? null},
+          code = ${m.code}, site_key = ${m.site_key ?? null}, warehouse = ${m.warehouse}, area = ${m.area ?? null},
           bay = ${m.bay}, label = ${m.label ?? null}, updated_at = now()
         WHERE id = ${m.id}`,
       // The denormalized snapshot has no FK — leave it behind and every unit on the shelf
@@ -3094,6 +3107,228 @@ export async function deleteLocationGroup(ids = [], { dryRun = false } = {}) {
   return { deleted: list.length, live: 0, detached };
 }
 
+/* ---- A shelf belongs to a saved location (locations.site_key -> inbound_sites.key) ---- */
+// A pair's warehouse location, in SQL - the same rule as `itemSiteKey` (src/lib/inboundSites.js):
+// where it was last counted, else where it was received, else the location of the shelf it is on.
+// `i` = items, `l` = its shelf (LEFT JOIN locations). Keep the two in step.
+const ITEM_SITE_SQL = `coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, ''), l.site_key)`;
+// "At a location" = still in the building as far as we know. sold / shipped left; `missing` is
+// a pair the Recount closed as not found.
+const SITE_LIVE_SQL = `i.status NOT IN ('sold','shipped','missing')`;
+
+/**
+ * Pairs per location for the Locate Shoe top level. `savedKeys` = the keys of the saved list.
+ * -> { [key]: { total, loose } }, with '' = the "Not matched to a location" bucket.
+ *   total = live pairs whose location (the rule above) is that place. One pair, one place.
+ *   loose = of those, the ones NOT on one of that place's own shelves (on no shelf at all, or
+ *           on a shelf that belongs to another place) - the "Not on a shelf" list.
+ * A pair with no location and no shelf is nowhere on this page and is not counted.
+ */
+export async function locationSiteCounts(savedKeys = []) {
+  const saved = new Set(savedKeys);
+  const { rows } = await pool().query(
+    `SELECT ${ITEM_SITE_SQL} AS k, l.site_key AS sk, (i.location_id IS NOT NULL) AS shelved, count(*)::int AS n
+       FROM items i LEFT JOIN locations l ON l.id = i.location_id
+      WHERE ${SITE_LIVE_SQL}
+        AND (i.location_id IS NOT NULL OR nullif(i.recount_site, '') IS NOT NULL OR nullif(i.inbound_site, '') IS NOT NULL)
+      GROUP BY 1, 2, 3`);
+  const out = {};
+  for (const r of rows) {
+    if (r.k == null && !r.shelved) continue;
+    const bucket = saved.has(r.k) ? r.k : '';
+    const shelfBucket = r.shelved ? (saved.has(r.sk) ? r.sk : '') : null;
+    const o = (out[bucket] ||= { total: 0, loose: 0 });
+    o.total += r.n;
+    if (shelfBucket !== bucket) o.loose += r.n;
+  }
+  return out;
+}
+
+/**
+ * The "Not on a shelf" list of one location: live pairs whose location is `siteKey` and that
+ * are not on one of its shelves. `siteKey: null` = the "Not matched" bucket (a location key
+ * nobody saved). Paged - a location can hold thousands. -> { items, total }.
+ * Rows are shaped like `listItemsAtLocation` (+ the shelf on file, if any).
+ */
+export async function listItemsAtSite({ siteKey, savedKeys = [], limit = 100, offset = 0 } = {}) {
+  const lim = Math.min(500, Math.max(1, Number(limit) || 100));
+  const off = Math.max(0, Number(offset) || 0);
+  const none = siteKey == null;
+  const where = none
+    ? `${ITEM_SITE_SQL} IS NOT NULL AND NOT (${ITEM_SITE_SQL} = ANY($1::text[]))
+       AND NOT (i.location_id IS NOT NULL AND (l.site_key IS NULL OR NOT (l.site_key = ANY($1::text[]))))`
+    : `${ITEM_SITE_SQL} = $1 AND (i.location_id IS NULL OR l.site_key IS DISTINCT FROM $1)`;
+  const args = none ? [savedKeys] : [siteKey];
+  const from = `FROM items i LEFT JOIN locations l ON l.id = i.location_id LEFT JOIN batches b ON b.id = i.batch_id
+                WHERE ${SITE_LIVE_SQL} AND ${where}`;
+  const p = pool();
+  const [{ rows: [{ n }] }, { rows }] = await Promise.all([
+    p.query(`SELECT count(*)::int AS n ${from}`, args),
+    p.query(
+      `SELECT i.vin, i.name, i.sku, i.size, i.status, i.with_box, i.location_code, i.inbound_site, i.recount_site,
+              l.label AS location_label, b.kind,
+              COALESCE(
+                (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
+                   ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2
+                                         WHEN 'outsole' THEN 3 WHEN 'rear' THEN 4 ELSE 5 END, (p.source = 'ph_edited') DESC, p.created_at LIMIT 1),
+                NULLIF(i.image_url, '')
+              ) AS photo_url
+       ${from}
+       ORDER BY i.name NULLS LAST, i.size, i.vin
+       LIMIT ${lim} OFFSET ${off}`, args),
+  ]);
+  return { items: rows, total: n };
+}
+
+/**
+ * The code prefix for a NEW shelf of a saved location: the one its shelves already carry (the
+ * most common first segment), else the first candidate for its key that no OTHER location's
+ * shelves use - so two places can never be handed the same prefix and collide on a code.
+ */
+export async function locationSitePrefix(siteKey) {
+  const rows = await db()`
+    SELECT split_part(code, '-', 1) AS p, site_key, count(*)::int AS n FROM locations GROUP BY 1, 2`;
+  const own = rows.filter((r) => r.site_key === siteKey).sort((a, b) => b.n - a.n)[0];
+  if (own?.p) return own.p;
+  const taken = new Set(rows.filter((r) => r.site_key !== siteKey).map((r) => r.p));
+  const cands = siteKeyPrefixCandidates(siteKey);
+  return cands.find((c) => !taken.has(c)) || cands[0];
+}
+
+/* ---- Count Existing Stock: the counted old stock, and its check against Shopify ---- */
+// "A pair we hold": not sold / shipped / missing / used (an empty box) / pre_sold (already
+// sold, so not in Shopify's for-sale number). Same list as EXISTING_GONE_STATUSES in
+// src/lib/existingCheck.js - keep the two in step.
+const EXISTING_HELD_SQL = `i.status NOT IN ('sold','shipped','missing','used','pre_sold')`;
+const EXISTING_KEY_SQL = `upper(btrim(coalesce(i.sku, '')))`;
+
+/**
+ * Every old-stock pair we hold (batches.kind = 'existing'), grouped by SKU, a page at a time.
+ * q = name / SKU contains; site = a saved location key (only the pairs AT that location are
+ * counted then); verdict = the saved check's roll-up ('not_listed' | 'mismatch' | 'match' |
+ * 'error') or 'unchecked'. No cost fields. -> { groups, total, totalPairs }
+ */
+export async function listExistingStock({ q = '', site = null, verdict = null, limit = 50, offset = 0 } = {}) {
+  const lim = Math.min(5000, Math.max(1, Number(limit) || 50));
+  const off = Math.max(0, Number(offset) || 0);
+  const like = q ? `%${String(q).trim()}%` : null;
+  const p = pool();
+  const args = [like, site || null, verdict || null];
+  const base = `
+    FROM items i JOIN batches b ON b.id = i.batch_id LEFT JOIN locations l ON l.id = i.location_id
+   WHERE b.kind = 'existing' AND ${EXISTING_HELD_SQL}
+     AND ($1::text IS NULL OR i.sku ILIKE $1 OR i.name ILIKE $1)
+     AND ($2::text IS NULL OR ${ITEM_SITE_SQL} = $2)`;
+  const { rows } = await p.query(
+    `WITH g AS (
+       SELECT ${EXISTING_KEY_SQL} AS k, min(btrim(i.sku)) AS sku, max(i.name) AS name, count(*)::int AS pairs,
+              max(i.created_at) AS last_at, (array_agg(i.created_by ORDER BY i.created_at DESC, i.id DESC))[1] AS last_by,
+              array_remove(array_agg(DISTINCT ${ITEM_SITE_SQL}), NULL) AS sites,
+              max(NULLIF(i.image_url, '')) AS image_url
+       ${base}
+       GROUP BY 1)
+     SELECT g.*, count(*) OVER()::int AS total, sum(g.pairs) OVER()::int AS total_pairs,
+            c.rollup, c.summary, c.error, c.sizes AS check_sizes, c.products AS check_products, c.checked_by, c.checked_at,
+            COALESCE((SELECT ph.url FROM product_photos ph WHERE ph.sku = g.sku AND ph.angle IN ('side','diagonal','outsole','top','rear')
+                       ORDER BY CASE ph.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2 WHEN 'outsole' THEN 3 ELSE 4 END,
+                                (ph.source = 'ph_edited') DESC, ph.created_at LIMIT 1), g.image_url) AS photo_url
+       FROM g LEFT JOIN existing_shopify_checks c ON c.sku_key = g.k AND g.k <> ''
+      WHERE ($3::text IS NULL OR ($3 = 'unchecked' AND c.sku_key IS NULL) OR c.rollup = $3)
+      ORDER BY (g.k = ''), lower(coalesce(g.name, '')), g.k
+      LIMIT ${lim} OFFSET ${off}`, args);
+  const keys = rows.map((r) => r.k);
+  const sizes = keys.length ? (await p.query(
+    `SELECT ${EXISTING_KEY_SQL} AS k, btrim(coalesce(i.size, '')) AS size, count(*)::int AS n
+     ${base} AND ${EXISTING_KEY_SQL} = ANY($3::text[])
+     GROUP BY 1, 2`, [like, site || null, keys])).rows : [];
+  const bySku = new Map();
+  for (const z of sizes) (bySku.get(z.k) || bySku.set(z.k, []).get(z.k)).push({ size: z.size, n: z.n });
+  return {
+    total: rows[0]?.total || 0, totalPairs: rows[0]?.total_pairs || 0,
+    groups: rows.map((r) => ({
+      key: r.k, sku: r.sku || '', name: r.name || '', pairs: r.pairs, photo_url: r.photo_url || null,
+      sites: r.sites || [], last_at: r.last_at, last_by: r.last_by || null, sizes: bySku.get(r.k) || [],
+      check: r.rollup ? { rollup: r.rollup, summary: r.summary, error: r.error, sizes: r.check_sizes || [], products: r.check_products || [], checked_by: r.checked_by, checked_at: r.checked_at } : null,
+    })),
+  };
+}
+
+/**
+ * What we hold of ONE SKU, per size, for the sizes that have old stock:
+ * old = old-stock pairs, all = every pair we hold of that SKU + size whatever its intake
+ * (old + received + in-store; never an empty box). -> [{ size, old, all }]
+ */
+export async function existingCheckCounts(skuKey) {
+  const { rows } = await pool().query(
+    `SELECT btrim(coalesce(i.size, '')) AS size,
+            (count(*) FILTER (WHERE b.kind = 'existing'))::int AS old, count(*)::int AS "all"
+       FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+      WHERE ${EXISTING_KEY_SQL} = $1 AND ${EXISTING_HELD_SQL} AND (b.kind IS NULL OR b.kind <> 'boxes')
+      GROUP BY 1
+     HAVING count(*) FILTER (WHERE b.kind = 'existing') > 0`, [skuKey]);
+  return rows;
+}
+
+export async function saveExistingCheck({ skuKey, sku, verdict, products = [], runId = null, by = null }) {
+  await pool().query(
+    `INSERT INTO existing_shopify_checks (sku_key, sku, rollup, summary, error, sizes, products, run_id, checked_by, checked_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, now())
+     ON CONFLICT (sku_key) DO UPDATE SET sku = EXCLUDED.sku, rollup = EXCLUDED.rollup, summary = EXCLUDED.summary,
+       error = EXCLUDED.error, sizes = EXCLUDED.sizes, products = EXCLUDED.products, run_id = EXCLUDED.run_id,
+       checked_by = EXCLUDED.checked_by, checked_at = now()`,
+    [skuKey, sku, verdict.rollup, verdict.text || null, verdict.error || null, JSON.stringify(verdict.sizes || []), JSON.stringify(products), runId, by]);
+}
+
+// The runs. A run that nobody has touched for 90 s (the server restarted under it) reads as
+// 'stopped'; whoever looks next can check the rest.
+const RUN_COLS = `id, CASE WHEN status = 'running' AND updated_at < now() - interval '90 seconds' THEN 'stopped' ELSE status END AS status,
+                  skus, total, done, failed, started_by, started_at, updated_at, finished_at`;
+// Starting a run is ONE claim in the database: a run the server died under (no heartbeat for
+// 90 s) is closed, then the new one is inserted, and the unique index
+// `existing_check_runs_one_running` lets only one 'running' row exist. -> the run, or null
+// when another run got there first (another person, another server process).
+export async function createExistingCheckRun(skus, by) {
+  const c = await pool().connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(
+      `UPDATE existing_check_runs SET status = 'stopped', finished_at = coalesce(finished_at, now())
+        WHERE status = 'running' AND updated_at < now() - interval '90 seconds'`);
+    const { rows } = await c.query(
+      `INSERT INTO existing_check_runs (skus, total, started_by) VALUES ($1::jsonb, $2, $3) RETURNING ${RUN_COLS}`,
+      [JSON.stringify(skus), skus.length, by || null]);
+    await c.query('COMMIT');
+    return rows[0];
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    if (e.code === '23505') return null;
+    throw e;
+  } finally { c.release(); }
+}
+export async function getExistingCheckRun(id = null) {
+  const { rows } = id
+    ? await pool().query(`SELECT ${RUN_COLS} FROM existing_check_runs WHERE id = $1`, [id])
+    : await pool().query(`SELECT ${RUN_COLS} FROM existing_check_runs ORDER BY id DESC LIMIT 1`);
+  return rows[0] || null;
+}
+// -> false when the run is no longer 'running' (someone closed it and checked the rest): the
+// worker holding it must stop, or the same SKUs would be checked twice.
+export async function stepExistingCheckRun(id, { failed = false, finish = false } = {}) {
+  const r = await pool().query(
+    `UPDATE existing_check_runs SET done = done + $2, failed = failed + $3, updated_at = now(),
+            status = CASE WHEN $4 THEN 'done' ELSE status END, finished_at = CASE WHEN $4 THEN now() ELSE finished_at END
+      WHERE id = $1 AND status = 'running'`, [id, finish ? 0 : 1, failed ? 1 : 0, finish]);
+  return r.rowCount > 0;
+}
+/** The heartbeat of a run being worked: a slow SKU must not make a live run read as stopped. */
+export async function touchExistingCheckRun(id) {
+  await pool().query(`UPDATE existing_check_runs SET updated_at = now() WHERE id = $1 AND status = 'running'`, [id]);
+}
+/** Closes a run that stopped under a restart, so it is not picked up as running again. */
+export async function closeExistingCheckRun(id) {
+  await pool().query(`UPDATE existing_check_runs SET status = 'stopped', finished_at = coalesce(finished_at, now()) WHERE id = $1 AND status = 'running'`, [id]);
+}
+
 // Put-away / transfer: place a set of units on a shelf. Each unit → its
 // location_id/location_code set. Status: a boxed unit (or one that now has a box)
 // becomes `in_stock`; a unit still without a box keeps `no_box` (locatable but not
@@ -3108,6 +3343,10 @@ export async function shelveItems({ location, units, createdBy }) {
   const queries = [];
   const results = [];
   let gotBox = 0;
+  // A pair with NO warehouse location on record takes the location its shelf belongs to
+  // (`locations.site_key`). One that has a location (received at / counted at) keeps it: the
+  // person who scanned it there knows better than the shelf row does.
+  const siteKey = location.site_key || null;
   for (const u of list) {
     const item = byVin.get(u.vin);
     if (!item) { results.push({ vin: u.vin, ok: false, reason: 'not_found' }); continue; }
@@ -3147,6 +3386,8 @@ export async function shelveItems({ location, units, createdBy }) {
     queries.push(sql`
       WITH up AS (
         UPDATE items SET location_id = ${location.id}, location_code = ${location.code},
+          inbound_site = CASE WHEN nullif(inbound_site, '') IS NULL AND nullif(recount_site, '') IS NULL
+                              THEN coalesce(${siteKey}, inbound_site) ELSE inbound_site END,
           with_box = ${withBox}, status = ${newStatus}, updated_at = now()
         WHERE id = ${item.id} RETURNING id
       )
@@ -3164,7 +3405,7 @@ export async function listItemsAtLocation(locationId) {
   // photo_url: prefer the team's own listing photo (real pair, 'side' angle first),
   // fall back to the catalog/API image (near-universal coverage) for a thumbnail.
   return await db()`
-    SELECT i.vin, i.name, i.sku, i.size, i.status, i.with_box, i.location_code,
+    SELECT i.vin, i.name, i.sku, i.size, i.status, i.with_box, i.location_code, i.inbound_site, i.recount_site,
            b.kind,  -- so the shelf view can flag existing/in-store stock as it's pulled
            COALESCE(
              (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')

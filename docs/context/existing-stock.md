@@ -10,28 +10,57 @@ table would mean re-implementing shelve/locate/labels/no-box/sold-shipped). See 
 
 > The **Box Labels** tool (`no-box.md`) is the other producer of `kind='existing'`
 > units — one at a time, sending `noShelf: true` with no `locationCode`, for a pair
-> being re-boxed in hand. It's the only caller allowed to skip the shelf; the
-> shelf-by-shelf count below still requires one.
+> being re-boxed in hand (no location either). The Recount's "add a pair" is a third.
 
 ## The surface
 **Count Existing Stock** (`/existing-stock`, `src/screens/ExistingStock.jsx`) —
-Home → its own *Existing Stock* section. **admin + warehouse only** (`ph_team`
-short-circuits to `PHTeamApp` and never reaches this router).
+Home → **Shelves & Stock**, right after Recount (moved out of the grey "Setup & Help"
+section on 2026-12-16: it is stock work, the owner did not see why it sat with the help).
+**admin + warehouse only** (`ph_team` short-circuits to `PHTeamApp` and never reaches this
+router). Two tabs (`?tab=`): **Count** and **Counted old stock** (the list + the check
+against Shopify, below).
+
+## Location first, shelf optional (2026-12-16)
+Owner: *"Do the same changes also for the count existing stock."* The warehouse no longer
+shelves, so the count is filed under a **warehouse location** — the saved list
+(`inbound_sites`, `useInboundSites()`, the same dropdown as Receiving and the Recount).
+- **"Counting at" is required** and is the first thing on the screen. It lives in `?site=`
+  (as on the Recount), so it stays picked from one save to the next and survives a refresh.
+  Nothing is scanned without it ("Pick where you are counting first."). There is no "add
+  new" here: Receiving owns add / rename.
+- **The shelf is optional** ("Shelf — optional"): scan a shelf barcode or tap **Pick shelf**
+  and the pairs are shelved on save, as before; with none they are saved at the location only.
+  A scanned shelf **must belong to the picked location** (`locations.site_key`): if not, the
+  screen (and the server, 409) say "Shelf A2-04 is at Manheim (Main), not at Up to Hill.
+  Change the location, or scan a shelf at Up to Hill."
+- **Changing the location with un-saved rows is refused**, the same as switching shelves.
+- **Commit**: `batch.inboundSite` = the picked key, kept for `kind='existing'` (it was
+  shipment-only): on the batch and on every pair (`items.inbound_site`). **The server does not
+  require a location** — Box Labels (`noShelf`), the Recount and dozens of specs post without
+  one — but it refuses an unknown key (400) and accepts a count only with a shelf, OR a saved
+  location, OR `noShelf: true`; none of the three is still a 400. A count sent with a shelf
+  and no location takes the shelf's.
+- **No shelf → `needs_shelf`** (a no-box pair → `no_box`), exactly as Box Labels' `noShelf`
+  path: VIN labels print the same, the pairs are still `kind='existing'` (PH-excluded, all
+  four sync flags true), and they can be put on a shelf later.
+
+The older description below is the with-a-shelf path.
 
 Deliberately **not** the receiving wizard: these pairs have no shipment, supplier,
 tracking or cost to capture, and there can be thousands of them. It's a continuous
 loop, closer to Shelve/Put-away than to intake:
 
-1. **Scan the shelf** you're standing at (`isLocationCode` → `api.locationLookup`,
+0. **Pick where you are counting** (required, above).
+1. *Optional:* **scan the shelf** you're standing at (`isLocationCode` → `api.locationLookup`,
    or the `ShelfPicker`). It stays pinned across pairs.
 2. **Scan each box UPC** (or type a SKU) → `searchUpc`/`searchSku` fills
    name/image/sizes. Same SKU + same size **bumps the qty** instead of stacking
    rows. A code the catalogue can't size lands with an empty size and is flagged —
    **Save is blocked until every row has one**.
-3. **Save shelf** → commit, then **Next shelf**.
+3. **Save** (or **Save shelf**) → commit, then **Count more** / **Next shelf**.
 
-Switching shelves with un-saved rows is refused (save or clear first), so a count
-can't silently land on the wrong shelf.
+Switching the location or the shelf with un-saved rows is refused (save or clear first), so
+a count can't silently land in the wrong place.
 
 ## Commit (`POST /api/batches/commit { kind:'existing', locationCode, … }`)
 - The shelf is resolved **before `createBatch`** — a bad/inactive shelf 404/409s with
@@ -54,6 +83,72 @@ can't silently land on the wrong shelf.
   VIN stickers yet**, so the screen goes straight to the **`LabelSheet`** print dialog
   — the one part of this that can't fix itself later. The "counted in" summary is held
   back until that dialog closes, so two modals never stack.
+
+## Counted old stock + Check against Shopify (2026-12-16)
+Owner: *"I wanna have a list there of all scanned old stocks, and I want to have a checkbox for
+the grouped SKU, and then verify it against Shopify … It is also essential to detect whether
+there is an old stock that is not being listed."* Second tab, `?tab=counted`
+(`src/screens/ExistingStockList.jsx`); the Count tab stays mounted underneath, so a
+part-counted list is not lost by looking.
+
+**The list** — `GET /api/existing-stock/list?q=&site=&verdict=&limit=&offset=`
+(`listExistingStock`; warehouse + admin, **PH 403**; no cost fields). Every old-stock pair
+**we hold**: `batches.kind='existing'` and status NOT in `sold · shipped · missing · used ·
+pre_sold` (so needs_shelf, in_stock, no_box, box_swap, issue, returned count; removed pairs
+are in `deleted_items`, not here). Grouped by SKU (upper-cased, trimmed; pairs with no SKU
+are one group that cannot be ticked): photo, name, SKU, pairs, each size's count, the
+location(s) (the `itemSiteKey` rule, shelf's location as the fallback), who counted last and
+when. Search by name / SKU (`?q=`), filter by location (`?loc=` — only the pairs AT that
+location are counted then), 50 a page with "Show more".
+
+**Check against Shopify** — tick SKUs ("Select all (shown)", a count of ticked) → the button
+→ `POST /api/existing-stock/check { skus }`. **The server does the run**
+(`api/_lib/existing-check.js`): the request answers at once with the run, then one SKU at a
+time: `existingCheckCounts` (ours) + the live Shopify read + `skuVerdict` → saved in
+**`existing_shopify_checks`** (the latest answer per SKU, with `checked_at` + `checked_by`).
+The screen follows live (`useLive` on both tables) and shows "Checking n of m".
+- **Shopify is read the way 🛍 Check Shopify and Stock Check read it** — `readShopify` →
+  `shopifyLiveForStyle` → `shopifyHoldings`, sizes through `sizeKey`. No second matcher. A
+  dual code (`A/B`) reads each. A GS pair received as men's is compared as the men's code and
+  size it is filed under (`items.sku` / `items.size`), because that is what is listed.
+  **READ-ONLY: nothing here writes to Shopify.**
+- **Which number drives the answer: ALL the pairs we hold of that SKU + size** — old stock AND
+  received / in-store stock (never an empty box), same status rule as the list — because
+  Shopify's number covers both. The old-stock count is shown beside it, never compared on its
+  own. The screen says so in one sentence. Shopify's number = for sale on ACTIVE listings
+  (an oversold negative is 0), as on Stock Check. Only sizes that HAVE old stock get a row.
+- **One answer per size** (`sizeVerdict`, `src/lib/existingCheck.js`, pure): **Match** ·
+  **Shopify has more (by n)** · **Shopify has fewer (by n)** · **Not listed on Shopify**, said
+  four ways: *no listing for this shoe* (no product carries the style) · *the listing does not
+  have this size* (an active listing, no variant of that size) · *this size is listed with 0
+  stock* · *the listing is draft or archived* (the size is only on a product that is not
+  ACTIVE, or there is no active listing at all). **Per SKU: the loudest** — not listed (red,
+  a red bar on the row), then mismatch (amber), then match (green).
+- **Shopify could not be read → "Could not check"** for that SKU (grey, the error, no table,
+  no number) — never blank and never "not listed". A throttled read is tried twice more.
+- **Pacing / cap**: 200 SKUs a press (`EXISTING_CHECK_MAX`; 400 → "Check 200 at a time"),
+  one run at a time (409 while one is going), 500 ms between SKUs (`EXISTING_CHECK_GAP_MS`;
+  a SKU is one Shopify call per style code, more only when a style has over 250 variants).
+  **One run is held by the DATABASE**, not by server memory: the unique partial index
+  `existing_check_runs_one_running` allows one `status = 'running'` row, and
+  `createExistingCheckRun` closes a dead run + inserts in one transaction (the loser of two
+  simultaneous starts gets the 409). `existing_check_runs.updated_at` is the heartbeat — the
+  worker touches it every 20 s, so a slow SKU never looks dead; a run untouched for 90 s (the
+  server restarted) reads as **stopped** and the screen offers **Check the rest**
+  (`POST { resume: runId }`). A worker whose run was closed under it stops at its next step
+  (`stepExistingCheckRun` → false), so a SKU is not checked by two workers.
+- **After a check**: filter chips All · Not listed · Mismatch · Match · Could not check · Not
+  checked yet (`?v=`), and **Download CSV** (`GET …/check?export=1` → `existingCheckCsv`:
+  SKU, Name, Size, Old stock, All we hold, Shopify, Verdict, Location, Checked (EST), Checked
+  by; one line per size; formula-leading text gets a leading apostrophe; a failed check has a
+  BLANK Shopify cell, not 0).
+- The saved answer is a snapshot: it is not recomputed when pairs are counted in or sold
+  afterwards — check again (the time and the name are on every row).
+- **Tests never ask the real store**: `EXISTING_CHECK_SHOPIFY_URL` (refused when
+  `NODE_ENV=production`) points the read at a fake that answers what `shopifyLiveForStyle`
+  answers; everything after it is the real code. `playwright.config.js` sets it.
+
+Tests: `e2e/existing-stock-shopify.spec.js`.
 
 ## PH exclusion (the hard invariant)
 `api/_lib/db.js` exports **`PH_EXCLUDED_KINDS = ['instore','existing']`** — one list,
@@ -118,14 +213,16 @@ The CHECK change means **`db:setup` must run on prod BEFORE this code deploys**,
 every count throws a CHECK violation (`deploy.md`).
 
 ## Tests
-`e2e/existing-stock.spec.js` — renders/gates the shelf step, commit lands
+`e2e/existing-stock.spec.js` — the location is asked first and required, no shelf saves
+`needs_shelf` pairs carrying the location, a shelf of the same location shelves them, a shelf
+of another location is refused (screen + server), commit lands
 shelved + already-synced, a bad shelf leaves no orphan batch, the SKU never appears
 on PH New Inventory, and a rescale rescan 409s. A second describe puts the **same
 SKU on one shelf in both kinds** so the Locate views have to actually tell them
 apart (header + unit row + shelf contents), and asserts the VIN stays legible.
 
 ## Raw 1ID mode
-With `prefs.rawVins` on, the count is a two-beat scan — shelf, then **shoe → sticker**
+With `prefs.rawVins` on, the count is a two-beat scan — location (and a shelf, if any), then **shoe → sticker**
 per pair — and **the post-commit label dialog is skipped**: the sticker is already on the
 shoe, and printing those labels would put a second number on the same pair. Counting old
 stock happens deep in the racks, the furthest anyone gets from a working printer, so this

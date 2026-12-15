@@ -785,6 +785,30 @@ await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS no_tracking    BOOLEAN N
 // have its boxes received in different places. NULL = received before the question existed.
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
 await sql(`ALTER TABLE items   ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
+// The places themselves (2026-12-15: the warehouse adds one from Receiving, like a supplier).
+// The KEY is what batches.inbound_site / items.inbound_site / items.recount_site /
+// recount_scans.site / recount_pending.site hold; the four first rows are the keys that were
+// hard-coded in src/lib/inboundSites.js, seeded so every stored key keeps its label.
+// ON CONFLICT DO NOTHING (no target): neither a taken key nor a taken label is touched.
+await sql(`
+  CREATE TABLE IF NOT EXISTS inbound_sites (
+    key        TEXT PRIMARY KEY,
+    label      TEXT NOT NULL,
+    created_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS inbound_sites_label_idx ON inbound_sites (lower(label))`);
+// Any warehouse account may rename a place (the key stays); the last rename is kept on the row.
+await sql(`ALTER TABLE inbound_sites ADD COLUMN IF NOT EXISTS renamed_from TEXT`);
+await sql(`ALTER TABLE inbound_sites ADD COLUMN IF NOT EXISTS renamed_by   TEXT`);
+await sql(`ALTER TABLE inbound_sites ADD COLUMN IF NOT EXISTS renamed_at   TIMESTAMPTZ`);
+await sql(`
+  INSERT INTO inbound_sites (key, label) VALUES
+    ('manheim', 'Manheim (Main)'),
+    ('up_to_hill', 'Up to Hill'),
+    ('kreadys_farm', 'Kready''s Farm'),
+    ('cristines_section', 'Cristine''s Section (House)')
+  ON CONFLICT DO NOTHING`);
 await sql(`CREATE INDEX IF NOT EXISTS batches_tracking_idx ON batches (tracking_number)`);
 
 // One row per physical box in a batch; each box carries its own tracking number.
@@ -4732,7 +4756,7 @@ await sql(`
 const LIVE_TABLES = [
   'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
-  'products', 'product_photos', 'locations', 'vin_stock', 'sales', 'suppliers', 'users',
+  'products', 'product_photos', 'locations', 'vin_stock', 'sales', 'suppliers', 'inbound_sites', 'users',
   'shein_category_map', 'shein_brand_map',
   'cross_pool', 'cross_listings', 'cross_sales', 'cross_groups', 'cross_comp_log',
   'app_settings', 'payout_presets', 'shipment_issues', 'shipment_tracking',

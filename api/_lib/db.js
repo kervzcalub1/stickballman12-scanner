@@ -688,6 +688,62 @@ export async function listSuppliers() {
   return rows.map((r) => r.name);
 }
 
+// The places a shipment is received at / a pair is counted at (`inbound_sites`; the KEY is what
+// batches.inbound_site, items.inbound_site and items.recount_site hold). The four seeded ones
+// first, in their old order, then the ones the warehouse added, A-Z.
+const INBOUND_SITE_SEED_ORDER = ['manheim', 'up_to_hill', 'kreadys_farm', 'cristines_section'];
+export async function listInboundSites() {
+  return await db()`
+    SELECT key, label FROM inbound_sites
+     ORDER BY coalesce(array_position(${INBOUND_SITE_SEED_ORDER}::text[], key), 1000), lower(label), key`;
+}
+
+/**
+ * Save a new place. `label` is already trimmed and length-checked by the caller.
+ * A label that exists (any letter case) returns that row, `existed: true` - never a second one.
+ * The key is the label slugged; a slug taken by a DIFFERENT label gets _2, _3, ...
+ */
+export async function addInboundSite(label, createdBy = null) {
+  const sql = db();
+  const find = async () => (await sql`SELECT key, label FROM inbound_sites WHERE lower(label) = lower(${label}) LIMIT 1`)[0] || null;
+  const had = await find();
+  if (had) return { ...had, existed: true };
+  const base = String(label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'location';
+  for (let n = 1; n <= 50; n += 1) {
+    const key = n === 1 ? base : `${base}_${n}`;
+    // ON CONFLICT DO NOTHING covers both a taken key (try the next one) and the same label
+    // saved by someone else a moment ago (read it back).
+    const rows = await sql`
+      INSERT INTO inbound_sites (key, label, created_by) VALUES (${key}, ${label}, ${createdBy || null})
+      ON CONFLICT DO NOTHING RETURNING key, label`;
+    if (rows[0]) return { ...rows[0], existed: false };
+    const raced = await find();
+    if (raced) return { ...raced, existed: true };
+  }
+  throw new Error('no free key for that location name');
+}
+
+/**
+ * Rename a place. The KEY never changes, so every batch and pair that holds it follows.
+ * -> { key, label, was } | { missing: true } | { taken: { key, label } } (another place has the name).
+ */
+export async function renameInboundSite(key, label, by = null) {
+  const sql = db();
+  const cur = (await sql`SELECT key, label FROM inbound_sites WHERE key = ${key} LIMIT 1`)[0];
+  if (!cur) return { missing: true };
+  const other = (await sql`SELECT key, label FROM inbound_sites WHERE lower(label) = lower(${label}) AND key <> ${key} LIMIT 1`)[0];
+  if (other) return { taken: other };
+  try {
+    const rows = await sql`
+      UPDATE inbound_sites SET label = ${label}, renamed_from = ${cur.label}, renamed_by = ${by || null}, renamed_at = now()
+       WHERE key = ${key} RETURNING key, label`;
+    return rows[0] ? { ...rows[0], was: cur.label } : { missing: true };
+  } catch (e) {
+    if (e.code === '23505') return { taken: { key: null, label } };   // someone took the name a moment ago
+    throw e;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Merging duplicates (superadmin). Both tools are IRREVERSIBLE, so    */
 /* both come in two halves: a preview that counts exactly what would   */
@@ -2099,7 +2155,7 @@ export async function findStockByCode(code, limit = 25) {
   if (upc) {
     return await db()`
       SELECT i.vin, i.name, i.sku, i.size, i.upc, i.colorway, i.gender, i.status,
-             i.with_box, i.location_code, i.created_at, i.original_sku, i.original_size
+             i.with_box, i.location_code, i.inbound_site, i.recount_site, i.created_at, i.original_sku, i.original_size
         FROM items i
        WHERE regexp_replace(coalesce(i.upc, ''), '\\D', '', 'g') = ${upc}
        ORDER BY i.created_at DESC, i.vin DESC
@@ -2107,7 +2163,7 @@ export async function findStockByCode(code, limit = 25) {
   }
   return await db()`
     SELECT i.vin, i.name, i.sku, i.size, i.upc, i.colorway, i.gender, i.status,
-           i.with_box, i.location_code, i.created_at
+           i.with_box, i.location_code, i.inbound_site, i.recount_site, i.created_at
       FROM items i
      WHERE upper(replace(replace(coalesce(i.sku, ''), ' ', ''), '-', '')) = ${sku}
      ORDER BY i.created_at DESC, i.vin DESC
@@ -2151,7 +2207,7 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
            -- never changes -- the only way to answer "where did this pair come from"
            -- afterwards. (No backticks in these comments: this is a JS template literal.)
            b.pre_sell AS from_pre_sell,
-           i.synced_alias, i.synced_stockx, i.synced_shopify, i.location_code,
+           i.synced_alias, i.synced_stockx, i.synced_shopify, i.location_code, i.inbound_site, i.recount_site,
            (SELECT count(*)::int FROM product_photos p WHERE p.sku = i.sku) AS photo_count,
            (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
               ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2 WHEN 'outsole' THEN 3 WHEN 'rear' THEN 4 ELSE 5 END, (p.source = 'ph_edited') DESC, p.created_at LIMIT 1) AS photo_url,
@@ -16047,7 +16103,7 @@ export async function listIiExportItems() {
   const [rows, costs] = await Promise.all([
     rawQuery(`
       SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
-             i.created_at, i.location_code, b.date_received, b.kind
+             i.created_at, i.location_code, i.inbound_site, i.recount_site, b.date_received, b.kind
         FROM items i
         LEFT JOIN batches b ON b.id = i.batch_id
        WHERE i.with_box = true
@@ -16843,7 +16899,7 @@ export async function listReceivedItems({ names = null, from, to, limit = 5000, 
   const list = names && names.length ? names : null;
   const excluded = phSafe ? PH_EXCLUDED_KINDS : null;
   return await db()`
-    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, i.location_code, i.created_by, i.created_at,
+    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, i.location_code, i.inbound_site, i.recount_site, i.created_by, i.created_at,
            i.with_box, i.pre_sell,
            b.id AS batch_id, b.batch_code, b.kind AS batch_kind, b.supplier_name, b.origin, b.tracking_number AS batch_tracking,
            bx.box_number, bx.tracking_number AS box_tracking,
@@ -19716,7 +19772,7 @@ export async function listItemsForStyleKeys(keys) {
   const list = [...new Set((keys || []).filter(Boolean).map(String))];
   if (!list.length) return [];
   return await db()`
-    SELECT i.vin, i.name, i.sku, i.size, i.gender, i.status, i.location_code, i.created_at, i.created_by,
+    SELECT i.vin, i.name, i.sku, i.size, i.gender, i.status, i.location_code, i.inbound_site, i.recount_site, i.created_at, i.created_by,
            i.updated_at, i.original_sku, i.original_size, b.batch_code, b.supplier_name
       FROM items i
       LEFT JOIN batches b ON b.id = i.batch_id

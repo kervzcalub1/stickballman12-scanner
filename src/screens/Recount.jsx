@@ -22,11 +22,11 @@ import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { TopBar } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
-import { useLive } from '../hooks.js';
+import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { isAdminRole } from '../lib/constants.js';
 import { isUpcCode, isLocationCode, isRollVin, isVinCode, compareSizes } from '../lib/codes.js';
-import { INBOUND_SITES, cleanInboundSite, inboundSiteLabel } from '../lib/inboundSites.js';
+import { cleanInboundSite, inboundSiteLabel } from '../lib/inboundSites.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
@@ -48,6 +48,17 @@ const siteName = (key) => inboundSiteLabel(key) || 'Location not recorded';
 
 // The card for a sticker that is waiting for its answer — from the scan itself, or given back
 // by the server after a refresh (`p` = what api/_lib/recount-view.js `pendingOut` sends).
+// The banner's colour. The four first locations have theirs in styles.css (.rcn-where--<key>);
+// one added later takes the next of these, by its place in the list, so two locations side
+// by side in the list never share a colour.
+const ADDED_COLOURS = ['#ff6b6b', '#20c5c5', '#f06595', '#94d82d', '#ff922b', '#748ffc'];
+const SEEDED = ['manheim', 'up_to_hill', 'kreadys_farm', 'cristines_section'];
+function whereColour(key, list) {
+  if (SEEDED.includes(key)) return undefined;
+  const i = list.filter((x) => !SEEDED.includes(x.key)).findIndex((x) => x.key === key);
+  return { '--where': ADDED_COLOURS[(i < 0 ? 0 : i) % ADDED_COLOURS.length] };
+}
+
 function stageFromPending(p) {
   if (!p?.token) return null;
   const shoe = p.item ? { sku: p.item.sku, size: p.item.size, name: p.item.name, upc: p.item.upc, image: p.item.image } : {};
@@ -120,6 +131,7 @@ function SizePicker({ shoe, suffix, onSuffix, onPick, onOpen }) {
 export function Recount({ user, navBack, onHome, onSignOut }) {
   const admin = isAdminRole(user?.role);
   const [tab, setTab] = useQueryParam('tab', 'count');
+  const siteList = useInboundSites();   // the saved locations; re-renders when one is added
   const [siteParam, setSiteParam] = useQueryParam('site');
   const site = cleanInboundSite(siteParam) || '';   // where the counter is; nothing is scanned without it
   const [data, setData] = useState(null);          // { recount, progress }
@@ -412,7 +424,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               {/* WHERE: always on screen, large and in the location's own colour — a location left
                   on the wrong value files every pair in the wrong place. */}
               {site && (
-                <div className={`rcn-where rcn-where--${site}`} data-testid="recount-where">
+                <div className={`rcn-where rcn-where--${site}`} style={whereColour(site, siteList)} data-testid="recount-where">
                   <div>
                     <span className="rcn-where-lbl">Counting at</span>
                     <span className="rcn-where-name"><Icon name="pin" /> {siteName(site)}</span>
@@ -426,7 +438,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   <span className="muted sm">{site ? 'Change the location to' : 'Counting at'}</span>
                   <select value={site} onChange={(e) => pickSite(e.target.value)} data-testid="recount-site" aria-label="Counting at">
                     <option value="">Pick a location…</option>
-                    {INBOUND_SITES.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                    {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
                   </select>
                 </label>
               )}
@@ -613,6 +625,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 // Admin only: somebody counted with the wrong location picked. Their pairs at A (all of them,
 // or only between two EST times) go to B. Not a scan path: these are ordinary form fields.
 function MoveSite({ recount, people, onDone, onSignOut }) {
+  const siteList = useInboundSites();
   const [f, setF] = useState({ username: '', from: '', to: '', since: '', until: '' });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);   // { kind, text }
@@ -632,7 +645,7 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
     } catch (e) { if (e.unauthorized) onSignOut(); else setNote({ kind: 'err', text: e.message }); }
     finally { setBusy(false); }
   }
-  const sites = INBOUND_SITES.map((x) => <option key={x.key} value={x.key}>{x.label}</option>);
+  const sites = siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>);
   return (
     <section className="card" aria-label="Correct a location">
       <div className="rcn-pair-head">Correct a location</div>
@@ -664,6 +677,7 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
 
 // Admin only: start a count, close it (the one step that takes pairs out of stock), undo a close.
 function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
+  const siteList = useInboundSites();
   const [name, setName] = useState('Year-end 2026');
   const [word, setWord] = useState('');
   const [busy, setBusy] = useState(false);
@@ -726,7 +740,7 @@ function CloseTab({ recount, progress, onDone, onSignOut, onDownload }) {
         <div className="rcn-tiles">
           <div className="rcn-tile ok"><span className="rcn-tile-n">{progress.counted.toLocaleString()}</span><span>Pairs counted</span></div>
           <div className="rcn-tile warn"><span className="rcn-tile-n">{progress.remaining.toLocaleString()}</span><span>Not scanned — closing takes these out</span></div>
-          <div className="rcn-tile"><span className="rcn-tile-n">{progress.sites.filter((x) => x.site).length} / {INBOUND_SITES.length}</span><span>Locations with a scan</span></div>
+          <div className="rcn-tile"><span className="rcn-tile-n">{progress.sites.filter((x) => x.site).length} / {siteList.length}</span><span>Locations with a scan</span></div>
         </div>
         <p className="rcn-note">Closing marks every pair that nobody scanned as <b>Missing</b> and takes it off its shelf. Sold and shipped pairs are not touched. Close only when every location is done.</p>
         <div className="rcn-actions">

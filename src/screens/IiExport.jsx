@@ -11,7 +11,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
-import { useLive } from '../hooks.js';
+import { useLive, useInboundSites } from '../hooks.js';
+import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
   isShoeSize,
@@ -29,7 +30,12 @@ const shows = (l, show) => {
   return true;                       // (the 'notshoe' view is a different list altogether — see `lines` below)
 };
 
+// Where a row's pairs are: their warehouse locations by name, then the shelf of any pair
+// that has no location on record (stock from before locations were recorded).
+const linePlaces = (l) => [...(l.sites || []).map(inboundSiteLabel), ...(l.shelvesOnly || (l.sites?.length ? [] : l.locations) || [])];
+
 export function IiExport({ onHome, onSignOut }) {
+  useInboundSites();   // the saved location names
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [q, setQ] = useQueryParam('q', '');
@@ -118,7 +124,7 @@ export function IiExport({ onHome, onSignOut }) {
   const leftOut = useMemo(() => every.filter((l) => l.notShoe), [every]);
   const matches = (l) => {
     const t = q.trim().toUpperCase();
-    return !t || [l.name, l.styleId, l.brand, l.ourSize, l.size, ...l.locations, ...l.vins].some((v) => String(v || '').toUpperCase().includes(t));
+    return !t || [l.name, l.styleId, l.brand, l.ourSize, l.size, ...l.locations, ...(l.sites || []).map(inboundSiteLabel), ...l.vins].some((v) => String(v || '').toUpperCase().includes(t));
   };
   const viewing = show === 'notshoe';                 // looking at what is left out: nothing here can be downloaded
   const listed = (ls, lo) => (viewing ? lo : ls.filter((l) => shows(l, show))).filter(matches);
@@ -263,7 +269,7 @@ export function IiExport({ onHome, onSignOut }) {
         )}
         <div className="iix-filters">
           <input className="input iix-search" value={q} onChange={(e) => { setQ(e.target.value); setPageRaw('1'); }}
-            placeholder="Shoe, style code, brand, size, shelf or VIN" aria-label="Search" />
+            placeholder="Shoe, style code, brand, size, location, shelf or VIN" aria-label="Search" />
           <select className="input" value={show} aria-label="Show" onChange={(e) => { setShow(e.target.value); setPageRaw('1'); }}>
             {SHOWS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
@@ -305,7 +311,7 @@ export function IiExport({ onHome, onSignOut }) {
                 <thead><tr>
                   <th><input type="checkbox" checked={pageAllPicked} disabled={viewing} onChange={togglePage} aria-label="Select every row on this page" /></th>
                   <th>Product name</th><th>Brand</th><th>Style ID</th><th>Size</th><th>Qty</th>
-                  <th>Global Indicator</th><th>Unit price</th><th>Acquisition cost</th><th>Acquired</th><th>Shelf</th>
+                  <th>Global Indicator</th><th>Unit price</th><th>Acquisition cost</th><th>Acquired</th><th>Location</th>
                 </tr></thead>
                 <tbody>
                   {rows.map((l) => (
@@ -323,7 +329,7 @@ export function IiExport({ onHome, onSignOut }) {
                         {COST_SOURCE_LABEL[l.costSource] && l.costSource !== 'none' ? <div className="muted xs">{COST_SOURCE_LABEL[l.costSource]}</div> : null}
                         {l.costSource === 'some' ? <div className="muted xs">average of {l.costKnown} of {l.quantity} pairs</div> : l.costSource === 'all' && l.quantity > 1 ? <div className="muted xs">average of {l.quantity}</div> : null}</td>
                       <td>{l.acquiredAt ? estDate(l.acquiredAt) : '—'}</td>
-                      <td>{l.locations.length ? l.locations.join(', ') : <span className="muted">—</span>}</td>
+                      <td>{linePlaces(l).length ? linePlaces(l).join(', ') : <span className="muted">—</span>}</td>
                     </tr>
                   ))}
                 </tbody>

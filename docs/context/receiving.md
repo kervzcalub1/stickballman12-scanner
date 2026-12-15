@@ -21,16 +21,29 @@ and `purchase-orders.md` → "Scan-first, any order".
 ## 4-step wizard (receiving / in-store) / 2-step (rescale)
 0. **Inbounding from (required, 2026-12-15)** — the first field of Step 1 on a SHIPMENT
    (`!noShipment`: single batch, new multi-box batch, and a box of an open batch; not
-   rescale / in-store / existing). Options live in `src/lib/inboundSites.js` and nowhere
-   else: Manheim (Main) · Up to Hill · Kready's Farm · Cristine's Section (House); the KEY
-   is stored. `goStep2` and `openBoxSlot` refuse until one is picked ("Pick where you are
+   rescale / in-store / existing). **The options are a saved list** (table
+   `inbound_sites`, `GET /api/inbound-sites`, shared hook `useInboundSites()` in
+   `src/hooks.js`), seeded with Manheim (Main) · Up to Hill · Kready's Farm · Cristine's
+   Section (House); the KEY is stored. **"+ Add new location"** (last option, 2026-12-15,
+   like "+ Add new supplier name") opens a small modal; unlike a supplier it is **saved at
+   once** (`POST /api/inbound-sites { label }`, warehouse + admin) and then selected, so it
+   is kept even if the receive is abandoned. 2–60 characters; the key is the label slugged
+   (`e2e garage` → `e2e_garage`, `_2` when a different label already has that slug); a name
+   that exists in any letter case returns the saved one (`existed: true`), never a second
+   row. The server's error shows in the modal. `src/lib/inboundSites.js` holds the seed +
+   the tab's copy of the list (`inboundSiteLabel` — an unknown key shows as the key itself). `goStep2` and `openBoxSlot` refuse until one is picked ("Pick where you are
    inbounding from."). Saved on **`batches.inbound_site`** (commit / create-open) and on
    **every pair, `items.inbound_site`** (`insertItems`) — a multi-box batch can have its
    boxes received in different places, so box-commit sends its own `inboundSite` and falls
    back to the batch's. Blank on page load, kept after a commit (one person, one place per
    shift). **The server does not require it** (dozens of direct API callers and tests post
-   without one) — it only refuses an unknown value; NULL = received before the question
-   existed. Shown on the Batch page header ("Inbounded from …").
+   without one) — it only refuses an unknown value (`commit` → 400; `create-open` and
+   `box-commit` store none / fall back to the batch's, as before); NULL = received before
+   the question existed. **Every server-side check reads the table**
+   (`api/_lib/inbound-sites.js`: 15 s cache, dropped on POST, one fresh re-read before a
+   key is called unknown; if the table cannot be read — code deployed before `db:setup` —
+   the four seeded places are used). **A pair's location is what the other screens show
+   instead of its shelf** — `inventory.md` → "Warehouse location instead of the shelf". Shown on the Batch page header ("Inbounded from …").
 1. **Shipment details** — buyer defaults to `stickballman12`; supplier + date
    required. **`api/batches/commit` now enforces supplier AND tracking # server-side**
    for a receiving batch (400 if either is blank) — a batch must be traceable to its

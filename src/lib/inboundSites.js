@@ -1,6 +1,13 @@
-// Where a shipment was received ("Inbounding from" on Receiving, Step 1). The warehouse works
-// out of more than one place; the KEY is what is stored (batches.inbound_site,
-// items.inbound_site), the label is what people read. Add a place here and nowhere else.
+// The warehouse's places: where a shipment is received ("Inbounding from" on Receiving,
+// Step 1) and where a pair is counted (Recount). The KEY is what is stored
+// (batches.inbound_site, items.inbound_site, items.recount_site), the label is what people read.
+//
+// The list is SAVED in the database (`inbound_sites`, GET/POST /api/inbound-sites): the
+// warehouse adds a place from Receiving, the way a supplier is added. The four below are the
+// seed (scripts/db-setup.mjs) and what a screen shows until the saved list has loaded.
+// In the browser, `useInboundSites()` (src/hooks.js) loads the saved list into this module and
+// keeps it fresh; every label lookup here then reads it. The SERVER never checks a key against
+// this file: it asks api/_lib/inbound-sites.js (the database).
 export const INBOUND_SITES = [
   { key: 'manheim', label: 'Manheim (Main)' },
   { key: 'up_to_hill', label: 'Up to Hill' },
@@ -8,7 +15,32 @@ export const INBOUND_SITES = [
   { key: 'cristines_section', label: "Cristine's Section (House)" },
 ];
 
-/** A stored key, or null for anything that is not one of the places above. */
-export const cleanInboundSite = (v) => (INBOUND_SITES.some((s) => s.key === v) ? v : null);
+let saved = INBOUND_SITES;
+const subs = new Set();
 
-export const inboundSiteLabel = (key) => INBOUND_SITES.find((s) => s.key === key)?.label || '';
+/** The list as this tab knows it now (the saved one once loaded, else the four above). */
+export const inboundSites = () => saved;
+
+/** Put the saved list in (from the API). A bad or empty answer is ignored. */
+export function setInboundSites(list) {
+  const next = (Array.isArray(list) ? list : []).filter((s) => s && s.key && s.label).map((s) => ({ key: String(s.key), label: String(s.label) }));
+  if (!next.length || JSON.stringify(next) === JSON.stringify(saved)) return saved;
+  saved = next;
+  for (const fn of subs) fn(saved);
+  return saved;
+}
+export function onInboundSites(fn) { subs.add(fn); return () => subs.delete(fn); }
+
+/** A known key, or null for anything that is not one. */
+export const cleanInboundSite = (v) => (saved.some((s) => s.key === v) ? v : null);
+
+/** The words for a key. A key nobody knows shows as the key itself, never blank. */
+export const inboundSiteLabel = (key) => (key ? (saved.find((s) => s.key === key)?.label || String(key)) : '');
+
+/**
+ * A pair's warehouse location: where it was last SEEN (counted at, items.recount_site), else
+ * where it was RECEIVED (items.inbound_site). null = neither is on record (everything received
+ * before 2026-12-14) - the screens then fall back to the shelf the pair has.
+ */
+export const itemSiteKey = (it) => (it && (it.recount_site || it.inbound_site)) || null;
+export const itemSiteLabel = (it) => inboundSiteLabel(itemSiteKey(it));

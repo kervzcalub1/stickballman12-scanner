@@ -2,7 +2,8 @@
 //
 // Shopify is the sales feed for every channel. This turns a day's Shopify orders into one row
 // per SOLD PAIR and puts next to each the pair we hold in that style code + size: when it was
-// inbounded, who inbounded it, and the shelf it is on — so the warehouse can find it.
+// inbounded, who inbounded it, and where it is (its warehouse location; the shelf for older
+// stock) — so the warehouse can find it.
 //
 // Shopify does not say WHICH of our pairs was sold (it knows a style and a size, not a 1ID), so
 // the pair shown is picked by rule, the same way every time:
@@ -13,6 +14,7 @@ import { skuCodes } from './sku.js';
 import { sizeMatchKey, shoeSize } from './iiExport.js';
 import { toCsv } from './manifestCsv.js';
 import { estDate, estTime } from './format.js';
+import { itemSiteKey, inboundSiteLabel } from './inboundSites.js';
 
 export const MAX_DAYS = 31;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -105,7 +107,7 @@ export function matchSold(pairs = [], items = []) {
   }
   const used = new Set();
   return pairs.map((p) => {
-    const row = { ...p, vin: '', inboundedAt: null, inboundedBy: '', oldestAt: null, oldestBy: '', latestAt: null, latestBy: '', records: 0, shelf: '', status: '', batch: '', supplier: '', onHand: 0, found: 'none', note: '' };
+    const row = { ...p, vin: '', inboundedAt: null, inboundedBy: '', oldestAt: null, oldestBy: '', latestAt: null, latestBy: '', records: 0, shelf: '', site: '', status: '', batch: '', supplier: '', onHand: 0, found: 'none', note: '' };
     if (!p.sku) { row.note = 'Shopify shows no style code for this shoe'; return row; }
     const same = byCode.get(codeKey(p.sku)) || [];
     if (!same.length) { row.note = 'No pair with this SKU in our records'; return row; }
@@ -130,6 +132,8 @@ export function matchSold(pairs = [], items = []) {
     used.add(pick.vin);
     Object.assign(row, {
       vin: pick.vin, inboundedAt: pick.created_at, inboundedBy: pick.created_by || '', shelf: pick.location_code || '',
+      // The warehouse location KEY: last counted at, else received at (inboundSites.js).
+      site: itemSiteKey(pick) || '',
       status: pick.status || '', batch: pick.batch_code || '', supplier: pick.supplier_name || '',
       found: NOT_HERE.includes(pick.status) ? 'gone' : 'here',
     });
@@ -142,6 +146,9 @@ export function matchSold(pairs = [], items = []) {
   });
 }
 
+/** Where the pair is, as shown: its warehouse location's name, else the shelf it has (older stock). */
+export const soldWhere = (r) => (r?.site ? inboundSiteLabel(r.site) : '') || r?.shelf || '';
+
 export const stamp = (t) => (t ? `${estDate(t)} ${estTime(t)}` : '');
 
 /** Inventory, searched for this SKU with this size picked (the other sizes stay one click away). */
@@ -151,13 +158,13 @@ export const inventoryLink = (sku, size, base = '/inventory') => `${base}?${new 
 export const CSV_COLS = [
   ['name', 'Shoe name'], ['sku', 'SKU'], ['size', 'Size'], ['inbounded', 'Inbounded (EST)'], ['inboundedBy', 'Inbounded by'],
   ['oldest', 'Oldest inbound (EST)'], ['oldestBy', 'Oldest inbound by'], ['latest', 'Latest inbound (EST)'], ['latestBy', 'Latest inbound by'],
-  ['shelf', 'Shelf'], ['vin', '1ID'], ['statusLabel', 'Pair status'], ['onHand', 'Pairs on hand in this size'],
+  ['where', 'Location'], ['vin', '1ID'], ['statusLabel', 'Pair status'], ['onHand', 'Pairs on hand in this size'],
   ['batch', 'Batch'], ['supplier', 'Supplier'], ['order', 'Shopify order'], ['channel', 'Sold on'],
   ['ordered', 'Ordered (EST)'], ['shippedLabel', 'Order shipped'], ['note', 'Note'],
 ];
 export function soldCsv(rows = [], statusLabel = (s) => s) {
   return toCsv(CSV_COLS, rows.map((r) => ({
-    ...r, inbounded: stamp(r.inboundedAt), oldest: stamp(r.oldestAt), latest: stamp(r.latestAt), ordered: stamp(r.orderedAt),
+    ...r, where: soldWhere(r), inbounded: stamp(r.inboundedAt), oldest: stamp(r.oldestAt), latest: stamp(r.latestAt), ordered: stamp(r.orderedAt),
     statusLabel: r.status ? statusLabel(r.status) : '', shippedLabel: r.shipped ? 'Yes' : 'No',
   })));
 }
@@ -166,7 +173,7 @@ export const soldCsvName = (from, to) => `sold-pairs-${from}${to && to !== from 
 // ── The Excel file: a Summary tab, then one tab per platform (owner, 2026-12-11) ──────
 // Same rows and the same column order as the CSV, minus "Sold on" (the tab says it). Built by
 // src/lib/xlsx.js: dark header band, frozen, filter on, columns sized to their text.
-// A tone is given the row's CELLS (xlsx.js), so these read by position: 9 shelf · 10 1ID · 11 status · 17 shipped · 18 note.
+// A tone is given the row's CELLS (xlsx.js), so these read by position: 9 location · 10 1ID · 11 status · 17 shipped · 18 note.
 const sheetName = (s, taken) => {
   const base = String(s || 'Shopify').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 28) || 'Shopify';
   let name = base; let n = 2;
@@ -185,7 +192,7 @@ export function soldSheets(rows = [], statusLabel = (s) => s) {
     { label: 'Inbounded (EST)', type: 'text' }, { label: 'Inbounded by', type: 'text' },
     { label: 'Oldest inbound (EST)', type: 'text' }, { label: 'Oldest inbound by', type: 'text' },
     { label: 'Latest inbound (EST)', type: 'text' }, { label: 'Latest inbound by', type: 'text' },
-    { label: 'Shelf', type: 'text', tone: (c) => (c[9] ? 'info' : null) }, { label: '1ID', type: 'text' },
+    { label: 'Location', type: 'text', tone: (c) => (c[9] ? 'info' : null) }, { label: '1ID', type: 'text' },
     { label: 'Pair status', type: 'text', tone: (c) => (!c[10] ? null : /^(sold|shipped|missing|returned)$/i.test(c[11]) ? 'warn' : 'good') },
     { label: 'Pairs on hand in this size', type: 'int' },
     { label: 'Batch', type: 'text' }, { label: 'Supplier', type: 'text' }, { label: 'Shopify order', type: 'text' },
@@ -193,7 +200,7 @@ export function soldSheets(rows = [], statusLabel = (s) => s) {
     { label: 'Order shipped', type: 'text', tone: (c) => (c[17] === 'Yes' ? 'muted' : 'warn') },
     { label: 'Note', type: 'text', maxWidth: 60, tone: (c) => (c[18] ? 'bad' : null) },
   ];
-  const cells = (r) => [r.name, r.sku, r.size, stamp(r.inboundedAt), r.inboundedBy, stamp(r.oldestAt), r.oldestBy, stamp(r.latestAt), r.latestBy, r.shelf, r.vin, r.status ? statusLabel(r.status) : '', r.onHand,
+  const cells = (r) => [r.name, r.sku, r.size, stamp(r.inboundedAt), r.inboundedBy, stamp(r.oldestAt), r.oldestBy, stamp(r.latestAt), r.latestBy, soldWhere(r), r.vin, r.status ? statusLabel(r.status) : '', r.onHand,
     r.batch, r.supplier, r.order, stamp(r.orderedAt), r.shipped ? 'Yes' : 'No', r.note];
   return [
     {

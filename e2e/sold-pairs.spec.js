@@ -121,7 +121,7 @@ test.describe('the file', () => {
   test('shoe name, SKU, size, inbounded, inbounded by come first; times are EST', () => {
     expect(CSV_COLS.slice(0, 5).map(([, l]) => l)).toEqual(['Shoe name', 'SKU', 'Size', 'Inbounded (EST)', 'Inbounded by']);
     const csv = soldCsv([{ name: 'Dunk, "Panda"', sku: 'AA1111-001', size: '10', inboundedAt: '2026-11-02T03:30:00Z', inboundedBy: 'Brent', oldestAt: '2026-08-02T03:30:00Z', oldestBy: 'Emma', latestAt: '2026-11-02T03:30:00Z', latestBy: 'Brent', shelf: 'A1', vin: 'V1', status: 'in_stock', onHand: 2, batch: 'B-1', supplier: 'Joey', order: '#1', channel: 'GOAT', orderedAt: '2026-12-10T05:15:05Z', shipped: false, note: '' }], () => 'In Stock').split('\n');
-    expect(csv[0].startsWith('Shoe name,SKU,Size,Inbounded (EST),Inbounded by,Oldest inbound (EST),Oldest inbound by,Latest inbound (EST),Latest inbound by,Shelf,1ID,')).toBe(true);
+    expect(csv[0].startsWith('Shoe name,SKU,Size,Inbounded (EST),Inbounded by,Oldest inbound (EST),Oldest inbound by,Latest inbound (EST),Latest inbound by,Location,1ID,')).toBe(true);
     expect(csv[1]).toContain(',Brent,2026-08-01 11:30');
     expect(csv[1]).toContain(',Emma,2026-11-01 10:30');
     // 03:30 UTC on the 2nd is 10:30 PM on the 1st in New York.

@@ -13,7 +13,8 @@ import { estToday, estDate, estTime } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { downloadCSV } from '../lib/csv.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
-import { dayRange, soldCsv, soldCsvName, soldSheets, soldXlsxName, inventoryLink, MAX_DAYS } from '../lib/soldPairs.js';
+import { dayRange, soldCsv, soldCsvName, soldSheets, soldXlsxName, soldWhere, inventoryLink, MAX_DAYS } from '../lib/soldPairs.js';
+import { useInboundSites } from '../hooks.js';
 
 const SHOWS = [
   ['all', 'Every sold pair'],
@@ -28,6 +29,7 @@ const when = (t) => (t ? <>{estDate(t)}<div className="muted xs">{estTime(t)} ES
 
 // `inventoryBase`: the PH team's Inventory lives at /ph/inventory.
 export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
+  const siteList = useInboundSites();   // the saved location names (the Location column, search, the files)
   const today = estToday();
   const [from, setFrom] = useQueryParam('from', today);
   const [to, setTo] = useQueryParam('to', today);
@@ -66,8 +68,8 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase();
     return all.filter((r) => fits(r, show) && (!term
-      || [r.name, r.sku, r.size, r.vin, r.shelf, r.inboundedBy, r.oldestBy, r.latestBy, r.order, r.channel, r.batch, r.supplier].some((v) => String(v || '').toLowerCase().includes(term))));
-  }, [all, show, q]);
+      || [r.name, r.sku, r.size, r.vin, r.shelf, soldWhere(r), r.inboundedBy, r.oldestBy, r.latestBy, r.order, r.channel, r.batch, r.supplier].some((v) => String(v || '').toLowerCase().includes(term))));
+  }, [all, show, q, siteList]);
   const found = all.filter((r) => r.vin).length;
   const open = all.filter((r) => !r.shipped).length;
   const stale = data && (data.from !== from || data.to !== to);
@@ -86,7 +88,7 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
       <div className="card">
         <p className="muted sm">
           The orders Shopify took on the days you pick (every channel sells through Shopify). For each sold pair you see the pair we hold in that SKU and size:
-          when it was inbounded, who inbounded it, and its shelf. Nothing is changed by this page.
+          when it was inbounded, who inbounded it, and its location. Nothing is changed by this page.
         </p>
         <form className="oef-dates" onSubmit={(e) => { e.preventDefault(); load(); }}>
           <label className="oef-date"><span className="muted xs">From</span><input type="date" className="input" value={from} max={today} onChange={(e) => pick(e.target.value, to)} aria-label="From date" /></label>
@@ -108,7 +110,7 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
             {!data.complete && <div className="error mt">Shopify has more orders for these days than one read takes, so this list is not complete. Pick fewer days.</div>}
             {data.cut > 0 && <div className="error mt">{data.cut} {data.cut === 1 ? 'order has' : 'orders have'} more than 10 different shoes: only the first 10 are listed here. Open {data.cut === 1 ? 'it' : 'them'} in Shopify for the rest.</div>}
             <div className="iix-filters">
-              <input className="input iix-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Shoe, SKU, size, 1ID, shelf, name or order number" aria-label="Search" />
+              <input className="input iix-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Shoe, SKU, size, 1ID, location, name or order number" aria-label="Search" />
               <select className="input" value={show} aria-label="Show" onChange={(e) => setShow(e.target.value)}>
                 {SHOWS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
@@ -134,7 +136,7 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
                   <div className="bc-scroll">
                     <table className="table iix-table sp-table">
                       <thead><tr>
-                        <th>Shoe name</th><th>SKU</th><th>Size</th><th>Inbounded</th><th>Inbounded by</th><th>Oldest / latest inbound</th><th>Shelf</th><th>1ID</th><th>On hand</th><th>Order</th>
+                        <th>Shoe name</th><th>SKU</th><th>Size</th><th>Inbounded</th><th>Inbounded by</th><th>Oldest / latest inbound</th><th>Location</th><th>1ID</th><th>On hand</th><th>Order</th>
                       </tr></thead>
                       <tbody>
                         {rows.map((r, i) => (
@@ -151,7 +153,7 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
                                 <div className="muted xs">{r.records} inbounded in this size</div>
                               </>
                             )}</td>
-                            <td>{r.shelf ? <b>{r.shelf}</b> : r.vin ? <span className="muted">not on a shelf</span> : <span className="muted">—</span>}</td>
+                            <td>{soldWhere(r) ? <b>{soldWhere(r)}</b> : r.vin ? <span className="muted">Location not recorded</span> : <span className="muted">—</span>}</td>
                             <td>{r.vin ? <>{r.vin}<div><StatusPill status={r.status} /></div></> : <span className="muted">—</span>}</td>
                             <td>{r.onHand}</td>
                             <td>{r.order}<div className="muted xs">{r.channel} · {estTime(r.orderedAt)} EST{data.from !== data.to ? ` · ${estDate(r.orderedAt)}` : ''}</div>

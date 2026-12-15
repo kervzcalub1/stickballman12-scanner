@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { onLiveChange } from './lib/live.js';
+import { inboundSites, setInboundSites, onInboundSites } from './lib/inboundSites.js';
 
 // Global unsaved-changes guard. A page calls useUnsavedGuard(true) while it has
 // unsaved data (edit mode, scanned-but-unsaved rows, a cart, …). It (1) arms the
@@ -117,4 +118,31 @@ export function useLive(tables, reload, { paused: pausedOpt = false, every = 60_
   useEffect(() => { if (mount) run.current(); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   // The pause lifted with a change waiting behind it.
   useEffect(() => { if (!paused && dirty.current) run.current(); }, [paused]);
+}
+
+// The saved warehouse locations (src/lib/inboundSites.js): "Inbounding from" on Receiving,
+// "Counting at" on the Recount, and the location shown for a pair everywhere else.
+// One read per tab, shared by every screen that calls this; re-read when anybody adds a
+// place (live table `inbound_sites`). Returns [{ key, label }] and re-renders the caller
+// when the list changes, so labels drawn through inboundSiteLabel() are never stale.
+let sitesLoading = null; let sitesLoaded = false;
+export function loadInboundSites() {
+  if (!sitesLoading) {
+    sitesLoading = api.inboundSites()
+      .then((d) => { sitesLoaded = true; return setInboundSites(d.sites); })
+      .catch(() => inboundSites())
+      .finally(() => { sitesLoading = null; });
+  }
+  return sitesLoading;
+}
+export function useInboundSites() {
+  const [sites, setSites] = useState(inboundSites);
+  useEffect(() => {
+    const off = onInboundSites(setSites);
+    setSites(inboundSites());
+    if (!sitesLoaded) loadInboundSites();
+    return off;
+  }, []);
+  useLive(['inbound_sites'], loadInboundSites, { mount: false });
+  return sites;
 }

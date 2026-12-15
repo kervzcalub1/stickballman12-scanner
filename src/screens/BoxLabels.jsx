@@ -16,7 +16,8 @@ import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { TopBar, Modal, LabelSheet, StatusPill, CopyText } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
-import { useMediaQuery } from '../hooks.js';
+import { useMediaQuery, useInboundSites } from '../hooks.js';
+import { inboundSiteLabel, itemSiteLabel } from '../lib/inboundSites.js';
 import { isUpcCode, isVinCode, upcDigits, compareSizes, sizeLabel } from '../lib/codes.js';
 import UpcCheck from '../components/UpcCheck.jsx';
 import { AliasCodeCheck, aliasOnlyCode } from '../components/AliasCodeCheck.jsx';
@@ -24,6 +25,7 @@ import { AliasCodeCheck, aliasOnlyCode } from '../components/AliasCodeCheck.jsx'
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
 export function BoxLabels({ navBack, onHome, onSignOut }) {
+  useInboundSites();   // the saved location names
   const [input, setInput] = useState('');
   const [found, setFound] = useState(null);   // { kind:'item'|'product', … }
   // The "pairs we already hold" list, folded by default: scanning the VIN sticker on
@@ -344,7 +346,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
             {upcDigits(it.upc)
               ? <CopyText text={upcDigits(it.upc)}>UPC {upcDigits(it.upc)}</CopyText>
               : 'No UPC on file — we’ll ask for it before printing.'}
-            {it.location_label ? ` · ${it.location_label}` : ''}
+            {(itemSiteLabel(it) || it.location_label) ? ` · ${itemSiteLabel(it) || it.location_label}` : ''}
           </div>
           {found.justCreated && (
             <p className="ok sm mt">
@@ -398,7 +400,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
                       <span className="vin">{u.vin}</span>
                       <span>{u.size ? `US ${sizeLabel(u.size, p.gender, p.name)}` : '—'}</span>
                       <StatusPill status={u.status} />
-                      <span className="muted sm">{u.locationCode || 'unshelved'}</span>
+                      <span className="muted sm">{inboundSiteLabel(u.site) || u.locationCode || 'unshelved'}</span>
                       <button className="btn sm ghost" disabled={busy} onClick={() => useUnit(u.vin)}>Use this VIN</button>
                     </div>
                   ))}

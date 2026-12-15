@@ -6,7 +6,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { createOpenBatch, addSupplier, getPo, getOpenBatchForPo, markPoReceiving, dbConfigured } from '../_lib/db.js';
 import { toCost } from '../_lib/intake.js';
-import { cleanInboundSite } from '../../src/lib/inboundSites.js';
+import { cleanInboundSite } from '../_lib/inbound-sites.js';
 
 const cleanName = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 200);
 
@@ -71,7 +71,7 @@ export default async function handler(req, res) {
     preSellScope: h.preSellScope === 'some' ? 'some' : 'all',
     // "Did this package come with a manifest?" — true / false / undefined (not asked).
     manifestReceived: typeof h.manifestReceived === 'boolean' ? h.manifestReceived : null,
-    inboundSite: cleanInboundSite(h.inboundSite),
+    inboundSite: await cleanInboundSite(h.inboundSite),
   };
 
   try {

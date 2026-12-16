@@ -697,3 +697,47 @@ test('progress per location with new and old stock, an admin corrects a location
   await expect(undone).toContainText(V(14));
   await expect(undone).toContainText('Needs Shelf');
 });
+
+test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {
+  test.skip(!recountId, 'count not started');
+  const admin = (data) => request.post('/api/recount', { headers: auth(ADMIN), data });
+  // Open again after the Undo above, with pairs counted in it.
+  expect((await q('SELECT status FROM recounts WHERE id = $1', [recountId]))[0].status).toBe('open');
+  const countedBefore = (await q('SELECT count(*)::int AS n FROM items WHERE recount_id = $1', [recountId]))[0].n;
+  expect(countedBefore).toBeGreaterThan(0);
+  expect((await item(R(1))).recount_site).toBe('manheim');
+
+  // Admins only, and only with the word.
+  expect((await request.post('/api/recount', { headers: auth(WH), data: { action: 'discard', id: recountId, confirm: 'DISCARD' } })).status()).toBe(403);
+  expect((await admin({ action: 'discard', id: recountId, confirm: 'yes' })).status()).toBe(400);
+  expect((await q('SELECT status FROM recounts WHERE id = $1', [recountId]))[0].status).toBe('open');
+
+  await loginAs(page, 'admin');
+  await page.goto('/recount?tab=close');
+  const card = page.getByTestId('rcn-discard');
+  const btn = card.getByRole('button', { name: 'Discard this count' });
+  await expect(btn).toBeDisabled();
+  await page.getByTestId('rcn-discard-word').fill('discard');
+  await btn.click();
+  await expect(page.locator('.rcn-flash--ok')).toContainText('The count was discarded');
+  // The page is back to "start a count": nothing is open, and the discarded one is not shown.
+  await expect(page.getByLabel('Start a count')).toBeVisible();
+  await expect(page.getByTestId('rcn-discard')).toHaveCount(0);
+
+  const [rc] = await q('SELECT status, discarded_by, discarded_at FROM recounts WHERE id = $1', [recountId]);
+  expect(rc.status).toBe('discarded'); expect(rc.discarded_by).toBe('Alex'); expect(rc.discarded_at).not.toBeNull();
+  expect((await q('SELECT count(*)::int AS n FROM items WHERE recount_id = $1', [recountId]))[0].n).toBe(0);
+  // What is true whatever happens to the count is kept: the pair made on a blank sticker, where
+  // it was seen, and the wrong sticker that was retired.
+  const made = await item(R(1));
+  expect(made).toBeTruthy(); expect(made.recount_id).toBeNull(); expect(made.recount_site).toBe('manheim');
+  expect(await item(V(2))).toBeUndefined();
+  // The scan log stays as the record.
+  expect((await q('SELECT count(*)::int AS n FROM recount_scans WHERE recount_id = $1', [recountId]))[0].n).toBeGreaterThan(0);
+  // Nothing more can be done with it.
+  expect((await admin({ action: 'discard', id: recountId, confirm: 'DISCARD' })).status()).toBe(409);
+  expect((await admin({ action: 'reopen', id: recountId })).status()).toBe(409);
+  expect((await call(request, WH, { action: 'vin', vin: V(5), site: 'manheim' })).status).toBe(409);
+  const cur = await (await request.get('/api/recount', { headers: auth(ADMIN) })).json();
+  expect(cur.recount == null || cur.recount.id !== recountId).toBeTruthy();
+});

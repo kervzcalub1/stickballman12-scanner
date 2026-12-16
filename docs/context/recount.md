@@ -225,8 +225,26 @@ stays `missing`, only the label changed, app-wide, `src/statuses.js`) — ("Not 
 - A not-found pair that turns up later: scan it onto a shelf (Shelve or a later count) — it is
   back in stock, as any Missing pair.
 
+## Discard a count (admin, 2026-12-16)
+Owner: *"add discard count because I wanna discard the count I made earlier"* (the count
+closed by mistake on 2026-12-15). Close tab → **Discard "<name>"** card, on an open OR a closed
+count; type `DISCARD`. `POST /api/recount { action: 'discard', id, confirm }` → `discardRecount`.
+For a test count (the warehouse trying the flow on production), or one made by mistake.
+- **Closed count:** everything the close took out goes back first, by the same rules as Undo
+  (`recountRestoreNotFound`, shared; history line "Recount … discarded — put back as it was").
+- **Counted marks cleared** (`items.recount_id / recounted_at / recounted_by`), so the next count
+  starts from zero and every pair is scanned again.
+- **Kept**, because they are true whatever happens to the count: pairs and stickers MADE at the
+  count (and their `existing` batch), wrong stickers that were retired, where a pair was last seen
+  (`recount_site`), and a Missing pair that was found (stays needs-shelf).
+- The row stays as **`status = 'discarded'`** with `discarded_by / discarded_at`, and its scan log
+  and not-found list stay as the record. It can be neither reopened nor discarded again.
+- `currentRecount()` skips discarded counts, so the page goes back to **Start a count**.
+- One transaction; `FOR UPDATE` on the count's row, so a scan in flight waits and then gets 409.
+- **Needs `db:setup` first:** the status CHECK gains `'discarded'`, plus two columns.
+
 ## Tables
-`recounts` (one open at a time — partial unique index) · `recount_scans` (append-only log:
+`recounts` (one open at a time — partial unique index; `status` = `open · closed · discarded`) · `recount_scans` (append-only log:
 `counted | new_sticker | retired | refused | site_moved`, with who / **`site`** / reason; `moved` and
 `location_id / location_code` are from the shelf flow and are not written now) ·
 `recount_not_found` · `items.recount_id / recounted_at / recounted_by / recount_missing_id /

@@ -255,6 +255,7 @@ export const api = {
   restockSettingsSave: (body) => post('/api/restock/settings', body),
   iiExport: () => get('/api/ii-export'),
   iiExportPrice: (skus) => post('/api/ii-export/price', { skus }),
+  iiExportRows: (vins) => post('/api/ii-export/rows', { vins }),
   markDelivered: (number, on, note) => post('/api/undelivered/mark', { number, on, note }),
   unmarkDelivered: (number) => post('/api/undelivered/mark', { number, undo: true }),
   // Pull the latest from 17TRACK for every number with no movement for `stalledDays`.

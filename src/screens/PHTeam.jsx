@@ -47,6 +47,8 @@ import { InboundIssues } from './InboundIssues.jsx';
 import { movedManifestUrl } from '../lib/manifestReports.js';
 import { Receipts } from './Receipts.jsx';
 import { PresellListings } from './PresellListings.jsx';
+import { iiLines, iiCsv } from '../lib/iiExport.js';
+import { downloadCSV } from '../lib/csv.js';
 import { AliasCross } from './AliasCross.jsx';
 import { EbayReprice } from './EbayReprice.jsx';
 import { TemuReprice } from './TemuReprice.jsx';
@@ -485,6 +487,13 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // ---- B2 edit locks / presence ----
   const [locks, setLocks] = useState({});    // vin -> { holder, holder_id } (active locks)
   const [notice, setNotice] = useState('');  // transient (idle release / lost lock)
+  // New Inventory -> "Export for II": tick rows, get them as a CSV in Intelligent Inventory's
+  // own layout (docs/context/ii-export.md). The pairs are read again on the server at the
+  // press, so the file is what we hold now, not what the page showed a while ago.
+  const canIi = kind === 'receiving' && ['ph_team', 'admin', 'superadmin'].includes(user?.role);
+  const [iiSel, setIiSel] = useState(() => new Set());   // group keys ticked for the II file
+  const [iiBusy, setIiBusy] = useState(false);
+  const toggleIi = (key) => setIiSel((s) => { const n = new Set(s); n.has(key) ? n.delete(key) : n.add(key); return n; });
   const holderIdRef = useRef(null);
   // Per-SESSION id (one per tab/device) — unique even across two sessions of the
   // SAME account, so each session locks/edits independently and can't override
@@ -1295,6 +1304,38 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // strand an unsaved draft behind a filter and leave its server-side edit lock held
   // by a row nobody can see.
   const groups = statusGroups.filter((g) => editing.has(g.key) || phRowMatches(g, searchTokens));
+  const iiPicked = canIi ? groups.filter((g) => iiSel.has(g.key)) : [];   // only what is on screen counts
+  const iiAllOn = groups.length > 0 && iiPicked.length === groups.length;
+  const toggleIiAll = () => setIiSel(iiAllOn ? new Set() : new Set(groups.map((g) => g.key)));
+  async function exportIi() {
+    if (iiBusy || !iiPicked.length) return;
+    setIiBusy(true); setNotice('');
+    try {
+      const vins = [...new Set(iiPicked.flatMap((g) => g.vins || []))];
+      const r = await api.iiExportRows(vins);
+      const all = iiLines(r.rows, { mode: 'combined', sizeFormat: 'ours' });
+      // One shoe together, its sizes in shoe order (8, 8.5, 9 … 13), not as text (10 before 8).
+      const lines = all.filter((l) => !l.notShoe).sort((a, b) =>
+        a.styleId.localeCompare(b.styleId) || a.name.localeCompare(b.name)
+        || (parseFloat(a.size) || 0) - (parseFloat(b.size) || 0) || a.size.localeCompare(b.size));
+      const notShoes = all.filter((l) => l.notShoe).reduce((n, l) => n + l.quantity, 0);
+      if (!lines.length) { setNotice('Nothing to export: none of the ticked pairs can go to II (no box, held, GOAT-only, pre-sold, or not a shoe size).'); return; }
+      downloadCSV(`ii-upload-${estToday()}.csv`, iiCsv(lines));
+      const pairs = lines.reduce((n, l) => n + l.quantity, 0);
+      const noPrice = lines.filter((l) => !(l.unitPrice > 0)).length;
+      const noCost = lines.filter((l) => l.costSource === 'none').length;
+      const noCode = lines.filter((l) => !l.styleId).length;
+      const out = (r.leftOut || 0) + notShoes;
+      setNotice([
+        `II file downloaded: ${lines.length} row${lines.length === 1 ? '' : 's'}, ${pairs} pair${pairs === 1 ? '' : 's'}.`,
+        noCode ? `${noCode} row${noCode === 1 ? ' has' : 's have'} NO style code (SKU): fix the SKU first, II cannot match ${noCode === 1 ? 'it' : 'them'}.` : '',
+        noPrice ? `${noPrice} row${noPrice === 1 ? ' has' : 's have'} no Global Indicator, so the price is 0.` : '',
+        noCost ? `${noCost} row${noCost === 1 ? ' has' : 's have'} no cost, so the cost is 0.` : '',
+        out ? `${out} ticked pair${out === 1 ? ' was' : 's were'} left out (no box, held, GOAT-only, pre-sold, or not a shoe size).` : '',
+      ].filter(Boolean).join(' '));
+    } catch (e) { if (e.unauthorized) onSignOut(); else setNotice(e.message || 'The II file could not be made.'); }
+    finally { setIiBusy(false); }
+  }
   const hiddenBySearch = statusGroups.length - groups.length;
   // Best-platform chip — New Inventory only, and only for the people who price.
   const market = useMarketQuotes(groups, showPricing && kind === 'receiving' && !!rows, onSignOut);
@@ -1319,6 +1360,12 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                 <button className="btn ghost sm" type="button" style={{ marginLeft: 8 }} disabled={market.busy} onClick={market.priceMore}
                   title="Look up Alias + StockX for the next shoes whose best-platform chip says “Not priced” — one StockX call per size, so it goes a page at a time">
                   {market.busy ? 'Pricing…' : `Price ${Math.min(AUTO_PRICE, market.left)} more`}
+                </button>
+              )}
+              {canIi && (
+                <button className="btn sm" type="button" style={{ marginLeft: 8 }} disabled={iiBusy || !iiPicked.length} onClick={exportIi} data-testid="ph-ii-export"
+                  title="Tick rows with the checkbox beside the date, then download them as a CSV in Intelligent Inventory's layout: one row per style code + size">
+                  {iiBusy ? 'Making the file…' : `Export for II (${iiPicked.length})`}
                 </button>
               )}
               {showPricing && <button className="btn sm ph-gi-refresh-btn" type="button" style={{ marginLeft: 8 }} disabled={refreshing || loading} onClick={refreshPrices} title={`Re-fetch Global Indicator from Alias and update Final price (GI + ${markupSuffix()})`}><Icon name="refresh" className={refreshing ? 'spin' : ''} /> {refreshing ? 'Refreshing…' : 'Refresh prices'}</button>}
@@ -1403,6 +1450,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
               return (
                 <div className={`ph-card ${ed ? 'editing' : ''}`} key={g.key}>
                   <div className="ph-card-top">
+                    {canIi && <input type="checkbox" className="ph-ii-tick" checked={iiSel.has(g.key)} onChange={() => toggleIi(g.key)} aria-label={`Tick ${g.sku || g.name || 'this row'} for the II file`} data-testid="ph-ii-tick" />}
                     <span className="ph-qty-badge">×{g.qty}</span>
                     <span className="muted sm">{dateCell(g)} · {g._mixedBy ? 'multiple' : (g.created_by || '—')}</span>
                   </div>
@@ -1539,7 +1587,10 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
             <table className="ph-table">
               <thead>
                 <tr>
-                  <th style={frozenStyle(0)} className="ph-frozen">Date</th>
+                  <th style={frozenStyle(0)} className="ph-frozen">
+                    {canIi && <input type="checkbox" className="ph-ii-tick" checked={iiAllOn} onChange={toggleIiAll} aria-label="Tick every row shown, for the II file" title="Tick every row shown, for the II file" data-testid="ph-ii-all" />}
+                    Date
+                  </th>
                   <th style={frozenStyle(1)} className="ph-frozen">Shoe Title</th>
                   <th style={frozenStyle(2)} className="ph-frozen">SKU</th>
                   <th style={frozenStyle(3)} className="ph-frozen ph-frozen-last">Qty</th>
@@ -1556,7 +1607,10 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                   return (
                     <React.Fragment key={g.key}>
                       <tr className={`ph-trow ${ed ? 'ph-editing' : ''} ${open ? 'open' : ''}`} onClick={() => toggleExpand(g.key)}>
-                        <td style={frozenStyle(0)} className="ph-frozen">{dateCell(g)}</td>
+                        <td style={frozenStyle(0)} className="ph-frozen">
+                          {canIi && <input type="checkbox" className="ph-ii-tick" checked={iiSel.has(g.key)} onClick={(e) => e.stopPropagation()} onChange={() => toggleIi(g.key)} aria-label={`Tick ${g.sku || g.name || 'this row'} for the II file`} data-testid="ph-ii-tick" />}
+                          {dateCell(g)}
+                        </td>
                         <td style={frozenStyle(1)} className="ph-frozen ph-title"><span className="ph-title-inner"><span className="ph-caret">{open ? '▾' : '▸'}</span><ShoeThumb url={g.photo_url} size={30} onOpen={g.photo_count > 0 ? () => setPhotosSku(g.sku) : null} />{copyable(g.name, g.name || '—', 'ph-title-name')}{splitChip(g)}{platChip(g)}{g.priceChanged && <span className="ph-drift" title="Final price changed since it was listed — the store price is now stale">⚠ Price changed</span>}</span></td>
                         <td style={frozenStyle(2)} className="ph-frozen">{copyable(g.sku, g.sku || '—')}</td>
                         <td style={frozenStyle(3)} className="ph-frozen ph-frozen-last" title={g.vins.join(', ')}><b>×{g.qty}</b></td>

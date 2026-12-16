@@ -89,6 +89,16 @@ claim), and a pair with an issue that is **not** ticked keeps today's hold.
   shipment case for that issue — the `shipment_issues` row is still written. The rest of
   the box goes to listing. Matched by position with `insertIssues`' rows; a length mismatch
   falls back to plain shipment cases.
+- **Step 4 "Problem with one pair?" (2026-12-16, the warehouse's ask: pick ONE 1ID on the
+  Issues step and put the problem on it).** Above the issue rows, whenever the pair picker
+  applies: scan or type a 1ID (Enter, the button, or the camera) → `findUnitByCode`
+  (`src/lib/inboundIssues.js`: the whole 1ID, else its last digits when exactly ONE pair of
+  the box ends with them) → a normal issue row is added with type `damaged_pair`, that pair
+  ticked and the picker open; focus lands on Description. A code on no pair of this box, or
+  on several, says so and adds nothing. Each row shows the pairs it is on as chips (× takes
+  one off). Front end only: the payload is the same `issues[].vins`, so one held pair case
+  per 1ID as before. Only pairs that already have a 1ID in the cart can be found (pre-printed
+  stickers, PO checklists) — same limit as the picker. Test: `e2e/receiving-issue-scan-pair.spec.js`.
 - **Inventory → 🚫 Not sellable** beside Remove pairs (ticked pairs, or the row's only pair):
   `POST /api/inbound-issues/unsellable {vins, note}` (warehouse + PH). Unlike Remove pairs
   the pair is NOT deleted — its PO's received count and reconciliation do not move; it is

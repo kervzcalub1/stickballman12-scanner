@@ -25,6 +25,10 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
   // Admin and PH open on EVERYONE's history (the user's calls, 2026-11-04 / 11-11); the
   // warehouse opens on their own and can switch to anyone.
   const [who, setWho] = useQueryParam('user', everyoneFirst ? 'all' : '');
+  // The log reads either way (owner, 2026-12-16): newest first to see what just came in,
+  // oldest first to follow someone's day from their first scan.
+  const [order, setOrder] = useQueryParam('order', 'new');
+  const inOrder = (rows) => (order === 'old' ? [...rows].reverse() : rows);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -38,10 +42,10 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
   // LIVE (live-updates.md): a scan made on another phone shows here without a refresh.
   useLive(['items', 'stock_check_scans', 'stock_counts'], load, { mount: false, paused: data == null });
 
-  const received = data?.received || [];
+  const received = inOrder(data?.received || []);
   const rr = receivedRows(received);
   const rt = receivedTotals(rr);
-  const scans = data?.scans || [];
+  const scans = inOrder(data?.scans || []);
   const counts = data?.counts || [];
   const cr = countRows(counts);
   const sr = scanRows(scans);
@@ -91,6 +95,14 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
                 ))}
               </select>
             </label>
+          {tab !== 'counts' && (
+            <label className="myscans-who"><span className="muted xs">Order</span>
+              <select value={order} onChange={(e) => setOrder(e.target.value)} aria-label="Order by time">
+                <option value="new">Newest first</option>
+                <option value="old">Oldest first</option>
+              </select>
+            </label>
+          )}
           <div className="myscans-dl">
             <button type="button" className="btn ghost sm" disabled={!!busy || !data} onClick={() => download('csv')}>{busy === 'csv' ? 'Building…' : '⬇ CSV'}</button>
             <button type="button" className="btn ghost sm" disabled={!!busy || !data} onClick={() => download('pdf')}>{busy === 'pdf' ? 'Building…' : '⬇ PDF'}</button>
@@ -109,7 +121,7 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
                   <li key={received[i].id} className="card myscans-row">
                     <div className="myscans-main">
                       <div className="myscans-shoe">{r.name || r.sku}</div>
-                      <div className="muted sm">{r.sku}{r.size ? <> · size <b>{r.size}</b></> : ''} · <span className="mono">{r.vin}</span> · {r.time} EST{data.who === 'all' && r.by ? ` · ${r.by}` : ''}</div>
+                      <div className="muted sm">{r.sku}{r.size ? <> · size <b>{r.size}</b></> : ''} · <span className="mono">{r.vin}</span> · {r.scanned ? <>scanned <b>{r.scanned}</b> EST · box saved {r.time}</> : <>box saved {r.time} EST</>}{data.who === 'all' && r.by ? ` · ${r.by}` : ''}</div>
                       <div className="muted xs">{[r.batch && `${r.batch}${r.box ? ` ${r.box}` : ''}`, r.kind !== 'Shipment' && r.kind, r.from, r.po].filter(Boolean).join(' · ')}</div>
                     </div>
                     <div className="myscans-num myscans-status">

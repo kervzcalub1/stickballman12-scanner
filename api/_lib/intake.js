@@ -45,6 +45,16 @@ function gsOriginal(it) {
 // before it landed. When only part of it was, the batch passes false and each line
 // carries its own flag, marked by the warehouse while scanning. Read as an OR so the
 // two can never fight: 'all' holds everything, 'some' holds exactly what was marked.
+// A scan time comes from the phone's clock, so it is only kept when it could be true:
+// not in the future (2 minutes of clock drift allowed) and not older than 3 days (a cart
+// left open over a weekend is not a scan record). Anything else is dropped, not guessed.
+export function toScannedAt(v, now = Date.now()) {
+  const ms = typeof v === 'number' ? v : Number.NaN;
+  if (!Number.isFinite(ms)) return null;
+  if (ms > now + 2 * 60_000 || ms < now - 3 * 86_400_000) return null;
+  return new Date(Math.min(ms, now)).toISOString();
+}
+
 export function normalizeItems(rawItems, { defaultCost = null, noBoxVins = new Set(), preSellAll = false } = {}) {
   return rawItems.map((it) => {
     const vin = VIN_RE.test(String(it.vin || '')) ? it.vin : null;
@@ -95,6 +105,9 @@ export function normalizeItems(rawItems, { defaultCost = null, noBoxVins = new S
       // A box-swap pair's VIN (reserved by the cart, or minted at insert) is never
       // printed — the real sticker replaces it at the swap (swapBoxPair).
       vin,
+      // When the pair was counted into the cart, from the scanning device (receiving.md
+      // "Scan time"). Null when missing or not believable; readers fall back to created_at.
+      scannedAt: toScannedAt(it.scannedAt),
     };
   });
 }

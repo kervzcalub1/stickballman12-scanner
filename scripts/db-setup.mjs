@@ -785,6 +785,9 @@ await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS no_tracking    BOOLEAN N
 // have its boxes received in different places. NULL = received before the question existed.
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
 await sql(`ALTER TABLE items   ADD COLUMN IF NOT EXISTS inbound_site TEXT`);
+// When the pair was counted into the receiving cart (from the scanning device); the box's
+// save time is created_at. Null on older pairs (receiving.md "Scan time").
+await sql(`ALTER TABLE items   ADD COLUMN IF NOT EXISTS scanned_at TIMESTAMPTZ`);
 // The places themselves (2026-12-15: the warehouse adds one from Receiving, like a supplier).
 // The KEY is what batches.inbound_site / items.inbound_site / items.recount_site /
 // recount_scans.site / recount_pending.site hold; the four first rows are the keys that were

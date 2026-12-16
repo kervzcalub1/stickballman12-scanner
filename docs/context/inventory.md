@@ -467,6 +467,11 @@ shelf). A count line above ("42 pairs received · 3 batches · 12 different shoe
   (in-store, existing stock, empty boxes — `listReceivedItems({ phSafe })`); Stock Check
   scans and counts are shown as they are.
 - Live on `items` (already in LIVE_TABLES). No schema change.
+- **Scan time (2026-12-16).** A row reads "scanned 11:02:14 AM EST · box saved 11:39 AM" when
+  the pair has `items.scanned_at` (`receiving.md` "Scan time"), else "box saved 11:39 AM EST".
+  The list is sorted by `coalesce(scanned_at, created_at)`; the day filter stays on
+  `created_at`. **Order** (Newest first / Oldest first, `?order=old`) flips Received and
+  Stock Check, and the CSV/PDF follow it. CSV columns: **Scanned at**, **Box saved at**.
 - The home card moved from Browse & Listings to **Receiving Shipment Orders**, next to Batches (now the **Receiving** section, 2026-11-13).
 
 The Stock Check part (second and third tabs, as before):

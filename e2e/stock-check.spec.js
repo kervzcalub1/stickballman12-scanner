@@ -242,7 +242,7 @@ test('My Scans opens on the pairs you received, with the shipment, and downloads
   const [csv] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '⬇ CSV' }).click()]);
   expect(csv.suggestedFilename()).toMatch(/^received_.*\.csv$/);
   const text = fs.readFileSync(await csv.path(), 'utf8');
-  expect(text).toMatch(/^Date \(EST\),Time,Received by,VIN,SKU/);
+  expect(text).toMatch(/^Date \(EST\),Scanned at,Box saved at,Received by,VIN,SKU/);
   for (const vin of VINS) expect(text).toContain(vin);
   expect(text).toContain('E2E Warehouse');
   const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '⬇ PDF' }).click()]);

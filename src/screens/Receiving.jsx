@@ -24,7 +24,7 @@ import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
-import { opensCase, needsPairs } from '../lib/inboundIssues.js';
+import { opensCase, needsPairs, findUnitByCode } from '../lib/inboundIssues.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
@@ -2605,6 +2605,33 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const pickedVins = (i) => (i.vins || []).filter((v) => cartUnits.some((u) => u.vin === v));
   const toggleIssueVin = (key, vin) => setIssues((is) => is.map((i) => (i.key !== key ? i
     : { ...i, vins: (i.vins || []).includes(vin) ? i.vins.filter((v) => v !== vin) : [...(i.vins || []), vin] })));
+  // Step 4 "scan the pair": scan or type ONE 1ID and the problem is started on that pair —
+  // the same issue row as "+ Add issue" with the pair already ticked, so nothing downstream
+  // changes (one held pair case per named 1ID, the rest of the box goes to listing).
+  const [issueVinQ, setIssueVinQ] = useState('');
+  const [issueVinMsg, setIssueVinMsg] = useState(null);   // { tone: 'ok' | 'err', text }
+  const [issueCam, setIssueCam] = useState(false);
+  const issueOnPair = (code) => {
+    const { unit, why } = findUnitByCode(cartUnits, code);
+    if (!unit) {
+      if (why !== 'empty') setIssueVinMsg({ tone: 'err', text: why === 'many'
+        ? `More than one pair in this box ends with "${String(code).trim()}". Type more of the 1ID, or scan the sticker.`
+        : `"${String(code).trim()}" is not a 1ID on a pair in this box. Check the sticker. A pair from another box is reported on Inventory or Inbound Issues.` });
+      return;
+    }
+    // Already on an issue (a double scan, or a gun that sent it twice): go to that row, never a 2nd case.
+    const have = issues.find((i) => (i.vins || []).includes(unit.vin));
+    const key = have ? have.key : cartKey++;
+    if (!have) setIssues((is) => [...is, { key, type: 'damaged_pair', description: '', expectedCount: '', receivedCount: '', photos: [], vins: [unit.vin], notSellable: false, pickOpen: true }]);
+    setIssueVinQ(''); setIssueCam(false);
+    setIssueVinMsg({ tone: 'ok', text: have ? `${unit.vin} already has an issue below. Describe it there.`
+      : `Added for ${unit.vin} (${unit.sku} · size ${unit.size}). Pick the problem and describe it below.` });
+    setTimeout(() => {
+      const row = document.querySelector(`[data-issue-key="${key}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row?.querySelector('input[placeholder="Description"]')?.focus({ preventScroll: true });
+    }, 60);
+  };
   const pairsMissing = issuePairsApply && issues.some((i) => needsPairs(i.type) && !pickedVins(i).length)
     ? 'Tick which pair(s) have the problem (under the issue). Only those are held — the other pairs go to listing as normal.' : '';
   const claimMissing = claimLeft.length ? `Something is off with this parcel (${evidenceWhy[0]}). Take the photo${claimLeft.length === 1 ? '' : 's'} for the claim first: ${claimLeft.map((c) => c.label.toLowerCase()).join('; ')}.` : '';
@@ -3903,8 +3930,29 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                     {autoIssues.map((a) => <div className="auto-issue" key={a.key}>⚠ {a.description}</div>)}
                   </div>
                 )}
+                {issuePairsApply && (
+                  <div className="issue-vin-add" data-issue-vin-add>
+                    <div><b>Problem with one pair?</b> <span className="muted sm">Scan its 1ID, or type the last digits, then press Enter.</span></div>
+                    <div className="issue-vin-add-row">
+                      <input aria-label="1ID of the pair with the problem" placeholder="Scan or type the pair's 1ID" autoCapitalize="characters" autoComplete="off" spellCheck={false}
+                        value={issueVinQ} onChange={(e) => { setIssueVinQ(e.target.value); setIssueVinMsg(null); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); issueOnPair(e.currentTarget.value); } }} />
+                      <button type="button" className="btn" disabled={!issueVinQ.trim()} onClick={() => issueOnPair(issueVinQ)}>＋ Issue on this pair</button>
+                      <button type="button" className={`btn ${issueCam ? 'primary' : 'ghost'}`} onClick={() => setIssueCam((v) => !v)} title="Scan with camera" aria-label="Scan the 1ID with the camera"><Icon name="camera" /></button>
+                    </div>
+                    {issueCam && (
+                      <Suspense fallback={<p className="muted">Loading camera…</p>}>
+                        <CameraScanner mode="rescale" onDetected={(code) => issueOnPair(code)} onClose={() => setIssueCam(false)}
+                          zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
+                      </Suspense>
+                    )}
+                    <div role="status" aria-live="polite">
+                      {issueVinMsg && <div className={issueVinMsg.tone === 'err' ? 'error sm' : 'ok-line sm'}>{issueVinMsg.text}</div>}
+                    </div>
+                  </div>
+                )}
                 {issues.map((i) => (
-                  <div className="issue-row" key={i.key}>
+                  <div className="issue-row" key={i.key} data-issue-key={i.key}>
                     <select value={i.type} onChange={(e) => updateIssue(i.key, { type: e.target.value })}>
                       {ISSUE_TYPES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                     </select>
@@ -3924,6 +3972,14 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       <div className={`issue-pairs ${needsPairs(i.type) && !pickedVins(i).length ? 'needs' : ''}`} data-issue-pairs>
                         <div className="issue-pairs-head"><b>Which pair(s) have this problem?</b> <span className="muted sm">{needsPairs(i.type) ? 'Required' : 'Optional'}</span></div>
                         <div className="muted sm">Only the ticked pairs are held. Every other pair in this box goes to the PH team for listing as normal.</div>
+                        {pickedVins(i).length > 0 && (
+                          <div className="issue-on" aria-label="Pairs this issue is on">
+                            {pickedVins(i).map((v) => { const u = cartUnits.find((x) => x.vin === v); return (
+                              <span className="issue-on-chip" key={v}><span className="vin">{v}</span> · {u?.sku} · size {u?.size}
+                                <button type="button" aria-label={`Take ${v} off this issue`} onClick={() => toggleIssueVin(i.key, v)}>×</button></span>
+                            ); })}
+                          </div>
+                        )}
                         <div className="ii-pairpick" role="group" aria-label="Pairs in this box">
                           {cartUnits.map((u) => (
                             <label key={u.vin} className={`ii-pairpick-row ${pickedVins(i).includes(u.vin) ? 'on' : ''}`}>

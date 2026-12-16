@@ -78,6 +78,21 @@ export const pairTypeFor = (shipmentType) => (shipmentType === 'mismatched' ? 'w
 // was held and all of it was listable.)
 export const NEEDS_PAIRS = ['mismatched', 'damaged_pair'];
 export const needsPairs = (type) => NEEDS_PAIRS.includes(String(type || ''));
+// Step 4 "scan the pair" (owner, 2026-12-16: the warehouse wanted to pick ONE 1ID on the
+// Issues step and put the problem on it — a list of 44 tick boxes is no way to find a pair
+// that is in your hand). Which pair of the box a scanned / typed code means: the whole 1ID,
+// else the end of one (the last digits are what people read off a sticker) when exactly
+// one pair in the box ends with it. `why`: 'none' = no such pair here, 'many' = type more.
+const bare = (v) => String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+export function findUnitByCode(units, code) {
+  const c = bare(code);
+  if (!c) return { unit: null, why: 'empty' };
+  const exact = (units || []).find((u) => bare(u.vin) === c);
+  if (exact) return { unit: exact };
+  if (c.length < 3) return { unit: null, why: 'many' };
+  const hits = (units || []).filter((u) => bare(u.vin).endsWith(c));
+  return hits.length === 1 ? { unit: hits[0] } : { unit: null, why: hits.length ? 'many' : 'none' };
+}
 /** The types a person can pick when reporting by hand on the page. */
 export const SHIPMENT_TYPES = ISSUE_TYPES;
 export const PAIR_TYPES = DEFECT_TYPES.filter(([k]) => k !== 'no_box');

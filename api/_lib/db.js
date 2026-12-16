@@ -16340,7 +16340,10 @@ const iiCode = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
  * Both are read from SHOES only — an empty shoe box carries the shoe's SKU, size and UPC and
  * costs $3 — and from sold pairs too (a sold pair still tells what that shoe cost).
  */
-export async function listIiExportItems() {
+// `vins` (New Inventory's "Export for II", api/ii-export/rows.js): only those pairs, and only
+// pairs the PH team may see (PH_EXCLUDED_KINDS on top of the rules below - the caller can be PH).
+export async function listIiExportItems({ vins = null } = {}) {
+  const only = Array.isArray(vins) ? vins : null;
   const [rows, costs] = await Promise.all([
     rawQuery(`
       SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
@@ -16353,7 +16356,8 @@ export async function listIiExportItems() {
          AND i.goat_only = false
          AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
          AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
-       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_EXCLUDED_KINDS]),
+         AND ($3::text[] IS NULL OR (i.vin = ANY($3::text[]) AND (b.kind IS NULL OR b.kind <> ALL($4::text[]))))
+       ORDER BY upper(coalesce(i.sku, '')), i.size, i.id`, [II_EXPORT_EXCLUDED_STATUSES, II_EXPORT_EXCLUDED_KINDS, only, PH_EXCLUDED_KINDS]),
     // Newest first: a row's position IS its age, so "newest" below is "smallest position".
     rawQuery(`
       SELECT i.sku, i.size, i.upc, i.cost, i.gender, i.name

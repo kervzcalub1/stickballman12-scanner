@@ -3,6 +3,22 @@
 Screen `src/screens/IiExport.jsx` at **`/ii-export`** — Home → Inventory section, **admin only**
 (the route is gated in `App.jsx`; the API is 403 for anyone else). Added 2026-12-04.
 
+## Export from New Inventory (2026-12-17)
+Owner: *"the user should be able to select a row and export that row in CSV for uploading to II"*
+— to test II's layout on a few real rows before the bulk relist.
+- **New Inventory** (`/ph/new-inventory`, `PHGrid` with `kind='receiving'`): a tick box beside
+  the date on every row (and on phone cards), a tick-all in the header, and **Export for II (n)**
+  in the toolbar. PH team, admin and superadmin (`canIi`); not on Rescale Stock or Listings & Sync.
+- The press calls `POST /api/ii-export/rows { vins }` (PH + admin; warehouse 403) → the same
+  query and rules as this page (`listIiExportItems({ vins })`, plus `PH_EXCLUDED_KINDS`) → the
+  browser builds the file with `iiLines` (one row per style code + size) + `iiCsv`, sizes in shoe
+  order, named `ii-upload-<EST date>.csv`. Read-only: nothing is marked, nothing is sent to II.
+- The heading is II's ORIGINAL one (`Product ID`, left empty), not the `SKU` variant.
+- **Price here = the pair's Global Indicator + 12 %; no Global Indicator → 0** (the pricing-rule
+  fallback of the full page is admin-only and is not called from New Inventory). The notice under
+  the toolbar counts rows with no price, no cost, no style code, and pairs left out.
+- Tests: `e2e/ph-ii-export.spec.js`.
+
 ## Why
 The full warehouse recount is Dec 30–31, 2026. Every listing comes down for those two days, and the
 stores go back with **bulk uploads to Intelligent Inventory (II)** instead of the PH team listing pair

@@ -3,7 +3,7 @@
 // COUNTS (each count: counted vs Shopify, how it was counted) and SCANS (every Stock Check scan). CSV and PDF are built from the SAME rows, so the two
 // files can never disagree. PDF strings must be plain ASCII (tablePdf strips the rest).
 import { toCsv } from './manifestCsv.js';
-import { estDate, estClock } from './format.js';
+import { estDate, estClock, estTime } from './format.js';
 import { statusLabel } from '../statuses.js';
 import { countResult } from './stockCheck.js';
 import { itemSiteLabel } from './inboundSites.js';
@@ -87,6 +87,10 @@ const BATCH_KIND = { receiving: 'Shipment', instore: 'In-store buy', existing: '
 export function receivedRows(items) {
   return (items || []).map((it) => ({
     date: estDate(it.created_at), time: estClock(it.created_at), by: it.created_by || '',
+    // When the pair itself was scanned (to the second) — blank on pairs from before
+    // 2026-12-16 and on ones counted in by a screen that does not record it. `time` is
+    // when its box was saved, which many pairs share.
+    scanned: it.scanned_at ? estTime(it.scanned_at) : '',
     vin: it.vin || '', sku: it.sku || '', size: it.size || '', name: it.name || '',
     batch: it.batch_code || '', kind: BATCH_KIND[it.batch_kind] || it.batch_kind || '',
     from: it.supplier_name || it.origin || '', po: it.po_code || '',
@@ -103,7 +107,7 @@ export function receivedTotals(rows) {
 }
 export function receivedCsv(items) {
   return toCsv([
-    ['date', 'Date (EST)'], ['time', 'Time'], ['by', 'Received by'], ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['name', 'Name'],
+    ['date', 'Date (EST)'], ['scanned', 'Scanned at'], ['time', 'Box saved at'], ['by', 'Received by'], ['vin', 'VIN'], ['sku', 'SKU'], ['size', 'Size'], ['name', 'Name'],
     ['batch', 'Batch'], ['kind', 'Type'], ['from', 'Supplier / store'], ['po', 'PO'], ['box', 'Box'], ['tracking', 'Tracking'],
     ['status', 'Status now'], ['location', 'Location'],
   ], receivedRows(items));
@@ -115,11 +119,11 @@ export async function receivedPdf(items, { from, to, who, generatedAt }) {
     title: 'Pairs received',
     subtitle: `${rangeLabel(from, to)} (EST)  |  ${who}  |  ${generatedAt}`,
     summary: [['Pairs', String(t.pairs)], ['Shipments', String(t.shipments)], ['Different shoes', String(t.shoes)]],
-    cols: [['Date', 26], ['By', 24], ['VIN', 32], ['SKU', 26], ['Name', 0], ['Size', 12], ['Batch', 18], ['Supplier / store', 30],
+    cols: [['Scanned', 32], ['By', 24], ['VIN', 32], ['SKU', 26], ['Name', 0], ['Size', 12], ['Batch', 18], ['Supplier / store', 30],
       ['PO', 20], ['Status now', 26]],
-    cells: rs.map((r) => [`${r.date} ${r.time}`, r.by, r.vin, r.sku, r.name, r.size, `${r.batch}${r.box ? ` ${r.box}` : ''}`, r.from || '-',
+    cells: rs.map((r) => [`${r.date} ${r.scanned || r.time}`, r.by, r.vin, r.sku, r.name, r.size, `${r.batch}${r.box ? ` ${r.box}` : ''}`, r.from || '-',
       r.po || '-', r.status]),
-    footer: 'Every pair scanned in at receiving, under the person who saved it. Tracking numbers and locations are in the CSV.',
+    footer: 'Every pair scanned in at receiving, under the person who saved it. A time with seconds is when the pair was scanned; one without is when its box was saved. Both are in the CSV, with tracking numbers and locations.',
   });
 }
 

@@ -1151,7 +1151,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
   const queries = items.map((it) => sql`
     INSERT INTO items
       (vin, batch_id, box_id, name, sku, size, dimensions, upc, image_url, cost, shelf_price, source, status, with_box, goat_only, pre_sell, no_sticker, gender, colorway, notes, created_by,
-       original_sku, original_size, inbound_site)
+       original_sku, original_size, inbound_site, scanned_at)
     VALUES
       (coalesce(${it.vin || null},
         'SBM-' || to_char(coalesce(${dateReceived}::date, current_date), 'YYMMDD')
@@ -1162,7 +1162,7 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
        ${it.source || 'manual'}, ${it.status || 'needs_shelf'}, ${it.withBox !== false}, ${it.goatOnly === true},
        ${it.preSell === true}, ${it.preSell === true && it.noSticker === true},
        ${it.gender || null}, ${it.colorway || null}, ${it.notes || null}, ${createdBy || null},
-       ${it.originalSku || null}, ${it.originalSize || null}, ${it.inboundSite || null})
+       ${it.originalSku || null}, ${it.originalSize || null}, ${it.inboundSite || null}, ${it.scannedAt || null}::timestamptz)
     RETURNING id, vin
   `);
   const results = await sql.transaction(queries);
@@ -17137,6 +17137,9 @@ export async function listStockCounts({ username, from, to }) {
 // `items.created_by` holds the person's display NAME (receiving writes `user.name ||
 // user.username`), so `names` is every spelling of one person; null = everyone.
 // Hard-deleted pairs are gone from here (they live in deleted_items).
+// Sorted by when the pair was SCANNED (`items.scanned_at`, 2026-12-16), falling back to
+// when its box was saved for pairs from before that or counted in by another screen. The
+// day filter stays on `created_at`: a pair belongs to the day it was saved.
 // `phSafe` (a PH account reading it): never the PH_EXCLUDED_KINDS batches — in-store,
 // existing stock, empty boxes must never touch the PH team (CLAUDE.md).
 export async function listReceivedItems({ names = null, from, to, limit = 5000, phSafe = false }) {
@@ -17144,7 +17147,7 @@ export async function listReceivedItems({ names = null, from, to, limit = 5000, 
   const list = names && names.length ? names : null;
   const excluded = phSafe ? PH_EXCLUDED_KINDS : null;
   return await db()`
-    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, i.location_code, i.inbound_site, i.recount_site, i.created_by, i.created_at,
+    SELECT i.id, i.vin, i.sku, i.size, i.name, i.status, i.location_code, i.inbound_site, i.recount_site, i.created_by, i.created_at, i.scanned_at,
            i.with_box, i.pre_sell,
            b.id AS batch_id, b.batch_code, b.kind AS batch_kind, b.supplier_name, b.origin, b.tracking_number AS batch_tracking,
            bx.box_number, bx.tracking_number AS box_tracking,
@@ -17156,7 +17159,7 @@ export async function listReceivedItems({ names = null, from, to, limit = 5000, 
      WHERE (${list}::text[] IS NULL OR i.created_by = ANY(${list}::text[]))
        AND (${excluded}::text[] IS NULL OR b.kind IS NULL OR b.kind <> ALL(${excluded}::text[]))
        AND (i.created_at AT TIME ZONE 'America/New_York')::date BETWEEN ${from}::date AND ${to}::date
-     ORDER BY i.created_at DESC, i.id DESC LIMIT ${lim}`;
+     ORDER BY coalesce(i.scanned_at, i.created_at) DESC, i.id DESC LIMIT ${lim}`;
 }
 // The staff accounts an admin can pick on My Scans, with the name receiving files their pairs under.
 export async function listScanPeople() {

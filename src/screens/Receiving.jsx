@@ -18,6 +18,7 @@ import { Icon } from '../components/NavIcons.jsx';
 import { ManifestPrint } from '../components/ManifestPrint.jsx';
 import { useUnsavedGuard, useLive, useInboundSites } from '../hooks.js';
 import { inboundSiteLabel, setInboundSites } from '../lib/inboundSites.js';
+import { newScanTimes, trackScanTimes, scanTimeFor } from '../lib/scanTimes.js';
 import { isVinCode, isRollVin, isUpcCode, parseTrackingNumber, usSizeChart, compareSizes, isCameraReread, gsToMensSize } from '../lib/codes.js';
 import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
@@ -1044,6 +1045,10 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const rawVinsRef = useRef(false);   // ditto for the mode, read inside async scan handlers
   itemsRef.current = items;
   rawVinsRef.current = rawVins;
+  // When each pair was counted in (src/lib/scanTimes.js) — sent with the save, so Scan
+  // History can show the scan and not only the moment the box was saved.
+  const scanTimesRef = useRef(newScanTimes());
+  useEffect(() => { trackScanTimes(scanTimesRef.current, items, Date.now(), isRollVin); }, [items]);
   const lastScanRef = useRef(null);   // { lineKey, vin } — one-tap Undo for the last scan
   const [canUndo, setCanUndo] = useState(false);
   // Per-SKU listing-photo modal (replaces the photo block that lived in the draft).
@@ -2799,7 +2804,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
           // qty 0 → 0 units (a PO-manifest shortage / unchecked size). The scan
           // flow's steppers are always ≥1, so this is unchanged for normal intake.
           for (let n = 0; n < Math.max(0, Number(r.qty) || 0); n++) {
-            out.push({ name: it.name, sku: it.sku, size: r.size, dimensions: r.dimensions || null, upc: r.upc || null, image: it.image, source: it.source, gender: it.gender, colorway: it.colorway, cost: sizeCost(it, r), shelfPrice: poMoney(it, r)?.shelf ?? onlineLine(it, r)?.price ?? null, withBox: it.withBox, boxSwap: it.withBox === false && it.boxSwap === true, goatOnly: it.goatOnly, ...preSellUnit(it, r.vins?.[n] || null), vin: r.vins?.[n] || null, ...asMens(it, r) });
+            out.push({ name: it.name, sku: it.sku, size: r.size, dimensions: r.dimensions || null, upc: r.upc || null, image: it.image, source: it.source, gender: it.gender, colorway: it.colorway, cost: sizeCost(it, r), shelfPrice: poMoney(it, r)?.shelf ?? onlineLine(it, r)?.price ?? null, withBox: it.withBox, boxSwap: it.withBox === false && it.boxSwap === true, goatOnly: it.goatOnly, ...preSellUnit(it, r.vins?.[n] || null), vin: r.vins?.[n] || null, scannedAt: scanTimeFor(scanTimesRef.current, r.key, n, r.vins?.[n] || null, isRollVin), ...asMens(it, r) });
           }
         }
       }

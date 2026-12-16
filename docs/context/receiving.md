@@ -542,6 +542,27 @@ batch whose number *would* match and proves PH can't find it.
   (+ seeds `price` = GI×1.2). Never blocks the commit; failure leaves GI null for
   PH to fill. See `integrations.md` / `ph-report.md`.
 
+## Scan time: when each pair was scanned (2026-12-16)
+Until now a pair's only time was `items.created_at` — the moment its BOX was saved. A person
+who scans 44 pairs over an hour and saves once showed 44 pairs at one minute on Scan History
+(the owner pulled Emma's and Savannah's day and could not tell when they were scanning).
+- **`items.scanned_at`** (TIMESTAMPTZ, null on older pairs) = the moment the pair was counted
+  into the receiving cart, from the scanning device's clock. `created_at` is still the save.
+- **Derived from the cart, not written by each scan path** (`src/lib/scanTimes.js`,
+  `trackScanTimes` in a `useEffect` on `items`): a pair wearing a **pre-printed 1ID** gets the
+  moment that sticker went on; any other pair gets the moment its size row's count went up to
+  include it (scan, stepper, tick, typed number — a typed 12 stamps all twelve at once). A
+  pair taken back forgets its time. A dozen paths move pairs between rows; hooking each one
+  would lose the time on whichever was forgotten.
+- Sent as `scannedAt` (epoch ms) on each item of `batches/commit` and `batches/box-commit`.
+  **`toScannedAt` (`api/_lib/intake.js`) only keeps one that could be true**: not more than
+  2 minutes ahead of the server (clamped to now), not older than 3 days. Otherwise null.
+- **Receiving only** (shipment, in-store, PO receive — everything that goes through
+  `Receiving.jsx`). Count Existing Stock, Box Labels and rescale re-scans do not send it;
+  their pairs read as "box saved".
+- Read by Scan History (`inventory.md` "My Scans"), which sorts by
+  `coalesce(scanned_at, created_at)`. Test: `e2e/receiving-scan-time.spec.js`.
+
 ## Listing photos (V6 Feature 5)
 Photos hang off **each shoe in the cart**, not off the scan flow (moved 2026-08-14):
 every row on Items + Review carries a **`PhotoCountButton`** (`n/5`, amber at 0,

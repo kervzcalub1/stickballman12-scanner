@@ -32,6 +32,9 @@ access via `api/_lib/db.js` (tagged-template `sql` shim, parameterized).
   error, sizes jsonb, products jsonb, checked_by, checked_at`) and the server-side runs
   (`status, skus, total, done, failed, updated_at` = heartbeat). Both in `LIVE_TABLES`.
   `existing-stock.md`.
+- **items.scanned_at** (2026-12-16) — when the pair was counted into the receiving cart
+  (device clock, sanity-checked by `toScannedAt`); `created_at` is when its box was saved.
+  Null on older pairs and on intakes that do not record it (`receiving.md` "Scan time").
 - **inbound_sites** (2026-12-15) — the warehouse's places: `key PK, label (unique on
   lower(label)), created_by, created_at`. The KEY is what `batches.inbound_site`,
   `items.inbound_site`, `items.recount_site`, `recount_scans.site` and `recount_pending.site`

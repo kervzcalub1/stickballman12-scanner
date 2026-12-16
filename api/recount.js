@@ -3,7 +3,8 @@
 //                                 the open count (else the newest), with its
 //                                 numbers, and the sticker THIS person scanned and has not answered yet
 //                                 (so a refresh brings the card back)
-// POST /api/recount { action } -> start | close | reopen | move_site   admins only
+// POST /api/recount { action } -> start | close | reopen | discard | move_site   admins only
+//        discard { id, confirm: 'DISCARD' }  throw an open or closed count away (docs/context/recount.md)
 //        move_site { id, username, from, to, since?, until? }  the pairs one person counted at the wrong
 //                  location go to the right one (`since` / `until` = EST 'YYYY-MM-DDTHH:MM', both optional)
 //
@@ -17,7 +18,7 @@ import { getJsonBody, send, applySecurity, rateLimit, requireRole, requireAdmin,
 import { closeCheck } from '../src/lib/recount.js';
 import {
   dbConfigured, currentRecount, getRecount, getOpenRecount, startRecount, recountProgress,
-  closeRecount, reopenRecount, recountClosePreview, recountExpirePending, recountPendingFor, recountMoveSite,
+  closeRecount, reopenRecount, discardRecount, recountClosePreview, recountExpirePending, recountPendingFor, recountMoveSite,
 } from './_lib/db.js';
 import { pendingOut } from './_lib/recount-view.js';
 import { cleanInboundSite, inboundSiteLabel } from './_lib/inbound-sites.js';
@@ -109,6 +110,17 @@ export default async function handler(req, res) {
       const r = await reopenRecount(recount, by);
       if (!r) return send(res, 409, { ok: false, error: 'That count could not be opened again. Refresh and look again.' });
       return send(res, 200, { ok: true, restored: r.restored, shelfLost: r.shelfLost, skippedCount: r.skippedCount, skipped: r.skipped, recount: await getRecount(recount.id) });
+    }
+
+    // Throw the count away: what it took out goes back, its counted marks are cleared, and
+    // the next count starts from zero. Open or closed. The word DISCARD is the confirmation.
+    if (body.action === 'discard') {
+      if (!['open', 'closed'].includes(recount.status)) return send(res, 409, { ok: false, error: 'That count was already discarded.' });
+      if (String(body.confirm || '').trim().toUpperCase() !== 'DISCARD')
+        return send(res, 400, { ok: false, error: 'Type DISCARD to discard the count.' });
+      const r = await discardRecount(recount, by);
+      if (!r) return send(res, 409, { ok: false, error: 'That count could not be discarded. Refresh and look again.' });
+      return send(res, 200, { ok: true, discarded: true, ...r, recount: await currentRecount() });
     }
 
     return send(res, 400, { ok: false, error: 'Unknown action.' });

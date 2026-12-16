@@ -4121,7 +4121,11 @@ await sql(`
   )
 `);
 await sql(`ALTER TABLE recounts DROP CONSTRAINT IF EXISTS recounts_status_check`);
-await sql(`ALTER TABLE recounts ADD CONSTRAINT recounts_status_check CHECK (status IN ('open','closed'))`);
+// 'discarded' (2026-12-16): a count thrown away by an admin - everything it took out was put
+// back and its counted marks cleared; the row and its scan log are kept as the record.
+await sql(`ALTER TABLE recounts ADD CONSTRAINT recounts_status_check CHECK (status IN ('open','closed','discarded'))`);
+await sql(`ALTER TABLE recounts ADD COLUMN IF NOT EXISTS discarded_by TEXT`);
+await sql(`ALTER TABLE recounts ADD COLUMN IF NOT EXISTS discarded_at TIMESTAMPTZ`);
 await sql(`CREATE UNIQUE INDEX IF NOT EXISTS recounts_one_open ON recounts ((true)) WHERE status = 'open'`);
 // Every scan the Recount screen makes that DID something, and every one it refused —
 // append-only, written by the server. `result`:

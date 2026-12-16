@@ -688,6 +688,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
   const [word, setWord] = useState('');
   const [num, setNum] = useState('');
   const [undone, setUndone] = useState(null);   // what the last Undo did: { restored, shelfLost, skippedCount, skipped }
+  const [dword, setDword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
@@ -701,9 +702,53 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
     finally { setBusy(false); }
   }
 
+  // What the last Undo or Discard did, when some pairs did not simply go back.
+  const undoneCard = undone && (undone.skippedCount > 0 || undone.shelfLost > 0) && (
+        <section className="card" aria-label="What the undo did" data-testid="rcn-undone">
+          <div className="rcn-pair-head">{undone.discarded ? 'The discard' : 'The undo'} put back {undone.restored.toLocaleString()} pairs</div>
+          {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back as <b>Needs Shelf</b>: their shelf was removed, or now belongs to another location.</p>}
+          {undone.skippedCount > 0 && (
+            <>
+              <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} pairs were NOT put back</b>, because they changed after the close. They are as they are now:</p>
+              <ul className="rcn-skipped">
+                {undone.skipped.map((s) => <li key={s.vin}><b>{s.vin}</b> · {s.sku || '—'} · {s.size || '—'} · now {s.status === 'removed' ? 'removed from the system' : statusLabel(s.status)}</li>)}
+              </ul>
+              {undone.skippedCount > undone.skipped.length && <p className="muted sm">Showing the first {undone.skipped.length}. The not-found list (CSV) has every one: the rows with no “Put back” time.</p>}
+            </>
+          )}
+        </section>
+      );
+  // Throw the count away (open or closed): for a test count, or one made by mistake.
+  const discardCard = recount && ['open', 'closed'].includes(recount.status) && (
+    <section className="card" aria-label="Discard this count" data-testid="rcn-discard">
+      <div className="rcn-pair-head">Discard “{recount.name}”</div>
+      <p className="muted sm">
+        For a test count, or one started or closed by mistake. Discarding throws this count away:
+        {recount.status === 'closed' ? ' every pair it took out goes back to what it was, and' : ''} its counted marks are cleared, so the next count starts from zero.
+        Pairs and stickers added during this count are kept. This cannot be undone.
+      </p>
+      <label className="rcn-field">Type DISCARD to confirm
+        <input value={dword} autoCapitalize="characters" onChange={(e) => setDword(e.target.value)} placeholder="DISCARD" data-testid="rcn-discard-word" />
+      </label>
+      <div className="rcn-actions">
+        <button type="button" className="btn danger" disabled={busy || dword.trim().toUpperCase() !== 'DISCARD'}
+          onClick={async () => {
+            const r = await act('discard', { id: recount.id, confirm: dword });
+            if (r) {
+              setDword(''); setWord(''); setNum(''); setUndone({ ...r, discarded: true });
+              setMsg(r.wasClosed
+                ? `The count was discarded. ${r.restored.toLocaleString()} pairs were put back.`
+                : `The count was discarded. ${r.cleared.toLocaleString()} counted marks were cleared.`);
+            }
+          }}>{busy ? 'Discarding…' : 'Discard this count'}</button>
+      </div>
+    </section>
+  );
+
   if (!open) {
     return (
       <>
+        {undoneCard}
         {sum && (
           <section className="card" aria-label="Result">
             <div className="rcn-pair-head">{recount.name} · closed {when(recount.closed_at)} by {recount.closed_by || '—'}</div>
@@ -725,6 +770,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
             </div>
           </section>
         )}
+        {discardCard}
         <section className="card" aria-label="Start a count">
           <div className="rcn-pair-head">Start a count</div>
           <p className="muted sm">Starting does not change any stock. It opens the Count tab for the warehouse. Start it on the morning of the count: pairs received after the start are never taken out by the close.</p>
@@ -748,21 +794,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
   const siteWords = (k) => (k ? (siteList.find((x) => x.key === k)?.label || k) : 'No location on record');
   return (
     <>
-      {undone && (undone.skippedCount > 0 || undone.shelfLost > 0) && (
-        <section className="card" aria-label="What the undo did" data-testid="rcn-undone">
-          <div className="rcn-pair-head">The undo put back {undone.restored.toLocaleString()} pairs</div>
-          {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back as <b>Needs Shelf</b>: their shelf was removed, or now belongs to another location.</p>}
-          {undone.skippedCount > 0 && (
-            <>
-              <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} pairs were NOT put back</b>, because they changed after the close. They are as they are now:</p>
-              <ul className="rcn-skipped">
-                {undone.skipped.map((s) => <li key={s.vin}><b>{s.vin}</b> · {s.sku || '—'} · {s.size || '—'} · now {s.status === 'removed' ? 'removed from the system' : statusLabel(s.status)}</li>)}
-              </ul>
-              {undone.skippedCount > undone.skipped.length && <p className="muted sm">Showing the first {undone.skipped.length}. The not-found list (CSV) has every one: the rows with no “Put back” time.</p>}
-            </>
-          )}
-        </section>
-      )}
+      {undoneCard}
       <section className="card rcn-pair--warn" aria-label="Close the count">
         <div className="rcn-pair-head">Close “{recount.name}”</div>
         <div className="rcn-tiles">
@@ -816,6 +848,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
           </>
         )}
       </section>
+      {discardCard}
       {err && <div className="error">{err}</div>}
       {msg && <div className="rcn-flash rcn-flash--ok">{msg}</div>}
     </>

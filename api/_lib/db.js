@@ -19388,7 +19388,7 @@ export async function clearRestockSoldOut(styles, gen = null) {
 // pair was seen (items.recount_site). Closing the count takes every live pair nobody scanned
 // out of live stock, and keeps what each one was so the close can be undone.
 
-const RECOUNT_COLS = `id, name, status, batch_id, started_by, started_at, closed_by, closed_at, close_summary`;
+const RECOUNT_COLS = `id, name, status, batch_id, started_by, started_at, closed_by, closed_at, close_summary, discarded_by, discarded_at`;
 const recountRow = (r) => (r ? { ...r, id: Number(r.id), batch_id: r.batch_id == null ? null : Number(r.batch_id) } : null);
 
 export async function getOpenRecount() {
@@ -19400,9 +19400,10 @@ export async function getRecount(id) {
   const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE id = $1`, [Number(id)]);
   return recountRow(rows[0]);
 }
-/** The open count, else the newest one (so the page can still show a closed count's result). */
+/** The open count, else the newest one (so the page can still show a closed count's result).
+ *  A discarded count is never "the current one": after a discard the page offers Start again. */
 export async function currentRecount() {
-  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts ORDER BY (status = 'open') DESC, id DESC LIMIT 1`);
+  const rows = await rawQuery(`SELECT ${RECOUNT_COLS} FROM recounts WHERE status <> 'discarded' ORDER BY (status = 'open') DESC, id DESC LIMIT 1`);
   return recountRow(rows[0]);
 }
 /** Start a count. Returns null when one is already open (the unique index decides, not a read). */
@@ -19895,25 +19896,9 @@ export async function closeRecount(rc, by) {
   } finally { client.release(); }
 }
 
-/**
- * Undo a close: the count is open again and every pair it took out goes back to what it
- * was — but only a pair that is STILL as the close left it (Missing, by this count). One
- * that has since been found, sold or changed by hand is left alone, and is LISTED (`skipped`)
- * so the admin sees which pairs did not come back. A pair goes back on its shelf only when the
- * shelf still exists AND still belongs to the location it belonged to at the close; a shelf
- * handed to another location since would put the pair in the wrong place, so that pair comes
- * back as needs-shelf (`shelfLost` counts both cases). Rows closed before `prev_shelf_site`
- * existed (NULL with a shelf) are only checked for the shelf existing, as before.
- * @returns {{ restored, shelfLost, skippedCount, skipped:[{vin,sku,size,status}] } | null}
- *          null when another count is open, or this one is not closed.
- */
-export async function reopenRecount(rc, by) {
-  const client = await pool().connect();
-  try {
-    await client.query('BEGIN');
-    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'closed' FOR UPDATE`, [rc.id]);
-    const other = await client.query(`SELECT 1 FROM recounts WHERE status = 'open'`);
-    if (!lock.rowCount || other.rowCount) { await client.query('ROLLBACK'); return null; }
+// What a close took out goes back (shared by Undo the close and Discard). Runs on the caller's
+// transaction. -> { ids, shelfLost, skipped } - see reopenRecount for the rules.
+async function recountRestoreNotFound(client, rc, by, eventType) {
     // `ok` = the shelf is still there and still at the location it was at when the count closed.
     const back = await client.query(`
       UPDATE items i SET recount_missing_id = NULL, updated_at = now(),
@@ -19934,7 +19919,7 @@ export async function reopenRecount(rc, by) {
       await client.query(`UPDATE recount_not_found SET restored_at = now() WHERE recount_id = $1 AND item_id = ANY($2::bigint[])`, [rc.id, ids]);
       await client.query(`
         INSERT INTO item_events (item_id, type, details, created_by)
-        SELECT unnest($2::bigint[]), 'recount_reopened', jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null]);
+        SELECT unnest($2::bigint[]), $5::text, jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null, eventType]);
     }
     // What the close took out and this did NOT put back: changed since (found, sold, edited),
     // or removed from the system. Their not-found rows stay, un-restored, as the record.
@@ -19942,9 +19927,68 @@ export async function reopenRecount(rc, by) {
       SELECT n.vin, n.sku, n.size, coalesce(i.status, 'removed') AS status
         FROM recount_not_found n LEFT JOIN items i ON i.id = n.item_id
        WHERE n.recount_id = $1 AND n.restored_at IS NULL ORDER BY n.vin`, [rc.id]);
+    return { ids, shelfLost, skipped };
+}
+
+/**
+ * Undo a close: the count is open again and every pair it took out goes back to what it
+ * was — but only a pair that is STILL as the close left it (Missing, by this count). One
+ * that has since been found, sold or changed by hand is left alone, and is LISTED (`skipped`)
+ * so the admin sees which pairs did not come back. A pair goes back on its shelf only when the
+ * shelf still exists AND still belongs to the location it belonged to at the close; a shelf
+ * handed to another location since would put the pair in the wrong place, so that pair comes
+ * back as needs-shelf (`shelfLost` counts both cases). Rows closed before `prev_shelf_site`
+ * existed (NULL with a shelf) are only checked for the shelf existing, as before.
+ * @returns {{ restored, shelfLost, skippedCount, skipped:[{vin,sku,size,status}] } | null}
+ *          null when another count is open, or this one is not closed.
+ */
+export async function reopenRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'closed' FOR UPDATE`, [rc.id]);
+    const other = await client.query(`SELECT 1 FROM recounts WHERE status = 'open'`);
+    if (!lock.rowCount || other.rowCount) { await client.query('ROLLBACK'); return null; }
+    const { ids, shelfLost, skipped } = await recountRestoreNotFound(client, rc, by, 'recount_reopened');
     await client.query(`UPDATE recounts SET status = 'open', closed_by = NULL, closed_at = NULL, close_summary = NULL WHERE id = $1`, [rc.id]);
     await client.query('COMMIT');
     return { restored: ids.length, shelfLost, skippedCount: skipped.length, skipped: skipped.slice(0, 200) };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Discard a count (admin): throw it away as if it had not been run. For a test count, or one
+ * started or closed by mistake (2026-12-15: a count closed with nothing scanned).
+ *   - CLOSED: everything the close took out goes back first, by the same rules as Undo.
+ *   - Its counted marks are cleared (recount_id / recounted_at / recounted_by), so the next
+ *     count starts from zero and every pair must be scanned again.
+ *   - KEPT, because they are true whatever happens to the count: pairs and stickers MADE at
+ *     the count, wrong stickers that were retired, where a pair was last seen (recount_site),
+ *     and a Missing pair that was found (it stays needs-shelf).
+ *   - The count row and its scan log stay, as status 'discarded' with who and when.
+ * One transaction; the row lock makes a scan in flight wait and then find no open count.
+ * @returns {{ wasClosed, restored, shelfLost, skippedCount, skipped, cleared } | null} null when
+ *          the count is neither open nor closed any more.
+ */
+export async function discardRecount(rc, by) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const lock = await client.query(`SELECT status FROM recounts WHERE id = $1 AND status IN ('open','closed') FOR UPDATE`, [rc.id]);
+    if (!lock.rowCount) { await client.query('ROLLBACK'); return null; }
+    const wasClosed = lock.rows[0].status === 'closed';
+    let r = { ids: [], shelfLost: 0, skipped: [] };
+    if (wasClosed) r = await recountRestoreNotFound(client, rc, by, 'recount_discarded');
+    const cleared = await client.query(
+      `UPDATE items SET recount_id = NULL, recounted_at = NULL, recounted_by = NULL WHERE recount_id = $1`, [rc.id]);
+    await client.query(`DELETE FROM recount_pending WHERE recount_id = $1`, [rc.id]);
+    await client.query(
+      `UPDATE recounts SET status = 'discarded', discarded_by = $2, discarded_at = now() WHERE id = $1`, [rc.id, by || null]);
+    await client.query('COMMIT');
+    return { wasClosed, restored: r.ids.length, shelfLost: r.shelfLost, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), cleared: cleared.rowCount };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;

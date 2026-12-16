@@ -24,6 +24,7 @@ export function eventLabel(e) {
     return `Counted at the recount${d.name ? ` “${d.name}”` : ''}${d.siteLabel ? ` at ${d.siteLabel}` : d.label ? ` on ${d.label}` : ''}${how} (by ${by})`;
   }
   if (e.type === 'recount_not_found') return `Not found at the recount${e.details?.name ? ` “${e.details.name}”` : ''} — taken out of stock (closed by ${by})`;
+  if (e.type === 'recount_discarded') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} discarded — put back as it was (by ${by})`;
   if (e.type === 'recount_reopened') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} opened again — put back as it was (by ${by})`;
   if (e.type === 'rescaled') return `Rescaled${e.details?.reason ? ` (${e.details.reason})` : ''}${e.details?.note ? ` — ${e.details.note}` : ''} (by ${by})`;
   if (e.type === 'status_change') return `Status → ${statusLabel(e.details?.status)}${e.details?.note ? ` — ${e.details.note}` : ''} (marked by: ${by})`;

@@ -32,8 +32,10 @@ test('a VIN typed into the find box opens that pair', async ({ page }) => {
 test('the daily-job shortcuts open their screens', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/');
-  await page.locator('.home-quick-btn', { hasText: 'Mark sold' }).click();
-  await expect(page).toHaveURL(/\/sold/);
+  // Scan out is the one way out since 2026-12-17: no Mark sold / Mark shipped shortcut.
+  await expect(page.locator('.home-quick-btn', { hasText: /Mark (sold|shipped)/ })).toHaveCount(0);
+  await page.locator('.home-quick-btn', { hasText: 'Scan out' }).click();
+  await expect(page).toHaveURL(/\/scan-out/);
 });
 
 test('buying tiles are drawn only for someone who holds that duty', async ({ page, request }) => {
@@ -64,13 +66,12 @@ test('warehouse home: tools grouped by job, title-only cards, sentence in the ca
   await page.goto('/');
   const titles = (await page.locator('.home-sections .home-section-title').allTextContents());
   expect(titles).toEqual(['Receiving', 'Shelves & Stock', 'Boxes', 'Sell & Ship', 'On the Way', 'Buying & In-Store', 'Setup & Help']);
-  // Count Existing Stock is stock work: under Shelves & Stock, right after Recount
-  // (it sat in the grey Setup & Help section until 2026-12-16).
+  // Count Existing Stock has no Home card since 2026-12-17 (a one-off job; the Recount takes in
+  // old pairs now). The page itself still opens by address — see the last test.
   const section = (title) => page.locator('.home-sections .home-section', { has: page.locator('.home-section-title', { hasText: new RegExp(`^${title}$`) }) });
   const stock = await section('Shelves & Stock').locator('.home-card-title').allTextContents();
   expect(stock.indexOf('Recount')).toBeGreaterThanOrEqual(0);
-  expect(stock.indexOf('Count Existing Stock')).toBe(stock.indexOf('Recount') + 1);
-  await expect(section('Setup & Help').locator('.home-card-title', { hasText: 'Count Existing Stock' })).toHaveCount(0);
+  await expect(page.locator('.home-sections .home-card-title', { hasText: 'Count Existing Stock' })).toHaveCount(0);
   const wrap = page.locator('.home-sections .home-card-wrap', { hasText: 'Receive New' });
   const receive = wrap.locator('.home-card');
   await expect(receive).toHaveAttribute('aria-description', 'Scan a new shipment into a batch');
@@ -144,7 +145,7 @@ test('admin home: Marketplaces + Administration, every card still there', async 
   await page.goto('/');
   const titles = (await page.locator('.home-sections .home-section-title').allTextContents());
   expect(titles).toEqual(['Receiving', 'Shelves & Stock', 'Boxes', 'Sell & Ship', 'On the Way', 'Buying & In-Store', 'Marketplaces', 'Administration', 'Setup & Help']);
-  for (const t of ['Settings', 'Check Access', 'StockX Listings', 'Buying Requests', 'Duplicate Tracking', 'Count Existing Stock']) {
+  for (const t of ['Settings', 'Check Access', 'StockX Listings', 'Buying Requests', 'Duplicate Tracking', 'Recount']) {
     await expect(page.locator('.home-sections .home-card-title', { hasText: new RegExp(`^${t}$`) })).toBeVisible();
   }
 });
@@ -169,3 +170,17 @@ test('phone: tool cards sit two to a row, no sideways scroll; one a row with des
   expect(d.y).toBeGreaterThan(c.y + c.height - 1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('Count Existing Stock has no Home card, but the page still opens by address and from the Recount', async ({ page }) => {
+  await loginAs(page, 'admin');
+  await page.goto('/');
+  await expect(page.locator('.home-sections .home-card-title', { hasText: 'Count Existing Stock' })).toHaveCount(0);
+  await page.goto('/existing-stock?tab=counted');
+  await expect(page.getByRole('tab', { name: 'Counted old stock' })).toBeVisible();
+  await page.goto('/recount?tab=progress');
+  const link = page.getByTestId('rcn-old-stock-link');
+  await link.click();
+  await expect(page).toHaveURL(/\/existing-stock\?tab=counted/);
+  await expect(page.getByRole('tab', { name: 'Counted old stock' })).toBeVisible();
+});
+

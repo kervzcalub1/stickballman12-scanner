@@ -13,6 +13,11 @@ table would mean re-implementing shelve/locate/labels/no-box/sold-shipped). See 
 > being re-boxed in hand (no location either). The Recount's "add a pair" is a third.
 
 ## The surface
+> **No Home card since 2026-12-17** (owner): the intake was a one-off job (647 pairs, almost all
+> Aug–Sep 2026) and the Recount takes in an old pair the same way (blank sticker → box). The page
+> still opens at `/existing-stock`; the Recount's Progress tab links to its **Counted old stock**
+> tab. Planned: retire the intake after the recount, move the list + Shopify check to a Stock page.
+
 **Count Existing Stock** (`/existing-stock`, `src/screens/ExistingStock.jsx`) —
 Home → **Shelves & Stock**, right after Recount (moved out of the grey "Setup & Help"
 section on 2026-12-16: it is stock work, the owner did not see why it sat with the help).

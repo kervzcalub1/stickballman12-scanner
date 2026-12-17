@@ -329,7 +329,7 @@ export const WAREHOUSE_ARTICLES = [
     summary: 'Get stock that predates this system into it, one warehouse location at a time. A one-off migration job, not part of the daily loop.',
     when: 'Working through the old stock. Not for anything that arrived in a shipment.',
     steps: [
-      { do: 'Home → Shelves & Stock → Count Existing Stock.' },
+      { do: 'Open the page at /existing-stock (it has no Home card since Dec 2026). For a pair with no sticker during the full count, use Recount instead: put a blank sticker on it and scan that.' },
       { do: 'Pick where you are counting under "Counting at" (for example Manheim, Up to Hill, Kready\'s Farm or Cristine\'s Section). It stays picked until you change it.', note: 'It is the same list as "Inbounding from" on Receiving. A new location is added there.' },
       { do: 'Scan the box of every pair. Same SKU and size scanned twice just bumps the quantity rather than stacking rows.' },
       { do: 'Shelf is optional. If the pairs are on a shelf, scan the shelf barcode first (or tap "Pick shelf") and they are saved onto it. With no shelf, they are saved at the location only.', note: 'The shelf must be at the location you picked. If it is at another one, the app says which, and you change the location or the shelf.' },
@@ -355,7 +355,7 @@ export const WAREHOUSE_ARTICLES = [
     summary: 'See every old-stock pair we counted, by shoe, and check each one against what Shopify has for sale. It finds old stock that is not listed.',
     when: 'After a count, or any time you want to know if the old stock is listed and the numbers agree.',
     steps: [
-      { do: 'Home → Shelves & Stock → Count Existing Stock, then the "Counted old stock" tab.' },
+      { do: 'Home → Shelves & Stock → Recount → Progress tab → "Counted old stock and Shopify check". (Or open /existing-stock?tab=counted.)' },
       { do: 'Each row is one shoe (SKU): its picture, how many pairs, the count for each size, the location, and who counted last.', note: 'Search by name or SKU, or pick a location to see only the pairs there.' },
       { do: 'Tick the shoes to check, or "Select all (shown)". Then tap "Check against Shopify".', note: 'Up to 200 shoes at a time. The server does the checking, so you can keep working. The answers fill in as they come.' },
       { do: 'Read the answer for each size: Match, Shopify has more (by n), Shopify has fewer (by n), or Not listed on Shopify.', warn: 'Not listed is the one to act on. It says why: no listing for the shoe, the listing does not have that size, the size is listed with 0 stock, or the listing is draft or archived.' },

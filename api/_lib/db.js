@@ -19922,9 +19922,11 @@ async function recountRestoreNotFound(client, rc, by, eventType) {
       RETURNING i.id, (n.prev_location_id IS NOT NULL AND NOT s.ok) AS shelf_lost`, [rc.id]);
     const ids = back.rows.map((r) => r.id);
     const shelfLost = back.rows.filter((r) => r.shelf_lost).length;
+    // `eventType` null (a Discard) writes NO history line: a discarded count leaves the pair's
+    // history as if it had not been run.
     if (ids.length) {
       await client.query(`UPDATE recount_not_found SET restored_at = now() WHERE recount_id = $1 AND item_id = ANY($2::bigint[])`, [rc.id, ids]);
-      await client.query(`
+      if (eventType) await client.query(`
         INSERT INTO item_events (item_id, type, details, created_by)
         SELECT unnest($2::bigint[]), $5::text, jsonb_build_object('recount', $1::bigint, 'name', $3::text), $4`, [rc.id, ids, rc.name, by || null, eventType]);
     }
@@ -19975,9 +19977,10 @@ export async function reopenRecount(rc, by) {
  *   - KEPT, because they are true whatever happens to the count: pairs and stickers MADE at
  *     the count, wrong stickers that were retired, where a pair was last seen (recount_site),
  *     and a Missing pair that was found (it stays needs-shelf).
+ *   - The count's lines are REMOVED from those pairs' history (see the DELETE below).
  *   - The count row and its scan log stay, as status 'discarded' with who and when.
  * One transaction; the row lock makes a scan in flight wait and then find no open count.
- * @returns {{ wasClosed, restored, shelfLost, skippedCount, skipped, cleared } | null} null when
+ * @returns {{ wasClosed, restored, shelfLost, skippedCount, skipped, cleared, historyRemoved } | null} null when
  *          the count is neither open nor closed any more.
  */
 export async function discardRecount(rc, by) {
@@ -19988,14 +19991,29 @@ export async function discardRecount(rc, by) {
     if (!lock.rowCount) { await client.query('ROLLBACK'); return null; }
     const wasClosed = lock.rows[0].status === 'closed';
     let r = { ids: [], shelfLost: 0, skipped: [] };
-    if (wasClosed) r = await recountRestoreNotFound(client, rc, by, 'recount_discarded');
+    if (wasClosed) r = await recountRestoreNotFound(client, rc, by, null);
+    // THE PAIRS' HISTORY (owner, 2026-12-17: "I want it to be removed to the history so it
+    // won't get confusing"): this count's lines come off every pair it touched and that is now
+    // back as it was - "Not found at the recount", "opened again", "discarded", and "Counted at
+    // the recount". Kept, because they explain something that is still true: the line on a pair
+    // MADE at the count (a new sticker / old stock - the pair exists because of it), the line on
+    // a Probably Sold pair the count found (its status did change), and the lines of a pair the
+    // discard could NOT put back (changed since the close - see `skipped`). The count's own
+    // record stays whole in recount_scans / recount_not_found. Before the marks are cleared.
+    const gone = await client.query(`
+      DELETE FROM item_events e
+       WHERE e.type IN ('recount_not_found', 'recount_reopened', 'recount_discarded', 'recounted')
+         AND e.details->>'recount' = ($1::bigint)::text
+         AND e.item_id IN (SELECT item_id FROM recount_not_found WHERE recount_id = $1::bigint AND restored_at IS NOT NULL
+                           UNION SELECT id FROM items WHERE recount_id = $1::bigint)
+         AND NOT (e.type = 'recounted' AND (e.details ? 'newSticker' OR e.details->>'wasMissing' = 'true'))`, [rc.id]);
     const cleared = await client.query(
       `UPDATE items SET recount_id = NULL, recounted_at = NULL, recounted_by = NULL WHERE recount_id = $1`, [rc.id]);
     await client.query(`DELETE FROM recount_pending WHERE recount_id = $1`, [rc.id]);
     await client.query(
       `UPDATE recounts SET status = 'discarded', discarded_by = $2, discarded_at = now() WHERE id = $1`, [rc.id, by || null]);
     await client.query('COMMIT');
-    return { wasClosed, restored: r.ids.length, shelfLost: r.shelfLost, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), cleared: cleared.rowCount };
+    return { wasClosed, restored: r.ids.length, shelfLost: r.shelfLost, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), cleared: cleared.rowCount, historyRemoved: gone.rowCount };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;

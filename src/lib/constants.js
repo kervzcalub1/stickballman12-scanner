@@ -167,8 +167,11 @@ export const HOME_SECTIONS = [
     { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which location and shelf a shoe is at' },
     // The full warehouse count (recount.md): pick the location, then scan every pair's sticker.
     { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: pick where you are counting, scan the sticker on every pair and check it is the right shoe' },
-    // Old stock counted in (existing-stock.md). Moved here from Setup & Help on 2026-12-16.
-    { key: 'existing-stock', icon: '📦', title: 'Count Existing Stock', sub: 'Pick where you are counting, then scan the box of every old pair there (never reaches the PH team)' },
+    // Count Existing Stock (`existing-stock`) has NO Home card since 2026-12-17 (owner): it was a
+    // one-off job (647 pairs, almost all Aug–Sep 2026) and the Recount now takes in an old pair
+    // the same way (blank sticker, then the box). The page still opens at /existing-stock — its
+    // "Counted old stock" list + Shopify check stay in use until the Stock page takes them over;
+    // the Recount's Progress tab links to it.
     { key: 'inventory', icon: '🔎', title: 'Inventory', sub: 'Search, scan & print labels' },
     // Admin only: the file carries every pair's cost and re-lists the whole warehouse (ii-export.md).
     { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },
@@ -329,14 +332,14 @@ export const HOME_ATTENTION = [
   { key: 'costs', label: 'No cost on file', count: 'missing_cost', tier: 'backlog' },
 ];
 
-// The four jobs the floor does all day, as one-tap buttons above everything else. They
+// The jobs the floor does all day, as one-tap buttons above everything else. They
 // are also cards further down (in their lifecycle section) — this row is a shortcut, not
-// a second home for them.
+// a second home for them. Scan out took the place of Mark sold + Mark shipped here on
+// 2026-12-17, as it did among the cards (scan-out.md) — the first pass missed this row.
 export const HOME_QUICK = [
   { key: 'receiving', label: 'Receive' },
   { key: 'shelve', label: 'Shelve' },
-  { key: 'sold', label: 'Mark sold' },
-  { key: 'shipped', label: 'Mark shipped' },
+  { key: 'scan-out', label: 'Scan out' },
 ];
 
 // Total quantity across a [{qty}] size array (rescale reported vs actual).

@@ -407,6 +407,13 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
           ))}
         </div>
         {loadErr && <div className="error">{loadErr}</div>}
+        {/* The old-stock list and its Shopify check live on the Count Existing Stock page, which
+            has no Home card any more (2026-12-17): this is the way in. */}
+        {cur === 'progress' && (
+          <p className="muted sm rcn-oldstock-link">
+            Old stock: <a href="/existing-stock?tab=counted" data-testid="rcn-old-stock-link">Counted old stock and Shopify check →</a>
+          </p>
+        )}
 
         {data && !open && cur !== 'close' && (
           <div className="card rcn-closed">

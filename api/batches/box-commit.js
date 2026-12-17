@@ -6,6 +6,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { alertPoDiscrepancy, alertDuplicateTracking } from '../_lib/alerts.js';
 import { openCasesForIntake } from '../_lib/inbound-issues.js';
+import { MAX_ISSUES_PER_SAVE } from '../../src/lib/inboundIssues.js';
 import {
   getBatchWithBoxes, commitBoxItems, insertIssueEvents, insertIssues,
   reconcileOutcomeForIntake, dbConfigured, SHIPMENT_KINDS, logTrackingDuplicate,
@@ -74,7 +75,7 @@ export default async function handler(req, res) {
       if (entries.length) await insertIssueEvents(entries, createdBy);
     }
     // Batch-level shipment issues (no-box auto-list + manual) — recorded on the batch.
-    const issues = Array.isArray(body.issues) ? body.issues : [];
+    const issues = (Array.isArray(body.issues) ? body.issues : []).slice(0, MAX_ISSUES_PER_SAVE);
     // The claim photos taken at the bench ride on THIS box (receiving-evidence.md). Best effort.
     const evidence = cleanEvidence(body.evidence);
     if (evidence) await saveReceivingEvidence({ batchId, boxId, evidence, by: createdBy }).catch((e) => console.error('[box-commit] evidence', e.message));

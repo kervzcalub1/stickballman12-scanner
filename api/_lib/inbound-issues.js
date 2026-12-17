@@ -2,7 +2,7 @@
 // src/lib/inboundIssues.js (shared with the page); the SQL in db.js.
 import { openInboundIssues, insertIssueEvents } from './db.js';
 import { alertInboundIssuesReported } from './alerts.js';
-import { opensCase, pairTypeFor } from '../../src/lib/inboundIssues.js';
+import { opensCase, pairTypeFor, assignIssueVins } from '../../src/lib/inboundIssues.js';
 import { VIN_RE } from './vins.js';
 
 /**
@@ -24,12 +24,14 @@ export async function openCasesForIntake({ batchId, boxId = null, recorded = [],
     // Which recorded issues named their pairs (by position: insertIssues keeps the order).
     const aligned = issuesIn.length === recorded.length;
     const named = new Map();         // recorded row id -> [{ vin, notSellable }]
-    if (aligned) recorded.forEach((r, i) => {
-      const src = issuesIn[i] || {};
-      const vins = [...new Set((Array.isArray(src.vins) ? src.vins : []).map((v) => String(v || '').trim().toUpperCase()))]
-        .filter((v) => VIN_RE.test(v) && idByVin.has(v)).slice(0, 200);
-      if (vins.length && opensCase(r.type)) named.set(r.id, vins.map((vin) => ({ vin, notSellable: src.notSellable === true })));
-    });
+    // One pair, one Step 4 case: a 1ID goes to the FIRST issue that names it (assignIssueVins).
+    if (aligned) {
+      const vinsByRow = assignIssueVins(recorded.map((r, i) => ({ type: r.type, vins: (issuesIn[i] || {}).vins })),
+        (v) => VIN_RE.test(v) && idByVin.has(v));
+      recorded.forEach((r, i) => {
+        if (vinsByRow[i].length) named.set(r.id, vinsByRow[i].map((vin) => ({ vin, notSellable: (issuesIn[i] || {}).notSellable === true })));
+      });
+    }
     const shipment = recorded.filter((r) => opensCase(r.type) && !named.has(r.id)).map((r) => ({
       shipmentIssueId: r.id, type: r.type, description: r.description,
       expectedCount: r.expected_count, receivedCount: r.received_count, photos: r.photos,

@@ -84,15 +84,43 @@ export const needsPairs = (type) => NEEDS_PAIRS.includes(String(type || ''));
 // else the end of one (the last digits are what people read off a sticker) when exactly
 // one pair in the box ends with it. `why`: 'none' = no such pair here, 'many' = type more.
 const bare = (v) => String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+// The end of a 1ID is only ever DIGITS a person read off the sticker (3–8 of them). Anything
+// else must be the whole 1ID: a box barcode (UPC, 12+ digits), a link or any other code that
+// merely happens to END like a pair's 1ID must never pick that pair.
+const SUFFIX_RE = /^\d{3,8}$/;
 export function findUnitByCode(units, code) {
-  const c = bare(code);
+  const raw = String(code || '').trim();
+  const c = bare(raw);
   if (!c) return { unit: null, why: 'empty' };
   const exact = (units || []).find((u) => bare(u.vin) === c);
   if (exact) return { unit: exact };
-  if (c.length < 3) return { unit: null, why: 'many' };
+  if (/^\d{1,2}$/.test(raw)) return { unit: null, why: 'many' };
+  if (!SUFFIX_RE.test(raw)) return { unit: null, why: 'none' };
   const hits = (units || []).filter((u) => bare(u.vin).endsWith(c));
   return hits.length === 1 ? { unit: hits[0] } : { unit: null, why: hits.length ? 'many' : 'none' };
 }
+/** Step 4: the issue row (if any) that already names this pair. One pair sits on ONE Step 4
+ *  issue: two rows naming it would open two cases for the same pair (Codex review, 12-16). */
+export const issueHoldingVin = (issues, vin, exceptKey = null) => (issues || [])
+  .find((i) => i.key !== exceptKey && (i.vins || []).includes(vin)) || null;
+/** Server side of the same rule: the pairs each recorded issue may open a case for. A 1ID is
+ *  given to the FIRST issue that names it; a type that opens no case names nobody. `rows` =
+ *  [{ type, vins }] in order; returns one array of 1IDs per row. */
+export function assignIssueVins(rows, isKnownVin = () => true, perRow = 200) {
+  const taken = new Set();
+  return (rows || []).map((r) => {
+    if (!opensCase(r?.type)) return [];
+    const out = [];
+    for (const v of Array.isArray(r?.vins) ? r.vins : []) {
+      const vin = String(v || '').trim().toUpperCase();
+      if (!vin || taken.has(vin) || !isKnownVin(vin) || out.length >= perRow) continue;
+      taken.add(vin); out.push(vin);
+    }
+    return out;
+  });
+}
+// How many issue rows one save may carry (a box has a handful; this is a ceiling, not a target).
+export const MAX_ISSUES_PER_SAVE = 60;
 /** The types a person can pick when reporting by hand on the page. */
 export const SHIPMENT_TYPES = ISSUE_TYPES;
 export const PAIR_TYPES = DEFECT_TYPES.filter(([k]) => k !== 'no_box');

@@ -20,6 +20,7 @@ import {
 } from '../_lib/db.js';
 import { cleanEvidence } from '../../src/lib/receivingEvidence.js';
 import { openCasesForIntake } from '../_lib/inbound-issues.js';
+import { MAX_ISSUES_PER_SAVE } from '../../src/lib/inboundIssues.js';
 import { registerWarehouseTracking } from '../_lib/tracking.js';
 import { enrichGlobalIndicators, normalizeItems, toCost, parseUnitIssues } from '../_lib/intake.js';
 import { normalizeLocationCode } from '../_lib/locations.js';
@@ -59,7 +60,7 @@ export default async function handler(req, res) {
   let kind = KINDS.includes(body.kind) ? body.kind : 'receiving';
   // Rescale and existing carry no issues; receiving and in-store both can (in-store
   // reuses the full Review + Issues flow — no-box auto-issues, per-unit defect flags).
-  const issues = (kind === 'rescale' || kind === 'existing') ? [] : (Array.isArray(body.issues) ? body.issues : []);
+  const issues = (kind === 'rescale' || kind === 'existing') ? [] : (Array.isArray(body.issues) ? body.issues : []).slice(0, MAX_ISSUES_PER_SAVE);
   // The claim photos taken at the bench (receiving-evidence.md) — supplier deliveries only.
   const evidence = kind === 'receiving' || !kind ? cleanEvidence(body.evidence) : null;
   // Per-unit defect issues flagged on the Review screen (V6 Feature 4):

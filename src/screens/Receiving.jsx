@@ -24,7 +24,7 @@ import { MensConvertModal } from '../components/MensConvert.jsx';
 import { matchManifestRow, manifestSummary } from '../lib/manifestScan.js';
 import { evidenceReasons, evidenceLeft, needsEvidence } from '../lib/receivingEvidence.js';
 import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel } from '../lib/constants.js';
-import { opensCase, needsPairs, findUnitByCode } from '../lib/inboundIssues.js';
+import { opensCase, needsPairs, findUnitByCode, issueHoldingVin } from '../lib/inboundIssues.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
@@ -2309,6 +2309,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Free text for anything unusual that isn't one of the named problems. Committed as
   // one `note` issue row, so it lands beside the issues on the batch and in reports.
   const [keyNotes, setKeyNotes] = useState('');
+  // The pair label goes FIRST in what is kept: a long description is cut, never the label.
+  const withNoVinPair = (desc, label) => {
+    const tail = `Pair with NO 1ID yet, put aside: ${label}`.slice(0, 300);
+    const head = String(desc || '').trim().slice(0, 1000 - tail.length - 3);
+    return head ? `${head} — ${tail}` : tail;
+  };
   const issuePayload = () => [
     ...autoIssues.map((a) => ({ type: 'no_box', description: a.description })),
     ...(swapLines.length ? [{
@@ -2317,9 +2323,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       photos: boxIssue.photos || [],
     }] : []),
     ...issues.map((i) => ({
-      type: i.type, description: i.description, photos: i.photos || [],
+      type: i.type, photos: i.photos || [],
+      // A pair with no 1ID can't be held by the server: the case at least says which shoe + size.
+      description: (needsPairs(i.type) && !pickedVins(i).length && noVinPick(i)
+        ? withNoVinPair(i.description, noVinPick(i).label) : i.description),
       // Step 4 "which pairs?": only these are held; the rest of the box goes to listing.
-      ...(issuePairsApply && pickedVins(i).length ? { vins: pickedVins(i), notSellable: i.notSellable === true } : {}),
+      ...(issuePairsApply && opensCase(i.type) && pickedVins(i).length ? { vins: pickedVins(i), notSellable: i.notSellable === true } : {}),
       expectedCount: i.expectedCount === '' ? null : Number(i.expectedCount),
       receivedCount: i.receivedCount === '' ? null : Number(i.receivedCount),
     })),
@@ -2603,8 +2612,23 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     .map((vin) => ({ vin, sku: it.sku, size: s.size, name: it.name }))));
   const issuePairsApply = !isInstore && !isRescale && cartUnits.length > 0;
   const pickedVins = (i) => (i.vins || []).filter((v) => cartUnits.some((u) => u.vin === v));
-  const toggleIssueVin = (key, vin) => setIssues((is) => is.map((i) => (i.key !== key ? i
-    : { ...i, vins: (i.vins || []).includes(vin) ? i.vins.filter((v) => v !== vin) : [...(i.vins || []), vin] })));
+  // One pair sits on ONE Step 4 issue (two rows naming it = two cases for the same pair), so
+  // ticking a pair another issue already holds does nothing — the row says where it is.
+  const toggleIssueVin = (key, vin) => setIssues((is) => (issueHoldingVin(is, vin, key) ? is : is.map((i) => (i.key !== key ? i
+    : { ...i, vins: (i.vins || []).includes(vin) ? i.vins.filter((v) => v !== vin) : [...(i.vins || []), vin] }))));
+  // A problem that opens no case ("Shoe box has no lid") holds nobody: its pairs come off,
+  // rather than staying ticked on screen while the server lets them through to listing.
+  const setIssueType = (key, type) => updateIssue(key, opensCase(type) ? { type, noVinPair: '' } : { type, vins: [], notSellable: false, pickOpen: false, noVinPair: '' });
+  // Pairs in the box that have no 1ID yet (sticker printed after saving): they can't be named here.
+  // Each shoe + size that has pairs with no 1ID, so a problem on one of them can at least say WHICH.
+  const noVinRows = items.flatMap((it) => it.sizes.map((z) => {
+    const qty = Math.max(0, Number(z.qty) || 0);
+    const n = qty - (z.vins || []).slice(0, qty).filter(Boolean).length;
+    return n > 0 ? { id: `${it.key}:${z.key}`, label: `${it.sku || '?'} · size ${z.size || '?'}`, n } : null;
+  }).filter(Boolean));
+  const pairsNoVin = noVinRows.reduce((n, r) => n + r.n, 0);
+  const noVinPick = (i) => noVinRows.find((r) => r.id === i.noVinPair) || null;
+  const pairIssuesApply = !isInstore && !isRescale;
   // Step 4 "scan the pair": scan or type ONE 1ID and the problem is started on that pair —
   // the same issue row as "+ Add issue" with the pair already ticked, so nothing downstream
   // changes (one held pair case per named 1ID, the rest of the box goes to listing).
@@ -2622,7 +2646,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     // Already on an issue (a double scan, or a gun that sent it twice): go to that row, never a 2nd case.
     const have = issues.find((i) => (i.vins || []).includes(unit.vin));
     const key = have ? have.key : cartKey++;
-    if (!have) setIssues((is) => [...is, { key, type: 'damaged_pair', description: '', expectedCount: '', receivedCount: '', photos: [], vins: [unit.vin], notSellable: false, pickOpen: true }]);
+    // Checked again inside the update: two detections before the screen redraws (a fast gun,
+    // the camera) both see the old list, and must still make ONE row.
+    if (!have) setIssues((is) => (issueHoldingVin(is, unit.vin) ? is : [...is, { key, type: 'damaged_pair', description: '', expectedCount: '', receivedCount: '', photos: [], vins: [unit.vin], notSellable: false, pickOpen: true }]));
     setIssueVinQ(''); setIssueCam(false);
     setIssueVinMsg({ tone: 'ok', text: have ? `${unit.vin} already has an issue below. Describe it there.`
       : `Added for ${unit.vin} (${unit.sku} · size ${unit.size}). Pick the problem and describe it below.` });
@@ -2632,8 +2658,21 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       row?.querySelector('input[placeholder="Description"]')?.focus({ preventScroll: true });
     }, 60);
   };
-  const pairsMissing = issuePairsApply && issues.some((i) => needsPairs(i.type) && !pickedVins(i).length)
-    ? 'Tick which pair(s) have the problem (under the issue). Only those are held — the other pairs go to listing as normal.' : '';
+  // A pair an issue names that is no longer in the cart (its row removed, its count lowered,
+  // its 1ID swapped): the issue must not quietly save as a problem about the WHOLE delivery
+  // with nobody held. It stays on the issue, marked, until the inbounder takes it off.
+  const goneVins = (i) => (i.vins || []).filter((v) => !cartUnits.some((u) => u.vin === v));
+  const dropGoneVins = (key) => setIssues((is) => is.map((i) => (i.key !== key ? i : { ...i, vins: pickedVins(i) })));
+  const pairsGone = pairIssuesApply && issues.some((i) => goneVins(i).length)
+    ? `An issue names a pair that is no longer in this box (${issues.flatMap(goneVins).slice(0, 3).join(', ')}). On that issue, tap “Take it off”, then tick the right pair or remove the issue.` : '';
+  // A shoe-level problem must name its pair. The one exception is a pair that has NO 1ID yet
+  // (nothing to tick): then the inbounder must SAY so — tick "put aside" — so a problem that
+  // holds nobody is never saved by accident. Not gated on the cart having 1IDs at all.
+  const pairNamed = (i) => pickedVins(i).length > 0 || !!noVinPick(i);
+  const pairsMissing = pairIssuesApply && issues.some((i) => needsPairs(i.type) && !pairNamed(i))
+    ? (cartUnits.length
+      ? `Tick which pair(s) have the problem (under the issue). Only those are held — the other pairs go to listing as normal.${pairsNoVin > 0 ? ' If the bad pair has no 1ID yet, pick it under “Which pair has no 1ID?” on the issue.' : ''}`
+      : 'This problem is about a pair, but no pair in this box has a 1ID yet, so nobody would be held. Under the issue, pick which shoe and size it is (“Which pair has no 1ID?”) and put that pair aside.') : '';
   const claimMissing = claimLeft.length ? `Something is off with this parcel (${evidenceWhy[0]}). Take the photo${claimLeft.length === 1 ? '' : 's'} for the claim first: ${claimLeft.map((c) => c.label.toLowerCase()).join('; ')}.` : '';
   // What rides with the submit: kept on the batch / box, shown on every case about this delivery.
   const evidencePayload = () => (evidenceApplies && CLAIM_PHOTOS.some((c) => (claimPhotos[c.key] || []).length)
@@ -3953,7 +3992,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                 )}
                 {issues.map((i) => (
                   <div className="issue-row" key={i.key} data-issue-key={i.key}>
-                    <select value={i.type} onChange={(e) => updateIssue(i.key, { type: e.target.value })}>
+                    <select value={i.type} onChange={(e) => setIssueType(i.key, e.target.value)}>
                       {ISSUE_TYPES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                     </select>
                     {i.type === 'shortfall' && (
@@ -3968,7 +4007,30 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       <DefectPhotos photos={i.photos || []} max={6} sign={signShipmentPhoto}
                         onChange={(photos) => updateIssue(i.key, { photos })} onSignOut={onSignOut} />
                     </div>
-                    {issuePairsApply && (needsPairs(i.type) || i.pickOpen || pickedVins(i).length > 0 ? (
+                    {pairIssuesApply && needsPairs(i.type) && pairsNoVin > 0 && !pickedVins(i).length && (
+                      <div className="warn-line sm issue-novin" data-issue-novin>
+                        {cartUnits.length === 0
+                          ? <>No pair in this box has a 1ID yet, so <b>this issue holds nobody</b>.</>
+                          : <>{pairsNoVin} pair{pairsNoVin === 1 ? '' : 's'} in this box {pairsNoVin === 1 ? 'has' : 'have'} no 1ID yet and can’t be ticked below.</>}
+                        {' '}If the bad pair has no 1ID: put it aside, and after saving, when it has its 1ID sticker, report the problem on that pair from Inventory or Inbound Issues so it is held.
+<label className="issue-novin-ack">
+                          <span><b>Which pair has no 1ID?</b> Pick it, and put that pair aside.</span>
+                          <select aria-label="Which pair has no 1ID" value={noVinPick(i) ? i.noVinPair : ''} onChange={(e) => updateIssue(i.key, { noVinPair: e.target.value })}>
+                            <option value="">— pick the shoe and size —</option>
+                            {noVinRows.map((r) => <option key={r.id} value={r.id}>{r.label} ({r.n} with no 1ID)</option>)}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+                    {pairIssuesApply && goneVins(i).length > 0 && (
+                      <div className="warn-line sm issue-novin" data-issue-gone>
+                        {goneVins(i).join(', ')} {goneVins(i).length === 1 ? 'is' : 'are'} no longer in this box, so {goneVins(i).length === 1 ? 'it' : 'they'} can’t be held by this issue. This can’t be saved until you take {goneVins(i).length === 1 ? 'it' : 'them'} off.{' '}
+                        <button type="button" className="btn sm" onClick={() => dropGoneVins(i.key)}>Take {goneVins(i).length === 1 ? 'it' : 'them'} off</button>
+                      </div>
+                    )}
+                    {issuePairsApply && !opensCase(i.type) ? (
+                      <div className="muted sm issue-nohold" data-issue-nohold>This problem does not hold a pair. To hold a pair, pick a different problem (for example “Damaged / stained / discoloured pair”).</div>
+                    ) : issuePairsApply && (needsPairs(i.type) || i.pickOpen || pickedVins(i).length > 0 ? (
                       <div className={`issue-pairs ${needsPairs(i.type) && !pickedVins(i).length ? 'needs' : ''}`} data-issue-pairs>
                         <div className="issue-pairs-head"><b>Which pair(s) have this problem?</b> <span className="muted sm">{needsPairs(i.type) ? 'Required' : 'Optional'}</span></div>
                         <div className="muted sm">Only the ticked pairs are held. Every other pair in this box goes to the PH team for listing as normal.</div>
@@ -3981,12 +4043,12 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                           </div>
                         )}
                         <div className="ii-pairpick" role="group" aria-label="Pairs in this box">
-                          {cartUnits.map((u) => (
-                            <label key={u.vin} className={`ii-pairpick-row ${pickedVins(i).includes(u.vin) ? 'on' : ''}`}>
-                              <input type="checkbox" checked={pickedVins(i).includes(u.vin)} onChange={() => toggleIssueVin(i.key, u.vin)} />
-                              <span><span className="vin">{u.vin}</span> · {u.sku} · size {u.size}</span>
+                          {cartUnits.map((u) => { const taken = !!issueHoldingVin(issues, u.vin, i.key); return (
+                            <label key={u.vin} className={`ii-pairpick-row ${pickedVins(i).includes(u.vin) ? 'on' : ''} ${taken ? 'taken' : ''}`}>
+                              <input type="checkbox" disabled={taken} checked={pickedVins(i).includes(u.vin)} onChange={() => toggleIssueVin(i.key, u.vin)} />
+                              <span><span className="vin">{u.vin}</span> · {u.sku} · size {u.size}{taken && <span className="muted sm"> · already on another issue</span>}</span>
                             </label>
-                          ))}
+                          ); })}
                         </div>
                         {pickedVins(i).length > 0 && (
                           <label className={`defect-unsellable ${i.notSellable ? 'on' : ''}`}>
@@ -4014,7 +4076,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
               <div className="batch-bar">
                 <button className="btn ghost" onClick={() => setStep(3)}>← Back</button>
                 <div className="batch-totals"><b>{totalItems}</b> units · <b>${totalCost.toFixed(2)}</b></div>
-                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (pairsMissing) { setError(pairsMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } { const m = noHoldMsg(); if (m) { setError(m); return; } } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
+                <button className="btn primary" onClick={() => { setError(''); if (claimMissing) { setError(claimMissing); return; } if (pairsGone) { setError(pairsGone); return; } if (pairsMissing) { setError(pairsMissing); return; } if (!items.length) { setError('Add at least one item.'); return; } if (backToStickers()) return; if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; } { const m = noHoldMsg(); if (m) { setError(m); return; } } if (boxIssueMissing) { setError(`Box swap pairs: ${boxIssueMissing} first.`); document.getElementById('box-issue')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; } setShowConfirm(true); }} disabled={committing}>
                   {isBoxMode || isMultiBoxNew ? 'Submit box' : isInstore ? 'Save trip' : 'Finish batch'}
                 </button>
               </div>

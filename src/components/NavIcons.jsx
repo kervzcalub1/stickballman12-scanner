@@ -67,6 +67,13 @@ const PATHS = {
     <circle cx="6.5" cy="17.5" r="1.8" />
     <circle cx="16.5" cy="17.5" r="1.8" />
   </>),
+  // Scan Out — the same truck as Mark Shipped, which it replaced (2026-12-17)
+  'scan-out': (<>
+    <rect x="2.5" y="6.5" width="11" height="9" rx="1" />
+    <path d="M13.5 9.5H17l3.5 3.5v2.5h-7z" />
+    <circle cx="6.5" cy="17.5" r="1.8" />
+    <circle cx="16.5" cy="17.5" r="1.8" />
+  </>),
   // Inventory — search
   inventory: (<>
     <circle cx="11" cy="11" r="7" />

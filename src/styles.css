@@ -8884,3 +8884,5 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 /* 1IDs scanned but not on a pair: stays until dismissed (a flash is gone with the next scan). */
 .scan-missed { margin-top: 8px; padding: 10px 12px; border: 1px solid #c0504d; border-radius: 10px; background: rgba(192,80,77,.14); font-size: 13.5px; display: flex; flex-direction: column; gap: 4px; }
 .scan-missed .btn { align-self: flex-start; margin-top: 4px; }
+
+.rcn-oldstock-link { margin: 4px 0 12px; }

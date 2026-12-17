@@ -63,6 +63,11 @@ async function readBox(upc) {
   return null;
 }
 
+// A roll sticker that did not read cleanly: fewer than its six digits (cut off), or nine and more
+// (the sticker and a box barcode read as one - production has pairs received on such numbers).
+const PART_ROLL_RE = /^SBM-R-(?:\d{1,5}|\d{9,})$/i;
+const badRead = (v) => `The sticker did not read cleanly (“${v}”). Scan it again, by itself.`;
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
@@ -111,6 +116,13 @@ export default async function handler(req, res) {
       if (!site) return send(res, 400, { ok: false, needSite: true, error: 'Pick where you are counting first.' });
       const vin = String(body.vin || '').trim().toUpperCase();
       if (!VIN_RE.test(vin)) return send(res, 400, { ok: false, error: 'That is not one of our stickers. Scan the SBM- sticker on the box.' });
+      // HALF a roll sticker (2026-12-17 QA): every roll number has six digits. "SBM-R-0049" is
+      // a cut-off read of SBM-R-004905, and it used to be taken for a blank sticker - old stock
+      // could be made on a number that was never printed.
+      if (PART_ROLL_RE.test(vin)) {
+        await log({ result: 'refused', vin, site, note: 'only part of a roll sticker was read, or two barcodes as one' });
+        return send(res, 400, { ok: false, partial: true, error: badRead(vin) });
+      }
 
       const waiting = await recountPendingFor(recount.id, who.username);
       if (waiting) {
@@ -208,6 +220,10 @@ export default async function handler(req, res) {
       const newVin = reason === 'old_stock' ? p.vin : sent;
       if (reason === 'old_stock' && sent && sent !== p.vin)
         return send(res, 409, { ok: false, error: `Old stock goes on the sticker you scanned (${p.vin}).` });
+      if (PART_ROLL_RE.test(newVin)) {
+        await log({ result: 'refused', vin: newVin, site: p.site, note: 'new sticker: only part of a roll sticker was read, or two barcodes as one' });
+        return send(res, 400, { ok: false, partial: true, error: badRead(newVin) });
+      }
       if (!ROLL_VIN_RE.test(newVin) || (reason !== 'old_stock' && newVin === p.vin))
         return send(res, 400, { ok: false, error: 'Scan a NEW 1ID sticker from the roll (SBM-R-…).' });
 

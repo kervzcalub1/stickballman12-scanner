@@ -99,8 +99,12 @@ export default async function handler(req, res) {
       const since = body.since ? String(body.since) : null; const until = body.until ? String(body.until) : null;
       if ((since && !EST_MINUTE.test(since)) || (until && !EST_MINUTE.test(until)) || (since && until && since > until))
         return send(res, 400, { ok: false, error: 'The times are not right. Leave them empty to move everything.' });
+      // Picked pairs (the list with tick boxes) take over from the time window.
+      const vins = Array.isArray(body.vins)
+        ? [...new Set(body.vins.filter((v) => typeof v === 'string').map((v) => v.trim().toUpperCase()).filter((v) => v && v.length <= 40))].slice(0, 2000) : [];
+      if (Array.isArray(body.vins) && !vins.length) return send(res, 400, { ok: false, error: 'Tick at least one pair to move.' });
       const r = await recountMoveSite({ recount, username, from, to, fromLabel: await inboundSiteLabel(from), toLabel: await inboundSiteLabel(to),
-        since, until, by: { username: user.username || '', name: by } });
+        since, until, vins: vins.length ? vins : null, by: { username: user.username || '', name: by } });
       return send(res, 200, { ok: true, moved: r, progress: await recountProgress(recount, user.username) });
     }
 

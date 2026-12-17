@@ -77,3 +77,7 @@ prints while the first becomes a permanent hole in the numbering. ~2,700 numbers
 than 30 minutes old, with a **Print run N again** button, and Mint asks for confirmation
 before burning fresh numbers on top of it. Reprint was always there — it just wasn't
 where the hand goes when nothing comes out of the printer.
+
+## Recount (2026-12-17)
+Refusals the Recount SCREEN decides without a server call are recorded too, `screen = 'recount'`:
+`recount_no_location`, `partial_code`, `recount_answer_first`, `recount_finish_card`.

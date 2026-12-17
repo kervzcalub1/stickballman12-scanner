@@ -387,7 +387,7 @@ export const api = {
   recount: () => get('/api/recount'),
   recountAction: (action, body = {}) => post('/api/recount', { action, ...body }),
   recountScan: (action, body = {}) => post('/api/recount/scan', { action, ...body }),
-  recountReport: (list, id = null) => get(`/api/recount/report?${new URLSearchParams({ list, ...(id ? { id: String(id) } : {}) })}`),
+  recountReport: (list, id = null, extra = {}) => get(`/api/recount/report?${new URLSearchParams({ list, ...(id ? { id: String(id) } : {}), ...extra })}`),
   myScans: ({ from, to, user = '' }) => get(`/api/items/my-scans?${new URLSearchParams({ from, to, ...(user ? { user } : {}) })}`),
   // Exact UPC/SKU match against our own stock (Box Labels asks this before the catalogue).
   itemsFind: (code) => get(`/api/items/find?code=${encodeURIComponent(code)}`),

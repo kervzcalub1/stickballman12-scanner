@@ -8754,7 +8754,8 @@ dt .pr-when { display: block; }
 .rcn-chip.on { border-color: var(--primary); background: var(--primary); color: #fff; }
 .rcn-todo { margin: 12px 0 0; padding: 12px 12px 12px 32px; border-radius: 10px; background: rgba(79, 124, 255, 0.12); border: 1px solid rgba(79, 124, 255, 0.45); font-size: 15px; line-height: 1.5; }
 .rcn-todo li + li { margin-top: 4px; }
-.rcn-log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; }
+/* No inner scroll box: the whole list shows and the PAGE scrolls (a scan hidden below a 300px fold read as "not counted"). */
+.rcn-log { list-style: none; margin: 0; padding: 0; }
 .rcn-log li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px; }
 .rcn-log li:first-child { border-top: 0; }
 .rcn-log li.bad { color: #e0a878; }
@@ -8886,3 +8887,13 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .scan-missed .btn { align-self: flex-start; margin-top: 4px; }
 
 .rcn-oldstock-link { margin: 4px 0 12px; }
+
+/* Recount → Correct a location: the pairs to tick (Recount.jsx MoveSite). */
+.rcn-move-list { margin-top: 12px; max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+.rcn-move-row { display: grid; grid-template-columns: auto minmax(150px, auto) 1fr auto; gap: 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); cursor: pointer; }
+.rcn-move-row:first-child { border-top: 0; }
+.rcn-move-row--head { grid-template-columns: auto 1fr; background: var(--panel-2); position: sticky; top: 0; }
+.rcn-move-row input[type="checkbox"] { width: 20px; height: 20px; min-width: 20px; margin: 0; }
+.rcn-move-shoe { min-width: 0; overflow-wrap: anywhere; }
+.rcn-move-alt { margin: 10px 0 0; }
+@media (max-width: 768px) { .rcn-move-row { grid-template-columns: auto 1fr; } .rcn-move-row .rcn-move-shoe, .rcn-move-row .muted { grid-column: 2; } }

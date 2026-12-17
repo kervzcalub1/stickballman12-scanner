@@ -1,0 +1,61 @@
+# Scan Out (every pair that leaves the building)
+
+Screen `/scan-out` (`src/screens/ScanOut.jsx`) — Home → **Sell & Ship → Scan Out**. Warehouse +
+admin (PH and suppliers get 403). Server: `api/scan-out.js`, the "Scan Out" block at the end of
+`api/_lib/db.js` (`scanOutPair`, `undoScanOut`, `scanOutToday`), table `scan_outs`.
+Tests: `e2e/scan-out.spec.js`. Built 2026-12-17.
+
+## Why
+After the recount **our system is the master inventory** (owner, 2026-12-17; II only creates
+listings). Receiving adds to our count; something has to take away. On production, in the 14 days
+to 2026-12-16, 2,551 pairs were received and 5 status changes of any kind were recorded, against
+roughly 3,500–4,300 Shopify orders a month: pairs leave without being recorded, so the count
+drifts. The owner dropped matching an order to a sticker — **scan the sticker on every pair that
+leaves, and record it as out.**
+
+## What it does
+- **One page in place of Mark Sold + Mark Shipped.** Their Home cards are gone; `/sold` and
+  `/shipped` (`StatusScanPage`) still open by address and are unchanged.
+- **A scan is saved the moment it is made** (`POST /api/scan-out { vin }`, one transaction per
+  pair). There is no list to submit — the complaint behind the Recount ("an intake left
+  unsubmitted on a warehouse phone") applies to shipping too.
+- The pair goes to **`shipped`**, exactly as Mark Shipped does it: the four listing flags are
+  cleared, a `status_change` event (`{ status:'shipped', from, scanOut:true }`) and the cascade
+  `ph_update` are written. Its shelf is not touched (as `bulkSetStatus`).
+- **Accepted** (`SCAN_OUT_ALLOWED`, checked under the pair's row lock): `in_stock`, `needs_shelf`,
+  **`sold`** and **`pre_sold`** (they ship like any other), and **Probably Sold** (`missing`: it
+  was thought gone, but it is in someone's hand and leaving — kept as `prev_status = 'missing'`;
+  my choice, flagged to the owner).
+- **Refused, with what to do:** a box barcode / anything that is not a sticker (400); a sticker no
+  pair wears (404 — the screen asks `checkVin` and says what the roll sticker is); a pair held by
+  an open inbound issue or in status `issue`; a `box_swap` pair; an empty shoe box (batch kind
+  `boxes`, or status `used`); a **no-box** pair; a **returned** pair; any other status; a pair
+  **already shipped** (409 — "already scanned out by X at …", or "already marked Shipped (not
+  from this page)" when another path shipped it, `already.viaScan`).
+  Every refusal is kept on the screen's "not saved" list AND written to `scan_failures`
+  (`screen: 'scan-out'`) **by the server**, so the row does not depend on a second request
+  from the phone; only a non-sticker scan stopped in the browser is logged from the client.
+- **Undo** (`POST { undo: scanId }`): the pair returns to exactly what it was — previous status
+  and the four listing flags (`scan_outs.prev_status / prev_flags`). Only the latest scan of a
+  pair, only while the pair is still shipped; a warehouse user only their own scan within
+  **30 minutes** (`SCAN_OUT_UNDO_MINUTES`), an admin any. **Past the 30 minutes the
+  listing flags are NOT restored** (status only): what the stores hold by then is unknown, so PH
+  re-lists. "↶ Undo last" takes back this person's newest scan.
+- **Today, in EST** (`GET /api/scan-out`): You today · Everyone today · **Pairs ordered today**
+  (pairs on `shopify_order_index` rows ordered today and not cancelled — one `lines` entry is one
+  pair) · Errors, and one sentence comparing the two totals. **Two totals side by side; no order
+  is matched to a pair.** Then today's scans (this person's; admins can switch to everyone) and a
+  per-person line.
+- Live: `scan_outs` is in `LIVE_TABLES`; the page also re-reads on `shopify_order_index`.
+
+## Table
+`scan_outs` — `item_id, vin, sku, size, name` (as they were at the scan) · `prev_status`,
+`prev_flags` jsonb · `username`, `user_name` · `created_at` · `undone_at`, `undone_by`.
+**Needs `db:setup` on prod before the code deploys.**
+
+## Not built (next, with the owner)
+- **On hand / Committed / Available** per style code + size, the way Shopify shows stock
+  (owner, 2026-12-17: 10 pairs, 2 sold → 8 available, 2 committed). Committed = pairs on Shopify
+  orders not yet scanned out. Being designed with Codex.
+- A catch-up that guarantees every Shopify order reaches us.
+- Retiring `/sold` and `/shipped` once the floor has moved to Scan Out.

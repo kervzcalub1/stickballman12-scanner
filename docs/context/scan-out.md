@@ -59,3 +59,9 @@ leaves, and record it as out.**
   orders not yet scanned out. Being designed with Codex.
 - A catch-up that guarantees every Shopify order reaches us.
 - Retiring `/sold` and `/shipped` once the floor has moved to Scan Out.
+
+## 2026-12-17 — Undo says so on the pair's history
+Undo adds a `ph_update` line under the scan's "Shipped — removed from Intelligent Inventory & all
+stores": "Scan out taken back — the pair did not ship." + either "Its listing marks are as they were
+before the scan." (inside the 30 minutes) or "It is NOT marked as listed any more: list it again."
+(an admin undoing an older scan: the flags stay off).

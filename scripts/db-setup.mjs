@@ -4188,6 +4188,12 @@ await sql(`
 // NULL = no shelf, or a row from before 2026-12-16). Undo puts a pair back on its shelf only
 // if the shelf is still at that location.
 await sql(`ALTER TABLE recount_not_found ADD COLUMN IF NOT EXISTS prev_shelf_site TEXT`);
+// Where a pair was on record (items.recount_site) BEFORE this count counted it: '' = it had
+// none, NULL = a row from before 2026-12-17 (not recorded). A Discard puts it back, so a test
+// count - or a location picked wrong - does not leave the pair filed where it never was.
+await sql(`ALTER TABLE recount_scans ADD COLUMN IF NOT EXISTS prev_site TEXT`);
+// The counted mark the pair carried from an EARLIER count ({ id, at, by }); a Discard gives it back.
+await sql(`ALTER TABLE recount_scans ADD COLUMN IF NOT EXISTS prev_mark JSONB`);
 // On the pair: which count last saw it (and where, when, who), and which count closed it
 // as not found. `recount_missing_id` is cleared the moment the pair turns up again.
 await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS recount_id BIGINT`);

@@ -55,7 +55,7 @@ everything counted is relisted by one bulk upload (`ii-export.md`).
 | The sticker… | `vin` answers | The screen |
 |---|---|---|
 | belongs to a live pair, not counted yet | `check` | Shows the shoe, SKU, size, photo. **Nothing is counted.** Two large buttons: **✓ Same shoe, same size — count it** (`count`) / **✗ Different shoe or size** (→ new sticker, `wrong_sticker`). *Cancel* = not counted, logged. |
-| is a blank roll sticker (`SBM-R-…`, no pair) | `blank` | Large: **"This sticker has no shoe yet. Scan the box barcode (UPC)."** → the box scan (and a size tap if the barcode gives none) **makes the pair on that sticker** and counts it (`old_stock`). |
+| is a blank roll sticker (`SBM-R-…`, no pair) | `blank` | Large: **"This sticker has no shoe yet. Scan the box barcode (UPC)."** → the box scan (and a size tap if the barcode gives none) **fills the card**; the pair is made on that sticker and counted (`old_stock`) only when the counter taps **✓ This is the pair — add and count it** (2026-12-17: the box may not be this pair's — it used to be made by the scan itself). Another sticker meanwhile: "Tap “This is the pair” … first, or tap Cancel." |
 | was counted earlier in this count | `already` | Where / when / by whom. **Scanned twice — nothing to do** / **A second pair with this sticker → new sticker** (`duplicate_sticker`). |
 | is sold, waiting to ship | `sold` | Not counted, left for the picker (logged). |
 | says shipped | `shipped` | The pair in hand gets a new sticker (`shipped_on_shelf`). |
@@ -221,7 +221,7 @@ stays `missing`, only the label changed, app-wide, `src/statuses.js`) — ("Not 
   it was at when the count closed** (`recount_not_found.prev_shelf_site`, written at close:
   `''` = a shelf with no location, NULL = no shelf or a row from before 2026-12-16 — those are
   only checked for the shelf existing). A shelf handed to another location meanwhile → the pair
-  comes back **needs-shelf**, counted in `shelfLost`. Needs `db:setup` (one column).
+  comes back **needs-shelf**, counted in `shelfLost`. Needs `db:setup` (two columns: `prev_site`, `prev_mark`) BEFORE the code.
 - A not-found pair that turns up later: scan it onto a shelf (Shelve or a later count) — it is
   back in stock, as any Missing pair.
 
@@ -234,9 +234,14 @@ For a test count (the warehouse trying the flow on production), or one made by m
   (`recountRestoreNotFound`, shared; no history line is written — see below).
 - **Counted marks cleared** (`items.recount_id / recounted_at / recounted_by`), so the next count
   starts from zero and every pair is scanned again.
+- **Where a counted pair was last seen goes back to what it was before the count**
+  (`recount_scans.prev_site`, written on the pair's first `counted` scan: `''` = it had none,
+  NULL = a row from before 2026-12-17, left alone). Since 2026-12-17: a pair filed at the wrong
+  location used to keep it after the discard. A later Correct a location does not change `prev_site`.
+  A pair that carried an EARLIER count's mark gets that mark back too (`recount_scans.prev_mark` = `{ id, at, by }`); if that earlier count was itself discarded meanwhile, the pair goes one step further back, to where it was before that count. `discard` answers `sitesRestored`. Needs `db:setup` (two columns: `prev_site`, `prev_mark`) BEFORE the code.
 - **Kept**, because they are true whatever happens to the count: pairs and stickers MADE at the
-  count (and their `existing` batch), wrong stickers that were retired, where a pair was last seen
-  (`recount_site`), and a Missing pair that was found (stays needs-shelf).
+  count (their `existing` batch, and the place they were found), wrong stickers that were retired,
+  and a Missing pair that was found (stays needs-shelf).
 - **The count comes off the pairs' HISTORY** (owner, 2026-12-17: *"I want it to be removed to the
   history so it won't get confusing"*). The discard writes no line of its own and DELETES this
   count's `item_events` on every pair it put back or had counted: `recount_not_found`,
@@ -280,9 +285,15 @@ before the column existed); by person. New stock = counted − old stock, so a p
 sticker was replaced is new stock.
 
 **Correct a location** (Progress tab, admin; `POST /api/recount { action: 'move_site' }`):
-pick a person, the location their pairs were counted at, the right one, and optionally two EST
-times — every scan of theirs at A in that window moves to B, with `items.recount_site` of the
-pairs those scans counted or made. One `site_moved` log row says who moved how many, from, to.
+pick a person and the location their pairs were counted at → **the pairs they counted or made
+there are listed with a tick box each** (`GET /api/recount/report?list=person_site&username=&site=`,
+admin only, newest first, 2,000 at most) → tick the wrong ones, pick the right location, **Move
+ticked pairs (n)** (`vins: [...]`). Since 2026-12-17: in the rehearsal a minute-wide window moved 3
+pairs where 2 were meant, and nothing could move the third back. The time window is still there
+behind "Or move everything they counted there, or in a time window" (two EST times to the minute;
+**"To" now covers that whole minute**, it used to stop at second :00) — every scan of theirs at A
+in that window moves to B. Either way `items.recount_site` of the pairs those scans counted or
+made moves too. One `site_moved` log row says who moved how many, from, to.
 Works on an open or a closed count.
 
 CSV lists (`/api/recount/report?list=`): `remaining` (not scanned yet) / `not_found` ·
@@ -302,3 +313,29 @@ counted, with location). Cost columns for admins only. The old `shelves` list is
 - Enforcing "no inbounding on the count days" (it is a rule on paper only).
 - Open questions never answered: who may close besides an admin; a no-box pair with no sticker
   found on a shelf (today: the normal No Box tools).
+
+## 2026-12-17 — after the rehearsal and Codex's QA plan (31 scenarios)
+
+- **A roll sticker that did not read cleanly is refused** (`PART_ROLL_RE`, `api/recount/scan.js`; the
+  screen too): roll numbers are printed with six digits (`rollVin` pads to 6). Fewer than six = a
+  cut-off read; nine or more = the sticker and a box barcode read as one. Either used to be taken
+  for a BLANK sticker — old stock could be made on a number that was never printed. Refused +
+  logged, also as a `newVin`. **Receive New still accepts them** (prod copy 2026-12-17: 4 received
+  pairs wear such numbers, e.g. `SBM-R-027`, `SBM-R-021193145566040`) — not fixed here.
+  The `ANALYZE` in the restore sits behind a savepoint (a refusal cannot undo the restore).
+- **A re-stickered pair stays in its delivery** (`recountAddPair`, reason `wrong_sticker`): same
+  batch + box (supplier, PO, kind), the day it was received, who received it, `inbound_site`; cost
+  when it is the same shoe (as before). **Listing marks are not carried** — they were for the shoe +
+  size that turned out wrong. It used to land in the count's `existing` batch and lose all of it.
+  Old stock, a second pair, a shipped or unknown sticker still go to the count's `existing` batch.
+- **Refusals the SCREEN decides leave a row** in `scan_failures` (`screen = 'recount'`; reasons
+  `recount_no_location`, `partial_code`, `recount_answer_first`, `recount_finish_card`).
+- **A refresh brings the whole waiting card back**, shoe and size included (`sessionStorage`,
+  key `rcn_shoe_<token>`; this tab only — another device still gets the sticker and rescans the box).
+- **My last scans** has no scroll box inside it any more (a scan under a 300px fold read as "not counted").
+- **Put back = status and shelf**: the Undo / Discard sentence says so.
+- **Slow Undo / Discard (50–66 s instead of 2–3 s)**: `recountRestoreNotFound` runs `ANALYZE` on the
+  columns it joins first. With statistics from a moment with almost no Missing pairs the planner
+  joined 21,000 × 21,000 rows one by one; seen whenever a later count existed.
+- **Counts in a row**: a Discard hands what it remembered (`prev_site`, `prev_mark`) to any later
+  count's scan of the same pair, so any number of stacked counts unwind to the true start.

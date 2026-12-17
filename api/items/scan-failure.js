@@ -14,7 +14,9 @@ import { recordScanFailure, dbConfigured } from '../_lib/db.js';
 const REASONS = ['not_a_vin', 'not_found', 'available', 'assigned', 'assigned_gone', 'void', 'unknown', 'duplicate', 'already_done',
   // Pre-sell pairs take no 1ID (pre-sell.md): a sticker with no pair to go on, one scanned
   // before its shoe resolved, one whose row changed under it, one refused on the Pre-sell page.
-  'presell_no_pair', 'presell_sticker_early', 'sticker_row_changed', 'presell_sticker_refused'];
+  'presell_no_pair', 'presell_sticker_early', 'sticker_row_changed', 'presell_sticker_refused',
+  // Recount: refusals the SCREEN decides (no location picked, half a sticker, a pair still waiting for its answer).
+  'recount_no_location', 'partial_code', 'recount_answer_first', 'recount_finish_card', 'recount_refused'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);

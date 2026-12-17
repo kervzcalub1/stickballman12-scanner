@@ -344,6 +344,16 @@ test('old stock: a blank sticker asks for the box barcode, and the pair is made 
   expect(await item(R(9))).toBeUndefined();
 
   await scan(page, UPC(1));                                   // a barcode our own stock knows: shoe A, size 9
+  // The box scan only FILLS the card (2026-12-17): the pair is not made until the counter has
+  // looked at it and tapped. Another sticker meanwhile is refused.
+  const card = page.getByLabel('New sticker');
+  await expect(card).toContainText(SKU('A'));
+  await expect(page.getByTestId('rcn-old-confirm-note')).toContainText('Nothing is added until you tap');
+  expect(await item(R(1))).toBeUndefined();
+  await scan(page, V(5));
+  await expect(page.locator('.rcn-flash--err')).toContainText('Tap “This is the pair”');
+  expect(await item(R(1))).toBeUndefined();
+  await page.getByTestId('rcn-old-confirm').click();
   await expect(page.locator('.rcn-flash--ok')).toContainText('Old stock added and counted');
   await expect(page.locator('.rcn-flash--ok')).toContainText(R(1));
   const n = await item(R(1));
@@ -357,7 +367,7 @@ test('old stock: a blank sticker asks for the box barcode, and the pair is made 
   expect((await q(`SELECT reason, site FROM recount_scans WHERE vin = $1 AND result = 'new_sticker'`, [R(1)]))[0]).toEqual({ reason: 'old_stock', site: 'manheim' });
   expect((await q(`SELECT type FROM item_events WHERE item_id = $1 ORDER BY id`, [n.id])).map((e) => e.type)).toEqual(['scanned', 'counted', 'recounted']);
 
-  // A barcode that names the shoe but not the size: the size is TAPPED, and that makes the pair.
+  // A barcode that names the shoe but not the size: the size is TAPPED, then the pair is confirmed.
   await page.route('**/api/recount/scan', async (route) => {
     const body = route.request().postDataJSON();
     if (body.action !== 'box') return route.continue();
@@ -373,12 +383,25 @@ test('old stock: a blank sticker asks for the box barcode, and the pair is made 
   await expect(fresh).toContainText(SKU('H'));
   expect(await item(R(2))).toBeUndefined();
   await fresh.getByRole('button', { name: '8', exact: true }).click();
+  expect(await item(R(2))).toBeUndefined();                    // the size tap does not make it either
+  await page.getByTestId('rcn-old-confirm').click();
   await expect(page.locator('.rcn-flash--ok')).toContainText(`sticker ${R(2)}`);
   const h = await item(R(2));
   expect(h.sku).toBe(SKU('H')); expect(h.size).toBe('8'); expect(h.status).toBe('needs_shelf'); expect(h.recount_site).toBe('manheim');
   await page.unroute('**/api/recount/scan');
   // Nothing in this count is filed as "no sticker" any more.
   expect((await q(`SELECT count(*)::int AS n FROM recount_scans WHERE recount_id = $1 AND reason = 'no_sticker'`, [recountId]))[0].n).toBe(0);
+});
+
+test('half a roll sticker is refused, never taken for a blank one', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  // Every roll number has six digits: "SBM-R-00" is a cut-off read (2026-12-17 QA: it opened an old-stock card).
+  const r = await call(request, WH, { action: 'vin', vin: 'SBM-R-00', site: 'manheim' });
+  expect(r.status).toBe(400);
+  expect((await q(`SELECT count(*)::int AS n FROM recount_pending WHERE recount_id = $1 AND vin = 'SBM-R-00'`, [recountId]))[0].n).toBe(0);
+  expect((await q(`SELECT note FROM recount_scans WHERE recount_id = $1 AND vin = 'SBM-R-00' AND result = 'refused'`, [recountId]))[0].note).toContain('part of a roll sticker');
+  // The sticker and a box barcode read as one.
+  expect((await call(request, WH, { action: 'vin', vin: 'SBM-R-021193145566040', site: 'manheim' })).status).toBe(400);
 });
 
 test('"Different shoe or size": the old sticker is retired, the pair is counted once under a new one', async ({ page, request }) => {
@@ -602,14 +625,32 @@ test('progress per location with new and old stock, an admin corrects a location
   await fix.getByLabel('Who counted').selectOption(WH.username);
   await fix.getByLabel('Counted at').selectOption('up_to_hill');
   await fix.getByLabel('Move to').selectOption('cristines_section');
+  // The pairs that person counted there are listed with a tick box each: move ONE, then the other
+  // through the whole-location button (2026-12-17: the time window alone was a minute wide).
+  const pickList = fix.getByTestId('rcn-move-list');
+  await expect(pickList).toContainText(V(1)); await expect(pickList).toContainText(V(7));
+  await expect(pickList).not.toContainText(V(9));                   // counted at another location
+  await expect(fix.getByTestId('rcn-move-picked')).toBeDisabled();
+  await pickList.getByLabel(`Tick ${V(1)}`).check();
+  page.once('dialog', (d) => d.accept());
+  await fix.getByTestId('rcn-move-picked').click();
+  await expect(fix.locator('.rcn-flash--ok')).toContainText('Moved 1 pair (1 scan)');
+  expect((await item(V(1))).recount_site).toBe('cristines_section');
+  expect((await item(V(7))).recount_site).toBe('up_to_hill');   // not ticked: still where it was
+  await fix.getByTestId('rcn-move-window').click();
   page.once('dialog', (d) => d.accept());
   await fix.getByRole('button', { name: 'Move these pairs' }).click();
-  await expect(fix.locator('.rcn-flash--ok')).toContainText('Moved 2 pairs');
+  // Everything else that person did there goes with it: the pair, and the scans that were not counted.
+  await expect(fix.locator('.rcn-flash--ok')).toContainText(/Moved 1 pair \(\d+ scans?\) to Cristine/);
   expect((await item(V(1))).recount_site).toBe('cristines_section');
   expect((await item(V(7))).recount_site).toBe('cristines_section');
   expect((await item(V(9))).recount_site).toBe('manheim');   // counted elsewhere: not touched
-  const [moved] = await q(`SELECT note, site, user_name FROM recount_scans WHERE recount_id = $1 AND result = 'site_moved'`, [recountId]);
-  expect(moved.note).toContain('moved 2 pairs'); expect(moved.note).toContain('from Up to Hill to Cristine'); expect(moved.site).toBe('cristines_section');
+  const movedRows = await q(`SELECT note, site, user_name FROM recount_scans WHERE recount_id = $1 AND result = 'site_moved' ORDER BY id`, [recountId]);
+  expect(movedRows).toHaveLength(2);
+  const [moved] = movedRows;
+  expect(moved.note).toContain('moved 1 pairs'); expect(moved.note).toContain('from Up to Hill to Cristine'); expect(moved.note).toContain('(1 picked pair)'); expect(moved.site).toBe('cristines_section');
+  // The picking list is the admin's.
+  expect((await request.get(`/api/recount/report?list=person_site&id=${recountId}&username=${WH.username}&site=manheim`, { headers: auth(WH) })).status()).toBe(403);
   const after = await read();
   expect(split(after)).toEqual({ manheim: [4, 2, 2], cristines_section: [2, 2, 0], kreadys_farm: [3, 3, 0] });
   expect(after.people.reduce((n, p) => n + p.pairs, 0)).toBe(9);   // the correction is not a pair
@@ -693,7 +734,7 @@ test('progress per location with new and old stock, an admin corrects a location
   // The pair sold since is left as it is, and the admin is told which one.
   expect((await item(V(14))).status).toBe('sold');
   const undone = page.getByTestId('rcn-undone');
-  await expect(undone).toContainText('1 pairs were NOT put back');
+  await expect(undone).toContainText('1 pair was NOT put back');
   await expect(undone).toContainText(V(14));
   await expect(undone).toContainText('Needs Shelf');
 });
@@ -743,6 +784,10 @@ test('Discard throws the count away: counted marks cleared, added pairs kept, no
   expect(await lines(R(1))).toEqual(['recounted']);
   expect(await lines(V(7))).toEqual(['recounted']);
   expect(await lines(V(14))).toEqual(['recount_not_found']);
+  // Where each counted pair was last seen goes back to what it was BEFORE this count (none, for
+  // these): V1 was counted at Up to Hill and then moved to Cristine's Section by the correction.
+  expect((await item(V(1))).recount_site).toBeNull();
+  expect((await item(V(9))).recount_site).toBeNull();
   // The scan log stays as the record.
   expect((await q('SELECT count(*)::int AS n FROM recount_scans WHERE recount_id = $1', [recountId]))[0].n).toBeGreaterThan(0);
   // Nothing more can be done with it.

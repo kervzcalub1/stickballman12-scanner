@@ -55,14 +55,22 @@ const siteName = (key) => inboundSiteLabel(key) || 'Location not recorded';
 // chip on Inventory uses the same colours).
 const whereColour = (key, list) => ({ '--where': siteColour(key, list) });
 
+// The shoe a box scan (or a typed SKU / tapped size) put on a waiting card, kept for this tab so
+// a refresh brings the WHOLE card back, not only its sticker (2026-12-17 QA). Keyed by the
+// waiting scan's token, which is never reused.
+const shoeKey = (t) => `rcn_shoe_${t}`;
+// Saved WITH the sticker it belongs to, and given back only to that sticker's card.
+const savedShoe = (t, vin) => { try { const v = JSON.parse(sessionStorage.getItem(shoeKey(t)) || 'null'); return v && v.vin === vin ? (v.shoe || {}) : {}; } catch { return {}; } };
+const saveShoe = (t, vin, shoe) => { try { sessionStorage.setItem(shoeKey(t), JSON.stringify({ vin, shoe: shoe || {} })); } catch { /* private mode */ } };
+const dropShoe = (t) => { try { sessionStorage.removeItem(shoeKey(t)); } catch { /* private mode */ } };
 function stageFromPending(p) {
   if (!p?.token) return null;
   const shoe = p.item ? { sku: p.item.sku, size: p.item.size, name: p.item.name, upc: p.item.upc, image: p.item.image } : {};
   if (p.state === 'check') return { kind: 'check', token: p.token, item: p.item, shelfElsewhere: p.shelfElsewhere || null, siteLabel: p.siteLabel || '' };
   if (p.state === 'already') return { kind: 'already', token: p.token, item: p.item, counted: p.counted };
-  if (p.state === 'blank') return { kind: 'new', reason: 'old_stock', token: p.token, newVin: p.vin, shoe: {} };
-  if (p.state === 'shipped') return { kind: 'new', reason: 'shipped_on_shelf', token: p.token, oldVin: p.vin, shoe };
-  if (p.state === 'gone') return { kind: 'new', reason: 'not_in_system', token: p.token, oldVin: p.vin, shoe: {} };
+  if (p.state === 'blank') return { kind: 'new', reason: 'old_stock', token: p.token, newVin: p.vin, shoe: savedShoe(p.token, p.vin) };
+  if (p.state === 'shipped') return { kind: 'new', reason: 'shipped_on_shelf', token: p.token, oldVin: p.vin, shoe: { ...shoe, ...savedShoe(p.token, p.vin) } };
+  if (p.state === 'gone') return { kind: 'new', reason: 'not_in_system', token: p.token, oldVin: p.vin, shoe: savedShoe(p.token, p.vin) };
   return null;
 }
 const money = (n) => `$${Math.round(Number(n || 0)).toLocaleString('en-US')}`;   // whole dollars: these are totals
@@ -189,6 +197,14 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     return () => { if (navBack) navBack.current = null; };
   }, [navBack, showCam]);
 
+  const shoeTokenRef = useRef(null);
+  useEffect(() => {
+    const keepIt = stage?.kind === 'new' && stage.token && stage.reason !== 'wrong_sticker';
+    // The card is over (added, cancelled, replaced): what was saved for it goes too.
+    if (shoeTokenRef.current && shoeTokenRef.current !== (keepIt ? stage.token : null)) dropShoe(shoeTokenRef.current);
+    shoeTokenRef.current = keepIt ? stage.token : null;
+    if (keepIt) saveShoe(stage.token, stage.newVin || stage.oldVin, stage.shoe);
+  }, [stage]);
   function say(kind, text) {
     // A scan that was REFUSED did nothing, so the same code may be scanned again at once
     // (a sticker before the location is picked, then the same sticker again).
@@ -251,17 +267,23 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   // ── one scan, whatever it is ──
   async function handleScan(code) {
     const st = stageRef.current;
-    if (!siteRef.current) return say('err', 'Pick where you are counting first.');
-    if (/^SBM-/i.test(code) && !isVinCode(code)) return say('err', `Only part of the sticker read (“${code}”). Scan it again.`);
+    // A refusal decided on this screen never reaches the server, so it is written down from here
+    // (scan_failures): "it kept refusing" has to be answerable from data.
+    const refuse = (reason, text) => { api.scanFailure({ code, reason, detail: text, screen: 'recount' }); return say('err', text); };
+    if (!siteRef.current) return refuse('recount_no_location', 'Pick where you are counting first.');
+    if (/^SBM-/i.test(code) && !isVinCode(code)) return refuse('partial_code', `Only part of the sticker read (“${code}”). Scan it again.`);
+    if (/^SBM-R-(?:\d{1,5}|\d{9,})$/i.test(code)) return refuse('partial_code', `The sticker did not read cleanly (“${code}”). Scan it again, by itself.`);
     // A pair is waiting for its answer: it is never counted, and never dropped, by the next scan.
-    if (st?.kind === 'check') return say('err', ANSWER_FIRST);
-    if (st?.kind === 'already') return say('err', 'Tap one of the buttons for this pair first.');
+    if (st?.kind === 'check') return refuse('recount_answer_first', ANSWER_FIRST);
+    if (st?.kind === 'already') return refuse('recount_answer_first', 'Tap one of the buttons for this pair first.');
 
     if (isVinCode(code)) {
-      if (st?.kind === 'new' && st.reason === 'old_stock') return say('err', `Scan the BOX barcode (UPC) for sticker ${st.newVin} first, or tap Cancel.`);
+      if (st?.kind === 'new' && st.reason === 'old_stock') return refuse('recount_finish_card', st.shoe.sku && st.shoe.size
+        ? `Tap “This is the pair” for sticker ${st.newVin} first, or tap Cancel.`
+        : `Scan the BOX barcode (UPC) for sticker ${st.newVin} first, or tap Cancel.`);
       if (st?.kind === 'new') {
-        if (!isRollVin(code)) return say('err', 'That is an old sticker. Scan a NEW 1ID sticker from the roll (SBM-R-…).');
-        if (!st.shoe.sku || !st.shoe.size) return say('err', 'First say which shoe and size it is — scan the box.');
+        if (!isRollVin(code)) return refuse('recount_finish_card', 'That is an old sticker. Scan a NEW 1ID sticker from the roll (SBM-R-…).');
+        if (!st.shoe.sku || !st.shoe.size) return refuse('recount_finish_card', 'First say which shoe and size it is — scan the box.');
         return addPair(code, st);
       }
       return lookupSticker(code);
@@ -272,10 +294,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (isUpcCode(code)) return st?.kind === 'new' ? readBox(code, st) : boxFirst(code);
 
     // Nobody scans a shelf in this count; say so instead of treating it as a typed SKU.
-    if (st?.kind !== 'new' && isLocationCode(code)) return say('err', 'No need to scan the shelf. Scan the sticker on the pair.');
+    if (st?.kind !== 'new' && isLocationCode(code)) return refuse('recount_refused', 'No need to scan the shelf. Scan the sticker on the pair.');
     // Anything else is a SKU typed by hand — only useful while naming a shoe.
     if (st?.kind === 'new') return typedSku(code, st);
-    return say('err', 'Scan the sticker (VIN) on the pair.');
+    return refuse('recount_refused', 'Scan the sticker (VIN) on the pair.');
   }
 
   // A sticker. Nothing is counted here: the server remembers the scan (and where we are), and
@@ -324,7 +346,9 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       }
       const next = { ...st, shoe: { sku: r.box.sku, size: r.box.size || '', name: r.box.name, image: r.box.image, upc } };
       setStage(next);
-      if (next.reason === 'old_stock' && next.shoe.size) return addPair(next.newVin, next);
+      // OLD STOCK is NOT added by the box scan (2026-12-17, after the rehearsal): the box may
+      // not be this pair's, so the counter looks and taps first, as for a pair with a sticker.
+      if (next.reason === 'old_stock' && next.shoe.size) { if (prefs.scanSound !== false) beepOk(); return say('warn', 'Look at the pair: is it this shoe and this size? Tap “This is the pair” to add it.'); }
       if (r.box.size) { if (prefs.scanSound !== false) beepOk(); setFlash(null); }
       else say('warn', 'Pick the size printed on the box.');
     } catch (e) { fail(e); }
@@ -349,11 +373,15 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         : `New sticker ${r.vin} · ${shoeWords(r.shoe)} · counted${r.retired ? ` · old sticker ${r.retired} removed` : ''}`);
     } catch (e) { fail(e); }
   }
-  // Old stock, size tapped: that was the last thing missing.
-  async function pickSize(z) {
-    const st = { ...stageRef.current, shoe: { ...stageRef.current.shoe, size: z } };
-    setStage(st);
-    if (st.reason !== 'old_stock' || !st.shoe.sku) return;
+  // A size tapped. For old stock that was the last thing missing - but the pair is still only
+  // added by the "This is the pair" tap (confirmOldStock), never by the size tap itself.
+  function pickSize(z) {
+    setStage({ ...stageRef.current, shoe: { ...stageRef.current.shoe, size: z } });
+  }
+  // Old stock: the counter has looked at the pair and says the shoe and size on screen are it.
+  async function confirmOldStock() {
+    const st = stageRef.current;
+    if (st?.kind !== 'new' || st.reason !== 'old_stock' || !st.shoe.sku || !st.shoe.size) return;
     setBusy(true);
     try { await addPair(st.newVin, st); } finally { setBusy(false); }
   }
@@ -465,7 +493,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off" aria-label="Scan or type a code"
                   inputMode={typing ? 'text' : 'none'}
                   placeholder={!site ? 'Pick a location first'
-                    : stage?.kind === 'new' && stage.reason === 'old_stock' ? 'Scan the box barcode (UPC)'
+                    : stage?.kind === 'new' && stage.reason === 'old_stock' ? (stage.shoe.sku && stage.shoe.size ? 'Tap “This is the pair” below' : 'Scan the box barcode (UPC)')
                     : stage?.kind === 'new' ? (stage.shoe.sku && stage.shoe.size ? 'Scan the NEW sticker' : 'Scan the box')
                     : stage?.kind === 'check' ? 'Tap Same or Different below'
                     : 'Scan the sticker (VIN)'}
@@ -546,11 +574,16 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                     <li><b>Scan the new sticker.</b> The pair is counted.</li>
                   </ol>
                 )}
-                <div className="rcn-actions">
-                  {/* Old stock is added by the box scan or the size tap; this is the way back in after a failed try. */}
+                {stage.reason === 'old_stock' && stage.shoe.sku && stage.shoe.size && (
+                  <p className="rcn-note" data-testid="rcn-old-confirm-note"><b>Look at the pair in your hand.</b> Is it this shoe, and this size? Nothing is added until you tap. Wrong size? Tap <b>Change size</b>. Wrong shoe? Scan the right box, or tap Cancel.</p>
+                )}
+                <div className="rcn-actions rcn-answer">
+                  {/* Old stock is added ONLY by this tap: the box scan and the size tap just fill the card. */}
                   {stage.reason === 'old_stock' && stage.shoe.sku && stage.shoe.size && (
-                    <button type="button" className="btn primary" disabled={busy} onClick={() => pickSize(stage.shoe.size)}>Add and count this pair</button>
+                    <button type="button" className="btn ok" disabled={busy} onClick={confirmOldStock} data-testid="rcn-old-confirm">✓ This is the pair — add and count it</button>
                   )}
+                </div>
+                <div className="rcn-actions">
                   <button type="button" className="btn ghost" disabled={busy} onClick={dropStage}>Cancel</button>
                 </div>
               </section>
@@ -558,7 +591,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
             {!stage && progress?.mine?.length > 0 && (
               <section className="card" aria-label="My last scans">
-                <div className="rcn-pair-head">My last scans</div>
+                <div className="rcn-pair-head">My last scans <span className="muted sm">· {progress.mine.length} shown, newest first</span></div>
                 <ol className="rcn-log">
                   {progress.mine.map((s) => (
                     <li key={s.id} className={s.result === 'refused' ? 'bad' : ''}>
@@ -642,27 +675,46 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
   const [f, setF] = useState({ username: '', from: '', to: '', since: '', until: '' });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);   // { kind, text }
+  // The pairs that person counted at that location, to tick one by one (2026-12-17: the time
+  // window is a whole minute wide; in the rehearsal it moved 3 pairs where 2 were meant).
+  const [rows, setRows] = useState(null);   // null = not loaded | [] | [{ vin, sku, size, name, result, created_at }]
+  const [picked, setPicked] = useState(() => new Set());
+  const [showWindow, setShowWindow] = useState(false);
   const set = (k) => (e) => setF((v) => ({ ...v, [k]: e.target.value }));
   const who = people.find((p) => p.username === f.username);
   const ready = f.username && f.from && f.to && f.from !== f.to;
-  async function move() {
-    const window_ = f.since || f.until ? ` between ${f.since.replace('T', ' ') || 'the start'} and ${f.until.replace('T', ' ') || 'now'} EST` : '';
-    if (!window.confirm(`Move every pair ${who?.who || f.username} counted at ${siteName(f.from)}${window_} to ${siteName(f.to)}?`)) return;
+  async function loadRows() {
+    if (!f.username || !f.from) { setRows(null); setPicked(new Set()); return; }
+    try { const r = await api.recountReport('person_site', recount.id, { username: f.username, site: f.from }); setRows(r.rows || []); setPicked(new Set()); }
+    catch (e) { if (e.unauthorized) onSignOut(); else setNote({ kind: 'err', text: e.message }); }
+  }
+  useEffect(() => { loadRows(); }, [f.username, f.from, recount.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (vin) => setPicked((v) => { const n = new Set(v); n.has(vin) ? n.delete(vin) : n.add(vin); return n; });
+  const allOn = rows && rows.length > 0 && picked.size === rows.length;
+  async function send(body, sentence) {
+    if (!window.confirm(sentence)) return;
     setBusy(true); setNote(null);
     try {
-      const r = await api.recountAction('move_site', { id: recount.id, username: f.username, from: f.from, to: f.to, since: f.since || undefined, until: f.until || undefined });
+      const r = await api.recountAction('move_site', { id: recount.id, username: f.username, from: f.from, to: f.to, ...body });
       setNote({ kind: r.moved.scans ? 'ok' : 'warn', text: r.moved.scans
-        ? `Moved ${r.moved.pairs} pairs (${r.moved.scans} scans) to ${siteName(f.to)}.`
+        ? `Moved ${r.moved.pairs} pair${r.moved.pairs === 1 ? '' : 's'} (${r.moved.scans} scan${r.moved.scans === 1 ? '' : 's'}) to ${siteName(f.to)}.`
         : 'Nothing matched: that person has no scans at that location in that time.' });
-      await onDone();
+      await onDone(); await loadRows();
     } catch (e) { if (e.unauthorized) onSignOut(); else setNote({ kind: 'err', text: e.message }); }
     finally { setBusy(false); }
   }
+  const movePicked = () => send({ vins: [...picked] },
+    `Move the ${picked.size} ticked pair${picked.size === 1 ? '' : 's'} ${who?.who || f.username} counted at ${siteName(f.from)} to ${siteName(f.to)}?`);
+  const moveWindow = () => {
+    const window_ = f.since || f.until ? ` between ${f.since.replace('T', ' ') || 'the start'} and ${f.until.replace('T', ' ') || 'now'} EST` : '';
+    return send({ since: f.since || undefined, until: f.until || undefined },
+      `Move EVERY pair ${who?.who || f.username} counted at ${siteName(f.from)}${window_} to ${siteName(f.to)}?`);
+  };
   const sites = siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>);
   return (
     <section className="card" aria-label="Correct a location">
       <div className="rcn-pair-head">Correct a location</div>
-      <p className="muted sm">Somebody counted with the wrong location picked? Move their pairs to the right one. Leave the times empty to move everything they counted there.</p>
+      <p className="muted sm">Somebody counted with the wrong location picked? Pick who and where, tick the pairs that are filed wrong, and move them to the right location.</p>
       <div className="rcn-move">
         <label className="rcn-field">Who counted
           <select value={f.username} onChange={set('username')} aria-label="Who counted"><option value="">Pick a person…</option>{people.filter((p) => p.username).map((p) => <option key={p.username} value={p.username}>{p.who}</option>)}</select>
@@ -673,16 +725,51 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
         <label className="rcn-field">Move to (right)
           <select value={f.to} onChange={set('to')} aria-label="Move to"><option value="">Pick…</option>{sites}</select>
         </label>
-        <label className="rcn-field">From (EST, optional)
-          <input type="datetime-local" value={f.since} onChange={set('since')} aria-label="From time" />
-        </label>
-        <label className="rcn-field">To (EST, optional)
-          <input type="datetime-local" value={f.until} onChange={set('until')} aria-label="To time" />
-        </label>
       </div>
+      {rows && (
+        <div className="rcn-move-list" data-testid="rcn-move-list">
+          {rows.length === 0 ? <p className="muted sm">{who?.who || 'That person'} has no pairs counted at {siteName(f.from)}.</p> : (
+            <>
+              <label className="rcn-move-row rcn-move-row--head">
+                <input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? new Set() : new Set(rows.map((r) => r.vin)))} aria-label="Tick every pair" />
+                <span><b>{rows.length}</b> pair{rows.length === 1 ? '' : 's'} counted at {siteName(f.from)} by {who?.who || f.username} · <b>{picked.size}</b> ticked</span>
+              </label>
+              {rows.map((r) => (
+                <label className="rcn-move-row" key={r.vin}>
+                  <input type="checkbox" checked={picked.has(r.vin)} onChange={() => toggle(r.vin)} aria-label={`Tick ${r.vin}`} />
+                  <span className="rcn-vin">{r.vin}</span>
+                  <span className="rcn-move-shoe">{r.name || r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}{r.result === 'new_sticker' ? ' · added at this count' : ''}</span>
+                  <span className="muted sm">{estTime(r.created_at)}</span>
+                </label>
+              ))}
+            </>
+          )}
+        </div>
+      )}
       <div className="rcn-actions">
-        <button type="button" className="btn primary" disabled={busy || !ready} onClick={move}>{busy ? 'Moving…' : 'Move these pairs'}</button>
+        <button type="button" className="btn primary" disabled={busy || !ready || !picked.size} onClick={movePicked} data-testid="rcn-move-picked">
+          {busy ? 'Moving…' : `Move ticked pairs (${picked.size})`}
+        </button>
       </div>
+      <p className="muted sm rcn-move-alt">
+        <button type="button" className="linklike" style={{ textDecoration: 'underline' }} onClick={() => setShowWindow((v) => !v)} data-testid="rcn-move-window">{showWindow ? 'Hide the time window' : 'Or move everything they counted there, or in a time window'}</button>
+      </p>
+      {showWindow && (
+        <>
+          <div className="rcn-move">
+            <label className="rcn-field">From (EST, optional)
+              <input type="datetime-local" value={f.since} onChange={set('since')} aria-label="From time" />
+            </label>
+            <label className="rcn-field">To (EST, optional)
+              <input type="datetime-local" value={f.until} onChange={set('until')} aria-label="To time" />
+            </label>
+          </div>
+          <p className="muted sm">The times go to the minute, and “To” includes that whole minute. A minute can hold many scans, so tick pairs above when only some are wrong. Leave both empty to move everything.</p>
+          <div className="rcn-actions">
+            <button type="button" className="btn ghost" disabled={busy || !ready} onClick={moveWindow}>{busy ? 'Moving…' : 'Move these pairs'}</button>
+          </div>
+        </>
+      )}
       {note && <div className={`rcn-flash rcn-flash--${note.kind}`} role="status">{note.text}</div>}
     </section>
   );
@@ -716,7 +803,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
           {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back as <b>Needs Shelf</b>: their shelf was removed, or now belongs to another location.</p>}
           {undone.skippedCount > 0 && (
             <>
-              <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} pairs were NOT put back</b>, because they changed after the close. They are as they are now:</p>
+              <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} {undone.skippedCount === 1 ? 'pair was' : 'pairs were'} NOT put back</b>, because {undone.skippedCount === 1 ? 'it' : 'they'} changed after the close. {undone.skippedCount === 1 ? 'It is as it is' : 'They are as they are'} now:</p>
               <ul className="rcn-skipped">
                 {undone.skipped.map((s) => <li key={s.vin}><b>{s.vin}</b> · {s.sku || '—'} · {s.size || '—'} · now {s.status === 'removed' ? 'removed from the system' : statusLabel(s.status)}</li>)}
               </ul>
@@ -732,7 +819,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
       <p className="muted sm">
         For a test count, or one started or closed by mistake. Discarding throws this count away:
         {recount.status === 'closed' ? ' every pair it took out goes back to what it was, and' : ''} its counted marks are cleared, so the next count starts from zero.
-        The count also comes off each pair’s history. Pairs and stickers added during this count are kept. This cannot be undone.
+        The count also comes off each pair’s history, and each counted pair’s location goes back to what it was before. Pairs and stickers added during this count are kept. This cannot be undone.
       </p>
       <label className="rcn-field">Type DISCARD to confirm
         <input value={dword} autoCapitalize="characters" onChange={(e) => setDword(e.target.value)} placeholder="DISCARD" data-testid="rcn-discard-word" />
@@ -744,7 +831,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
             if (r) {
               setDword(''); setWord(''); setNum(''); setUndone({ ...r, discarded: true });
               setMsg(r.wasClosed
-                ? `The count was discarded. ${r.restored.toLocaleString()} pairs were put back.`
+                ? `The count was discarded. ${r.restored.toLocaleString()} pairs were put back, each with the status and shelf it had.`
                 : `The count was discarded. ${r.cleared.toLocaleString()} counted marks were cleared.`);
             }
           }}>{busy ? 'Discarding…' : 'Discard this count'}</button>
@@ -772,7 +859,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
                 onClick={async () => {
                   if (!window.confirm(`Open “${recount.name}” again? Every pair it took out goes back to what it was, unless it has changed since.`)) return;
                   const r = await act('reopen', { id: recount.id });
-                  if (r) { setUndone(r); setMsg(`Open again. ${r.restored.toLocaleString()} pairs were put back.`); }
+                  if (r) { setUndone(r); setMsg(`Open again. ${r.restored.toLocaleString()} pairs were put back, each with the status and shelf it had.`); }
                 }}>Undo the close</button>
             </div>
           </section>

@@ -19561,9 +19561,12 @@ export async function recountCountItem({ recount, item, pending, siteLabel = nul
     await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
       [item.id, JSON.stringify({ recount: recount.id, name: recount.name, site, siteLabel, checkedBy, wasMissing: item.status === 'missing', from: item.status, to: status }), by]);
     await client.query(`
-      INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, site, note, username, user_name)
-      VALUES ($1,'counted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-    [recount.id, checkedBy || null, item.vin, item.id, item.sku, item.size, item.name, item.upc || null, site, note, who.username || null, who.userName || null]);
+      INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, site, note, username, user_name, prev_site, prev_mark)
+      VALUES ($1,'counted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
+    // prev_site: where the pair was on record before this count ('' = nowhere) - a Discard restores it.
+    [recount.id, checkedBy || null, item.vin, item.id, item.sku, item.size, item.name, item.upc || null, site, note, who.username || null, who.userName || null, item.recount_site || '',
+      // prev_mark: the counted mark of an earlier count, given back by a Discard of this one.
+      item.recount_id ? JSON.stringify({ id: String(item.recount_id), at: item.recounted_at || null, by: item.recounted_by || null }) : null]);
     await client.query('COMMIT');
     return { counted: true, status, wasMissing: item.status === 'missing' };
   } catch (e) {
@@ -19616,19 +19619,26 @@ export async function recountAddPair({ recount, pending, siteLabel = null, newVi
     if (!(await takePending(client, pending.id, 'added'))) throw recountErr('stale');
     let old = null;
     if (retiring) {
-      const r = await client.query(`SELECT id, vin, sku, size, name, cost, status, recount_id FROM items WHERE id = $1 FOR UPDATE`, [oldItem.id]);
+      const r = await client.query(`SELECT id, vin, sku, size, name, cost, status, recount_id, batch_id, box_id, inbound_site, created_at, created_by, scanned_at FROM items WHERE id = $1 FOR UPDATE`, [oldItem.id]);
       old = r.rows[0];
       if (!old || TERMINAL_STATUSES.includes(old.status) || String(old.recount_id ?? '') === String(recount.id)) throw recountErr('claimed');
     }
     // A replacement of the same shoe (only the size was wrong) keeps what that pair cost.
     const cost = retiring && old.cost != null && shoe.sameSkuAsOld ? old.cost : null;
+    // A RE-STICKERED pair is the same physical pair we received: it stays in the delivery it
+    // came in (batch + box = supplier, PO, kind), with the day it was received, who received it
+    // and where (2026-12-17 QA: it used to land in the count's old-stock batch and lose all of
+    // that). The listing flags do NOT come along: they were for the shoe + size on the old
+    // record, which is exactly what turned out to be wrong.
+    const keep = retiring ? old : null;
     const { rows: [created] } = await client.query(`
       INSERT INTO items (vin, batch_id, name, sku, size, upc, image_url, cost, source, status, with_box, goat_only, pre_sell, no_sticker,
-                         gender, created_by, recount_id, recounted_at, recounted_by, recount_site)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual',$9,true,false,false,false,$10,$11,$12,now(),$11,$13)
+                         gender, created_by, recount_id, recounted_at, recounted_by, recount_site, box_id, inbound_site, created_at, scanned_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual',$9,true,false,false,false,$10,$11,$12,now(),$14,$13,$15,$16,coalesce($17::timestamptz, now()),$18::timestamptz)
       RETURNING id, vin`,
-    [newVin, batchId, shoe.name || shoe.sku, shoe.sku, shoe.size, shoe.upc || null, shoe.image || null, cost, RECOUNT_NEW_PAIR_STATUS,
-      shoe.gender || null, by || null, recount.id, site]);
+    [newVin, keep?.batch_id || batchId, shoe.name || shoe.sku, shoe.sku, shoe.size, shoe.upc || null, shoe.image || null, cost, RECOUNT_NEW_PAIR_STATUS,
+      shoe.gender || null, keep?.created_by || by || null, recount.id, site, by || null,
+      keep?.batch_id ? keep.box_id : null, keep?.inbound_site || null, keep?.created_at || null, keep?.scanned_at || null]);
     await client.query(`
       INSERT INTO item_events (item_id, type, details, created_by)
       VALUES ($1, 'scanned', $2::jsonb, $3), ($1, 'counted', '{}'::jsonb, $3), ($1, 'recounted', $4::jsonb, $3)`,
@@ -19674,7 +19684,13 @@ export async function recountAddPair({ recount, pending, siteLabel = null, newVi
  * scans counted or made. One log row says who moved how many, from where, to where.
  * @returns {{ pairs: number, scans: number }}
  */
-export async function recountMoveSite({ recount, username, from, to, fromLabel, toLabel, since = null, until = null, by }) {
+// `vins` (2026-12-17): move ONLY these pairs - the time window is a whole minute wide and a
+// fast counter scans a dozen pairs in it, right and wrong mixed (the rehearsal moved 3 where 2
+// were meant). With `vins` the window is ignored. Without it, `until` now covers the WHOLE
+// minute typed ("to 02:05" includes 02:05:59), as anyone reading the form would expect.
+export async function recountMoveSite({ recount, username, from, to, fromLabel, toLabel, since = null, until = null, vins: only = null, by }) {
+  const picked = Array.isArray(only) && only.length ? only : null;
+  if (picked) { since = null; until = null; }
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
@@ -19682,15 +19698,17 @@ export async function recountMoveSite({ recount, username, from, to, fromLabel, 
       UPDATE recount_scans SET site = $4
        WHERE recount_id = $1 AND username = $2 AND site = $3 AND result <> 'site_moved'
          AND ($5::text IS NULL OR created_at >= ($5::timestamp AT TIME ZONE 'America/New_York'))
-         AND ($6::text IS NULL OR created_at <= ($6::timestamp AT TIME ZONE 'America/New_York'))
-      RETURNING vin, result, user_name`, [recount.id, username, from, to, since, until]);
+         AND ($6::text IS NULL OR created_at < (($6::timestamp + interval '1 minute') AT TIME ZONE 'America/New_York'))
+         AND ($7::text[] IS NULL OR vin = ANY($7::text[]))
+      RETURNING vin, result, user_name`, [recount.id, username, from, to, since, until, picked]);
     const vins = [...new Set(moved.rows.filter((r) => r.result === 'counted' || r.result === 'new_sticker').map((r) => r.vin))];
     const items = vins.length
       ? await client.query(`UPDATE items SET recount_site = $3 WHERE recount_id = $1 AND recount_site = $2 AND vin = ANY($4::text[]) RETURNING id`, [recount.id, from, to, vins])
       : { rowCount: 0 };
     if (moved.rowCount) {
       const whose = moved.rows[0].user_name || username;
-      const window = since || until ? ` (${since ? `from ${since.replace('T', ' ')}` : ''}${since && until ? ' ' : ''}${until ? `to ${until.replace('T', ' ')}` : ''} EST)` : '';
+      const window = picked ? ` (${picked.length} picked pair${picked.length === 1 ? '' : 's'})`
+        : since || until ? ` (${since ? `from ${since.replace('T', ' ')}` : ''}${since && until ? ' ' : ''}${until ? `to ${until.replace('T', ' ')}` : ''} EST)` : '';
       await client.query(`
         INSERT INTO recount_scans (recount_id, result, site, note, username, user_name)
         VALUES ($1, 'site_moved', $2, $3, $4, $5)`,
@@ -19801,7 +19819,16 @@ export async function recountClosePreview(rc) {
  *   not_found   what a CLOSED count took out
  * `withCost` = admins only.
  */
-export async function recountReport(rc, list, { withCost = false } = {}) {
+export async function recountReport(rc, list, { withCost = false, username = null, site = null } = {}) {
+  // The pairs ONE person counted or made at ONE location, newest first - what "Correct a
+  // location" lists with a tick box each. No cost. Capped: it is a picking list, not an export.
+  if (list === 'person_site') {
+    return await rawQuery(`
+      SELECT s.vin, s.sku, s.size, s.name, s.result, s.created_at
+        FROM recount_scans s
+       WHERE s.recount_id = $1 AND s.username = $2 AND s.site = $3 AND s.result IN ('counted', 'new_sticker')
+       ORDER BY s.id DESC LIMIT 2000`, [rc.id, username || '', site || '']);
+  }
   const cost = withCost ? 'i.cost' : 'NULL::numeric AS cost';
   if (list === 'remaining') {
     return await rawQuery(`
@@ -19906,6 +19933,17 @@ export async function closeRecount(rc, by) {
 // What a close took out goes back (shared by Undo the close and Discard). Runs on the caller's
 // transaction. -> { ids, shelfLost, skipped } - see reopenRecount for the rules.
 async function recountRestoreNotFound(client, rc, by, eventType) {
+    // Fresh statistics first (2026-12-17 QA: this UPDATE took 50-66 s instead of 2 s, four times,
+    // whenever the planner's picture of the two tables came from a moment with almost no Missing
+    // pairs - it then joined 21,000 rows to 21,000 rows one by one). ANALYZE of these columns
+    // takes a fraction of a second and makes the plan the same every time.
+    // Behind a savepoint: it only helps the plan, so a refusal (no right to ANALYZE) must not undo the restore.
+    await client.query('SAVEPOINT rcn_stats');
+    try {
+      await client.query(`ANALYZE items (id, status, recount_missing_id)`);
+      await client.query(`ANALYZE recount_not_found (recount_id, item_id, restored_at)`);
+      await client.query('RELEASE SAVEPOINT rcn_stats');
+    } catch (e) { await client.query('ROLLBACK TO SAVEPOINT rcn_stats'); console.error('[recount] ANALYZE before restore skipped:', e.message); }
     // `ok` = the shelf is still there and still at the location it was at when the count closed.
     const back = await client.query(`
       UPDATE items i SET recount_missing_id = NULL, updated_at = now(),
@@ -19974,9 +20012,11 @@ export async function reopenRecount(rc, by) {
  *   - CLOSED: everything the close took out goes back first, by the same rules as Undo.
  *   - Its counted marks are cleared (recount_id / recounted_at / recounted_by), so the next
  *     count starts from zero and every pair must be scanned again.
+ *   - Where a counted pair was last seen (recount_site) goes back to what it was BEFORE this
+ *     count (recount_scans.prev_site).
  *   - KEPT, because they are true whatever happens to the count: pairs and stickers MADE at
- *     the count, wrong stickers that were retired, where a pair was last seen (recount_site),
- *     and a Missing pair that was found (it stays needs-shelf).
+ *     the count (with the place they were found), wrong stickers that were retired, and a
+ *     Missing pair that was found (it stays needs-shelf).
  *   - The count's lines are REMOVED from those pairs' history (see the DELETE below).
  *   - The count row and its scan log stay, as status 'discarded' with who and when.
  * One transaction; the row lock makes a scan in flight wait and then find no open count.
@@ -20007,13 +20047,48 @@ export async function discardRecount(rc, by) {
          AND e.item_id IN (SELECT item_id FROM recount_not_found WHERE recount_id = $1::bigint AND restored_at IS NOT NULL
                            UNION SELECT id FROM items WHERE recount_id = $1::bigint)
          AND NOT (e.type = 'recounted' AND (e.details ? 'newSticker' OR e.details->>'wasMissing' = 'true'))`, [rc.id]);
+    // WHERE EACH PAIR WAS LAST SEEN goes back to what it was before this count (2026-12-17,
+    // after the rehearsal: a pair filed at the wrong location stayed there after the discard).
+    // From the pair's FIRST "counted" scan in this count (`prev_site`; a later Correct a
+    // location does not change it). Not for pairs MADE at the count: they have no earlier
+    // place, and where they were found is true. Rows from before the column are left alone.
+    // If the pair carried an EARLIER count's mark, that comes back with it - unless that count
+    // was discarded meanwhile: then the pair goes back one step further, to where it was
+    // before THAT count (QA 2026-12-17: two counts in a row, both discarded, left the pair
+    // filed where the first one had counted it).
+    const sitesBack = await client.query(`
+      UPDATE items i SET
+             recount_site = CASE WHEN s.prev_dead AND s.older_site IS NOT NULL THEN nullif(s.older_site, '') ELSE nullif(s.prev_site, '') END,
+             recount_id = CASE WHEN s.prev_live THEN (s.prev_mark->>'id')::bigint END,
+             recounted_at = CASE WHEN s.prev_live THEN (s.prev_mark->>'at')::timestamptz END,
+             recounted_by = CASE WHEN s.prev_live THEN s.prev_mark->>'by' END
+        FROM (SELECT f.item_id, f.prev_site, f.prev_mark,
+                     (p.id IS NOT NULL AND p.status <> 'discarded') AS prev_live,
+                     (p.id IS NOT NULL AND p.status = 'discarded') AS prev_dead,
+                     (SELECT o.prev_site FROM recount_scans o
+                       WHERE o.recount_id = p.id AND o.item_id = f.item_id AND o.result = 'counted' ORDER BY o.id LIMIT 1) AS older_site
+                FROM (SELECT DISTINCT ON (item_id) item_id, prev_site, prev_mark FROM recount_scans
+                       WHERE recount_id = $1::bigint AND result = 'counted' AND prev_site IS NOT NULL AND item_id IS NOT NULL
+                       ORDER BY item_id, id) f
+                LEFT JOIN recounts p ON p.id = (f.prev_mark->>'id')::bigint) s
+       WHERE i.id = s.item_id AND i.recount_id = $1::bigint`, [rc.id]);
+    // A LATER count that counted the same pair remembers this count as "what was before". This
+    // count is going, so that memory is handed what THIS count remembered - any number of
+    // counts in a row then unwind to the true start, whatever order they are discarded in.
+    await client.query(`
+      UPDATE recount_scans l SET prev_site = f.prev_site, prev_mark = f.prev_mark
+        FROM (SELECT DISTINCT ON (item_id) item_id, prev_site, prev_mark FROM recount_scans
+               WHERE recount_id = $1::bigint AND result = 'counted' AND prev_site IS NOT NULL AND item_id IS NOT NULL
+               ORDER BY item_id, id) f
+       WHERE l.result = 'counted' AND l.recount_id <> $1::bigint AND l.item_id = f.item_id
+         AND l.prev_mark->>'id' = ($1::bigint)::text`, [rc.id]);
     const cleared = await client.query(
       `UPDATE items SET recount_id = NULL, recounted_at = NULL, recounted_by = NULL WHERE recount_id = $1`, [rc.id]);
     await client.query(`DELETE FROM recount_pending WHERE recount_id = $1`, [rc.id]);
     await client.query(
       `UPDATE recounts SET status = 'discarded', discarded_by = $2, discarded_at = now() WHERE id = $1`, [rc.id, by || null]);
     await client.query('COMMIT');
-    return { wasClosed, restored: r.ids.length, shelfLost: r.shelfLost, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), cleared: cleared.rowCount, historyRemoved: gone.rowCount };
+    return { wasClosed, restored: r.ids.length, shelfLost: r.shelfLost, skippedCount: r.skipped.length, skipped: r.skipped.slice(0, 200), cleared: cleared.rowCount, historyRemoved: gone.rowCount, sitesRestored: sitesBack.rowCount };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;
@@ -20239,6 +20314,13 @@ export async function undoScanOut({ id, who, admin = false }) {
     await client.query(
       `INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'status_change', $2::jsonb, $3)`,
       [it.id, JSON.stringify({ status: sc.prev_status, from: 'shipped', undoScanOut: true }), by]);
+    // The scan wrote "Shipped - removed from Intelligent Inventory & all stores" on the pair's
+    // history. Taken back, that line is no longer how things are: say so right under it.
+    await client.query(
+      `INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'ph_update', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ undoScanOut: true, text: sc.too_old
+        ? 'Scan out taken back — the pair did not ship. It is NOT marked as listed any more: list it again.'
+        : 'Scan out taken back — the pair did not ship. Its listing marks are as they were before the scan.' }), by]);
     const { rows: [scan] } = await client.query(
       `UPDATE scan_outs SET undone_at = now(), undone_by = $2 WHERE id = $1 RETURNING ${SCAN_OUT_COLS}`, [sc.id, by]);
     await client.query('COMMIT');

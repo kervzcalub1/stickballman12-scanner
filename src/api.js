@@ -779,6 +779,9 @@ export const api = {
   // Fire-and-forget: a scan that didn't land, and why. NEVER awaited by a scan path —
   // the audit trail must not be able to slow down the thing it is auditing.
   scanFailure: (payload) => post('/api/items/scan-failure', payload).catch(() => {}),
+  scanOutToday: (all = false) => get(`/api/scan-out${all ? '?all=1' : ''}`),
+  scanOut: (vin) => post('/api/scan-out', { vin }),
+  scanOutUndo: (id) => post('/api/scan-out', { undo: id }),
   // Remove pairs outright (miscount fix). Archived to deleted_items first; the
   // server refuses sold/shipped and returns them as `blocked`.
   deleteItems: (vins, reason) => post('/api/items/delete', { vins, reason }),

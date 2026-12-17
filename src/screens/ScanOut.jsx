@@ -1,0 +1,226 @@
+// Scan Out (docs/context/scan-out.md) — every pair that leaves the building is scanned here.
+//
+// One page in place of Mark Sold + Mark Shipped. A scan is SAVED THE MOMENT IT IS MADE: there
+// is no list to submit, so a dead phone or a forgotten "Save" loses nothing. The pair goes to
+// Shipped. A wrong scan is taken back with Undo (the pair returns to exactly what it was).
+// Receiving adds to our count and this takes away — which is what keeps our system the master
+// inventory after the recount.
+//
+// Staff watch the box and the gun, not the screen: every scan answers with a colour banner AND
+// a tone. A scan that did not go through is kept in a list with its reason, and written to
+// scan_failures (a failed scan must say what to do, and leave a row).
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { api } from '../api.js';
+import { loadPrefs, savePrefs } from '../prefs.js';
+import { TopBar } from '../components/common.jsx';
+import { Icon } from '../components/NavIcons.jsx';
+import { useLive } from '../hooks.js';
+import { isVinCode, isRollVin } from '../lib/codes.js';
+import { stickerState, stickerScanMessage } from '../lib/stickerState.js';
+import { beepOk, beepErr } from '../lib/beep.js';
+import { estTime, PH_DATETIME } from '../lib/format.js';
+import { statusLabel } from '../statuses.js';
+import { isAdminRole } from '../lib/constants.js';
+
+const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
+const when = (v) => (v ? `${PH_DATETIME.format(new Date(v))} EST` : '');
+const shoeWords = (it) => `${it?.name || it?.sku || it?.vin || ''}${it?.size ? ` · US ${it.size}` : ''}`;
+
+export function ScanOut({ user, navBack, onHome, onSignOut }) {
+  const admin = isAdminRole(user?.role);
+  const [today, setToday] = useState(null);   // { mine, people, outToday, myToday, shopify, undoMinutes }
+  const [everyone, setEveryone] = useState(false);   // admins: list every person's scans
+  const [fails, setFails] = useState([]);     // scans that did not go through, newest first
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [flash, setFlash] = useState(null);
+  const [showCam, setShowCam] = useState(false);
+  const [prefs, setPrefs] = useState(loadPrefs);
+  const inputRef = useRef(null);
+  const recentRef = useRef({});
+  const flashTimer = useRef(null);
+  const soundRef = useRef(prefs.scanSound); soundRef.current = prefs.scanSound;
+  const everyoneRef = useRef(everyone); everyoneRef.current = everyone;
+  const setCameraZoom = (z) => setPrefs((p) => { const n = { ...p, cameraZoom: z }; savePrefs(n); return n; });
+  const toggleSound = () => setPrefs((p) => { const n = { ...p, scanSound: !p.scanSound }; savePrefs(n); return n; });
+
+  async function load() {
+    try { const d = await api.scanOutToday(admin && everyoneRef.current); setToday(d); setError(''); }
+    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+  }
+  useEffect(() => { load(); }, [everyone]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Other scanners' counts and Shopify's order total follow live (docs/context/live-updates.md).
+  useLive(['scan_outs', 'shopify_order_index'], load, { mount: false, every: 60_000 });
+
+  function pulse(kind, text) {
+    setFlash({ kind, text });
+    if (soundRef.current) { if (kind === 'ok') beepOk(); else beepErr(); }
+    try { navigator.vibrate?.(kind === 'ok' ? 30 : [30, 40, 30]); } catch { /* unsupported */ }
+    clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlash(null), 2200);
+  }
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  function fail(code, reason, why, sticker = null) {
+    setFails((f) => [{ key: `${code}-${Date.now()}-${f.length}`, code, reason, at: new Date(), sticker }, ...f].slice(0, 200));
+    pulse('err', reason);
+    // The server writes the scan_failures row for everything it refuses. Only a scan this page
+    // stops BEFORE the server (not a sticker at all) is logged from here.
+    if (why === 'not_a_vin') api.scanFailure({ code, reason: why, detail: reason, screen: 'scan-out' });
+  }
+
+  // Keep the box focused so a scanner gun types straight in.
+  useEffect(() => { if (!showCam) { const t = setTimeout(() => inputRef.current?.focus(), 50); return () => clearTimeout(t); } return undefined; }, [showCam, today, fails]);
+  useEffect(() => {
+    if (!navBack) return undefined;
+    navBack.current = () => { if (showCam) { setShowCam(false); return true; } return false; };
+    return () => { if (navBack) navBack.current = null; };
+  }, [navBack, showCam]);
+
+  async function scan(code) {
+    const c = String(code).trim().toUpperCase();
+    if (!c) return;
+    const now = Date.now();
+    if (recentRef.current[c] && now - recentRef.current[c] < 1200) return;   // the gun read it twice
+    recentRef.current[c] = now;
+    setInput(''); setError('');
+    if (!isVinCode(c)) return fail(c, `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
+    setBusy(true);
+    try {
+      const r = await api.scanOut(c);
+      pulse('ok', `Out · ${shoeWords(r.item)}`);
+      await load();
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      const d = e.data || {};
+      if (d.already) {
+        const a = d.already;
+        return fail(c, a.viaScan
+          ? `${c} was already scanned out${a.by ? ` by ${a.by}` : ''}${a.at ? `, ${when(a.at)}` : ''}. If this is another pair wearing the same sticker, set it aside and tell a lead.`
+          : `${c} is already marked Shipped (not from this page). If the pair is in your hand, set it aside and tell a lead.`, 'already_out');
+      }
+      if (d.notFound) {
+        // The single most common failure on the floor: a real sticker with no pair behind it.
+        let reason = `No pair wears the sticker ${c}. Set the pair aside and tell a lead: it was never received.`; let sticker = null;
+        if (isRollVin(c)) {
+          try { const info = await api.checkVin(c); sticker = stickerState(info); reason = stickerScanMessage(c, info, reason); } catch { /* keep the plain reason */ }
+        }
+        return fail(c, reason, sticker ? sticker.key : 'not_found', sticker);
+      }
+      return fail(c, e.message || 'The scan could not be saved. Scan the pair once more; if it fails again, set it aside and tell a lead.', d.refused ? 'refused' : 'error');
+    } finally { setBusy(false); }
+  }
+
+  async function undo(row) {
+    setBusy(true); setError('');
+    try {
+      const r = await api.scanOutUndo(row.id);
+      delete recentRef.current[row.vin];
+      pulse('err', `Taken back · ${row.vin} is ${statusLabel(r.restored)} again.`);
+      await load();
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  const rows = today?.mine || [];
+  const live = rows.filter((r) => !r.undone_at);
+  const lastMine = live.find((r) => r.username === (user?.username || '') && r.fresh);
+  const canUndo = (r) => !r.undone_at && (admin || (r.username === (user?.username || '') && r.fresh));
+  const sx = today?.shopify;
+  const gap = sx?.pairs != null ? sx.pairs - (today?.outToday || 0) : null;
+
+  return (
+    <div className="app">
+      <TopBar title="Scan Out" onHome={onHome} onSignOut={onSignOut}
+        right={(
+          <button className="btn ghost sm" onClick={toggleSound} aria-pressed={prefs.scanSound}
+            title={prefs.scanSound ? 'Scan sounds on — tap to mute' : 'Scan sounds off — tap to unmute'}>
+            {prefs.scanSound ? '🔊' : '🔇'}
+          </button>
+        )} />
+      <div className="card">
+        {flash && (
+          <div className={`scan-flash scan-flash--${flash.kind === 'ok' ? 'vin' : 'err'}`} role="status" aria-live="assertive" data-testid="so-flash">
+            <span className="scan-flash-ic">{flash.kind === 'ok' ? '✓' : '!'}</span>
+            <span>{flash.text}</span>
+          </div>
+        )}
+
+        <div className="scanout-stats">
+          <div className="scanout-stat" data-testid="so-mine"><span className="scanout-num">{today ? today.myToday : '—'}</span><span className="scanout-lbl">You, today</span></div>
+          <div className="scanout-stat" data-testid="so-all"><span className="scanout-num">{today ? today.outToday : '—'}</span><span className="scanout-lbl">Everyone, today</span></div>
+          <div className="scanout-stat" data-testid="so-orders" title={sx?.read_at ? `Shopify orders last read ${when(sx.read_at)}` : undefined}>
+            <span className="scanout-num">{sx?.pairs == null ? '—' : sx.pairs}</span><span className="scanout-lbl">Pairs ordered today</span>
+          </div>
+          <div className={`scanout-stat${fails.length ? ' bad' : ''}`}><span className="scanout-num">{fails.length}</span><span className="scanout-lbl">Errors</span></div>
+        </div>
+        {gap != null && (sx.pairs > 0 || (today?.outToday || 0) > 0) && (
+          <p className="muted sm so-gap" data-testid="so-gap">
+            {gap > 0 ? <><b>{gap}</b> pair{gap === 1 ? '' : 's'} ordered today {gap === 1 ? 'has' : 'have'} not been scanned out yet.</>
+              : gap < 0 ? <><b>{-gap}</b> more pair{gap === -1 ? '' : 's'} scanned out today than Shopify has orders for today (orders from earlier days, or a sale that did not reach Shopify).</>
+                : <>Every pair ordered today has been scanned out.</>}
+            {' '}These are two totals side by side, in EST. No order is matched to a pair.
+          </p>
+        )}
+
+        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
+          <input ref={inputRef} autoFocus autoCapitalize="characters" autoCorrect="off" aria-label="Scan a sticker"
+            placeholder="Scan the sticker (SBM-…)" value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
+          <button className="btn primary" disabled={busy}>Scan out</button>
+          <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}</button>
+        </form>
+        {showCam && (
+          <Suspense fallback={<p className="muted">Loading camera…</p>}>
+            <CameraScanner continuous mode="vin" onDetected={scan} onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
+          </Suspense>
+        )}
+        {error && <div className="error mt">{error}</div>}
+        <p className="muted sm mt">Scan the sticker on <b>every pair that leaves</b>, as you pack it. Each scan is saved at once and the pair is marked <b>Shipped</b>. Scanned the wrong pair? Tap <b>Undo</b>.</p>
+      </div>
+
+      <div className="batch-bar">
+        <button className="btn ghost" onClick={onHome}>← Home</button>
+        <div className="batch-totals"><b>{today ? today.myToday : 0}</b> scanned out by you today</div>
+        <button className="btn ghost" disabled={busy || !lastMine} onClick={() => undo(lastMine)} data-testid="so-undo-last"
+          title={lastMine ? `Take back ${lastMine.vin}` : `Nothing to take back (your own scans, for ${today?.undoMinutes || 30} minutes)`}>↶ Undo last</button>
+      </div>
+
+      {fails.length > 0 && (
+        <div className="card scanout-fails" data-testid="so-fails">
+          <div className="scanout-fails-head">
+            <b>{fails.length} scan{fails.length === 1 ? '' : 's'} not saved</b>
+            <button className="btn ghost sm" onClick={() => setFails([])}>Clear</button>
+          </div>
+          {fails.slice(0, 25).map((f) => (
+            <div className="scanout-fail" key={f.key}>
+              <span className="vin">{f.code}</span>
+              <span className="muted sm">{f.reason}</span>
+              <span className="muted sm scanout-fail-t">{estTime(f.at)}</span>
+            </div>
+          ))}
+          {fails.length > 25 && <div className="muted sm">+ {fails.length - 25} older</div>}
+        </div>
+      )}
+
+      <div className="card" data-testid="so-list">
+        <div className="so-head">
+          <b>{everyone ? 'Scanned out today, everyone' : 'Scanned out today, by you'}</b>
+          {admin && <button className="btn ghost sm" onClick={() => setEveryone((v) => !v)}>{everyone ? 'Only mine' : 'Everyone'}</button>}
+        </div>
+        {!today ? <p className="muted sm">Loading…</p>
+          : !rows.length ? <p className="muted sm">Nothing scanned out yet today.</p>
+            : rows.map((r) => (
+              <div className={`so-row${r.undone_at ? ' so-row--undone' : ''}`} key={r.id}>
+                <span className="vin">{r.vin}</span>
+                <span className="so-row-shoe">{r.name || r.sku || '—'}{r.size ? ` · US ${r.size}` : ''}{r.sku && r.name ? <span className="muted sm"> · {r.sku}</span> : null}</span>
+                <span className="muted sm">{estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.undone_at ? ' · taken back' : ''}</span>
+                {canUndo(r) ? <button className="btn ghost sm" disabled={busy} onClick={() => undo(r)}>Undo</button> : <span />}
+              </div>
+            ))}
+        {today && today.people.length > 1 && (
+          <p className="muted sm mt">By person today: {today.people.map((p) => `${p.who} ${p.pairs}`).join(' · ')}</p>
+        )}
+      </div>
+    </div>
+  );
+}

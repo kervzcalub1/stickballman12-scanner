@@ -20115,3 +20115,146 @@ export async function listItemsForStyleKeys(keys) {
               WHERE regexp_replace(c, '[^A-Z0-9]', '', 'g') = ANY(${list}::text[]))
      ORDER BY i.created_at, i.id`;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Scan Out (docs/context/scan-out.md): a pair leaves the building. One scan = one small
+// transaction; there is no "submit" for a dead phone to lose. The pair goes to `shipped`
+// (terminal: out of sellable stock, listing flags cleared, exactly as Mark Shipped does it) and
+// a `scan_outs` row keeps who / when / what it was before, so the scan can be undone exactly.
+// ---------------------------------------------------------------------------------------------
+export const SCAN_OUT_UNDO_MINUTES = 30;   // how long the person who scanned may take it back
+// What a scan may take out — an explicit list, checked under the row lock (Codex review,
+// 2026-12-17): stock on hand (`in_stock`, `needs_shelf`), a pair already marked `sold` or
+// `pre_sold` (they ship like any other), and a `missing` / "Probably Sold" pair that is in fact
+// in someone's hand and leaving (kept on record as prev_status = 'missing').
+export const SCAN_OUT_ALLOWED = ['in_stock', 'needs_shelf', 'sold', 'pre_sold', 'missing'];
+// Everything else is refused with what to do. A status not named here gets the last sentence.
+const SCAN_OUT_REFUSED = {
+  box_swap: 'This pair is waiting for its box (Box swap). It has no sticker of its own yet: finish the box swap first.',
+  used: 'This is an empty shoe box that was already used on a pair. It is not a pair of shoes.',
+  issue: 'This pair is held by an open inbound issue. It is not for sale: set it aside, PH resolves it on Inbound Issues.',
+  no_box: 'This pair has no box and is not for sale. Do not ship it: take it to the No Box area, or give it a box first (No Box / Not Ready).',
+  returned: 'This pair is marked Returned. Do not ship it: a lead checks it back into stock first (Inventory → Edit status).',
+};
+const scanOutRefusal = (status) => SCAN_OUT_REFUSED[status]
+  || `This pair's status is “${String(status || '').replace(/_/g, ' ')}”, which Scan Out does not ship. Set it aside and tell a lead.`;
+const SCAN_OUT_COLS = `id, item_id, vin, sku, size, name, prev_status, username, user_name, created_at, undone_at, undone_by`;
+
+/**
+ * Scan one pair out. -> { scan, item }  |  { notFound }  |  { refused: sentence }  |
+ * { already: { at, by } } (it is shipped: who scanned it out and when, if a scan did it).
+ */
+export async function scanOutPair({ vin, who }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [it] } = await client.query(
+      `SELECT i.id, i.vin, i.name, i.sku, i.size, i.status, i.image_url, i.location_code,
+              i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify, b.kind
+         FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+        WHERE i.vin = $1 FOR UPDATE OF i`, [vin]);
+    if (!it) { await client.query('ROLLBACK'); return { notFound: true }; }
+    if (it.kind === 'boxes') { await client.query('ROLLBACK'); return { refused: 'That sticker is on an empty shoe box, not on a pair of shoes.' }; }
+    if (it.status === 'shipped') {
+      const { rows: [last] } = await client.query(
+        `SELECT created_at, coalesce(user_name, username) AS by FROM scan_outs
+          WHERE item_id = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1`, [it.id]);
+      await client.query('ROLLBACK');
+      // `viaScan` false = it is Shipped, but not by this page (Mark Shipped, Inventory, a sale sync).
+      return { already: { at: last?.created_at || null, by: last?.by || null, viaScan: !!last }, item: it };
+    }
+    if (!SCAN_OUT_ALLOWED.includes(it.status)) { await client.query('ROLLBACK'); return { refused: scanOutRefusal(it.status), status: it.status }; }
+    const flags = { added_to_intel_inv: !!it.added_to_intel_inv, synced_alias: !!it.synced_alias, synced_stockx: !!it.synced_stockx, synced_shopify: !!it.synced_shopify };
+    await client.query(
+      `UPDATE items SET status = 'shipped', updated_at = now(), added_to_intel_inv = false,
+              synced_alias = false, synced_stockx = false, synced_shopify = false WHERE id = $1`, [it.id]);
+    const by = who?.name || who?.username || null;
+    await client.query(
+      `INSERT INTO item_events (item_id, type, details, created_by) VALUES
+         ($1, 'status_change', $2::jsonb, $4), ($1, 'ph_update', $3::jsonb, $4)`,
+      [it.id, JSON.stringify({ status: 'shipped', from: it.status, scanOut: true }),
+        JSON.stringify({ text: cascadeTextFor('shipped'), soldCascade: true }), by]);
+    const { rows: [scan] } = await client.query(
+      `INSERT INTO scan_outs (item_id, vin, sku, size, name, prev_status, prev_flags, username, user_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) RETURNING ${SCAN_OUT_COLS}`,
+      [it.id, it.vin, it.sku, it.size, it.name, it.status, JSON.stringify(flags), who?.username || null, who?.name || null]);
+    await client.query('COMMIT');
+    return { scan, item: { ...it, status: 'shipped' } };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Take a scan-out back: the pair returns to exactly what it was (status + listing flags).
+ * Only the LATEST scan of a pair, only while the pair is still shipped, and for a non-admin
+ * only their own scan within SCAN_OUT_UNDO_MINUTES. Past that window (admins) the status comes
+ * back and the listing flags stay clear.
+ * -> { scan, restored: status, flagsRestored } | { missing } | { denied: sentence }
+ */
+export async function undoScanOut({ id, who, admin = false }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [sc] } = await client.query(
+      `SELECT s.*, (s.created_at < now() - ($2 || ' minutes')::interval) AS too_old FROM scan_outs s WHERE s.id = $1 FOR UPDATE`, [id, String(SCAN_OUT_UNDO_MINUTES)]);
+    const deny = async (denied) => { await client.query('ROLLBACK'); return { denied }; };
+    if (!sc) { await client.query('ROLLBACK'); return { missing: true }; }
+    if (sc.undone_at) return deny('That scan was already taken back.');
+    if (!admin && sc.username !== (who?.username || null)) return deny('Only the person who scanned this pair out, or an admin, can take it back.');
+    if (!admin && sc.too_old) return deny(`That scan is more than ${SCAN_OUT_UNDO_MINUTES} minutes old. Ask an admin to take it back.`);
+    const { rows: [it] } = await client.query(`SELECT id, status FROM items WHERE id = $1 FOR UPDATE`, [sc.item_id]);
+    if (!it) return deny('That pair is no longer in the system.');
+    if (it.status !== 'shipped') return deny('That pair is not marked shipped any more, so there is nothing to take back.');
+    const { rows: [newer] } = await client.query(`SELECT 1 FROM scan_outs WHERE item_id = $1 AND id > $2 AND undone_at IS NULL LIMIT 1`, [sc.item_id, sc.id]);
+    if (newer) return deny('This pair was scanned out again after that scan. Take the newer scan back first.');
+    // The listing flags come back only inside the undo window: nothing can have changed a
+    // shipped pair's listings in half an hour. An admin taking back an OLD scan gets the status
+    // back and the flags left clear - what the stores hold by then is unknown, so PH re-lists.
+    const f = sc.too_old ? {} : (sc.prev_flags || {});
+    await client.query(
+      `UPDATE items SET status = $2, updated_at = now(), added_to_intel_inv = $3, synced_alias = $4,
+              synced_stockx = $5, synced_shopify = $6 WHERE id = $1`,
+      [it.id, sc.prev_status, !!f.added_to_intel_inv, !!f.synced_alias, !!f.synced_stockx, !!f.synced_shopify]);
+    const by = who?.name || who?.username || null;
+    await client.query(
+      `INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'status_change', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ status: sc.prev_status, from: 'shipped', undoScanOut: true }), by]);
+    const { rows: [scan] } = await client.query(
+      `UPDATE scan_outs SET undone_at = now(), undone_by = $2 WHERE id = $1 RETURNING ${SCAN_OUT_COLS}`, [sc.id, by]);
+    await client.query('COMMIT');
+    return { scan, restored: sc.prev_status, flagsRestored: !sc.too_old };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Today (EST) on the Scan Out page: this person's scans (newest first), how many pairs went out
+ * today by person, and how many pairs Shopify's orders of today cover - two totals to hold side
+ * by side, never a match of an order to a pair. `all` = every person's rows (admins).
+ */
+export async function scanOutToday({ username = null, all = false } = {}) {
+  const TODAY = `(created_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date`;
+  const [mine, people, [orders]] = await Promise.all([
+    rawQuery(`SELECT ${SCAN_OUT_COLS}, (created_at >= now() - ($3 || ' minutes')::interval) AS fresh
+                FROM scan_outs WHERE ${TODAY} AND ($1::boolean OR username = $2) ORDER BY id DESC LIMIT 300`,
+      [all, username, String(SCAN_OUT_UNDO_MINUTES)]),
+    rawQuery(`SELECT coalesce(max(user_name), username, '—') AS who, username, count(*)::int AS pairs, max(created_at) AS last_at
+                FROM scan_outs WHERE ${TODAY} AND undone_at IS NULL GROUP BY username ORDER BY 3 DESC`),
+    // One entry in `lines` is one pair on the order (shopify_order_index, the all-channel feed).
+    rawQuery(`SELECT coalesce(sum(jsonb_array_length(coalesce(lines, '[]'::jsonb))), 0)::int AS pairs, count(*)::int AS orders, max(updated_at) AS read_at
+                FROM shopify_order_index
+               WHERE cancelled_at IS NULL
+                 AND (ordered_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date`).catch(() => [{ pairs: null, orders: null, read_at: null }]),
+  ]);
+  const outToday = people.reduce((n, p) => n + p.pairs, 0);
+  return {
+    mine: mine.map((r) => ({ ...r, id: Number(r.id) })), people, outToday,
+    myToday: people.find((p) => p.username === username)?.pairs || 0,
+    shopify: orders || { pairs: null, orders: null, read_at: null },
+    undoMinutes: SCAN_OUT_UNDO_MINUTES,
+  };
+}

@@ -4844,6 +4844,29 @@ await sql(`
    WHERE status = 'running' AND id <> (SELECT max(id) FROM existing_check_runs WHERE status = 'running')`);
 await sql(`CREATE UNIQUE INDEX IF NOT EXISTS existing_check_runs_one_running ON existing_check_runs ((1)) WHERE status = 'running'`);
 
+/* ---- Scan Out (docs/context/scan-out.md, 2026-12-17) ----
+   One row per pair scanned OUT of the building. The pair itself goes to `shipped`; this row is
+   who / when, and what the pair was before, so a wrong scan can be undone exactly (status and
+   the four listing flags). `undone_at` set = that scan was taken back. */
+await sql(`
+  CREATE TABLE IF NOT EXISTS scan_outs (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    item_id       BIGINT NOT NULL,
+    vin           TEXT NOT NULL,
+    sku           TEXT,
+    size          TEXT,
+    name          TEXT,
+    prev_status   TEXT NOT NULL,
+    prev_flags    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    username      TEXT,
+    user_name     TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    undone_at     TIMESTAMPTZ,
+    undone_by     TEXT
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS scan_outs_created_idx ON scan_outs (created_at DESC)`);
+await sql(`CREATE INDEX IF NOT EXISTS scan_outs_item_idx ON scan_outs (item_id, id DESC)`);
+
 const LIVE_TABLES = [
   'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
@@ -4871,7 +4894,7 @@ const LIVE_TABLES = [
   'cancellations', 'cancellation_photos', 'cancellation_events',
   'inbound_issues', 'inbound_issue_events', 'order_merchants',
   'stock_counts', 'stock_check_scans',
-  'recounts', 'recount_scans',
+  'recounts', 'recount_scans', 'scan_outs',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',

@@ -8871,6 +8871,16 @@ dt .pr-when { display: block; }
 /* New Inventory: the tick that puts a row in the II file (PHTeam.jsx, canIi). */
 input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; margin: 0 10px 0 0; vertical-align: middle; accent-color: var(--primary); cursor: pointer; flex: none; }
 
+/* Scan Out (ScanOut.jsx): today's list, one pair a row. */
+.so-gap { margin: 10px 0 14px; }
+.so-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.so-row { display: grid; grid-template-columns: minmax(150px, auto) 1fr auto auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.so-row:last-of-type { border-bottom: 0; }
+.so-row-shoe { min-width: 0; overflow-wrap: anywhere; }
+.so-row--undone { opacity: 0.5; }
+.so-row--undone .vin { text-decoration: line-through; }
+@media (max-width: 768px) { .so-row { grid-template-columns: 1fr auto; } .so-row-shoe { grid-column: 1 / -1; } }
+
 /* 1IDs scanned but not on a pair: stays until dismissed (a flash is gone with the next scan). */
 .scan-missed { margin-top: 8px; padding: 10px 12px; border: 1px solid #c0504d; border-radius: 10px; background: rgba(192,80,77,.14); font-size: 13.5px; display: flex; flex-direction: column; gap: 4px; }
 .scan-missed .btn { align-self: flex-start; margin-top: 4px; }

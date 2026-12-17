@@ -5,7 +5,7 @@ import { CARD_WORDS } from './sheinWords.js';
 
 // Top-level pages are reflected in the URL path so a refresh restores the page
 // (and pages are linkable). Sub-state (open item, wizard step) stays in memory.
-export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs'];
+export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'scan-out', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs'];
 // No Box lives at /no-box (and /no-box/box-swap, /no-box/print-box-labels — no-box.md);
 // the old /nobox still opens it.
 const PATH_ALIAS = { nobox: 'no-box' };
@@ -189,8 +189,9 @@ export const HOME_SECTIONS = [
     { key: 'box-stock', icon: '🗃️', title: 'Empty Box Stock', sub: 'Spare shoe boxes on hand — find one that fits a pair' },
   ] },
   { title: 'Sell & Ship', accent: 'shipping', cards: [
-    { key: 'sold', icon: '💰', title: 'Mark Sold', sub: 'Scan VINs to mark sold (delists from all stores)' },
-    { key: 'shipped', icon: '📦', title: 'Mark Shipped', sub: 'Scan VINs to mark shipped' },
+    // One page in place of Mark Sold + Mark Shipped (2026-12-17, scan-out.md). Those two
+    // pages still open at /sold and /shipped; they are no longer on Home.
+    { key: 'scan-out', icon: '📦', title: 'Scan Out', sub: 'Scan the sticker on every pair that leaves — saved at once, with Undo' },
     { key: 'cancellations', icon: '🛑', title: 'Order Cancellations', sub: 'Orders sent to cancel — photo on Telegram, recorded with the shoe, by platform and day' },
   ] },
   { title: 'On the Way', accent: 'listing', cards: [

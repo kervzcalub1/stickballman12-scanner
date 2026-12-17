@@ -67,7 +67,8 @@ Move-to-shelf scanner** instead of a doomed status write. `getItemStatesByVins`
 - Inventory: per-group dropdown or bulk **Edit status** → `bulk-status.js`.
 - Inventory **Move to shelf** (per SKU-group or per selected VINs) → `shelve.js`.
 - No Box: "Box found → With Box" (`box-found.js`) or other status (`event.js`).
-- Mark Sold / Mark Shipped: `StatusScanPage` scans VINs → `bulk-status.js`.
+- **Scan Out** (`/scan-out`, `scan-out.md`): one scan → `shipped`, saved at once, with Undo. The Home card since 2026-12-17.
+- Mark Sold / Mark Shipped: `StatusScanPage` scans VINs → `bulk-status.js` (still at `/sold`, `/shipped`; no Home card any more).
 - Every change writes an `item_events` row (audit trail).
 
 ## Bulk scan-out (`/shipped`, `/sold` — `StatusScanPage`)

@@ -66,6 +66,27 @@ the newest line still short one, matching what the hand is doing — and both `b
 and the highlighted row read it, so **the screen can never point at a different pair than
 the scan hits**.
 
+**Fast scanning: a 1ID belongs to the shoe scanned JUST BEFORE it (2026-12-16).** The floor
+scans shoe, 1ID, shoe, 1ID faster than the catalogue answers. Until now a 1ID scanned while
+its shoe was still "Scanning…" went on an OLDER pair short a sticker (or was refused in a
+flash nobody saw), and every sticker after it was one shoe out of step. Rules now, ordinary
+(not pre-sell) shipments:
+- **Held on the scan.** `pickStickerSlot` returns `{ queue: lineKey }` while `lastPairRef` is
+  pending; `bindSticker` keeps the 1ID on that placeholder line (`queuedVins`, mirrored in
+  `queuedRef` because the placeholder may not be drawn yet when the gun sends the 1ID) and the
+  lookup's resolve puts it on the pair that scan became — new line, merged size row or red
+  "not found" line alike. If the lookup answered between the scan and the state update, the
+  update puts it straight on the landed pair. One 1ID per shoe scan: a second is refused.
+- **The pair just scanned comes first** (`lastPairRef`, any shoe/size) before "first row short
+  one" — a size above it that missed its sticker no longer takes this pair's.
+- **Bind first, check after** (`checkAfter`): the 1ID is on the row at once and `checkVin`
+  runs behind it; a used / voided sticker is taken back off out loud. Nothing waits on the
+  network between scan and bind. (Pre-sell shipments keep their own path, unchanged.)
+- **Nothing is dropped silently**: a 1ID that did not go on a pair (no shoe scanned, shoe
+  already has one, used, voided, already in the batch) stays in a red list on the step
+  (`missedStickers`, `[data-scan-missed]`) until "OK, seen".
+Test: `e2e/receiving-fast-scan-order.spec.js` (lookups delayed 1.5 s; second shoe answering first).
+
 **Receiving against a PO is one beat, not two** (added 2026-08-20). The manifest checklist
 replaces the rapid-scan bar entirely, so raw mode used to block Review with "scan a 1ID
 onto the 1 highlighted line" on a screen that had no scanner and no highlight — a dead end

@@ -99,6 +99,20 @@ claim), and a pair with an issue that is **not** ticked keeps today's hold.
   one off). Front end only: the payload is the same `issues[].vins`, so one held pair case
   per 1ID as before. Only pairs that already have a 1ID in the cart can be found (pre-printed
   stickers, PO checklists) — same limit as the picker. Test: `e2e/receiving-issue-scan-pair.spec.js`.
+- **Step 4 pair rules after the Codex review (2026-12-16).** (1) **One pair, one Step 4 issue**: a pair
+  ticked/scanned on one issue is disabled in every other issue's tick list ("already on another issue"),
+  and the server gives a 1ID to the FIRST issue that names it (`assignIssueVins`, shared in
+  `src/lib/inboundIssues.js`) — never two cases for one pair. (2) A problem that **opens no case**
+  (`box_no_lid`) holds nobody: choosing it takes the pairs off the issue and the row says so; the client
+  no longer sends `vins` for it. (3) **Pairs with no 1ID yet** (rare: the cart normally reserves a 1ID per pair up front; pre-sell pairs held with no 1ID are the real case) can't be
+  named: a "Mismatched" / "Damaged pair" issue with no pair ticked then shows a warning and is REFUSED
+  until the inbounder picks WHICH shoe + size it is ("Which pair has no 1ID?", `noVinPair`; written into the case description as "Pair with NO 1ID yet, put aside: SKU · size") — saving a pair problem that holds nobodythat holds nobody
+  is always a said-out-loud choice, also when the cart has no 1IDs at all (`pairsMissing` no longer needs any).
+  (4) `findUnitByCode`: the "last digits" match is **3–8 digits only**; anything else must be the whole
+  1ID (a UPC, a link or a letters+digits tail never picks a pair). (5) Both commit endpoints cap a
+  save at `MAX_ISSUES_PER_SAVE` (60) issue rows. (6) **A named pair that leaves the cart** (count lowered,
+  size row removed, 1ID swapped) stays on the issue, marked "no longer in this box", and the save is
+  REFUSED until the inbounder taps "Take it off" — it never quietly becomes a whole-delivery case.
 - **Inventory → 🚫 Not sellable** beside Remove pairs (ticked pairs, or the row's only pair):
   `POST /api/inbound-issues/unsellable {vins, note}` (warehouse + PH). Unlike Remove pairs
   the pair is NOT deleted — its PO's received count and reconciliation do not move; it is

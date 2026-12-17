@@ -3,7 +3,7 @@
 // issue", then find the pair in a list of every 1ID in the box.
 import { test, expect } from '@playwright/test';
 import { loginAs } from './helpers/auth.js';
-import { findUnitByCode } from '../src/lib/inboundIssues.js';
+import { findUnitByCode, assignIssueVins, issueHoldingVin } from '../src/lib/inboundIssues.js';
 import { stubClaimUploads, shootClaim } from './helpers/claimPhotos.js';
 import pg from 'pg';
 
@@ -44,6 +44,25 @@ test('a code finds its pair: the whole 1ID, or the end of exactly one', () => {
   expect(findUnitByCode(units, '9999')).toEqual({ unit: null, why: 'none' });
   expect(findUnitByCode(units, '04')).toEqual({ unit: null, why: 'many' });   // too short to mean one pair
   expect(findUnitByCode(units, '')).toEqual({ unit: null, why: 'empty' });
+  // Only DIGITS read off a sticker count as "the end of a 1ID": a box barcode, a link or a
+  // letters-and-digits tail that happens to end like a pair must never pick it.
+  expect(findUnitByCode(units, 'R-035604')).toEqual({ unit: null, why: 'none' });
+  expect(findUnitByCode(units, 'https://x.test/p/035604')).toEqual({ unit: null, why: 'none' });
+  expect(findUnitByCode([{ vin: 'SBM-261216-000123' }], '261216000123')).toEqual({ unit: null, why: 'none' });   // a 12-digit UPC
+  expect(findUnitByCode([{ vin: 'SBM-261216-000123' }], '0123').unit.vin).toBe('SBM-261216-000123');
+});
+
+test('one pair, one Step 4 case: the first issue that names a 1ID keeps it', () => {
+  const rows = [
+    { type: 'damaged_pair', vins: ['sbm-r-1', 'SBM-R-2', 'SBM-R-1'] },
+    { type: 'mismatched', vins: ['SBM-R-2', 'SBM-R-3', 'SBM-R-9'] },
+    { type: 'box_no_lid', vins: ['SBM-R-4'] },          // opens no case -> holds nobody
+    { type: 'other' },
+  ];
+  expect(assignIssueVins(rows, (v) => v !== 'SBM-R-9')).toEqual([['SBM-R-1', 'SBM-R-2'], ['SBM-R-3'], [], []]);
+  const issues = [{ key: 1, vins: ['A'] }, { key: 2, vins: [] }];
+  expect(issueHoldingVin(issues, 'A', 2).key).toBe(1);
+  expect(issueHoldingVin(issues, 'A', 1)).toBeNull();
 });
 
 test('scanning a 1ID on the Issues step starts the problem on that pair', async ({ page }) => {
@@ -110,6 +129,22 @@ test('scanning a 1ID on the Issues step starts the problem on that pair', async 
   await page.locator('.issue-row').nth(1).getByRole('button', { name: `Take ${stickers[0]} off this issue` }).click();
   await expect(page.locator('.issue-row').nth(1).locator('.issue-on-chip')).toHaveCount(0);
 
+  // The tick list of ANOTHER issue can't take a pair that already has one (one pair, one case).
+  await page.getByRole('button', { name: '+ Add issue' }).click();
+  const third = page.locator('.issue-row').nth(2);
+  await third.getByRole('button', { name: 'Is it about certain pairs? Pick them…' }).click();
+  const takenRow = third.locator('.ii-pairpick-row', { hasText: stickers[1] });
+  await expect(takenRow).toContainText('already on another issue');
+  await expect(takenRow.locator('input')).toBeDisabled();
+  // A problem that opens no case holds nobody: the pair comes off and the row says so.
+  await third.locator('.ii-pairpick-row', { hasText: stickers[0] }).locator('input').check();
+  await expect(third.locator('.issue-on-chip')).toHaveCount(1);
+  await third.locator('select').first().selectOption('box_no_lid');
+  await expect(third.locator('.issue-on-chip')).toHaveCount(0);
+  await expect(third.locator('[data-issue-nohold]')).toContainText('does not hold a pair');
+  await third.locator('button.remove').click();
+  await expect(page.locator('.issue-row')).toHaveCount(2);
+
   // The same 1ID scanned twice never makes a second issue on that pair.
   await field.fill(stickers[1]);
   await field.press('Enter');
@@ -129,14 +164,33 @@ test('scanning a 1ID on the Issues step starts the problem on that pair', async 
   await expect(page.locator('.issue-row')).toHaveCount(1);
   await page.locator('.issue-row').first().getByPlaceholder('Description').fill('sole separated, e2e scanned pair');
   await shootClaim(page, ['label', 'pairs', 'slip']);
+
+  // The named pair leaves the box (count lowered on Review): the issue must NOT quietly save
+  // as a problem about the whole delivery with nobody held. Refused until it is taken off.
+  await page.getByRole('button', { name: '← Back' }).click();
+  await expect(page.getByText('Review (2 units')).toBeVisible();
+  await page.locator('.qty-stepper.sm button').first().click();
+  await expect(page.getByText('Review (1 unit')).toBeVisible();
+  await page.getByRole('button', { name: 'Next →' }).click();
+  const only = page.locator('.issue-row').first();
+  await expect(only.locator('[data-issue-gone]')).toContainText(`${stickers[1]} is no longer in this box`);
+  await page.getByRole('button', { name: 'Finish batch' }).click();
+  await expect(page.locator('.error.mt')).toContainText('no longer in this box');
+  await only.getByRole('button', { name: 'Take it off' }).click();
+  await expect(only.locator('[data-issue-gone]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Finish batch' }).click();
+  await expect(page.locator('.error.mt')).toContainText('Tick which pair');
+  await only.locator('.ii-pairpick-row', { hasText: stickers[0] }).locator('input').check();
+
   await page.getByRole('button', { name: 'Finish batch' }).click();
   await page.getByRole('button', { name: 'Yes, commit' }).click();
   await expect(page.getByText(/^Batch .* saved$/)).toBeVisible({ timeout: 15_000 });
 
   const held = await q(`SELECT vin, status FROM items WHERE sku = $1 ORDER BY vin`, [SKU]);
-  expect(held.filter((r) => r.status === 'issue').map((r) => r.vin)).toEqual([stickers[1]]);
+  expect(held.map((r) => r.vin)).toEqual([stickers[0]]);
+  expect(held[0].status).toBe('issue');
   const cases = await q(`SELECT vin, type, scope FROM inbound_issues WHERE vin = ANY($1::text[])`, [stickers]);
   expect(cases).toHaveLength(1);
-  expect(cases[0]).toMatchObject({ vin: stickers[1], type: 'dirty', scope: 'pair' });
+  expect(cases[0]).toMatchObject({ vin: stickers[0], type: 'dirty', scope: 'pair' });
   // The pair is held by its case, its sibling is not.
 });

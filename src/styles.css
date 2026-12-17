@@ -6947,6 +6947,9 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .issue-vin-add-row input { flex: 1 1 200px; min-width: 0; }
 .issue-vin-add .ok-line { color: var(--ok); font-size: 13px; }
 .issue-vin-add .error.sm { font-size: 13px; }
+.ii-pairpick-row.taken { opacity: .55; cursor: not-allowed; }
+.issue-novin-ack { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; color: var(--text); cursor: pointer; }
+.issue-novin, .issue-nohold { flex-basis: 100%; width: 100%; margin-top: 6px; }
 .issue-on { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
 .issue-on-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px; background: rgba(224,143,143,.14); border: 1px solid var(--border); font-size: 13px; }
 .issue-on-chip .vin { white-space: nowrap; }

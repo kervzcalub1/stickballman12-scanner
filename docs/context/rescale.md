@@ -11,6 +11,35 @@ Two connected flows: warehouse rescales stock; PH requests a rescale (audit).
   `api/items/restock-done.js` (`markRestocked`) clears the flag → the unit drops
   off the worklist and behaves as normal inventory.
 
+### Rescale by 1ID on the warehouse screen (`/rescale`, 2026-12-17)
+Until December every rescale was a box-barcode scan (new stock → batch commit, a fresh VIN).
+The first big run of **1ID** scans (Alex, 12-17) met a wall at **Finish rescale**: every scanned
+pair had an empty **Set status…** box and Finish refused until each was picked by hand. Four
+things changed, all in `Receiving mode='rescale'` + `src/lib/rescale.js` + `api/_lib/rescale.js`:
+- **A scanned pair starts with the status it has now** (`rescanRow`). Two exceptions: **Probably
+  Sold (`missing`) → Needs Shelf** (it is in a hand, so it is not sold; same rule as a not-found
+  pair that turns up, `recount.md`), and a custom tag stays the custom tag. The row shows
+  "Now: …" beside the picker.
+- **"Set every pair to…"** above the list fills every row in one tap; a row can still be changed
+  on its own afterwards. **Sold / Shipped / Used are not offered** and the server refuses them
+  as a rescale target — a pair that leaves goes through Scan Out.
+- **A pair that can't be rescaled is refused AT THE SCAN** with what to do (`rescanRefusal`: sold,
+  shipped, used, in-store, old stock `existing`), and leaves a `scan_failures` row
+  (`rescale_refused`, screen `rescale`). It used to be accepted and only refused at Finish.
+- **Finish sends the list to `POST /api/items/rescale-bulk`** `{ units:[{vin,status}], reason }` →
+  `{ done, failed:[{vin,error}] }`, 100 pairs a request (server max 200). Each pair is tried on
+  its own: saved pairs leave the list at once, a refused one stays **with its reason on the
+  row**, nothing stops the rest. Before, it was one `items/rescale` call per pair in a loop
+  (limit 120 a minute, so a long list stopped halfway) and the first refusal threw with the
+  earlier pairs already saved and still on the list. The rescans now run **before** the
+  new-stock batch commit, so a failure can never leave a committed batch whose shoes are
+  still in the cart.
+- **The scanned list survives a refresh**: kept in `localStorage`
+  (`sbm.rescale.rescanned.<username>`), cleared when the list empties. Only the 1ID list — the
+  new-stock cart is still screen-only.
+- `items/rescale` (one pair) and `rescale-bulk` share `rescaleOne()`, so the rules can't drift.
+  E2E: `e2e/rescale-stock.spec.js`.
+
 ## PH request rescale → warehouse audit (reported vs actual)
 - **PH** submits via `RescaleRequestForm`: SKU (with **Search** → auto-fill name),
   sizes + qty (reported), current price, reason (mismatch | quantity | recount |

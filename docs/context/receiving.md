@@ -793,3 +793,26 @@ only link between an online order and a batch. Each hit says why: `matched_skus`
 (`SKU × pairs`, up to 6), `po_code`, `matched_oo` → the blue line under the row. The date /
 supplier / PO / audit filters and the PH-excluded kinds apply exactly as before.
 E2E: `e2e/inventory-alltime-batch-search.spec.js`.
+
+## A box for a batch that is already finished (2026-12-17)
+Jadielys scanned box 1 of PO-100160 (3 pairs) and was stopped at **Submit box**: "This batch is
+already finished — reopen it to add a box." (`add-box` 409). The batch (B-103124) had been
+finished on Dec 12 with box 1 still pending. Nothing on that screen reopens a batch, so the box
+went in as a separate batch with no order — the order read 3 pairs short.
+- **Said on step 1, before anything is scanned** (`finishedBatch` in `Receiving.jsx`): both ways
+  into a batch read its status — picking a purchase order whose batch exists
+  (`received_batch_id`) and box mode from the Batch page. A card says "<code> is already
+  finished…" with **Reopen <code>** (`POST /api/batches/set-status { status: 'open' }`, the Batch
+  page's own Reopen; any warehouse account). The batch finishes itself again on its last box.
+- **Nothing is scanned into it until then**: `openBoxSlot` (a box still to receive) and
+  `goStep2` (box mode) refuse with "Tap “Reopen <code>” above…".
+- **Safety net at Submit**: `add-box` / `sync-boxes` answer `code: 'batch_finished'`; the confirm
+  window then offers **Reopen the batch and submit this box** — the scanned box is not lost.
+- **Putting a box right that was already received as its own batch**: Merge page (superadmin),
+  source = the stray batch, target = the order's batch. Tried on the local copy 2026-12-17: the
+  pairs join the order (a source with no order is accepted). With no tracking number on the
+  source they arrive unboxed and the pending box stays "pending · 0"; if the source carries the
+  box's tracking number they land IN that box, which still reads pending until someone opens
+  **Edit box** and submits it.
+E2E: `e2e/receiving-finished-batch.spec.js`.
+

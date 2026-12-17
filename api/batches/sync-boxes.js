@@ -33,7 +33,7 @@ export default async function handler(req, res) {
   try {
     const found = await getBatchWithBoxes(batchId);
     if (!found || !SHIPMENT_KINDS.includes(found.batch.kind)) return send(res, 404, { ok: false, error: 'Batch not found.' });
-    if (found.batch.status !== 'open') return send(res, 409, { ok: false, error: 'This batch is already finished — reopen it to change boxes.' });
+    if (found.batch.status !== 'open') return send(res, 409, { ok: false, code: 'batch_finished', error: 'This batch is already finished — reopen it to change boxes.' });
     // A slot's label tie is kept only when its number agrees with that label
     // (resolveBoxLabel); on no PO there is nothing to tie to.
     for (const b of boxes) {

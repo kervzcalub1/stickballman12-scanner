@@ -416,6 +416,8 @@ export const api = {
   itemHistory: (vins) => get(`/api/items/history?vins=${encodeURIComponent((vins || []).join(','))}`),
   itemEvent: (vin, type, details) => post('/api/items/event', { vin, type, details }),
   rescaleItem: (vin, status, note, reason) => post('/api/items/rescale', { vin, status, note, reason }),
+  // The Rescale wizard's Finish: a slice of the scanned list in one request → { done, failed }.
+  rescaleBulk: (units, reason) => post('/api/items/rescale-bulk', { units, reason }),
   itemsQuery: (params) => get(`/api/items/query?${new URLSearchParams(params).toString()}`),
   noBoxList: (from, to) => get(`/api/items/no-box?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString()}`),
   // In-Store Listing worklist + per-store (Alias/StockX/Shopify) flag updates.

@@ -4,7 +4,8 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
-import { STATUSES } from '../statuses.js';
+import { statusLabel } from '../statuses.js';
+import { RESCALE_STATUSES, rescanRow, rescanRefusal, loadRescanned, saveRescanned, RESCALE_SLICE } from '../lib/rescale.js';
 import { TopBar, Modal, LabelSheet, PreferencesModal, Pager, PriceInput, RemoveUnitsModal } from '../components/common.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
@@ -155,7 +156,7 @@ function asMens(it, r) {
   };
 }
 
-export function Receiving({ mode = 'receiving', navBack, batchContext = null, onBatchDone, onOpenItem, onOpenReconcile, onHome, onSignOut }) {
+export function Receiving({ mode = 'receiving', user = null, navBack, batchContext = null, onBatchDone, onOpenItem, onOpenReconcile, onHome, onSignOut }) {
   const isRescale = mode === 'rescale';
   const isInstore = mode === 'instore';
   const [payCriteria, , , payCriteriaReady] = useCriteria({ onSignOut });
@@ -887,8 +888,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Keep only real stickers in a slot (drops the numbers that were reserved for printing).
   const keepRoll = (vins) => (vins || []).filter((x) => isRollVin(x || ''));
   // Rescale only: EXISTING units re-scanned by VIN — each updates its own record
-  // (no new VIN). { key, vin, name, sku, size, image, statusSel, custom }.
-  const [rescanned, setRescanned] = useState([]);
+  // (no new VIN). { key, vin, name, sku, size, image, cur, statusSel, custom, error }.
+  // Kept in this browser until Finish (src/lib/rescale.js): a refresh, a closed tab or a
+  // dead battery used to throw away every sticker scanned so far.
+  const [rescanned, setRescanned] = useState(() => (isRescale
+    ? loadRescanned(user?.username).map((r) => ({ ...r, key: cartKey++ })) : []));
+  useEffect(() => { if (isRescale) saveRescanned(user?.username, rescanned); }, [isRescale, rescanned, user?.username]);
+  const [rescanAll, setRescanAll] = useState('');   // the "Set every pair to…" picker
   const [openSizes, setOpenSizes] = useState(() => new Set()); // expanded size rows (item:size keys)
   const [issues, setIssues] = useState([]);   // manual shipment issues
   // The box problem behind this box's Box swap pairs (no-box.md "Box swap"): REQUIRED when
@@ -1166,7 +1172,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     if (rebuilt.length) setItems(rebuilt);
   }, [receivingPo, activeSlot, activeBox?.poBoxId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 1800); return () => clearTimeout(t); }, [flash]);
+  useEffect(() => { if (!flash || flash.sticky) return; const t = setTimeout(() => setFlash(null), 1800); return () => clearTimeout(t); }, [flash]);
 
   // Device Back button: close any open modal, else step back, else fall through
   // to the app (→ home). Returns true when it consumed the Back press.
@@ -1339,17 +1345,8 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     // to the rescanned list (its own record gets updated on finish; no new VIN).
     // UPC/SKU still fall through to the product lookup below (new/unlabeled stock).
     if (isRescale && isVinCode(c)) {
-      const vin = c.toUpperCase();
-      if (rescannedRef.current.some((r) => r.vin === vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
       setMBusy(true);
-      try {
-        const { item } = await api.itemLookup(vin);
-        setRescanned((arr) => [...arr, { key: cartKey++, vin: item.vin, name: item.name, sku: item.sku, size: item.size, image: item.image_url, statusSel: '', custom: '' }]);
-        setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''}` }); scanFeedback('added');
-      } catch (err) {
-        if (err.unauthorized) return onSignOut();
-        setMError(err.message); scanFeedback('dup');
-      } finally { setMBusy(false); }
+      try { await addRescanVin(c, setMError); } finally { setMBusy(false); }
       return;
     }
 
@@ -1843,16 +1840,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
 
     // Rescale: a VIN is an EXISTING unit — it updates its own record, no new VIN.
     if (isRescale && isVinCode(c)) {
-      const vin = c.toUpperCase();
-      if (rescannedRef.current.some((r) => r.vin === vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
-      try {
-        const { item } = await api.itemLookup(vin);
-        setRescanned((arr) => [...arr, { key: cartKey++, vin: item.vin, name: item.name, sku: item.sku, size: item.size, image: item.image_url, statusSel: '', custom: '' }]);
-        setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''}` }); scanFeedback('added');
-      } catch (err) {
-        if (err.unauthorized) return onSignOut();
-        setError(err.message); scanFeedback('dup');
-      }
+      await addRescanVin(c, setError);
       return;
     }
 
@@ -2322,6 +2310,39 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   const setRescannedStatus = (key, statusSel) => setRescanned((arr) => arr.map((r) => (r.key === key ? { ...r, statusSel } : r)));
   const setRescannedCustom = (key, custom) => setRescanned((arr) => arr.map((r) => (r.key === key ? { ...r, custom } : r)));
   const removeRescanned = (key) => setRescanned((arr) => arr.filter((r) => r.key !== key));
+  // One tap for the whole list — the status is the same for nearly every pair of a rescale.
+  const setAllRescanned = (statusSel) => {
+    setRescanAll(statusSel);
+    if (statusSel) setRescanned((arr) => arr.map((r) => ({ ...r, statusSel, custom: '' })));
+  };
+  // Rescale: a scanned 1ID is an EXISTING pair. Refused HERE, with the reason, when it
+  // can't be rescaled (sold, shipped, in-store, old stock) — it used to be accepted and
+  // only refused at Finish, after everything else had been scanned. Its status starts
+  // as the one it has now, so nothing has to be picked unless something changed.
+  async function addRescanVin(code, setErr) {
+    const vin = String(code).trim().toUpperCase();
+    if (rescannedRef.current.some((r) => r.vin === vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
+    try {
+      const { item } = await api.itemLookup(vin);
+      const no = rescanRefusal(item);
+      if (no) {
+        // Said beside the scan field and left there until the next scan: with a long list
+        // the error line at the foot of the page is far off the screen.
+        setErr(''); setFlash({ type: 'refused', text: no, sticky: true }); scanFeedback('dup');
+        api.scanFailure({ code: vin, reason: 'rescale_refused', detail: no.slice(0, 200), screen: 'rescale' });
+        return;
+      }
+      if (rescannedRef.current.some((r) => r.vin === item.vin)) { setFlash({ type: 'dup', text: `Already added · ${item.vin}` }); scanFeedback('dup'); return; }
+      const row = { ...rescanRow(item), key: cartKey++ };
+      rescannedRef.current = [...rescannedRef.current, row];
+      setRescanned((arr) => [...arr, row]);
+      setErr('');
+      setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''}` }); scanFeedback('added');
+    } catch (err) {
+      if (err.unauthorized) return onSignOut();
+      setErr(''); setFlash({ type: 'refused', text: `${err.message} Not added — check the sticker and scan again.`, sticky: true }); scanFeedback('dup');
+    }
+  }
 
   // Tracking photo → barcode decode (zxing) → OCR digits (Tesseract) fallback.
   async function onTrackingFile(e) {
@@ -2620,13 +2641,15 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   })();
   const rescaledCount = rescanned.length; // existing units re-scanned by VIN (rescale only)
 
-  // Rescale finish: allow new stock and/or rescanned VINs, and require a status
-  // on every rescanned unit (the warehouse picks it — no auto-default).
+  // Rescale finish: allow new stock and/or rescanned VINs. Every rescanned pair has a
+  // status already (the one it had when scanned); only a row somebody blanked, or an
+  // empty custom tag, can stop this — and the message says how many and where.
   function startRescaleFinish() {
     setError('');
     if (!items.length && !rescanned.length) { setError('Scan at least one item or VIN.'); return; }
     if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; }
-    if (rescanned.some((r) => !effRescaleStatus(r))) { setError('Pick a status for every rescanned unit.'); return; }
+    const noStatus = rescanned.filter((r) => !effRescaleStatus(r)).length;
+    if (noStatus) { setError(`${noStatus} rescanned pair${noStatus === 1 ? ' has' : 's have'} no status (marked in red). Pick it on the row — or use “Set every pair to…” above the list to fill them all in one tap.`); return; }
     setShowConfirm(true);
   }
   // Shoes received without a box are auto-listed as shipment issues: "SKU Size — No box".
@@ -2997,6 +3020,34 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         return;
       }
 
+      // Rescale: existing units scanned by VIN → update each item's OWN history
+      // (a 'rescaled' event + the picked status). No new VIN is minted.
+      // ONE request per slice of the list, each pair tried on its own (items/rescale-bulk):
+      // the saved ones leave the list at once, a refused one stays with its reason, and
+      // nothing stops the rest. This runs BEFORE the new-stock batch below, so a failure
+      // here can never leave a committed batch whose shoes are still in the cart.
+      let rescaledDone = 0;
+      const rescaleFailed = new Map();
+      if (isRescale && rescanned.length) {
+        const reasonLabel = header.origin === 'other'
+          ? effectiveOrigin
+          : (RESCALE_REASONS.find(([v]) => v === header.origin)?.[1] || effectiveOrigin);
+        try {
+          for (let i = 0; i < rescanned.length; i += RESCALE_SLICE) {
+            const slice = rescanned.slice(i, i + RESCALE_SLICE);
+            const r = await api.rescaleBulk(slice.map((x) => ({ vin: x.vin, status: effRescaleStatus(x) })), reasonLabel);
+            const ok = new Set(r.done || []);
+            const bad = new Map((r.failed || []).map((f) => [f.vin, f.error]));
+            bad.forEach((v, k) => rescaleFailed.set(k, v));
+            rescaledDone += ok.size;
+            setRescanned((arr) => arr.filter((x) => !ok.has(x.vin)).map((x) => (bad.has(x.vin) ? { ...x, error: bad.get(x.vin) } : x)));
+          }
+        } catch (err) {
+          if (rescaledDone && !err.unauthorized) err.message = `${err.message} — ${rescaledDone} pair${rescaledDone === 1 ? ' was' : 's were'} saved and taken off the list. Press Finish rescale again for the rest.`;
+          throw err;
+        }
+      }
+
       // --- Single batch (existing flow): commit a whole batch ---------------
       if (items.length) {
         const payload = {
@@ -3011,19 +3062,6 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         batchRes = await api.batchCommit(payload);
       }
 
-      // Rescale: existing units scanned by VIN → update each item's OWN history
-      // (a 'rescaled' event + the picked status). No new VIN is minted.
-      let rescaledDone = 0;
-      if (isRescale && rescanned.length) {
-        const reasonLabel = header.origin === 'other'
-          ? effectiveOrigin
-          : (RESCALE_REASONS.find(([v]) => v === header.origin)?.[1] || effectiveOrigin);
-        for (const r of rescanned) {
-          await api.rescaleItem(r.vin, effRescaleStatus(r), undefined, reasonLabel);
-          rescaledDone++;
-        }
-      }
-
       setShowConfirm(false);
       // Raw 1ID mode prints nothing — see the box-commit path above.
       const printItems = (rawVins || isBoxesPo) ? [] : (batchRes?.vins || []).map((vin, i) => ({
@@ -3034,6 +3072,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         batchCode: batchRes?.batchCode || null,
         newCount: batchRes?.count || 0,
         rescaledCount: rescaledDone,
+        rescaleFailed: rescaleFailed.size,
         vins: batchRes?.vins || [],
         printItems,
         noStickerCount: out.filter((o) => o.noSticker).length,
@@ -3041,7 +3080,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         online: onlineAtCommit,
         inboundIssues: batchRes?.inboundIssues || [],
       });
-      setItems([]); setIssues([]); setKeyNotes(''); setRescanned([]); setUnitIssues({}); resetScanState(); setStep(1); setBoxIssue({ type: 'box_no_lid', note: '', photos: [] }); setClaimPhotos({}); setNoSlip(false);
+      setItems([]); setIssues([]); setKeyNotes(''); setRescanAll(''); setUnitIssues({}); resetScanState(); setStep(rescaleFailed.size ? 2 : 1); setBoxIssue({ type: 'box_no_lid', note: '', photos: [] }); setClaimPhotos({}); setNoSlip(false);
       // noTracking and pre-sell reset with the tracking # for the same reason: left
       // sticky, the NEXT shipment would quietly commit untracked, or with every pair in
       // it held back from listing.
@@ -3797,18 +3836,28 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                 <div className="card">
                   <h3 className="rows-title">Rescanned existing stock <span className="muted">({rescaledCount} VIN{rescaledCount === 1 ? '' : 's'})</span></h3>
                   {!rescanned.length ? <p className="muted">Scan a VIN (gun or <Icon name="camera" /> in “Add Item”) to rescan a unit already in inventory. Each keeps its own history — no new VIN.</p> : (
+                    <>
+                    <div className="rescan-all">
+                      <span className="muted sm">Each pair keeps the status it has now. Same new status for all of them?</span>
+                      <select aria-label="Set every pair to" value={rescanAll} onChange={(e) => setAllRescanned(e.target.value)}>
+                        <option value="">Set every pair to…</option>
+                        {RESCALE_STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                      </select>
+                    </div>
                     <div className="rescan-list">
                       {rescanned.map((r) => (
-                        <div className="rescan-row" key={r.key}>
+                        <div className={`rescan-row${r.error || !effRescaleStatus(r) ? ' bad' : ''}`} key={r.key}>
                           {r.image ? <img className="cart-thumb sm" src={r.image} alt="" /> : <div className="cart-thumb sm placeholder">—</div>}
                           <div className="rescan-info">
                             <span className="vin">{r.vin}</span>
                             <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>
+                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}{r.shelf ? ` · ${r.shelf}` : ''}</span>}
+                            {r.error && <span className="rescan-err">{r.error}</span>}
                           </div>
                           <div className="rescan-status">
-                            <select value={r.statusSel} onChange={(e) => setRescannedStatus(r.key, e.target.value)}>
+                            <select aria-label={`Status for ${r.vin}`} value={r.statusSel} onChange={(e) => { setRescanAll(''); setRescannedStatus(r.key, e.target.value); }}>
                               <option value="">Set status…</option>
-                              {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                              {RESCALE_STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                               <option value="__custom__">Custom tag…</option>
                             </select>
                             {r.statusSel === '__custom__' && (
@@ -3819,6 +3868,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                         </div>
                       ))}
                     </div>
+                    </>
                   )}
                 </div>
               )}
@@ -4189,7 +4239,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
             {mError && <div className="error sm mt">{mError}</div>}
 
             {isRescale && rescaledCount > 0 && (
-              <p className="muted sm mt">✓ {rescaledCount} VIN{rescaledCount === 1 ? '' : 's'} rescanned — set each unit's status on the Items step.</p>
+              <p className="muted sm mt">✓ {rescaledCount} VIN{rescaledCount === 1 ? '' : 's'} rescanned — each keeps the status it has now. Change it on the Items step if needed.</p>
             )}
             {!draft && !mBusy && (
               <p className="muted sm mt">{isRescale
@@ -4345,9 +4395,10 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
           title={result.finishOnly ? `${result.batchCode} finished`
             : result.boxCommit
               ? (result.autoCompleted ? `Box saved · ${result.batchCode} complete ✓` : `Box saved to ${result.batchCode}`)
-              : (result.batchCode ? `Batch ${result.batchCode} saved` : 'Rescale saved')}
+              : (result.batchCode ? `Batch ${result.batchCode} saved` : (result.rescaleFailed && !result.rescaledCount ? 'Nothing was rescaled' : 'Rescale saved'))}
           message={[
             result.rescaledCount ? `${result.rescaledCount} existing unit(s) rescanned & updated.` : '',
+            result.rescaleFailed ? `${result.rescaleFailed} pair${result.rescaleFailed === 1 ? '' : 's'} could NOT be rescaled — ${result.rescaleFailed === 1 ? 'it is still on the list, with the reason' : 'they are still on the list, each with the reason'}. Read it, then remove the pair with × and put it aside.` : '',
             result.newCount ? `${result.newCount} new item(s) recorded — VINs ${result.vins?.[0]}…${result.vins?.[result.vins.length - 1]}.` : '',
             result.noStickerCount ? `${result.noStickerCount} pre-sell pair${result.noStickerCount === 1 ? '' : 's'} saved with no 1ID — nothing to stick or print for ${result.noStickerCount === 1 ? 'it' : 'them'}.` : '',
             result.boxCommit && !result.autoCompleted

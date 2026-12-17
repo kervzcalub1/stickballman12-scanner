@@ -538,6 +538,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // moved — otherwise something was said since, and that stands.
   const actionSeqRef = useRef(0);
   const pendingChecksRef = useRef(new Set());   // sticker checks still out — awaited before a commit
+  const queuedRef = useRef(new Map());   // shoe scan (lineKey) -> the 1ID held on it while its lookup is out
   const recentBindsRef = useRef([]);    // 1IDs put on a moment ago that the cart mirror may not show yet
   // `scanDelta` is how the row's SCANNED count moves: +1 when a scan lands on it, -1
   // when that scan is undone, 0 for the stepper / the number box / the tick.
@@ -1246,6 +1247,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Clear the scan bar's per-cart state (cooldowns + the one-shot Undo) whenever
   // the cart it belongs to is swapped out — a different box, or a committed one.
   function resetScanState() {
+    queuedRef.current = new Map(); setMissedStickers([]);
     scanRecentRef.current = {}; lastScanRef.current = null; lastPairRef.current = null;
     recentBindsRef.current = []; actionSeqRef.current += 1;
     setCanUndo(false); setScanInput(''); setScanCam(false); setFlash(null);
@@ -1529,9 +1531,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // UNIQUE NOT NULL, so a sticker that's secretly already on another shoe is refused
   // at commit, naming itself, rather than being silently accepted.
   // Briefly, a 1ID just put on may not be in the cart mirror yet — it still counts as used.
-  const inCart = (vin) => itemsRef.current.some((it) => it.sizes.some((sz) => (sz.vins || []).includes(vin)))
+  const inCart = (vin) => itemsRef.current.some((it) => (it.queuedVins || []).includes(vin) || it.sizes.some((sz) => (sz.vins || []).includes(vin)))
     || recentBindsRef.current.some((r) => r.vin === vin && Date.now() - r.at < 1500);
-  const noteBind = (key, vin) => { recentBindsRef.current = [...recentBindsRef.current.filter((r) => Date.now() - r.at < 4000), { key, vin, at: Date.now() }]; };
+  const noteBind = (key, vin) => { recentBindsRef.current = [...recentBindsRef.current.filter((r) => Date.now() - r.at < 4000 && r.vin !== vin), { key, vin, at: Date.now() }]; };
   // Put a 1ID on a pair of a row that NEEDS one (its pairs are interchangeable).
   function putSticker({ itemKey, sizeKey, vin }) {
     noteBind(`${itemKey}:${sizeKey}`, vin);
@@ -1546,9 +1548,11 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // Take a 1ID back off — wherever it is now (the row it went on may have merged since).
   function takeSticker(vin) {
     recentBindsRef.current = recentBindsRef.current.filter((r) => r.vin !== vin);
-    setItems((arr) => arr.map((it) => (!it.sizes.some((z) => (z.vins || []).includes(vin)) ? it : {
-      ...it, sizes: it.sizes.map((z) => ((z.vins || []).includes(vin) ? { ...z, vins: z.vins.filter((v) => v !== vin) } : z)),
-    })));
+    for (const [k, v] of queuedRef.current) if (v === vin) queuedRef.current.delete(k);
+    setItems((arr) => arr.map((it) => ((it.queuedVins || []).includes(vin) ? { ...it, queuedVins: it.queuedVins.filter((v) => v !== vin) }
+      : !it.sizes.some((z) => (z.vins || []).includes(vin)) ? it : {
+        ...it, sizes: it.sizes.map((z) => ((z.vins || []).includes(vin) ? { ...z, vins: z.vins.filter((v) => v !== vin) } : z)),
+      })));
   }
   const sameLineKeys = (x, y) => x.withBox === y.withBox && !!x.boxSwap === !!y.boxSwap && !!x.goatOnly === !!y.goatOnly && sameSku(x.sku, y.sku) && sameCheck(x, y);
   // "THIS pair was not pre-sold" (a 1ID scanned straight after the shoe): the pair leaves
@@ -1604,6 +1608,31 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     return [fresh, ...out];
   }
 
+  // 1IDs that were scanned but are NOT on a pair (refused, nothing to go on …). A flash is
+  // gone with the next scan and nobody watches the screen while scanning fast, so they are
+  // kept in a list on the step until dismissed — a silent drop is what puts every later
+  // sticker one shoe out of step.
+  const [missedStickers, setMissedStickers] = useState([]);
+  const noteMiss = (vin, why) => setMissedStickers((m) => [...m.filter((x) => x.vin !== vin), { vin, why }].slice(-20));
+  const missed = (vin, why) => { setFlash({ type: 'dup', text: `1ID ${vin} ${why}` }); scanFeedback('dup'); noteMiss(vin, why); };
+  // Ask the server about a 1ID that is ALREADY on its pair; take it back off if refused.
+  function checkAfter(vin, where) {
+    let bad = '';
+    const check = api.checkVin(vin).then((r) => {
+      if (r.state === 'assigned') bad = `is already used${r.item ? ` (on ${r.item.sku || r.item.name || r.item.vin})` : ''}`;
+      else if (r.state === 'void') bad = 'was voided';
+      // Not one of ours on record: it stays on the pair (as it always did), but say so.
+      else if (r.state === 'unknown') setFlash({ type: 'dup', text: `1ID ${vin} is on ${where}, but it is not in the printed stock — check the sticker` });
+    }, (err) => { if (err.unauthorized) onSignOut(); /* unreachable → it stays on; the commit refuses a used number by name */ })
+      .then(() => {
+        pendingChecksRef.current.delete(check);
+        if (!bad) return;
+        takeSticker(vin);
+        missed(vin, `${bad} — taken back off ${where}. Grab another sticker and scan it onto that row`);
+        api.scanFailure({ code: vin, reason: bad === 'was voided' ? 'void' : 'assigned', detail: `taken back off ${where}`, screen: 'receiving' });
+      });
+    pendingChecksRef.current.add(check);
+  }
   async function bindSticker(code) {
     const vin = String(code).trim().toUpperCase();
     const preShip = !!preSellDefaultRef.current;
@@ -1633,6 +1662,33 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       api.scanFailure({ code: vin, reason: 'presell_no_pair', screen: 'receiving' });
       return;
     }
+    if (slot?.queue != null) {
+      // The shoe scanned just before this 1ID is still being looked up. The 1ID is HELD on
+      // that scan and goes on its pair the moment the lookup answers — never on another
+      // pair, and never dropped. (Before 2026-12-16 it went on an OLDER pair or was refused,
+      // and every sticker after it was then one shoe out of step.)
+      if (inCart(vin)) { missed(vin, 'is already on a pair in this batch'); return; }
+      const lineKey = slot.queue;
+      queuedRef.current.set(lineKey, vin);
+      noteBind(`queue:${lineKey}`, vin);
+      setItems((arr) => {
+        // Still being looked up: held on the scan. (Safe to run twice: it sets, never adds.)
+        if (arr.some((it) => it.key === lineKey && it.pending)) return arr.map((it) => (it.key === lineKey ? { ...it, queuedVins: [vin] } : it));
+        // The lookup answered between the scan and this update: straight onto the pair
+        // that scan became (`landed` wrote it down), never anywhere else.
+        const at = lastPairRef.current?.lineKey === lineKey && !lastPairRef.current.pending ? lastPairRef.current : null;
+        if (!at || arr.some((it) => it.sizes.some((z) => (z.vins || []).includes(vin)))) return arr;
+        return arr.map((it) => (it.key !== at.itemKey ? it : { ...it, sizes: it.sizes.map((z) => (z.key !== at.sizeKey || (Number(z.qty) || 0) <= stuck(z) ? z : { ...z, vins: [...keepRoll(z.vins), vin] })) }));
+      });
+      setFlash({ type: 'added', text: `✓ ${vin} → the shoe just scanned (still looking it up)` });
+      scanFeedback('added');
+      checkAfter(vin, 'the shoe just scanned');
+      return;
+    }
+    if (slot?.full) {
+      missed(vin, 'was NOT put on — the shoe just scanned already has its 1ID. Scan the next shoe first');
+      return;
+    }
     if (!slot) {
       // Keyed on whether there IS a list, not on whether this is a PO: telling somebody
       // to tick a size off a checklist that doesn't exist is how they end up stuck.
@@ -1640,42 +1696,23 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         ? `Scan the shoe first (or tick its size), then its 1ID — ${vin} has nothing to go on`
         : `Scan the shoe first, then its 1ID — ${vin} has nothing to go on` });
       scanFeedback('dup');
+      noteMiss(vin, 'had no pair to go on — scan the shoe first, then its 1ID');
       return;
     }
     const target = slot.item;
-    if (inCart(vin)) {
-      setFlash({ type: 'dup', text: `1ID ${vin} is already on a pair in this batch` });
-      scanFeedback('dup');
-      return;
-    }
+    if (inCart(vin)) { missed(vin, 'is already on a pair in this batch'); return; }
     const where = `${target.name || target.sku || 'pair'}${slot.size.size ? ` · size ${slot.size.size}` : ''}`;
 
     if (!preShip) {
-      // An ORDINARY shipment: exactly as it always was — ask the server, then bind. The
-      // check is ADVISORY (flaky Wi-Fi is why this mode exists): unreachable → bind anyway.
-      let warn = '';
-      try {
-        const r = await api.checkVin(vin);
-        if (r.state === 'assigned') {
-          const on = r.item ? ` (on ${r.item.sku || r.item.name || r.item.vin})` : '';
-          setFlash({ type: 'dup', text: `1ID ${vin} is already used${on} — grab another sticker` });
-          scanFeedback('dup');
-          return;
-        }
-        if (r.state === 'void') {
-          setFlash({ type: 'dup', text: `1ID ${vin} was voided — grab another sticker` });
-          scanFeedback('dup');
-          return;
-        }
-        if (r.state === 'unknown') warn = ' · not in the printed stock';
-      } catch (err) {
-        if (err.unauthorized) return onSignOut();
-        warn = ' · couldn’t check it, saved anyway';
-      }
-      // The exact row pickStickerSlot named — the one the screen highlighted.
+      // An ORDINARY shipment: the 1ID goes on NOW, on the exact row pickStickerSlot named
+      // (the one the screen highlighted), and the server is asked AFTER. Nothing waits on
+      // the network between the scan and the bind, so a fast gun can't get a scan ahead of
+      // the screen. The check stays ADVISORY (flaky Wi-Fi is why this mode exists): a
+      // sticker the server refuses is taken back off, out loud, and listed as missed.
       putSticker({ itemKey: target.key, sizeKey: slot.size.key, vin });
-      setFlash({ type: 'added', text: `✓ ${vin} → ${where}${warn}` });
+      setFlash({ type: 'added', text: `✓ ${vin} → ${where}` });
       scanFeedback('added');
+      checkAfter(vin, where);
       return;
     }
 
@@ -1888,10 +1925,11 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         setItems((arr) => {
           const rest = arr.filter((x) => x.key !== lineKey);
           if (rest.length === arr.length) return arr;
+          const held = arr.find((x) => x.key === lineKey)?.queuedVins || [];
           const bumped = rest.map((it) => (it.key !== kit.key ? it : {
             ...it,
             sizes: it.sizes.map((s) => (s.key !== ksz.key ? s : {
-              ...s, qty: (Number(s.qty) || 0) + 1, scanned: (Number(s.scanned) || 0) + 1, vins: [...(s.vins || []), ...(vin ? [vin] : [])],
+              ...s, qty: (Number(s.qty) || 0) + 1, scanned: (Number(s.scanned) || 0) + 1, vins: [...(s.vins || []), ...(vin ? [vin] : []), ...held],
             })),
           }));
           if (poBoxHasChecklistRef.current) return bumped;
@@ -1904,7 +1942,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       const failKey = cartKey++;
       landed(lineKey, failKey);
       setItems((arr) => arr.map((it) => (it.key !== lineKey ? it : {
-        ...it, pending: false, failed: true, sizes: [{ key: failKey, size: '', qty: 1, needsSize: true, upc: isUpc ? c : '', vins: vin ? [vin] : [] }],
+        ...it, pending: false, failed: true, queuedVins: [], sizes: [{ key: failKey, size: '', qty: 1, needsSize: true, upc: isUpc ? c : '', vins: [...(vin ? [vin] : []), ...(it.queuedVins || [])] }],
       })));
       setFlash({ type: 'dup', text: look.err?.timeout
         ? `Catalogue timed out · ${c} — scan it again, or fill it in below`
@@ -1927,6 +1965,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       // point is to be asked once per shoe, not once per pair.
       const opts = p.skuOptions || [];
       const picked = opts.length > 1 ? pickedCodeFor(arr, opts) : null;
+      // A 1ID scanned while this lookup was out: it goes on THIS pair, wherever it lands.
+      const held = arr.find((x) => x.key === lineKey)?.queuedVins || [];
+      const own = [...(vin ? [vin] : []), ...held];
       const resolved = {
         key: lineKey, name: p.name || '', sku: picked || p.sku || '', image: p.image || '', source: p.source || 'manual',
         skuOptions: opts, codeCheck, codeCheckUpcs,
@@ -1936,7 +1977,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
         // one already in the cart must not lend it around.
         upc: (isUpc ? c : '') || p.upc || '', gender: p.gender || null, colorway: p.colorway || '',
         sizeOptions: p.sizes || [], withBox, boxSwap, goatOnly: false, preSell: preSellDefaultRef.current,
-        sizes: [{ key: cartKey++, size, qty: 1, scanned: 1, needsSize: !size, upc: isUpc ? c : '', vins: vin ? [vin] : [] }],
+        sizes: [{ key: cartKey++, size, qty: 1, scanned: 1, needsSize: !size, upc: isUpc ? c : '', vins: own }],
       };
       // Fold into the same shoe already in the cart (same product AND same box /
       // GOAT status — boxed and no-box pairs are tracked apart).
@@ -1953,9 +1994,9 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
       // A blank size always starts its OWN row — two unknown sizes are not one
       // size scanned twice.
       const j = size ? sizes.findIndex((z) => z.size === size) : -1;
-      if (j === -1) sizes.push({ key: cartKey++, size, qty: 1, scanned: 1, needsSize: !size, upc: isUpc ? c : '', vins: vin ? [vin] : [] });
+      if (j === -1) sizes.push({ key: cartKey++, size, qty: 1, scanned: 1, needsSize: !size, upc: isUpc ? c : '', vins: own });
       else {
-        sizes[j].qty += 1; if (vin) sizes[j].vins.push(vin);
+        sizes[j].qty += 1; sizes[j].vins.push(...own);
         // It reached this row off a SCAN, even though the manifest didn't carry the
         // code — the catalogue resolved it to this shoe and size. Counts as scanned.
         sizes[j].scanned = (Number(sizes[j].scanned) || 0) + 1;
@@ -2403,11 +2444,23 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
     // Its lookup is still out: no pair can be named yet, and on a pre-sell shipment the
     // sticker must not fall through to some other row meanwhile.
     if (just?.pending && preSellDefaultRef.current) return { pending: true };
+    // An ordinary shipment: the 1ID is HELD on that scan (bindSticker) — one per shoe scan.
+    // Read from a ref, not from the list: the placeholder line may not be drawn yet when a
+    // gun sends the 1ID a few milliseconds after the shoe.
+    if (just?.pending) return queuedRef.current.has(just.lineKey) ? { full: true } : { queue: just.lineKey };
     if (just && !just.pending) {
       const it = list.find((x) => x.key === just.itemKey && !x.pending && preSellHeld(x));
       const size = it?.sizes.find((z) => z.key === just.sizeKey);
       // A row of the order's own sheet is not split — said out loud, never bound elsewhere.
       if (size && (Number(size.qty) || 0) >= 1) return it.expected ? { item: it, size, sheet: true } : { item: it, size, optional: true };
+    }
+    // The pair JUST scanned, when it still needs its 1ID: shoe then sticker, whatever row
+    // of whatever shoe is also short one (a size above it that missed its sticker must
+    // not take this pair's).
+    if (just && !just.pending) {
+      const it = list.find((x) => x.key === just.itemKey && !x.pending && !stickerFree(x));
+      const size = it?.sizes.find((z) => z.key === just.sizeKey);
+      if (size && free(it, size)) return { item: it, size };
     }
     const hit = lastHitRef.current;
     if (hit) {
@@ -2428,7 +2481,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
   // `awaitingSticker` = a pair that MUST get one. `optionalSticker` = the pre-sell pair
   // just scanned, which takes one only if it wasn't pre-sold. Both come from the one
   // pick, so the screen still never points at a different pair than the scan hits.
-  const awaitingSticker = nextSticker && !nextSticker.optional && !nextSticker.pending && !nextSticker.sheet ? nextSticker : null;
+  const awaitingSticker = nextSticker && !nextSticker.optional && !nextSticker.pending && !nextSticker.sheet && nextSticker.item ? nextSticker : null;
   const optionalSticker = nextSticker?.optional ? nextSticker : null;
   const unresolvedMsg = missingStickers
     ? (poBoxHasChecklist
@@ -3444,6 +3497,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                       )}
                       <div className="scan-flash-live" role="status" aria-live="polite">
                         {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+                    {missedStickers.length > 0 && (
+                      <div className="scan-missed" data-scan-missed role="alert">
+                        <b>{missedStickers.length === 1 ? 'This 1ID is NOT on a pair:' : `These ${missedStickers.length} 1IDs are NOT on a pair:`}</b>
+                        {missedStickers.map((m) => <div key={m.vin}><span className="vin">{m.vin}</span> {m.why}</div>)}
+                        <button type="button" className="btn sm" onClick={() => setMissedStickers([])}>OK, seen</button>
+                      </div>
+                    )}
               {rawOffer && !rawVins && <button type="button" className="btn sm primary raw-offer" onClick={turnOnRawVins}>Turn on Raw 1ID stickers</button>}
                         {canUndo && <button type="button" className="scan-undo" onClick={undoLastScan}>↶ Undo last scan</button>}
                       </div>
@@ -3528,6 +3588,13 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                   )}
                   <div className="scan-flash-live" role="status" aria-live="polite">
                     {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+                    {missedStickers.length > 0 && (
+                      <div className="scan-missed" data-scan-missed role="alert">
+                        <b>{missedStickers.length === 1 ? 'This 1ID is NOT on a pair:' : `These ${missedStickers.length} 1IDs are NOT on a pair:`}</b>
+                        {missedStickers.map((m) => <div key={m.vin}><span className="vin">{m.vin}</span> {m.why}</div>)}
+                        <button type="button" className="btn sm" onClick={() => setMissedStickers([])}>OK, seen</button>
+                      </div>
+                    )}
               {rawOffer && !rawVins && <button type="button" className="btn sm primary raw-offer" onClick={turnOnRawVins}>Turn on Raw 1ID stickers</button>}
                     {canUndo && <button type="button" className="scan-undo" onClick={undoLastScan}>↶ Undo last scan</button>}
                   </div>
@@ -3622,7 +3689,7 @@ export function Receiving({ mode = 'receiving', navBack, batchContext = null, on
                           {it.image ? <img className="cart-thumb" src={it.image} alt="" /> : <div className="cart-thumb placeholder">—</div>}
                           <div className="recv-item-info">
                             {it.pending ? (
-                              <div className="recv-item-title pendingline">Scanning <span className="vin">{it.code}</span>…</div>
+                              <div className="recv-item-title pendingline">Scanning <span className="vin">{it.code}</span>…{(it.queuedVins || []).length > 0 && <span className="muted sm"> · 1ID <span className="vin">{it.queuedVins[0]}</span> held for it</span>}</div>
                             ) : !String(it.name || '').trim() ? (
                               // The lookup came back empty (or failed) — the line stays,
                               // typed in by hand, rather than the scan vanishing.

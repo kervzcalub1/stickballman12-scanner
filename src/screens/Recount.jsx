@@ -725,7 +725,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
       <p className="muted sm">
         For a test count, or one started or closed by mistake. Discarding throws this count away:
         {recount.status === 'closed' ? ' every pair it took out goes back to what it was, and' : ''} its counted marks are cleared, so the next count starts from zero.
-        Pairs and stickers added during this count are kept. This cannot be undone.
+        The count also comes off each pair’s history. Pairs and stickers added during this count are kept. This cannot be undone.
       </p>
       <label className="rcn-field">Type DISCARD to confirm
         <input value={dword} autoCapitalize="characters" onChange={(e) => setDword(e.target.value)} placeholder="DISCARD" data-testid="rcn-discard-word" />

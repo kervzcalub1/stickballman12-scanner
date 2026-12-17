@@ -231,14 +231,21 @@ closed by mistake on 2026-12-15). Close tab → **Discard "<name>"** card, on an
 count; type `DISCARD`. `POST /api/recount { action: 'discard', id, confirm }` → `discardRecount`.
 For a test count (the warehouse trying the flow on production), or one made by mistake.
 - **Closed count:** everything the close took out goes back first, by the same rules as Undo
-  (`recountRestoreNotFound`, shared; history line "Recount … discarded — put back as it was").
+  (`recountRestoreNotFound`, shared; no history line is written — see below).
 - **Counted marks cleared** (`items.recount_id / recounted_at / recounted_by`), so the next count
   starts from zero and every pair is scanned again.
 - **Kept**, because they are true whatever happens to the count: pairs and stickers MADE at the
   count (and their `existing` batch), wrong stickers that were retired, where a pair was last seen
   (`recount_site`), and a Missing pair that was found (stays needs-shelf).
+- **The count comes off the pairs' HISTORY** (owner, 2026-12-17: *"I want it to be removed to the
+  history so it won't get confusing"*). The discard writes no line of its own and DELETES this
+  count's `item_events` on every pair it put back or had counted: `recount_not_found`,
+  `recount_reopened`, `recount_discarded` (older discards) and `recounted`. **Kept**, because they
+  still explain something true: `recounted` on a pair MADE at the count (`newSticker`), `recounted`
+  on a Probably Sold pair the count found (`wasMissing`), and the lines of a pair the discard could
+  not put back (changed since the close). `discard` answers `historyRemoved`.
 - The row stays as **`status = 'discarded'`** with `discarded_by / discarded_at`, and its scan log
-  and not-found list stay as the record. It can be neither reopened nor discarded again.
+  and not-found list stay as the record — that is where a discarded count can still be read. It can be neither reopened nor discarded again.
 - `currentRecount()` skips discarded counts, so the page goes back to **Start a count**.
 - One transaction; `FOR UPDATE` on the count's row, so a scan in flight waits and then gets 409.
 - **Needs `db:setup` first:** the status CHECK gains `'discarded'`, plus two columns.

@@ -732,6 +732,17 @@ test('Discard throws the count away: counted marks cleared, added pairs kept, no
   const made = await item(R(1));
   expect(made).toBeTruthy(); expect(made.recount_id).toBeNull(); expect(made.recount_site).toBe('manheim');
   expect(await item(V(2))).toBeUndefined();
+  // The count is gone from the pairs' HISTORY: a pair it counted, and a pair it took out at the
+  // close and put back at the Undo, carry no line about it any more…
+  const lines = async (vin) => (await q(`SELECT e.type FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.details->>'recount' = $2`, [vin, String(recountId)])).map((r) => r.type);
+  expect(await lines(V(1))).toEqual([]);
+  expect(await lines(V(5))).toEqual([]);
+  expect(await lines(V(13))).toEqual([]);
+  // …except what still explains something true: the pair MADE at the count (it exists because of
+  // it), the Probably Sold pair the count found, and the pair the Undo could not put back.
+  expect(await lines(R(1))).toEqual(['recounted']);
+  expect(await lines(V(7))).toEqual(['recounted']);
+  expect(await lines(V(14))).toEqual(['recount_not_found']);
   // The scan log stays as the record.
   expect((await q('SELECT count(*)::int AS n FROM recount_scans WHERE recount_id = $1', [recountId]))[0].n).toBeGreaterThan(0);
   // Nothing more can be done with it.

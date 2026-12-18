@@ -821,5 +821,13 @@ went in as a separate batch with no order — the order read 3 pairs short.
     batch. A source with no order is accepted. With no tracking number on the source the pairs
     arrive unboxed; carrying the box's number they land IN that box, which still reads pending
     until someone opens **Edit box** and submits it.
+- **After Codex's QA (2026-12-17):** `box-commit` refuses a finished batch too — in the handler
+  and inside `commitBoxItems`' claim (`AND EXISTS … b.status = 'open'`, one statement), so a batch
+  finished by another phone between add-box and the commit saves nothing and the screen makes
+  the same reopen offer. While the reopen-and-submit runs, **Yes** and **No** are disabled.
+  The batch an order brought with it (`poBatchRef`) is dropped, with its finished mark, when
+  another order is picked or the order is unlinked — it used to stay the active batch, so the
+  next order's box would have gone into the first order's batch. The Batch page itself offers
+  no *Add items* / *+ Add box* on a finished batch, only Reopen.
 E2E: `e2e/receiving-finished-batch.spec.js`.
 

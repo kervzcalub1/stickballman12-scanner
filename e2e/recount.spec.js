@@ -274,7 +274,7 @@ test('location first; a sticker is shown and must be answered; a refresh brings 
   await scan(page, V(7));
   await expect(card).toContainText(SKU('G'));
   await card.getByRole('button', { name: /Same shoe, same size — count it/ }).click();
-  await expect(page.locator('.rcn-flash--ok')).toContainText('needs a shelf');
+  await expect(page.locator('.rcn-flash--ok')).toContainText('it is back In Stock');
   const g = await item(V(7));
   expect(g.status).toBe('needs_shelf'); expect(g.recount_site).toBe('up_to_hill'); expect(g.recount_missing_id).toBeNull();
   await expect(where).toContainText('You counted 2 here');
@@ -734,7 +734,7 @@ test('progress per location with new and old stock, an admin corrects a location
   const undone = page.getByTestId('rcn-undone');
   await expect(undone).toContainText('1 pair was NOT put back');
   await expect(undone).toContainText(V(14));
-  await expect(undone).toContainText('Needs Shelf');
+  await expect(undone).toContainText('without the old shelf');
 });
 
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {

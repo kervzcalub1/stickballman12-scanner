@@ -2065,8 +2065,11 @@ export async function commitBoxItems({ batchId, boxId, items, createdBy, dateRec
            received_by = coalesce(received_by, ${createdBy || null}),
            received_at = coalesce(received_at, now())
     WHERE id = ${boxId} AND batch_id = ${batchId} AND status <> 'received'
-      -- The batch must still be OPEN in the same statement: finished by another phone
+      -- The batch must still be OPEN when the box is claimed: finished by another phone
       -- between add-box and this commit, the pairs used to go into a finished batch.
+      -- Not a lock: a Finish that commits between this claim and the inserts below still
+      -- gets the pairs (a window of milliseconds; closing it needs the claim and the
+      -- inserts in one transaction with FOR SHARE on the batch row).
       AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ${batchId} AND b.status = 'open')
     RETURNING id
   `;

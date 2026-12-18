@@ -371,7 +371,12 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // batch — and whether it is finished — belongs to that order: picking another order, or
   // unlinking, must drop both, or the next box would go into (or be blocked by) the wrong batch.
   const poBatchRef = useRef(false);
-  const dropPoBatch = () => { if (poBatchRef.current) { poBatchRef.current = false; setActiveBatch(null); } setFinishedBatch(null); };
+  // Which order pick is the current one: a batch read that answers AFTER another order was
+  // picked (or the order unlinked) is the earlier order's, and must not land on this one.
+  const poPickRef = useRef(0);
+  const dropPoBatch = () => {
+    poPickRef.current += 1;
+    if (poBatchRef.current) { poBatchRef.current = false; setActiveBatch(null); } setFinishedBatch(null); };
   const untieOk = useRef(false);
   function applyPo(data) {
     const boxes = data.boxes || [];
@@ -404,7 +409,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     // mid-receive), load it so received boxes show done and we REUSE that batch —
     // ensureBatch won't create a duplicate, and received boxes can't be re-added.
     if (data.po.received_batch_id) {
+      const pick = poPickRef.current;
       api.batchFull(data.po.received_batch_id).then((r) => {
+        if (pick !== poPickRef.current) return;   // another order was picked meanwhile
         if (!r?.batch) return;
         setActiveBatch({ id: r.batch.id, batchCode: r.batch.batch_code });
         poBatchRef.current = true;
@@ -443,6 +450,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         }));
       }).catch((e) => {
         if (e?.unauthorized) return onSignOut();
+        if (pick !== poPickRef.current) return;   // the failed read was an earlier order's
         // NOT "treat as fresh": this order already has an open batch, and what was said
         // about it on its first box (pre-sell or not, which boxes are done) could not be
         // read. Receiving on would guess — and a pre-sell shipment guessed ordinary lists

@@ -8920,3 +8920,6 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .scan-flash.held-box { justify-content: space-between; flex-wrap: wrap; }
 .held-box-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .ph-fixed { border: 1px solid rgba(233,196,106,.5); background: rgba(233,196,106,.07); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+
+/* Duplicate-tracking warning: the button on a box that is still waiting on its order */
+.dup-warn-acts { margin-top: 8px; }

@@ -746,6 +746,19 @@ AFTER the pairs are in. An **Empty** badge today means every pair was removed af
 Guarded by `e2e/failed-save-no-empty-batch.spec.js`.
 
 ## Duplicate tracking numbers (2026-10-06)
+
+> **A box that is only WAITING is not "already received" (2026-12-19).** A PO batch opened
+> with its labels as box slots holds those tracking numbers before anything is received.
+> Typed into a plain receive, the warning said "already received in B-103507" — wrong, and
+> with no next step — and box 2 of PO-100162 went in a second way, as plain batch B-103515
+> the order could not see (tracking saved as `…975_`, which also slips past this check:
+> `trackingKey` strips spaces only — NOT fixed). `findBatchByTracking` now returns
+> `waiting_box` (a matching `batch_boxes` row, not `received`, no items on it) + `po_code`;
+> `check-tracking` passes `waitingBox` / `poCode`; the header warning (`data-dup-waiting`)
+> says "box N of PO-…, open in B-…, not been received yet — receive it there" with a
+> **Receive against PO-…** button (`openDupPo`, works after "No, plain receive"), and the
+> multi-box slot warning says the same in words. Still a warning, never a block.
+> `e2e/dup-tracking-waiting-box.spec.js`.
 Alexander saw **Foot Locker send two single-pair packages under ONE tracking number**
 instead of one box of two. The task: handle duplicates and **log every instance per
 supplier**. What existed only half did: a warning on a *single-box* receive (exact text

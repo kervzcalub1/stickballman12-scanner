@@ -18,7 +18,7 @@ test('the find box searches the WHOLE inventory, not just this week', async ({ p
   const url = new URL(page.url());
   expect(url.searchParams.get('from')).toBeNull();
   expect(url.searchParams.get('to')).toBeNull();
-  await expect(page.locator('input[placeholder^="Scan a VIN or shelf"]')).toHaveValue('CT4838');
+  await expect(page.locator('input[placeholder^="Scan a sticker"]')).toHaveValue('CT4838');
 });
 
 test('a VIN typed into the find box opens that pair', async ({ page }) => {

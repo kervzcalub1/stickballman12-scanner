@@ -439,32 +439,18 @@ test.describe('390x844 mobile functional', () => {
 
   // ---- Locations (as admin) ----
   test.describe('Locations mobile', () => {
-    test('drill into a site/area, tiles wrap without overflow', async ({ page }) => {
+    test('location tiles wrap without overflow, and one opens its list of pairs', async ({ page }) => {
       await loginAs(page, 'admin');
       await page.goto('/locations');
-      await expect(page.getByText('Bulk add')).toBeVisible();
+      await expect(page.getByText('Where the pairs are')).toBeVisible();
       await page.waitForTimeout(600);
-      await assertNoHOverflow(page, 'locations (top level)');
-
-      const tile = page.locator('.loc-tile .loc-tile-body').first();
-      const hasTile = await tile.count();
-      test.skip(!hasTile, 'no location tiles at the top level');
+      await assertNoHOverflow(page, 'locate shoe (tiles)');
       const urlBefore = page.url();
-      await tile.click();
+      await page.locator('.loc-tile .loc-tile-body').first().click();
+      await expect(page.getByTestId('locate-list')).toBeVisible();
+      expect(page.url()).not.toBe(urlBefore);   // the open location is in the URL
       await page.waitForTimeout(400);
-      // A real drill-down navigates (pushes a URL segment) and shows a breadcrumb.
-      expect(page.url()).not.toBe(urlBefore);
-      await assertNoHOverflow(page, 'locations (drilled in)');
-
-      // Bulk-select checkbox on a tile should toggle independent of the drill-down button.
-      const tileCheck = page.locator('.loc-tile-check').first();
-      if (await tileCheck.count()) {
-        const before = await tileCheck.isChecked();
-        await tileCheck.check({ force: false }).catch(() => {});
-        // Only assert if the click actually landed (tap target isn't swallowed by the body button).
-        const after = await tileCheck.isChecked();
-        console.log('Locations tile checkbox toggled independently of drill-down button:', before, '->', after);
-      }
+      await assertNoHOverflow(page, 'locate shoe (a location)');
     });
   });
 

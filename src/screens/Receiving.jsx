@@ -4060,7 +4060,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                             {r.fixed
                               ? <span className="muted sm">{(r.boxSku !== r.sku && r.boxName) || r.name || '—'} · {r.boxSku || r.sku || '—'}{(r.boxSize || r.size) ? ` · size ${r.boxSize || r.size}` : ''}</span>
                               : <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>}
-                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}{r.shelf ? ` · ${r.shelf}` : ''}</span>}
+                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}</span>}
                             {needsBoxFix(r) && (
                               <>
                                 <span className="rescan-err" data-mismatch>Our record says: <b>{pairWords(r.sku, r.size)}</b></span>
@@ -4599,7 +4599,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                     <div className="muted">In-store{header.origin?.trim() ? ` · ${header.origin.trim()}` : ''} · {header.dateReceived}</div>
                     {(autoIssues.length + issues.length) > 0 && <div className="muted">{autoIssues.length + issues.length} issue(s) recorded</div>}
                     {flaggedCount > 0 && <div className="muted">{flaggedCount} unit(s) flagged with a defect</div>}
-                    <p className="muted sm">Each pair gets its own VIN and lands in inventory to shelve. In-store buys skip the PH team — list them to Alias by hand.</p>
+                    <p className="muted sm">Each pair gets its own VIN and lands in inventory. In-store buys skip the PH team — list them to Alias by hand.</p>
                   </>)
                 : (<>
                     <div><b>{totalItems}</b> units ({items.length} shoe{items.length === 1 ? '' : 's'}) · total <b>${totalCost.toFixed(2)}</b></div>

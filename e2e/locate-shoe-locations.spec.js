@@ -67,48 +67,37 @@ test('the top level is the saved list, by label, in dropdown order — and no si
   const saved = (await (await request.get('/api/inbound-sites', { headers: WH })).json()).sites;
   await expect(names).toHaveText(saved.map((s) => s.label));
   expect(saved.slice(0, 4).map((s) => s.label)).toEqual(['Manheim (Main)', 'Up to Hill', "Kready's Farm", "Cristine's Section (House)"]);
-  await expect(page.locator('.loc-level-title')).toContainText('Locations');
   // The old names are gone everywhere on the page, and nothing is unmatched.
   await expect(page.locator('body')).not.toContainText('Manheim Main Shed');
   await expect(page.locator('body')).not.toContainText('Mount Joy');
   await expect(page.locator('.loc-tile[data-kind="unmatched"]')).toHaveCount(0);
-  expect(await q(`SELECT 1 FROM locations WHERE site_key IS NULL OR warehouse = 'Manheim Main Shed' LIMIT 1`)).toHaveLength(0);
+  // Always there: the pairs we hold with nothing on record saying where.
+  await expect(page.locator('.loc-tile[data-kind="unknown"] .loc-tile-name')).toHaveText('Unknown location');
 
-  // A location with no shelves still has a tile; one with shelves says how many areas.
-  await expect(page.locator('.loc-tile[data-site="up_to_hill"] .loc-tile-sub')).toHaveText('no shelves');
-  await expect(page.locator('.loc-tile[data-site="manheim"] .loc-tile-sub')).toContainText(/area/);
-
-  // The count on a tile = live pairs whose location is that place (the server's number).
+  // The count on a tile = pairs we hold whose location is that place (the server's number):
+  // last counted there, else received there. A shelf says nothing about it (2026-12-18).
   const d = await (await request.get('/api/locations?counts=1', { headers: WH })).json();
   const manheim = d.sites.find((s) => s.key === 'manheim');
-  await expect(page.locator('.loc-tile[data-site="manheim"]').getByTestId('loc-tile-count')).toHaveText(`${manheim.total} item${manheim.total === 1 ? '' : 's'}`);
+  await expect(page.locator('.loc-tile[data-site="manheim"]').getByTestId('loc-tile-count')).toHaveText(`${manheim.total.toLocaleString('en-US')} pair${manheim.total === 1 ? '' : 's'}`);
   const want = (await q(`
-    SELECT count(*)::int AS n FROM items i LEFT JOIN locations l ON l.id = i.location_id
-     WHERE i.status NOT IN ('sold','shipped','missing')
-       AND coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, ''), l.site_key) = 'manheim'`))[0].n;
+    SELECT count(*)::int AS n FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.status NOT IN ('sold','shipped','missing','used') AND (b.kind IS NULL OR b.kind <> 'boxes')
+       AND coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, '')) = 'manheim'`))[0].n;
   expect(manheim.total).toBe(want);
-  // Every row carries the key of its saved location.
-  expect(d.locations.every((l) => saved.some((s) => s.key === l.site_key))).toBe(true);
 });
 
-test('old links made from the site NAME still land; new ones use the key', async ({ page }) => {
-  test.skip(!mnhShelf, 'no Manheim shelves in this database');
+test('a location opens by its KEY in the URL, and a refresh keeps it', async ({ page }) => {
   await loginAs(page, 'warehouse');
-  await page.goto('/locations/manheim-main-shed/warehouse-rows');
-  await expect(page.locator('.loc-crumbs')).toContainText('Manheim (Main)');
-  await expect(page.locator('.loc-crumbs')).toContainText('Warehouse Rows');
-  await expect(page.locator('.loc-tile').first()).toBeVisible();
-  // Drilling from the top goes by the key, so a rename cannot break a saved link.
   await page.goto('/locations');
   await page.locator('.loc-tile[data-site="manheim"] .loc-tile-body').click();
-  await expect(page).toHaveURL(/\/locations\/manheim$/);
+  await expect(page).toHaveURL(/[?&]at=manheim/);
   await page.reload();
-  await expect(page.locator('.loc-crumb.here')).toHaveText('Manheim (Main)');
-  await page.goBack();
-  await expect(page.locator('.loc-level-title')).toContainText('Locations');
+  await expect(page.getByTestId('locate-list')).toContainText('Manheim (Main)');
+  await page.getByRole('button', { name: '← All locations' }).click();
+  await expect(page.getByTestId('locate-tiles')).toBeVisible();
 });
 
-test('a new saved location gets a tile at once, shows its pairs with no shelves, and a rename changes the tile', async ({ page, request }) => {
+test('a new saved location gets a tile at once, lists its pairs, and a rename changes the tile', async ({ page, request }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/locations');
   await expect(page.locator('.loc-tile[data-site="manheim"]')).toBeVisible();
@@ -119,36 +108,32 @@ test('a new saved location gets a tile at once, shows its pairs with no shelves,
   expect((await add.json()).site.key).toBe(KEY);
   const tile = page.locator(`.loc-tile[data-site="${KEY}"]`);
   await expect(tile.locator('.loc-tile-name')).toHaveText(LABEL, { timeout: 20_000 });
-  await expect(tile.locator('.loc-tile-sub')).toHaveText('no shelves');
-  await expect(tile.getByTestId('loc-tile-count')).toHaveText('0 items');
-  await expect(tile.locator('.loc-tile-tools')).toHaveCount(0);   // nothing to print or edit: no shelves
+  await expect(tile.getByTestId('loc-tile-count')).toHaveText('0 pairs');
 
-  // Two pairs counted in there, with no shelf (what Count Existing Stock sends).
+  // Two pairs counted in there (what Count Existing Stock sends).
   const c = await commit(request, { kind: 'existing', batch: { origin: 'E2E lsl', inboundSite: KEY },
     items: [{ name: 'E2E Loose Runner', sku: SKU, size: '9', withBox: true }, { name: 'E2E Loose Runner', sku: SKU, size: '10', withBox: true }] });
-  await expect(tile.getByTestId('loc-tile-count')).toHaveText('2 items', { timeout: 20_000 });
+  await expect(tile.getByTestId('loc-tile-count')).toHaveText('2 pairs', { timeout: 20_000 });
 
-  // Opening it shows the pairs straight away: there are no shelves to browse.
   await tile.locator('.loc-tile-body').click();
-  await expect(page).toHaveURL(new RegExp(`/locations/${KEY.replace(/_/g, '-')}$`));
-  const loose = page.getByTestId('loc-loose');
-  await expect(loose.locator('.loc-detail-name')).toHaveText(LABEL);
-  await expect(page.getByTestId('loc-loose-count')).toHaveText('· 2 pairs');
-  await expect(loose.locator('.loc-item')).toHaveCount(2);
-  await expect(loose.locator('.loc-item').first()).toContainText(SKU);
-  for (const v of c.vins) await expect(loose.locator('.loc-item', { hasText: v })).toHaveCount(1);
-  await expect(loose.locator('.inv-existing-chip').first()).toBeVisible();      // same row as a shelf's contents
-  await expect(loose).toContainText('No shelves are set up at');
+  await expect(page).toHaveURL(new RegExp(`[?&]at=${KEY}`));
+  const list = page.getByTestId('locate-list');
+  await expect(list).toContainText(LABEL);
+  await expect(page.getByTestId('locate-total')).toHaveText('2 pairs');
+  await expect(list.locator('.loc-item')).toHaveCount(2);
+  await expect(list.locator('.loc-item').first()).toContainText(SKU);
+  for (const v of c.vins) await expect(list.locator('.loc-item', { hasText: v })).toHaveCount(1);
+  await expect(list.locator('.inv-existing-chip').first()).toBeVisible();
   // Survives a refresh.
   await page.reload();
-  await expect(page.getByTestId('loc-loose').locator('.loc-item')).toHaveCount(2);
+  await expect(page.getByTestId('locate-list').locator('.loc-item')).toHaveCount(2);
 
-  // Renamed (the API Receiving uses): the crumb and the tile change with no reload.
+  // Renamed (the API Receiving uses): the name changes with no reload.
   const NEW = `${LABEL} Renamed`;
   const ren = await post(request, '/api/inbound-sites', { key: KEY, label: NEW });
   expect(ren.status()).toBe(200);
-  await expect(page.locator('.loc-crumb.here')).toHaveText(NEW, { timeout: 20_000 });
-  await page.locator('.loc-crumb', { hasText: 'All locations' }).click();
+  await expect(page.getByTestId('locate-list')).toContainText(NEW, { timeout: 20_000 });
+  await page.getByRole('button', { name: '← All locations' }).click();
   await expect(page.locator(`.loc-tile[data-site="${KEY}"] .loc-tile-name`)).toHaveText(NEW);
   await post(request, '/api/inbound-sites', { key: KEY, label: LABEL });   // back, for the tests below
 });
@@ -234,90 +219,18 @@ test('shelving: a pair with no location takes its shelf’s; one that has a loca
   await post(request, '/api/items/shelve', { locationCode: shelf.code, units: [{ vin: c.vins[0] }] });
   expect((await q('SELECT inbound_site, recount_site FROM items WHERE vin = $1', [c.vins[0]]))[0]).toEqual({ inbound_site: null, recount_site: 'kreadys_farm' });
 
-  // Counts: one pair, one location. The Up to Hill pair sits on the e2e place's shelf, so it
-  // is Up to Hill's (and "not on a shelf" THERE); the e2e place counts its own.
+  // Counts: one pair, one location — by the pair's own location, never the shelf's. The Up to
+  // Hill pair sits on the e2e place's shelf and is still Up to Hill's.
   const d = await (await request.get('/api/locations?counts=1', { headers: WH })).json();
   const mine = d.sites.find((s) => s.key === KEY);
-  expect(mine).toMatchObject({ total: 3, loose: 2 });   // 2 loose from the earlier test + the pair shelved here
-  const up = await (await request.get('/api/locations/items?site=up_to_hill&limit=500', { headers: WH })).json();
-  expect(up.items.find((i) => i.vin === b.vins[0])).toMatchObject({ location_code: shelf.code });
-  expect(up.total).toBe(d.sites.find((s) => s.key === 'up_to_hill').loose);
+  expect(mine.total).toBe(3);   // 2 from the earlier test + the pair that took this location when shelved
+  expect(mine.loose).toBeUndefined();
+  const up = await (await request.get(`/api/locations/items?site=up_to_hill&limit=500&q=${SKU}`, { headers: WH })).json();
+  expect(up.items.map((i) => i.vin)).toEqual([b.vins[0]]);
   // An unsaved location is refused; PH has no business on this page.
   expect((await request.get('/api/locations/items?site=e2e_never_saved', { headers: WH })).status()).toBe(400);
   expect((await request.get('/api/locations?counts=1', { headers: hdr('ph_team') })).status()).toBe(403);
 });
 
-test('a location with shelves: its tree, plus a "Not on a shelf" tile; the search says location and shelf', async ({ page }) => {
-  await loginAs(page, 'warehouse');
-  await page.goto(`/locations/${KEY.replace(/_/g, '-')}`);
-  await expect(page.locator('.loc-crumb.here')).toHaveText(LABEL);
-  await expect(page.locator('.loc-tile[data-kind="area"] .loc-tile-name')).toHaveText(['Back']);
-  const looseTile = page.locator('.loc-tile[data-kind="loose"]');
-  await expect(looseTile.locator('.loc-tile-name')).toHaveText('Not on a shelf');
-  await expect(looseTile.getByTestId('loc-tile-count')).toHaveText('2 items');
-  await expect(looseTile.locator('.loc-tile-tools')).toHaveCount(0);
-  await looseTile.locator('.loc-tile-body').click();
-  await expect(page).toHaveURL(/_unshelved$/);
-  await expect(page.getByTestId('loc-loose').locator('.loc-item')).toHaveCount(2);
-  await page.reload();                                   // deep link + refresh
-  await expect(page.getByTestId('loc-loose-count')).toHaveText('· 2 pairs');
-
-  // The pencil on a LOCATION tile explains where the name comes from; there is no name field.
-  await page.goto('/locations');
-  await page.locator(`.loc-tile[data-site="${KEY}"] .loc-tile-edit`).click();
-  await expect(page.getByTestId('loc-site-rename-note')).toContainText('Receiving');
-  await expect(page.locator('.loc-edit-modal input[type="text"], .loc-edit-modal input:not([type])')).toHaveCount(0);
-  await expect(page.locator('.loc-edit-modal').getByRole('button', { name: 'Save' })).toHaveCount(0);
-  await page.locator('.loc-edit-modal').getByRole('button', { name: 'Close' }).click();
-
-  // Add shelf: the site is a pick from the saved list - no "Custom…" to type one.
-  await page.getByRole('button', { name: '+ Add shelf' }).click();
-  const sel = page.getByTestId('loc-site-select');
-  await expect(sel.locator('option')).toContainText(['Manheim (Main)', 'Up to Hill']);
-  await expect(sel.locator('option', { hasText: 'Custom' })).toHaveCount(0);
-
-  // The search: location (the name Inventory shows) plus the shelf when there is one.
-  await page.getByPlaceholder(/Find a shoe/i).fill(`${SKU}-B`);
-  await page.keyboard.press('Enter');
-  const row = page.locator('.loc-unit-row').first();
-  await expect(row.getByTestId('locate-site')).toHaveText('Up to Hill');        // received there; never overwritten
-  await expect(row.locator('.loc-locate-chip')).toContainText('Front door');   // the shelf it is on
-  const looseVin = (await q(`SELECT vin FROM items WHERE sku = $1 AND size = '10'`, [SKU]))[0].vin;
-  await page.getByPlaceholder(/Find a shoe/i).fill(looseVin);
-  await page.keyboard.press('Enter');
-  const none = page.locator('.loc-unit-row').filter({ hasText: looseVin }).first();
-  await expect(none.getByTestId('locate-site')).toHaveText(LABEL);
-  await expect(none.locator('.loc-unshelved')).toHaveText('Not shelved yet');
-});
-
-test('a shelf not matched to a saved location is shown under its own tile, and can be handed to one without a new code', async ({ page, request }) => {
-  // Cannot be made through the API any more; this is a row from before the backfill.
-  const CODE = `ZQE-OR-A1-0${stamp.slice(-1)}`;
-  await q(`DELETE FROM locations WHERE code = $1`, [CODE]);
-  const others = (await q(`SELECT count(*)::int AS n FROM locations l WHERE l.site_key IS NULL OR NOT EXISTS (SELECT 1 FROM inbound_sites s WHERE s.key = l.site_key)`))[0].n;
-  test.skip(others > 0, 'this database already has unmatched shelves; the hand-over below would take them too');
-  await q(`INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label) VALUES ($1, NULL, 'E2E Orphan Site', 'Orphans', 'A1', 1, 'A1-01')`, [CODE]);
-
-  await loginAs(page, 'warehouse');
-  await page.goto('/locations');
-  const tile = page.locator('.loc-tile[data-kind="unmatched"]');
-  await expect(tile.locator('.loc-tile-name')).toHaveText('Not matched to a location');
-  await expect(page.locator('.loc-tile .loc-tile-name', { hasText: 'E2E Orphan Site' })).toHaveCount(0);   // never a site of its own
-  await tile.locator('.loc-tile-body').click();
-  await expect(page).toHaveURL(/\/locations\/not-matched$/);
-  await expect(page.locator('.loc-tile[data-kind="area"] .loc-tile-name')).toHaveText(['Orphans']);
-
-  // Its pencil: pick the saved location. The preview says no barcode changes.
-  await page.goto('/locations');
-  await tile.locator('.loc-tile-edit').click();
-  const modal = page.locator('.loc-edit-modal');
-  await expect(modal.locator('.modal-title')).toHaveText('Match to a location');
-  await modal.getByTestId('loc-site-select').selectOption(KEY);
-  await expect(modal.locator('.loc-edit-warn')).toContainText('No barcode changes');
-  await modal.getByRole('button', { name: 'Save' }).click();
-  await expect(page.locator('.loc-tile[data-kind="unmatched"]')).toHaveCount(0);
-  expect((await q('SELECT code, site_key, warehouse, area, bay, shelf, label FROM locations WHERE code = $1', [CODE]))[0])
-    .toEqual({ code: CODE, site_key: KEY, warehouse: LABEL, area: 'Orphans', bay: 'A1', shelf: 1, label: 'A1-01' });
-  // Nothing left to match: the same call now finds no shelves.
-  expect((await post(request, '/api/locations/rename-group', { match: { siteKey: null }, patch: { siteKey: KEY }, dryRun: true })).status()).toBe(404);
-});
+// (The shelf-tree and "shelf not matched to a location" page tests went with the tree on
+// 2026-12-18: Locate Shoe lists pairs per location now. docs/archive/shelving/README.md)

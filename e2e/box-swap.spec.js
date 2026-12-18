@@ -179,7 +179,7 @@ test('/no-box: two cards; Box swap = scan the shoe, then its sticker', async ({ 
   await field.fill(UPC9); await field.press('Enter');
   await expect(page.locator('.boxswap-target')).toContainText('2 waiting in this size');
   await field.fill(stickers[0]); await field.press('Enter');
-  await expect(page.locator('.scan-flash')).toContainText(`→ ${stickers[0]} · boxed, now Needs Shelf. 1 more of this size waiting.`);
+  await expect(page.locator('.scan-flash')).toContainText(`→ ${stickers[0]} · boxed, now In Stock. 1 more of this size waiting.`);
   await expect(row).toContainText('×1');
 
   const swapped = await q(`SELECT id, vin, status, with_box FROM items WHERE vin = $1`, [stickers[0]]);

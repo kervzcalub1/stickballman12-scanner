@@ -143,7 +143,7 @@ test('each shoe carries its own cost; blank stays blank and 0 is a real 0', asyn
 test('Inventory shows "no cost" rather than $0.00, and the pencil lands on the Costs page with the SKU searched', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU_B);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(SKU_B);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await page.locator('.inv-caret, .dcard-main').first().click();
   const cost = page.locator('.inv-metrics dd').filter({ has: page.locator('.inv-cost-edit') }).first();

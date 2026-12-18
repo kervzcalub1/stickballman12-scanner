@@ -1,7 +1,7 @@
 // Rescale Stock (warehouse): the pure rules for a 1ID scanned on that screen. The server
 // has the final word (api/_lib/rescale.js); these are the same rules said at the SCAN, so a
 // pair that can't be rescaled is refused in the hand, not at Finish after 200 more scans.
-import { STATUSES } from '../statuses.js';
+import { STATUSES, statusPick } from '../statuses.js';
 import { normalizeSize, upcDigits } from './codes.js';
 
 // Left the building (mirrors api/_lib/statuses.js TERMINAL_STATUSES).
@@ -31,21 +31,21 @@ export function rescanRefusal(item) {
  * The list row for a scanned pair. Its status starts as the one it has NOW, so nothing
  * has to be picked unless something changed. Two exceptions:
  *   Probably Sold (`missing`) — the pair is in a hand, so it is plainly not sold: it comes
- *     back as Needs Shelf (the rule a recount uses for a pair that turns up later);
+ *     back as In Stock;
  *   a custom tag — kept, as the custom tag it is.
  */
 export function rescanRow(item) {
   const cur = item.status || '';
   let statusSel = ''; let custom = '';
-  if (cur === 'missing') statusSel = 'needs_shelf';
+  if (cur === 'missing') statusSel = 'in_stock';
   // Sold or Shipped, and here it is: a customer return. It comes back as Returned (the
   // floor can change it on the row), and the row says so — see `cameBack`.
   else if (cur === 'sold' || cur === 'shipped') statusSel = 'returned';
-  else if (KNOWN.has(cur)) statusSel = cur;
+  else if (KNOWN.has(statusPick(cur))) statusSel = statusPick(cur);
   else if (cur) { statusSel = '__custom__'; custom = cur; }
   return {
     vin: item.vin, name: item.name || '', sku: item.sku || '', size: item.size || '',
-    image: item.image_url || '', cur, shelf: item.location_code || item.location_label || '',
+    image: item.image_url || '', cur,
     statusSel, custom,
     ...(cur === 'sold' || cur === 'shipped' ? { cameBack: true } : {}),
   };
@@ -127,7 +127,7 @@ export function rescaleUnit(r, status) {
 
 /* The scanned list is kept in this browser until Finish — one list per account. */
 const keyFor = (username) => `sbm.rescale.rescanned.${String(username || 'anon').toLowerCase()}`;
-const KEEP = ['vin', 'name', 'sku', 'size', 'image', 'cur', 'shelf', 'statusSel', 'custom', 'error', 'cameBack',
+const KEEP = ['vin', 'name', 'sku', 'size', 'image', 'cur', 'statusSel', 'custom', 'error', 'cameBack',
   'check', 'fixed', 'boxUpc', 'boxSku', 'boxSize', 'boxName', 'boxImage', 'boxGender', 'boxColorway'];
 
 export function loadRescanned(username, store = globalThis.localStorage) {

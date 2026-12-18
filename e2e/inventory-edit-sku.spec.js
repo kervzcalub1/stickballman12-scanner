@@ -106,7 +106,7 @@ test('the pencil beside the SKU opens the fix, and the detail shows the new code
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
   const [vin] = await seed(page);
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(vin);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(vin);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await page.getByRole('button', { name: 'Correct the style code' }).click();
   const modal = page.locator('.modal');

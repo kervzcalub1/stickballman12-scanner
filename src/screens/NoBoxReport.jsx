@@ -252,7 +252,7 @@ export function NoBoxReport({ user, onHome, onSignOut }) {
                       <span className="po-line-name">
                         {g.dimensions || 'no dimensions'}
                         {g.location_code ? <span className="muted"> · {g.location_code}</span>
-                          : <span className="muted"> · not shelved yet</span>}
+                          : null}
                       </span>
                       <span className="po-line-meta">{g.boxes.length} available</span>
                       <button className="btn sm primary" disabled={savingVin != null} onClick={() => useBox(g.boxes[0])}>

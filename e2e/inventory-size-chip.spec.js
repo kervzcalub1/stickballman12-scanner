@@ -41,7 +41,7 @@ test('tapping a size chip narrows the row to that size, and again widens it', as
   }, [SKU, NAME]);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
 
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   const row = page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first();
   await expect(row).toBeVisible();
@@ -79,7 +79,7 @@ test('a link that names a size opens the SKU with that size picked', async ({ pa
   await page.goto(`/inventory?q=${SKU}&size=9w`);            // the spelling differs: sizes match loosely
   const detail = page.locator('.inv-detail').first();
   await expect(detail).toBeVisible();
-  await expect(page.getByPlaceholder(/Scan a VIN or shelf/i)).toHaveValue(SKU);
+  await expect(page.getByPlaceholder(/Scan a sticker/i)).toHaveValue(SKU);
   await expect(detail.locator('.inv-unit-row')).toHaveCount(1);
   await expect(detail.locator('.szq-chip.pick.on')).toHaveText(/9W/);
   await detail.getByRole('button', { name: /Show all 4/ }).click();

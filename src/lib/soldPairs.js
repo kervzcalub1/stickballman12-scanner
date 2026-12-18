@@ -75,7 +75,9 @@ export function soldPairs(orders = [], styleOf = () => '') {
 
 export const GONE = ['sold', 'shipped'];              // left the building
 const NOT_HERE = [...GONE, 'missing', 'returned'];
-const rank = (it) => (it.status === 'in_stock' ? 0 : it.status === 'needs_shelf' ? 1 : 2);
+// A pair we hold comes first. (`in_stock` and the legacy `needs_shelf` are one status since
+// shelving was retired, 2026-12-18: neither is preferred.)
+const rank = (it) => (it.status === 'in_stock' || it.status === 'needs_shelf' ? 0 : 2);
 const time = (v) => { const t = new Date(v).getTime(); return Number.isNaN(t) ? 0 : t; };
 
 // Does one of our pairs have the sold size? 'exact' = the same size, whose it is included (a

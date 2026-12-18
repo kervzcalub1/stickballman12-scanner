@@ -325,7 +325,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     setBusy(true);
     try {
       const r = await api.recountScan('count', { token: stageRef.current.token });
-      counted(`Counted · ${shoeWords(r.item)}${r.item.noBox ? ' · no box, take it to the No Box area' : ''}${r.counted?.wasMissing ? ' · it was marked Probably Sold: it needs a shelf' : ''}`);
+      counted(`Counted · ${shoeWords(r.item)}${r.item.noBox ? ' · no box, take it to the No Box area' : ''}${r.counted?.wasMissing ? ' · it was marked Probably Sold: it is back In Stock' : ''}`);
     } catch (e) { fail(e); } finally { setBusy(false); }
   }
 
@@ -800,7 +800,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
   const undoneCard = undone && (undone.skippedCount > 0 || undone.shelfLost > 0) && (
         <section className="card" aria-label="What the undo did" data-testid="rcn-undone">
           <div className="rcn-pair-head">{undone.discarded ? 'The discard' : 'The undo'} put back {undone.restored.toLocaleString()} pairs</div>
-          {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back as <b>Needs Shelf</b>: their shelf was removed, or now belongs to another location.</p>}
+          {undone.shelfLost > 0 && <p className="rcn-note">{undone.shelfLost.toLocaleString()} of them came back without the old shelf they had on file (it was removed, or handed to another location). They are In Stock.</p>}
           {undone.skippedCount > 0 && (
             <>
               <p className="rcn-note rcn-note--warn"><b>{undone.skippedCount.toLocaleString()} {undone.skippedCount === 1 ? 'pair was' : 'pairs were'} NOT put back</b>, because {undone.skippedCount === 1 ? 'it' : 'they'} changed after the close. {undone.skippedCount === 1 ? 'It is as it is' : 'They are as they are'} now:</p>

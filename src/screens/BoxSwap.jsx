@@ -110,7 +110,7 @@ export function BoxSwap({ user, onBack, onSignOut }) {
       const unit = g.units[0];   // oldest first — pairs of one size are interchangeable
       const { item, from } = await api.boxSwap({ itemId: unit.id, vin: vin || undefined });
       setRows((rs) => (rs || []).filter((r) => r.id !== unit.id));
-      if (vin) say('ok', `✓ ${g.name || g.sku} · size ${g.size} → ${item.vin} · boxed, now Needs Shelf.${g.units.length > 1 ? ` ${g.units.length - 1} more of this size waiting.` : ''}`);
+      if (vin) say('ok', `✓ ${g.name || g.sku} · size ${g.size} → ${item.vin} · boxed, now In Stock.${g.units.length > 1 ? ` ${g.units.length - 1} more of this size waiting.` : ''}`);
       else {
         say('ok', `✓ ${g.name || g.sku} · size ${g.size} boxed under ${from} — print its VIN label and stick it on.`);
         setLabels({ mode: 'vin', items: [{ ...unit, ...item }] });
@@ -147,7 +147,7 @@ export function BoxSwap({ user, onBack, onSignOut }) {
         <p className="muted sm">
           Pairs received <b>without a box</b> and set aside until the box is ready. They’re on their order (so it can be checked)
           but not listed and <b>not with the PH team</b>. When the box is ready: <b>scan the shoe’s UPC</b> (or tap it below),
-          then <b>scan the VIN sticker</b> you put on it — it goes to Needs Shelf.
+          then <b>scan the VIN sticker</b> you put on it — it is In Stock.
         </p>
         {flash && (
           <div className={`scan-flash ${flash.kind === 'ok' ? 'added' : 'warn'}`} role="status" aria-live="assertive">{flash.text}</div>

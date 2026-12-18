@@ -18,6 +18,7 @@
 // piles, Supplier orders and Online orders: a supplier's delivery is chased with the
 // supplier, a store's parcel with the store.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { statusLabel } from '../statuses.js';
 import { api } from '../api.js';
 import { TopBar, FormModal } from '../components/common.jsx';
 import { DefectPhotos } from '../components/DefectPhotos.jsx';
@@ -155,7 +156,7 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
       const r = await api.inboundIssueAction(row.id, action, extra);
       setNote(msg || `#${row.id} saved.`);
       if (r.pair?.removed) setNote(`#${row.id} resolved — ${r.pair.removed} removed from inventory (Deleted page).`);
-      else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back to “${r.pair.status === 'needs_shelf' ? 'needs shelf' : r.pair.status}”.`);
+      else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back to “${statusLabel(r.pair.status)}”.`);
       else if (r.pair?.unsellable) setNote(`#${row.id} resolved — ${r.pair.unsellable} stays with us as NOT sellable. It will not be listed.`);
       else if (r.pair?.stillHeld) setNote(`#${row.id} resolved — ${r.pair.stillHeld} stays held: another open case is on it.`);
       else if (r.pair?.blocked) setNote(`#${row.id} resolved — ${r.pair.blocked} was already sold/shipped, so it was not removed.`);

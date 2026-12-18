@@ -5,7 +5,7 @@ import { CARD_WORDS } from './sheinWords.js';
 
 // Top-level pages are reflected in the URL path so a refresh restores the page
 // (and pages are linkable). Sub-state (open item, wizard step) stays in memory.
-export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'scan-out', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs'];
+export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'scan-out', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs', 'move-shoe'];
 // No Box lives at /no-box (and /no-box/box-swap, /no-box/print-box-labels — no-box.md);
 // the old /nobox still opens it.
 const PATH_ALIAS = { nobox: 'no-box' };
@@ -109,7 +109,8 @@ export const SYNC_BADGES = (c) => [
 export function homeCardBadges(key, c) {
   if (!c) return [];
   if (key === 'report') return SYNC_BADGES(c);
-  if (key === 'inventory') return [['Needs shelf', c.needs_shelf]];
+  // Pairs we hold with no location on record (shelving retired 2026-12-18; was "Needs shelf").
+  if (key === 'inventory') return [['Unknown location', c.unknown_location]];
   if (key === 'nobox') return [['No box', c.no_box], ['Box swap', c.box_swap]];
   if (key === 'costs') return [['No cost', c.missing_cost]];
   // Shipments received without a manifest that nobody has audited yet.
@@ -134,7 +135,7 @@ export function homeCardBadges(key, c) {
   if (key === 'inbound-issues') return [['New', c.inbound_issues_new], ['Urgent', c.manifest_reports_new], ['Warehouse to-do', c.inbound_issues_warehouse], ['Open', c.inbound_issues_open, 'info']];
   // Empty shoe boxes. "On hand" is stock, not a chore, so it reads as neutral info; only
   // the ones still to put away are amber. Both hide at 0, which is most days.
-  if (key === 'box-stock') return [['On hand', c.boxes_on_hand, 'info'], ['To shelve', c.boxes_needs_shelf]];
+  if (key === 'box-stock') return [['On hand', c.boxes_on_hand, 'info']];
   return [];
 }
 
@@ -163,8 +164,11 @@ export const HOME_SECTIONS = [
     { key: 'costs', icon: '💵', title: 'Costs', sub: 'Fill in what a pair cost when the supplier left it off the manifest' },
   ] },
   { title: 'Shelves & Stock', accent: 'orders', cards: [
-    { key: 'shelve', icon: '📍', title: 'Shelve / Put-away', sub: 'Scan a shelf, then scan shoes onto it' },
-    { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which location and shelf a shoe is at' },
+    // Shelve / Put-away (`shelve`) has NO Home card since 2026-12-18 (owner): after the recount a
+    // pair is kept by LOCATION, not by shelf, and Move Shoe is how its location changes. The page
+    // still opens at /shelve, and Inventory's "Move to shelf" still works.
+    { key: 'move-shoe', icon: '🚚', title: 'Move Shoe', sub: 'Move pairs to another location: pick where they are going, scan each sticker — saved at once, with Undo' },
+    { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which location a shoe is at, and see the pairs at each location' },
     // The full warehouse count (recount.md): pick the location, then scan every pair's sticker.
     { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: pick where you are counting, scan the sticker on every pair and check it is the right shoe' },
     // Count Existing Stock (`existing-stock`) has NO Home card since 2026-12-17 (owner): it was a
@@ -178,7 +182,7 @@ export const HOME_SECTIONS = [
     // Scan anything, get one answer — and count a size against Shopify (inventory.md).
     { key: 'stock-check', icon: '🔢', title: 'Stock Check', sub: 'Scan a box: how many Shopify has in that size. Scan a VIN: is this pair still in inventory. Then count a size' },
     // The day's Shopify orders, each sold pair next to our own record of it (sold-pairs.md).
-    { key: 'sold-pairs', icon: '🧭', title: 'Sold Pairs', sub: 'The day’s Shopify orders — each sold pair with when it was inbounded, who inbounded it and its shelf. CSV' },
+    { key: 'sold-pairs', icon: '🧭', title: 'Sold Pairs', sub: 'The day’s Shopify orders — each sold pair with when it was inbounded, who inbounded it and its location. CSV' },
     { key: 'rescale', icon: '♻️', title: 'Rescale Stock', sub: 'Re-scan in-hand stock (no shipment)' },
     { key: 'rescalereq', icon: '📨', title: 'Rescale Requests', sub: 'PH-flagged SKUs to recount / rescan' },
     { key: 'report', icon: '📊', title: 'Listings & Sync', sub: 'Store listings & sync status' },
@@ -326,7 +330,8 @@ export const HOME_ATTENTION = [
   // Shipments received without a manifest and not yet signed off. `query` opens the
   // Batches page already filtered to them (Home writes it after go()).
   { id: 'batches-audit', key: 'batches', label: 'No manifest — audit', count: 'batches_to_audit', query: { audit: 'pending' }, tier: 'now' },
-  { key: 'shelve', label: 'Needs shelf', count: 'needs_shelf', tier: 'backlog' },
+  // No "Needs shelf" chip since 2026-12-18: it led to Shelve / Put-away, which left Home with the
+  // move to locations. The Inventory card still shows the count.
   { key: 'nobox', label: 'No box', count: 'no_box', tier: 'backlog' },
   { key: 'rescale', label: 'Restock', count: 'restock_pending', tier: 'backlog' },
   { key: 'costs', label: 'No cost on file', count: 'missing_cost', tier: 'backlog' },
@@ -338,7 +343,7 @@ export const HOME_ATTENTION = [
 // 2026-12-17, as it did among the cards (scan-out.md) — the first pass missed this row.
 export const HOME_QUICK = [
   { key: 'receiving', label: 'Receive' },
-  { key: 'shelve', label: 'Shelve' },
+  { key: 'move-shoe', label: 'Move shoe' },
   { key: 'scan-out', label: 'Scan out' },
 ];
 

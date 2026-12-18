@@ -67,6 +67,12 @@ const PATHS = {
     <circle cx="6.5" cy="17.5" r="1.8" />
     <circle cx="16.5" cy="17.5" r="1.8" />
   </>),
+  // Move Shoe — a box carried from one place to another
+  'move-shoe': (<>
+    <rect x="2.5" y="8.5" width="7" height="7" rx="1" />
+    <path d="M12 12h9" />
+    <path d="M17.5 8.5 21 12l-3.5 3.5" />
+  </>),
   // Scan Out — the same truck as Mark Shipped, which it replaced (2026-12-17)
   'scan-out': (<>
     <rect x="2.5" y="6.5" width="11" height="9" rx="1" />

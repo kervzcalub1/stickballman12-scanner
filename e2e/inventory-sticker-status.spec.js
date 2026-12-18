@@ -33,7 +33,7 @@ test.afterAll(async () => {
 
 // Type the sticker into the one search box and submit it, the way a scanner gun does.
 async function scan(page, vin) {
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(vin);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(vin);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   return page.locator('.sticker-result');
 }

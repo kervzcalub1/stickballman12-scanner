@@ -5,6 +5,8 @@ import { recountItemByVin } from './db.js';
 import { inboundSiteLabel } from './inbound-sites.js';
 import { RECOUNT_PENDING_MINUTES } from '../../src/lib/recount.js';
 
+const safeJson = (t) => { try { return JSON.parse(t || 'null'); } catch { return null; } };
+
 export const pubItem = (it) => (it ? {
   vin: it.vin, name: it.name || null, sku: it.sku || null, size: it.size || null, upc: it.upc || null,
   image: it.image_url || null, status: it.status, noBox: it.with_box === false || it.status === 'no_box',
@@ -33,5 +35,9 @@ export async function pendingOut(p, item = undefined) {
       siteLabel: (await inboundSiteLabel(it.recount_site)) || null, sameSite: it.recount_site === p.site,
     } } : {}),
     ...(p.state === 'gone' ? { sticker: p.detail || 'not_in_system' } : {}),
+    // The box and the sticker disagree: what the BOX says (kept on the waiting scan), beside the pair.
+    ...(p.state === 'mismatch' ? { box: safeJson(p.detail) } : {}),
+    // An eye check because the barcode could not be compared: why.
+    ...(p.state === 'check' && p.detail ? { eyeWhy: p.detail } : {}),
   };
 }

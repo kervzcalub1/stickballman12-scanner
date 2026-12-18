@@ -18,7 +18,7 @@ const words = (sku, size) => `${sku || '—'}${size ? ` size ${size}` : ''}`;
  * Returns what changed — { sku_from, sku_to, size_from, size_to, cost_check } — or null when
  * the fix asks for nothing different. Throws a refusal ({ refusal }) for a value we won't store.
  */
-async function applyBoxFix(it, fix, by) {
+export async function applyBoxFix(it, fix, by) {
   const toSku = String(fix?.sku || '').trim().toUpperCase();
   const toSize = fix?.size ? normalizeSize(fix.size) : null;
   if (toSku && !SKU_RE.test(toSku)) throw Object.assign(new Error('bad sku'), { refusal: `${it.vin}: the style code from the box (${toSku.slice(0, 40)}) is not one we can save — fix this pair on the Inventory page.` });

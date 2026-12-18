@@ -42,7 +42,7 @@ test('a SKU search survives switching the date range, and stays in the URL', asy
   }, [SKU, NAME]);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
 
-  const search = page.getByPlaceholder(/Scan a VIN or shelf/i);
+  const search = page.getByPlaceholder(/Scan a sticker/i);
   await search.fill(SKU);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await expect(page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first()).toBeVisible();

@@ -443,18 +443,18 @@ test.describe('Existing Stock · Locate Shoe indicator', () => {
     await expect(exRow.locator('.loc-unit-vin')).toContainText('SBM-');
   });
 
-  test('the shelf contents view flags it as well', async ({ page }) => {
-    test.skip(!shelf, 'no active shelf locations seeded');
+  test('the list of a location flags it as well', async ({ page }) => {
+    test.skip(!shelf?.site_key, 'no shelf with a saved location seeded');
     await loginAs(page, 'warehouse');
     await page.setViewportSize({ width: 390, height: 844 });
-    // The tile drill-down is the only path through listItemsAtLocation (searching a
-    // shelf code goes via the shoe search), so this covers the b.kind column there.
-    await page.goto('/locations/manheim-main-shed/warehouse-rows/a/a1/1');
-    await expect(page.locator('.loc-item').first()).toBeVisible();
-    // Scope by SKU as well as size — the commit test above leaves its own pairs on
-    // this same shelf until the file-level afterAll, so size alone matches two shoes.
-    const onShelf = (size) => page.locator('.loc-item').filter({ hasText: 'E2E-LOC-1' }).filter({ hasText: size });
-    await expect(onShelf('US 9').locator('.inv-existing-chip')).toBeVisible();
-    await expect(onShelf('US 10').locator('.inv-existing-chip')).toHaveCount(0);
+    // Shelving gave both pairs the shelf's location; a location's list is the other road to
+    // a pair on Locate Shoe (listItemsAtSite), so this covers the b.kind column there.
+    await page.goto(`/locations?at=${shelf.site_key}`);
+    await page.getByTestId('locate-filter').fill('E2E-LOC-1');
+    await page.getByTestId('locate-filter').press('Enter');
+    const inList = (size) => page.locator('.loc-item').filter({ hasText: 'E2E-LOC-1' }).filter({ hasText: size });
+    await expect(inList('US 9').locator('.inv-existing-chip')).toBeVisible();
+    await expect(inList('US 10')).toHaveCount(1);
+    await expect(inList('US 10').locator('.inv-existing-chip')).toHaveCount(0);
   });
 });

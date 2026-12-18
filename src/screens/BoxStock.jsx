@@ -119,8 +119,7 @@ export function BoxStock({ onHome, onSignOut }) {
                               one — so say which, rather than showing a blank. */}
                           {(r.locations || []).length
                             ? <><Icon name="pin" /> {(r.locations || []).join(', ')}</>
-                            : <span className="muted">not shelved yet</span>}
-                          {r.shelved > 0 && r.shelved < r.qty ? ` · ${r.qty - r.shelved} still to shelve` : ''}
+                            : <span className="muted">on hand</span>}
                         </span>
                         <span className="boxstock-qty">{r.qty}</span>
                       </li>

@@ -22,9 +22,10 @@ export default async function handler(req, res) {
     try {
       const raw = sp.get('site');
       const none = raw === '__none';
-      if (!none && !(await findInboundSite(raw))) return send(res, 400, { ok: false, error: 'That location is not in the saved list.' });
+      const unknown = raw === '__unknown';
+      if (!none && !unknown && !(await findInboundSite(raw))) return send(res, 400, { ok: false, error: 'That location is not in the saved list.' });
       const r = await listItemsAtSite({
-        siteKey: none ? null : raw, savedKeys: await inboundSiteKeys(),
+        siteKey: none ? null : raw, savedKeys: await inboundSiteKeys(), q: sp.get('q') || null,
         limit: Number(sp.get('limit')) || 100, offset: Number(sp.get('offset')) || 0,
       });
       return send(res, 200, { ok: true, items: r.items, total: r.total });

@@ -3,6 +3,29 @@
 Defined centrally: `src/statuses.js` (labels/colors, client) + `api/_lib/statuses.js`
 (server whitelist + `normalizeStatus`). Custom tags allowed via `normalizeStatus`.
 
+## Shelving retired — step 1 (2026-12-18)
+The warehouse works by LOCATION, not by shelf (owner). Record and plan:
+`docs/archive/shelving/README.md`; design by Codex. What is true NOW:
+- **Every pair we hold reads "In Stock"**, under either stored key (`in_stock` or the legacy
+  `needs_shelf`, which most rows still carry until the status migration, step 2).
+  `src/statuses.js`: `STATUS_MAP` labels both "In Stock"; `STATUSES` (what a picker offers) has
+  `in_stock` only; `statusPick(key)` gives the picker's key for a stored one.
+  `GET /api/items/query` sends `needs_shelf` out as `in_stock` (one group, one total) and
+  `status=in_stock` matches both keys.
+- **"Unknown location" is DERIVED, never stored**: a pair we hold (not sold / shipped / missing /
+  used) with no `recount_site` and no `inbound_site`. One SQL expression (`UNKNOWN_SITE_SQL`,
+  `api/_lib/db.js`) and one client helper (`locationUnknown`, `src/lib/inboundSites.js`). A count,
+  a move or a receive gives the pair a location and the tag goes by itself — no status flips.
+  Pre-sold, box-swap, no-box and issue pairs keep their status and show the tag too.
+  `pendingCounts.unknown_location` (pairs, empty boxes left out) is the Inventory card's badge.
+- **"In Stock" needs no shelf.** The 409s in `bulk-status.js` and `event.js` are gone, and so is
+  Inventory's re-route to Move to shelf. `event.js` now says outright that a `used` empty box
+  cannot come back (the shelf rule used to stop that by accident).
+- **A shelf no longer says where a pair is**: `ITEM_SITE_SQL` = counted at, else received at.
+- Still writing `needs_shelf` (unchanged until step 2): receive default, box found, box swap,
+  pre-sell release, issue resolved, the Recount. Everything below this section describes the
+  OLD rules where it mentions a shelf.
+
 ## Keys (label)
 - `needs_shelf` — Needs to be Added to Shelf (default on receive w/ box)
 - `in_stock` — In Stock (set by **shelving** a boxed unit; carries a `location_id`,

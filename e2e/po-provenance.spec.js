@@ -107,7 +107,7 @@ test('a pair from no order says so outright rather than leaving a blank', async 
 test('the pair detail shows PO, batch and tracking — warehouse', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(VIN_BOXED);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(VIN_BOXED);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   const prov = page.locator('.prov');
   await expect(prov).toContainText(poCode);
@@ -118,7 +118,7 @@ test('the pair detail shows PO, batch and tracking — warehouse', async ({ page
 test('the SAME block is on the PH team’s /ph/inventory', async ({ page }) => {
   await loginAs(page, 'ph_team');
   await page.goto('/ph/inventory');
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(VIN_LOOSE);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(VIN_LOOSE);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   const prov = page.locator('.prov');
   await expect(prov).toContainText(poCode);
@@ -129,7 +129,7 @@ test('the SAME block is on the PH team’s /ph/inventory', async ({ page }) => {
 test('a pair with no order says it plainly on the detail', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(VIN_NOPO);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(VIN_NOPO);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await expect(page.locator('.prov')).toContainText('Not received against a purchase order');
 });

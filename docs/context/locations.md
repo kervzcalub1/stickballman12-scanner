@@ -1,4 +1,27 @@
-# Shelf locations (put-away, locate, labels)
+# Locate Shoe (locations) — and the shelf system it replaced
+
+## Now (2026-12-18, shelving retired step 1)
+**Locate Shoe** (`/locations`, `src/screens/LocateShoe.jsx`, warehouse + admin) answers "which
+location is this pair at?":
+- **Search** (scan a sticker, or type a style code / name; `?q=`) → one block per shoe with where
+  its pairs are ("Up to Hill 3 · Unknown location 2"), each pair with its status and a location
+  chip. Several shoes found → collapsed blocks.
+- **Tiles**: one per saved location (`inbound_sites`, dropdown order, live) with its pair count,
+  plus **Unknown location** (held, nothing on record says where) and, only when not empty, "Not
+  matched to a saved location". A tile opens that location's pairs (`?at=<key>` /
+  `__unknown` / `__none`), 100 a page, with a box to narrow by sticker / style code / name.
+- `GET /api/locations?counts=1` → `sites[{ key, label, total }]`, `unknown{ total }`,
+  `unmatched{ total }` (`locationSiteCounts`: pairs we hold, empty boxes left out, by the pair's
+  own location). `GET /api/locations/items?site=<key>|__unknown|__none&q=&limit=&offset=`
+  (`listItemsAtSite`).
+- No shelves, areas, rows, bays, shelf management, shelf labels or shelf picker on this page.
+  **`src/screens/Locations.jsx` (the old page) is no longer routed**; it, `/shelve`
+  (`ShelvePage`), `ShelfPicker`, the shelf endpoints and the `locations` table are still in the
+  code and database until steps 3–5 of `docs/archive/shelving/README.md`.
+E2E: `e2e/location-only.spec.js`, `e2e/locate-shoe-locations.spec.js`.
+
+**Everything below is the shelf system as it was** (kept for the code that still exists).
+
 
 Where each unit is physically stored. Full design/rationale:
 `docs/shelf-location-system-plan.md`.

@@ -400,7 +400,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
                       <span className="vin">{u.vin}</span>
                       <span>{u.size ? `US ${sizeLabel(u.size, p.gender, p.name)}` : '—'}</span>
                       <StatusPill status={u.status} />
-                      <span className="muted sm">{inboundSiteLabel(u.site) || u.locationCode || 'unshelved'}</span>
+                      <span className="muted sm">{inboundSiteLabel(u.site) || 'Unknown location'}</span>
                       <button className="btn sm ghost" disabled={busy} onClick={() => useUnit(u.vin)}>Use this VIN</button>
                     </div>
                   ))}

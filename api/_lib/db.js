@@ -20087,16 +20087,20 @@ export async function discardRecount(rc, by) {
     // filed where the first one had counted it).
     const sitesBack = await client.query(`
       UPDATE items i SET
-             recount_site = CASE WHEN s.prev_dead AND s.older_site IS NOT NULL THEN nullif(s.older_site, '') ELSE nullif(s.prev_site, '') END,
+             -- A pair carried to another location AFTER it was counted (Move Shoe) stays where it
+             -- was carried: the move is newer than anything this count knew.
+             recount_site = CASE WHEN EXISTS (SELECT 1 FROM shoe_moves m WHERE m.item_id = i.id AND m.undone_at IS NULL AND m.created_at > s.counted_at)
+                                 THEN i.recount_site
+                                 WHEN s.prev_dead AND s.older_site IS NOT NULL THEN nullif(s.older_site, '') ELSE nullif(s.prev_site, '') END,
              recount_id = CASE WHEN s.prev_live THEN (s.prev_mark->>'id')::bigint END,
              recounted_at = CASE WHEN s.prev_live THEN (s.prev_mark->>'at')::timestamptz END,
              recounted_by = CASE WHEN s.prev_live THEN s.prev_mark->>'by' END
-        FROM (SELECT f.item_id, f.prev_site, f.prev_mark,
+        FROM (SELECT f.item_id, f.prev_site, f.prev_mark, f.counted_at,
                      (p.id IS NOT NULL AND p.status <> 'discarded') AS prev_live,
                      (p.id IS NOT NULL AND p.status = 'discarded') AS prev_dead,
                      (SELECT o.prev_site FROM recount_scans o
                        WHERE o.recount_id = p.id AND o.item_id = f.item_id AND o.result = 'counted' ORDER BY o.id LIMIT 1) AS older_site
-                FROM (SELECT DISTINCT ON (item_id) item_id, prev_site, prev_mark FROM recount_scans
+                FROM (SELECT DISTINCT ON (item_id) item_id, prev_site, prev_mark, created_at AS counted_at FROM recount_scans
                        WHERE recount_id = $1::bigint AND result = 'counted' AND prev_site IS NOT NULL AND item_id IS NOT NULL
                        ORDER BY item_id, id) f
                 LEFT JOIN recounts p ON p.id = (f.prev_mark->>'id')::bigint) s
@@ -20406,10 +20410,10 @@ export const MOVE_UNDO_MINUTES = 30;   // how long the person who scanned may ta
 // A move changes where a pair is, never what it is: every status travels, except a pair that
 // has left the building and one the count closed as not found.
 const MOVE_REFUSED = {
-  sold: 'This pair is marked Sold. It is on its way out, not moving between locations: use Scan Out when it leaves.',
-  shipped: 'This pair is marked Shipped: our record says it already left. If it is in your hand, set it aside and tell a lead.',
-  used: 'This is an empty shoe box that was already used on a pair. It is not a pair of shoes.',
-  missing: 'This pair is marked Probably Sold. It is in your hand, so first bring it back into stock: scan it on Rescale Stock (or count it on the Recount), then move it.',
+  sold: 'Sold. Not moved: use Scan Out when it leaves.',
+  shipped: 'Shipped on our record. Not moved: set it aside and tell a lead.',
+  used: 'This is a used empty shoe box, not a pair. Not moved.',
+  missing: 'Probably Sold on our record. Not moved: scan it on Rescale Stock first, then move it.',
 };
 const MOVE_COLS = `id, item_id, vin, sku, size, name, from_site, to_site, prev_location_code, shelf_cleared, username, user_name, created_at, undone_at, undone_by`;
 const MOVE_ITEM_SQL = `
@@ -20430,8 +20434,8 @@ export async function moveShoe({ vin, toSite, labels = {}, who }) {
     await client.query('BEGIN');
     const { rows: [it] } = await client.query(`${MOVE_ITEM_SQL} WHERE i.vin = $1 FOR UPDATE OF i`, [vin]);
     if (!it) { await client.query('ROLLBACK'); return { notFound: true }; }
-    if (it.kind === 'boxes') { await client.query('ROLLBACK'); return { refused: 'That sticker is on an empty shoe box, not on a pair of shoes.' }; }
-    if (MOVE_REFUSED[it.status]) { await client.query('ROLLBACK'); return { refused: MOVE_REFUSED[it.status], status: it.status }; }
+    if (it.kind === 'boxes') { await client.query('ROLLBACK'); return { refused: 'That sticker is on an empty shoe box, not a pair. Not moved.' }; }
+    if (MOVE_REFUSED[it.status]) { await client.query('ROLLBACK'); return { refused: MOVE_REFUSED[it.status], status: it.status, item: it }; }
     const from = siteOfRow(it);
     const shelfHere = it.location_id != null && it.shelf_site === toSite;   // its shelf is already at the destination
     if (from === toSite && (it.location_id == null || shelfHere)) { await client.query('ROLLBACK'); return { already: true, item: it }; }
@@ -20481,6 +20485,8 @@ export async function undoMoveShoe({ id, labels = {}, who, admin = false }) {
     if (!admin && mv.too_old) return deny(`That move is more than ${MOVE_UNDO_MINUTES} minutes old. Ask an admin to take it back.`);
     const { rows: [it] } = await client.query(`${MOVE_ITEM_SQL} WHERE i.id = $1 FOR UPDATE OF i`, [mv.item_id]);
     if (!it) return deny('That pair is no longer in the system.');
+    // Asked AFTER the pair's row is locked: moveShoe takes the same lock before it writes, so no
+    // newer move can land between this check and the restore below.
     const { rows: [newer] } = await client.query(`SELECT 1 FROM shoe_moves WHERE item_id = $1 AND id > $2 AND undone_at IS NULL LIMIT 1`, [mv.item_id, mv.id]);
     if (newer) return deny('This pair was moved again after that scan. Take the newer move back first.');
     if (siteOfRow(it) !== mv.to_site) return deny('This pair is not at that location any more (it was counted or moved since), so there is nothing to take back.');

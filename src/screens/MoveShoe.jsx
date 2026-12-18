@@ -2,11 +2,13 @@
 //
 // Pick where the pairs are GOING, then scan each sticker. A scan is saved the moment it is
 // made (no list to submit, so a dead phone loses nothing) and the pair's location changes at
-// once on every screen. A pair that was on a shelf at the old location comes off that shelf
-// (In Stock → Needs Shelf). A wrong scan is taken back with Undo.
+// once on every screen. A wrong scan is taken back with Undo.
 //
-// Staff watch the box and the gun, not the screen: every scan answers with a colour banner AND
-// a tone; a scan that did not go through stays in a list with its reason (and in scan_failures).
+// The screen is built for someone holding a box and a scan gun who looks up for a second:
+// the destination, the scan field, the LAST RESULT (kept until the next scan, never a banner
+// that goes away on its own) and Undo are one block at the top; today's list and the scans
+// that were not moved are underneath (beside it on a wide screen). Layout after Codex's UI
+// review, 2026-12-18.
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
@@ -15,7 +17,7 @@ import { Icon } from '../components/NavIcons.jsx';
 import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { isVinCode, isRollVin, isLocationCode, isUpcCode } from '../lib/codes.js';
-import { stickerState, stickerScanMessage } from '../lib/stickerState.js';
+import { stickerScanMessage } from '../lib/stickerState.js';
 import { inboundSiteLabel, siteColour } from '../lib/inboundSites.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { estTime } from '../lib/format.js';
@@ -23,11 +25,14 @@ import { isAdminRole } from '../lib/constants.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const shoeWords = (it) => `${it?.name || it?.sku || it?.vin || ''}${it?.size ? ` · US ${it.size}` : ''}`;
+// "Sold. Not moved: use Scan Out…" → headline "Sold." + the rest: the first sentence is what is read at a glance.
+const splitReason = (text) => { const m = /^(.*?[.!?])\s+(.*)$/s.exec(String(text || '')); return m ? [m[1], m[2]] : [String(text || ''), '']; };
 
 export function MoveShoe({ user, navBack, onHome, onSignOut }) {
   const admin = isAdminRole(user?.role);
   const siteList = useInboundSites();
-  const siteName = (k) => (k ? inboundSiteLabel(k, siteList) : 'No location on record');
+  const siteName = (k) => (k ? inboundSiteLabel(k, siteList) : 'No location');
+  const chip = (k) => (k ? { '--where': siteColour(k, siteList) } : undefined);
   // Where the pairs are going lives in the URL (?to=), so a refresh keeps it.
   const [toRaw, setTo] = useQueryParam('to', '');
   const to = siteList.some((x) => x.key === toRaw) ? toRaw : '';
@@ -35,15 +40,14 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
   const [today, setToday] = useState(null);   // { mine, people, sites, movedToday, myToday, undoMinutes }
   const [everyone, setEveryone] = useState(false);
   const [fails, setFails] = useState([]);
+  const [last, setLast] = useState(null);     // the last scan's answer — stays until the next scan
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [flash, setFlash] = useState(null);
   const [showCam, setShowCam] = useState(false);
   const [prefs, setPrefs] = useState(loadPrefs);
   const inputRef = useRef(null);
   const recentRef = useRef({});
-  const flashTimer = useRef(null);
   const soundRef = useRef(prefs.scanSound); soundRef.current = prefs.scanSound;
   const everyoneRef = useRef(everyone); everyoneRef.current = everyone;
   const toRef = useRef(to); toRef.current = to;
@@ -57,30 +61,31 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
   useEffect(() => { load(); }, [everyone]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['shoe_moves'], load, { mount: false, every: 60_000 });
 
-  function pulse(kind, text, hold = 2600) {
-    setFlash({ kind, text });
+  function signal(kind) {
     if (soundRef.current) { if (kind === 'ok') beepOk(); else beepErr(); }
-    try { navigator.vibrate?.(kind === 'ok' ? 30 : [30, 40, 30]); } catch { /* unsupported */ }
-    clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlash(null), hold);
+    try { navigator.vibrate?.(kind === 'ok' ? 30 : [60, 50, 60]); } catch { /* unsupported */ }
   }
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
-  function fail(code, reason, why) {
+  // A scan that was NOT moved: said large at the top until the next scan, and kept in the list.
+  function fail(code, reason, why, item = null) {
+    const [head, rest] = splitReason(reason);
+    setLast({ kind: 'err', code, head, rest, shoe: item ? shoeWords(item) : '', at: new Date() });
     setFails((f) => [{ key: `${code}-${Date.now()}-${f.length}`, code, reason, at: new Date() }, ...f].slice(0, 200));
-    pulse('err', reason, 4000);
+    signal('err');
     // The server writes the scan_failures row for what it refuses; what this page stops first is logged from here.
     if (why === 'not_a_vin' || why === 'no_site') api.scanFailure({ code, reason: why === 'no_site' ? 'not_found' : why, detail: reason, screen: 'move-shoe' });
   }
 
-  // Keep the box focused so a scanner gun types straight in.
-  useEffect(() => { if (!showCam && !changing) { const t = setTimeout(() => inputRef.current?.focus(), 50); return () => clearTimeout(t); } return undefined; }, [showCam, changing, to, today, fails]);
+  // Keep the scan field focused so a scanner gun types straight in — after a scan, an Undo,
+  // a change of destination, and when the camera closes.
+  const refocus = () => { if (!showCam && !changing) setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 50); };
+  useEffect(refocus, [showCam, changing, to, today, last]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!navBack) return undefined;
     navBack.current = () => { if (showCam) { setShowCam(false); return true; } return false; };
     return () => { if (navBack) navBack.current = null; };
   }, [navBack, showCam]);
 
-  function pickSite(k) { setTo(k); setChanging(false); setError(''); }
+  function pickSite(k) { setTo(k); setChanging(false); setError(''); setLast(null); }
 
   async function scan(code) {
     const c = String(code).trim().toUpperCase();
@@ -90,30 +95,30 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
     recentRef.current[c] = now;
     setInput(''); setError('');
     const dest = toRef.current;
-    if (!dest) return fail(c, 'Pick where the pairs are going first (Moving to), then scan.', 'no_site');
+    if (!dest) return fail(c, 'Pick a location first. Nothing was moved: choose “Moving to” above, then scan again.', 'no_site');
     if (!isVinCode(c)) {
       return fail(c, isLocationCode(c) && !isUpcCode(c)
-        ? `“${c}” is a shelf label. Scan the sticker on the pair.`
-        : `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
+        ? 'Not a sticker. That is a shelf label: scan the SBM-… label on the pair.'
+        : 'Not a sticker. Scan the SBM-… label on the pair, not the box barcode.', 'not_a_vin');
     }
     setBusy(true);
     try {
       const r = await api.moveShoe(c, dest);
-      pulse('ok', `Moved · ${shoeWords(r.item)} · ${siteName(r.from)} → ${siteName(dest)}`
-        + (r.shelfCleared ? ` · taken off shelf ${r.shelfCleared}` : ''), r.shelfCleared ? 4200 : 2600);
+      setLast({ kind: 'ok', code: c, shoe: shoeWords(r.item), image: r.item?.image || null, from: r.from, to: dest, moveId: r.move?.id, at: new Date() });
+      signal('ok');
       await load();
     } catch (e) {
       if (e.unauthorized) return onSignOut();
       const d = e.data || {};
-      if (d.already) return fail(c, `${c} is already at ${siteName(dest)}. Nothing to move.`, 'already');
+      if (d.already) return fail(c, `Already at ${siteName(dest)}. Nothing to move.`, 'already', d.item);
       if (d.notFound) {
-        let reason = `No pair wears the sticker ${c}. Set the pair aside and tell a lead: it was never received.`;
+        let reason = 'Sticker not in the system. Not moved: set the pair aside and tell a lead.';
         if (isRollVin(c)) {
-          try { const info = await api.checkVin(c); const st = stickerState(info); reason = stickerScanMessage(c, info, reason); if (st) reason = `${reason}`; } catch { /* keep the plain reason */ }
+          try { const info = await api.checkVin(c); reason = stickerScanMessage(c, info, reason); } catch { /* keep the plain reason */ }
         }
         return fail(c, reason, 'not_found');
       }
-      return fail(c, e.message || 'The move could not be saved. Scan the pair once more; if it fails again, set it aside and tell a lead.', d.refused ? 'refused' : 'error');
+      return fail(c, e.message || 'Not saved. Scan the pair once more; if it fails again, set it aside and tell a lead.', d.refused ? 'refused' : 'error', d.item);
     } finally { setBusy(false); }
   }
 
@@ -122,7 +127,8 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
     try {
       const r = await api.moveShoeUndo(row.id);
       delete recentRef.current[row.vin];
-      pulse('err', `Taken back · ${row.vin} is at ${siteName(r.restored)} again${r.shelf ? `, on shelf ${r.shelf}` : ''}.`, 3600);
+      setLast({ kind: 'undo', code: row.vin, shoe: shoeWords(row), from: row.to_site, to: r.restored, at: new Date() });
+      signal('err');
       await load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
     finally { setBusy(false); }
@@ -132,6 +138,13 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
   const lastMine = rows.find((r) => !r.undone_at && r.username === (user?.username || '') && r.fresh);
   const canUndo = (r) => !r.undone_at && (admin || (r.username === (user?.username || '') && r.fresh));
   const movedHere = (today?.sites || []).find((s) => s.site === to)?.pairs || 0;
+  const Route = ({ from, dest }) => (
+    <span className="mv-route">
+      <span className="mv-place" style={chip(from)}>{siteName(from)}</span>
+      <span className="mv-arrow" aria-label="to">→</span>
+      <span className="mv-place mv-place--to" style={chip(dest)}>{siteName(dest)}</span>
+    </span>
+  );
 
   return (
     <div className="app">
@@ -142,100 +155,134 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
             {prefs.scanSound ? '🔊' : '🔇'}
           </button>
         )} />
-      <div className="card">
-        {/* WHERE TO: always on screen, large and in the location's own colour — a destination
-            left on the wrong value files every pair in the wrong place. */}
-        {to && (
-          <div className={`rcn-where rcn-where--${to}`} style={{ '--where': siteColour(to, siteList) }} data-testid="move-where">
-            <div>
-              <span className="rcn-where-lbl">Moving to</span>
-              <span className="rcn-where-name"><Icon name="pin" /> {siteName(to)}</span>
-              <span className="rcn-where-sub">{movedHere.toLocaleString()} moved here today.</span>
-            </div>
-            <button type="button" className="btn sm" onClick={() => setChanging((v) => !v)}>{changing ? 'Keep' : 'Change'}</button>
-          </div>
-        )}
-        {(!to || changing) && (
-          <label className="rcn-site">
-            <span className="muted sm">{to ? 'Change the location to' : 'Moving to'}</span>
-            <select value={to} onChange={(e) => pickSite(e.target.value)} data-testid="move-site" aria-label="Moving to">
-              <option value="">Pick where the pairs are going…</option>
-              {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
-            </select>
-          </label>
-        )}
-
-        {flash && (
-          <div className={`scan-flash scan-flash--${flash.kind === 'ok' ? 'vin' : 'err'}`} role="status" aria-live="assertive" data-testid="move-flash">
-            <span className="scan-flash-ic">{flash.kind === 'ok' ? '✓' : '!'}</span>
-            <span>{flash.text}</span>
-          </div>
-        )}
-
-        <div className="scanout-stats">
-          <div className="scanout-stat" data-testid="move-mine"><span className="scanout-num">{today ? today.myToday : '—'}</span><span className="scanout-lbl">You, today</span></div>
-          <div className="scanout-stat" data-testid="move-all"><span className="scanout-num">{today ? today.movedToday : '—'}</span><span className="scanout-lbl">Everyone, today</span></div>
-          <div className={`scanout-stat${fails.length ? ' bad' : ''}`}><span className="scanout-num">{fails.length}</span><span className="scanout-lbl">Errors</span></div>
-        </div>
-
-        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
-          <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" aria-label="Scan a sticker"
-            placeholder={to ? 'Scan the sticker (SBM-…)' : 'Pick where the pairs are going first'} value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
-          <button className="btn primary" disabled={busy}>Move</button>
-          <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} disabled={!to} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}</button>
-        </form>
-        {showCam && (
-          <Suspense fallback={<p className="muted">Loading camera…</p>}>
-            <CameraScanner continuous mode="vin" onDetected={scan} onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
-          </Suspense>
-        )}
-        {error && <div className="error mt">{error}</div>}
-        <p className="muted sm mt">Pick <b>where the pairs are going</b>, then scan the sticker on each pair you carry there. Each scan is saved at once. A pair that was on a shelf at the old location comes off that shelf. Scanned the wrong pair? Tap <b>Undo</b>.</p>
-      </div>
-
-      <div className="batch-bar">
-        <button className="btn ghost" onClick={onHome}>← Home</button>
-        <div className="batch-totals"><b>{today ? today.myToday : 0}</b> moved by you today</div>
-        <button className="btn ghost" disabled={busy || !lastMine} onClick={() => undo(lastMine)} data-testid="move-undo-last"
-          title={lastMine ? `Take back ${lastMine.vin}` : `Nothing to take back (your own scans, for ${today?.undoMinutes || 30} minutes)`}>↶ Undo last</button>
-      </div>
-
-      {fails.length > 0 && (
-        <div className="card scanout-fails" data-testid="move-fails">
-          <div className="scanout-fails-head">
-            <b>{fails.length} scan{fails.length === 1 ? '' : 's'} not saved</b>
-            <button className="btn ghost sm" onClick={() => setFails([])}>Clear</button>
-          </div>
-          {fails.slice(0, 25).map((f) => (
-            <div className="scanout-fail" key={f.key}>
-              <span className="vin">{f.code}</span>
-              <span className="muted sm">{f.reason}</span>
-              <span className="muted sm scanout-fail-t">{estTime(f.at)}</span>
-            </div>
-          ))}
-          {fails.length > 25 && <div className="muted sm">+ {fails.length - 25} older</div>}
-        </div>
-      )}
-
-      <div className="card" data-testid="move-list">
-        <div className="so-head">
-          <b>{everyone ? 'Moved today, everyone' : 'Moved today, by you'}</b>
-          {admin && <button className="btn ghost sm" onClick={() => setEveryone((v) => !v)}>{everyone ? 'Only mine' : 'Everyone'}</button>}
-        </div>
-        {!today ? <p className="muted sm">Loading…</p>
-          : !rows.length ? <p className="muted sm">Nothing moved yet today.</p>
-            : rows.map((r) => (
-              <div className={`so-row${r.undone_at ? ' so-row--undone' : ''}`} key={r.id}>
-                <span className="vin">{r.vin}</span>
-                <span className="so-row-shoe">{r.name || r.sku || '—'}{r.size ? ` · US ${r.size}` : ''}
-                  <span className="muted sm"> · {siteName(r.from_site)} → <b>{siteName(r.to_site)}</b>{r.shelf_cleared && r.prev_location_code ? ` · off shelf ${r.prev_location_code}` : ''}</span></span>
-                <span className="muted sm">{estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.undone_at ? ' · taken back' : ''}</span>
-                {canUndo(r) ? <button className="btn ghost sm" disabled={busy} onClick={() => undo(r)}>Undo</button> : <span />}
+      <div className="mv">
+        <div className="card mv-main">
+          {/* 1 · WHERE TO: always on screen, large and in the location's own colour. */}
+          {to && (
+            <div className={`rcn-where rcn-where--${to}`} style={chip(to)} data-testid="move-where">
+              <div>
+                <span className="rcn-where-lbl">Moving to</span>
+                <span className="rcn-where-name"><Icon name="pin" /> {siteName(to)}</span>
+                <span className="rcn-where-sub">{movedHere.toLocaleString()} moved here today</span>
               </div>
-            ))}
-        {today && today.sites.length > 0 && (
-          <p className="muted sm mt">Moved today: {today.sites.map((s) => `${siteName(s.site)} ${s.pairs}`).join(' · ')}</p>
-        )}
+              <button type="button" className="btn sm" onClick={() => setChanging((v) => !v)}>{changing ? 'Keep' : 'Change'}</button>
+            </div>
+          )}
+          {(!to || changing) && (
+            <label className={`rcn-site mv-pick${to ? '' : ' mv-pick--first'}`}>
+              <span className="mv-pick-lbl">{to ? 'Change to' : 'Step 1 · Where are the pairs going?'}</span>
+              <select value={to} onChange={(e) => pickSite(e.target.value)} data-testid="move-site" aria-label="Moving to">
+                <option value="">Pick a location…</option>
+                {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+              </select>
+            </label>
+          )}
+
+          {/* 2 · SCAN: the one control that matters. A gun presses Enter itself; the button is for typing. */}
+          <form className="mv-scan" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
+            <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off" spellCheck={false} aria-label="Scan a sticker"
+              placeholder={to ? 'Scan the sticker' : 'Pick a location first'} value={input}
+              onChange={(e) => setInput(e.target.value)} disabled={busy || !to} data-testid="move-input" />
+            {input.trim() && <button className="btn primary" disabled={busy || !to}>Move</button>}
+            <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'} mv-cam`} disabled={!to} onClick={() => setShowCam((v) => !v)}
+              title="Scan with the camera" aria-label={showCam ? 'Close camera' : 'Scan with the camera'}><Icon name="camera" /></button>
+          </form>
+          {showCam && (
+            <Suspense fallback={<p className="muted">Loading camera…</p>}>
+              <CameraScanner continuous mode="vin" onDetected={scan} onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
+            </Suspense>
+          )}
+
+          {/* 3 · THE LAST SCAN: stays until the next one. */}
+          <div aria-live="assertive" role="status">
+            {!last && to && <p className="mv-hint" data-testid="move-hint">Scan each pair you carry to <b>{siteName(to)}</b>. Every scan is saved at once.</p>}
+            {last?.kind === 'ok' && (
+              <div className="mv-result mv-result--ok" data-testid="move-result">
+                <span className="mv-result-ic">✓</span>
+                <div className="mv-result-body">
+                  <span className="mv-result-head">Moved</span>
+                  <span className="mv-result-shoe">{last.shoe}</span>
+                  <Route from={last.from} dest={last.to} />
+                  <span className="mv-result-code">{last.code} · {estTime(last.at)}</span>
+                </div>
+                {last.image && <img className="mv-result-img" src={last.image} alt="" />}
+              </div>
+            )}
+            {last?.kind === 'err' && (
+              <div className="mv-result mv-result--err" data-testid="move-result">
+                <span className="mv-result-ic">!</span>
+                <div className="mv-result-body">
+                  <span className="mv-result-head">{last.head}</span>
+                  {last.rest && <span className="mv-result-rest">{last.rest}</span>}
+                  {last.shoe && <span className="mv-result-shoe mv-result-shoe--sm">{last.shoe}</span>}
+                  <span className="mv-result-code">{last.code} · {estTime(last.at)}</span>
+                </div>
+              </div>
+            )}
+            {last?.kind === 'undo' && (
+              <div className="mv-result mv-result--undo" data-testid="move-result">
+                <span className="mv-result-ic">↶</span>
+                <div className="mv-result-body">
+                  <span className="mv-result-head">Taken back</span>
+                  <span className="mv-result-shoe">{last.shoe}</span>
+                  <span className="mv-result-rest">Back at <b>{siteName(last.to)}</b>.</span>
+                  <span className="mv-result-code">{last.code} · {estTime(last.at)}</span>
+                </div>
+              </div>
+            )}
+          </div>
+          {error && <div className="error mt">{error}</div>}
+
+          {/* 4 · UNDO LAST: names the pair it takes back. */}
+          <button type="button" className="btn ghost mv-undo" disabled={busy || !lastMine} onClick={() => undo(lastMine)} data-testid="move-undo-last">
+            {lastMine
+              ? <>↶ Undo last: <b>{lastMine.vin}</b>{lastMine.size ? ` · US ${lastMine.size}` : ''}</>
+              : <>↶ Undo last <span className="muted sm">(your own scans, for {today?.undoMinutes || 30} minutes)</span></>}
+          </button>
+        </div>
+
+        <div className="mv-side">
+          {/* 5 · TODAY'S MOVES */}
+          <div className="card" data-testid="move-list">
+            <div className="so-head">
+              <b>{everyone ? 'Moved today · everyone' : 'Moved today · you'} <span className="muted" data-testid="move-count">({today ? (everyone ? today.movedToday : today.myToday) : '—'})</span></b>
+              {admin && <button className="btn ghost sm" onClick={() => setEveryone((v) => !v)}>{everyone ? 'Only mine' : 'Everyone'}</button>}
+            </div>
+            {!today ? <p className="muted sm">Loading…</p>
+              : !rows.length ? <p className="muted sm">Nothing moved yet today.</p>
+                : rows.map((r) => (
+                  <div className={`mv-row${r.undone_at ? ' mv-row--undone' : ''}`} key={r.id}>
+                    <div className="mv-row-body">
+                      <span className="mv-row-shoe">{r.name || r.sku || '—'}{r.size ? ` · US ${r.size}` : ''}</span>
+                      <Route from={r.from_site} dest={r.to_site} />
+                      <span className="muted sm"><span className="vin">{r.vin}</span> · {estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.undone_at ? ' · taken back' : ''}</span>
+                    </div>
+                    {canUndo(r) && <button className="btn ghost sm" disabled={busy} onClick={() => undo(r)} aria-label={`Undo ${r.vin}`}>Undo</button>}
+                  </div>
+                ))}
+            {today && (today.sites.length > 0 || today.people.length > 1) && (
+              <p className="muted sm mt" data-testid="move-totals">
+                Everyone today: <b>{today.movedToday}</b>{today.sites.length ? ` · ${today.sites.map((s) => `${siteName(s.site)} ${s.pairs}`).join(' · ')}` : ''}
+              </p>
+            )}
+          </div>
+
+          {/* 6 · NOT MOVED: collapsed; the latest one is already large at the top. */}
+          {fails.length > 0 && (
+            <details className="card mv-fails" data-testid="move-fails">
+              <summary><b>{fails.length} scan{fails.length === 1 ? '' : 's'} not moved</b> <span className="muted sm">tap to see</span></summary>
+              {fails.slice(0, 25).map((f) => (
+                <div className="scanout-fail" key={f.key}>
+                  <span className="vin">{f.code}</span>
+                  <span className="muted sm">{f.reason}</span>
+                  <span className="muted sm scanout-fail-t">{estTime(f.at)}</span>
+                </div>
+              ))}
+              {fails.length > 25 && <div className="muted sm">+ {fails.length - 25} older</div>}
+              <button className="btn ghost sm mt" onClick={() => setFails([])}>Clear the list</button>
+            </details>
+          )}
+        </div>
       </div>
     </div>
   );

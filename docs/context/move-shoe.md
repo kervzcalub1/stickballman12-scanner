@@ -11,15 +11,27 @@ no page did it. Shelve / Put-away sets a shelf but never changes a pair's locati
 one; Recount → *Correct a location* is admin-only and fixes a counter's mistake (by person and
 location); the Locations page moves shelves, not pairs.
 
-## On the floor
-1. **Moving to** — a required dropdown (the saved list `inbound_sites`, `useInboundSites()`),
-   kept in `?to=<key>` so a refresh keeps it. Once picked it is the same large coloured banner as
-   the Recount's "Counting at", with *Change*. Nothing moves before it is picked.
-2. **Scan the sticker (1ID)** of each pair. A scan is **saved the moment it is made** (one
-   transaction per pair, no submit), answers with a colour banner + a tone, and lands in
-   "Moved today". A scan that is not saved stays in a list with its reason and writes
-   `scan_failures` (`screen = 'move-shoe'`).
-3. **Undo** on a row, or **↶ Undo last**.
+## On the floor (layout after Codex's UI review, 2026-12-18)
+One block at the top, in this order — for someone holding a box and a scan gun who looks up for
+a second:
+1. **Moving to** — required (the saved list `inbound_sites`, `useInboundSites()`), kept in
+   `?to=<key>` so a refresh keeps it. Before it is picked the page reads "Step 1 · Where are the
+   pairs going?" and **the scan field is disabled**. Once picked it is the same large coloured
+   banner as the Recount's "Counting at", with *Change*.
+2. **The scan field** — the biggest control. A gun presses Enter itself; the **Move** button is
+   there only while something is typed. Camera is an icon button beside it.
+3. **The last scan's answer, which STAYS until the next scan** (never a banner that goes away on
+   its own): *Moved* + the shoe and size + `FROM → TO` as two location chips; or a refusal with
+   the action first as a headline ("Sold." / "Not a sticker." / "Already at Up to Hill.") and the
+   rest under it; or *Taken back*. Plus a tone and a vibration.
+4. **↶ Undo last: <sticker> · US <size>** — it names the pair it takes back.
+
+Under it (beside it from 900 px wide): **Moved today** (one row per pair with the same
+`FROM → TO` chips and its own Undo; admins can switch to everyone) and **n scans not moved**,
+closed until tapped. No stats tiles, no bottom bar, no help paragraph, and **no shelf wording**
+(the warehouse works by location).
+Each scan is saved the moment it is made (one transaction per pair); a scan that is not moved
+writes `scan_failures` (`screen = 'move-shoe'`, a missing destination included).
 
 ## What a move changes (`moveShoe`)
 - **Where a pair is, is one rule** (`ITEM_SITE_SQL` / `itemSiteKey`): where it was last counted
@@ -30,17 +42,21 @@ location); the Locations page moves shelves, not pairs.
   - Consequence, on purpose: a closed count's "By location" numbers are read from
     `items.recount_site`, so they follow a moved pair. Where each pair was COUNTED stays in
     `recount_scans.site`.
-  - A **Discard** of the count the pair was counted in puts `recount_site` back to what it was
-    before that count — over a later move. Not handled; discard a real count before moving stock.
-- **The shelf.** A shelf at ANOTHER location is no longer where the pair is: `location_id` and
-  `location_code` are cleared and `in_stock` → `needs_shelf` (In Stock means on a shelf). A shelf
-  that already belongs to the destination (`locations.site_key`) is kept, with its status.
+  - A **Discard** of the count the pair was counted in leaves a pair where it was carried when
+    the move is NEWER than its counted scan (`discardRecount`: `shoe_moves.created_at >
+    recount_scans.created_at`, move not taken back). Its counted marks are still cleared.
+- **The shelf (legacy data).** A shelf at ANOTHER location is no longer where the pair is:
+  `location_id` and `location_code` are cleared and `in_stock` → `needs_shelf`, because until
+  shelving is retired "In Stock" still means "on a shelf" everywhere else in the app (Codex
+  suggested leaving the status alone; kept for consistency, to be revisited with the retirement —
+  `docs/archive/shelving/`). A shelf that already belongs to the destination is kept. **None of
+  this is said on the screen**; it is in the pair's history only.
 - **Every status travels** (pre-sold, no box, returned, held for an issue, a custom tag: the
   status is not touched), except:
 
 | The pair is… | Answer |
 |---|---|
-| `sold` | refused — "use Scan Out when it leaves" |
+| `sold` | refused — "Sold. Not moved: use Scan Out when it leaves." |
 | `shipped` | refused — set aside, tell a lead |
 | `used` (an empty box spent on a pair), or batch kind `boxes` | refused — not a pair |
 | `missing` (Probably Sold) | refused — bring it back first (Rescale Stock / the Recount), then move |

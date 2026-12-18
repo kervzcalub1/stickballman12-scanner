@@ -43,20 +43,27 @@ export default async function handler(req, res) {
     }
 
     const site = await findInboundSite(String(body.site || ''));
-    if (!site) return send(res, 400, { ok: false, needSite: true, error: 'Pick where the pairs are going first.' });
+    if (!site) {
+      await failed(body.vin || '(empty)', 'refused', `no saved location picked (${String(body.site || '').slice(0, 40) || 'none'})`);
+      return send(res, 400, { ok: false, needSite: true, error: 'Pick where the pairs are going first.' });
+    }
     const vin = String(body.vin || '').trim().toUpperCase();
     if (!VIN.test(vin)) {
       await failed(body.vin || '(empty)', 'not_a_vin', 'scanned something that is not a 1ID');
-      return send(res, 400, { ok: false, notVin: true, error: 'Scan the sticker (VIN, SBM-…) on the pair, not the box barcode or the shelf.' });
+      return send(res, 400, { ok: false, notVin: true, error: 'Not a sticker. Scan the SBM-… label on the pair.' });
     }
     const r = await moveShoe({ vin, toSite: site.key, labels: { ...labels, [site.key]: site.label }, who });
-    if (r.notFound) { await failed(vin, 'not_found', 'no pair wears this sticker'); return send(res, 404, { ok: false, notFound: true, error: `No pair wears the sticker ${vin}.` }); }
-    if (r.refused) { await failed(vin, 'refused', r.refused); return send(res, 409, { ok: false, refused: true, error: r.refused }); }
+    if (r.notFound) { await failed(vin, 'not_found', 'no pair wears this sticker'); return send(res, 404, { ok: false, notFound: true, error: `Sticker ${vin} is not in the system. Not moved: set the pair aside and tell a lead.` }); }
+    if (r.refused) {
+      await failed(vin, 'refused', r.refused);
+      const x = r.item;
+      return send(res, 409, { ok: false, refused: true, error: r.refused, ...(x ? { item: { vin: x.vin, name: x.name, sku: x.sku, size: x.size } } : {}) });
+    }
     const it = r.item;
     const item = { vin: it.vin, name: it.name, sku: it.sku, size: it.size, image: it.image_url || null, status: it.status };
     if (r.already) {
       await failed(vin, 'already_done', `already at ${site.label}`);
-      return send(res, 409, { ok: false, already: true, item, error: `${vin} is already at ${site.label}. Nothing to move.` });
+      return send(res, 409, { ok: false, already: true, item, error: `Already at ${site.label}. Nothing to move.` });
     }
     return send(res, 200, { ok: true, move: { ...r.move, id: Number(r.move.id) }, item, from: r.from, shelfCleared: r.shelfCleared });
   } catch (e) {

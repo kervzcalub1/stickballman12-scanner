@@ -129,46 +129,121 @@ test('undo puts the pair back exactly; only the mover (or an admin), only the la
   r = await post(request, WH, { undo: m2.id }); expect(r.status).toBe(409); expect(r.error).toContain('not at that location any more');
 });
 
-test('the page: destination first, scan, the list, Undo last', async ({ page }) => {
+test('the page: destination first, scan, a result that stays, the list, Undo last', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/move-shoe');
-  const box = page.getByLabel('Scan a sticker');
-  const scan = async (code) => { await box.fill(code); await box.press('Enter'); };
+  const box = page.getByTestId('move-input');
+  const result = page.getByTestId('move-result');
 
-  // Nothing moves before a destination is picked.
-  await scan(V(1));
-  await expect(page.getByTestId('move-flash')).toContainText('Pick where the pairs are going first');
-  expect((await item(1)).inbound_site).toBe('manheim');
-
+  // Nothing can be scanned before a destination is picked: the field waits for it.
+  await expect(box).toBeDisabled();
+  await expect(page.getByText('Step 1 · Where are the pairs going?')).toBeVisible();
   await page.getByTestId('move-site').selectOption('up_to_hill');
   await expect(page.getByTestId('move-where')).toContainText('Up to Hill');
   await expect(page).toHaveURL(/to=up_to_hill/);
+  await expect(box).toBeFocused();
+  await expect(page.getByTestId('move-hint')).toContainText('Every scan is saved at once');
+  // The Move button is for typing only: it is not there until something is typed.
+  await expect(page.getByRole('button', { name: 'Move', exact: true })).toHaveCount(0);
 
+  const scan = async (code) => { await box.fill(code); await box.press('Enter'); };
+  await scan(V(1));
+  await expect(result).toContainText('Moved');
+  await expect(result).toContainText(`E2E Move Shoe ${N} · US 9`);
+  await expect(result.locator('.mv-route')).toHaveText(/Manheim \(Main\)\s*→\s*Up to Hill/);
+  // No shelf talk on this screen: the warehouse works by location.
+  await expect(page.locator('.mv')).not.toContainText(/shelf|shelve/i);
+  // The result does not go away on its own.
+  await page.waitForTimeout(4500);
+  await expect(result).toContainText('Moved');
+  await expect(box).toBeFocused();
+  const list = page.getByTestId('move-list');
+  await expect(list.locator('.mv-row').first()).toContainText(V(1));
+  await expect(list.locator('.mv-row').first().locator('.mv-route')).toHaveText(/Manheim \(Main\)\s*→\s*Up to Hill/);
+  const mine = (await q(`SELECT count(*)::int AS n FROM shoe_moves WHERE username = 'e2e_wh' AND undone_at IS NULL AND (created_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date`))[0].n;
+  await expect(page.getByTestId('move-count')).toHaveText(`(${mine})`);
+  await expect(page.getByTestId('move-undo-last')).toContainText(V(1));
+
+  // A refusal replaces the result, says the action first, names the shoe, and is kept in a closed list.
+  await scan(V(3));
+  await expect(result.locator('.mv-result-head')).toHaveText('Sold.');
+  await expect(result).toContainText('use Scan Out when it leaves');
+  await expect(result).toContainText(`E2E Move Shoe ${N} · US 10`);
+  await scan('195866123456');
+  await expect(result.locator('.mv-result-head')).toHaveText('Not a sticker.');
   await page.waitForTimeout(1300);   // the same code within 1.2 s is taken for a double read
   await scan(V(1));
-  await expect(page.getByTestId('move-flash')).toContainText('Manheim (Main) → Up to Hill');
-  await expect(page.getByTestId('move-flash')).toContainText(`taken off shelf ${SHELF_M}`);
-  const list = page.getByTestId('move-list');
-  await expect(list.locator('.so-row').first()).toContainText(V(1));
-  await expect(list.locator('.so-row').first()).toContainText('Up to Hill');
-  await expect(page.getByTestId('move-where')).toContainText('moved here today');
-
-  // A box barcode and a shelf label are told apart, and kept in the errors list.
-  await scan('195866123456');
-  await expect(page.getByTestId('move-fails')).toContainText('not a sticker');
-  await page.waitForTimeout(1300);
-  await scan(V(1));
-  await expect(page.getByTestId('move-fails')).toContainText('already at Up to Hill');
+  await expect(result.locator('.mv-result-head')).toHaveText('Already at Up to Hill.');
+  const fails = page.getByTestId('move-fails');
+  await expect(fails.locator('summary')).toContainText('3 scans not moved');
+  await expect(fails.locator('.scanout-fail').first()).toBeHidden();
+  await fails.locator('summary').click();
+  await expect(fails.locator('.scanout-fail')).toHaveCount(3);
 
   // A refresh keeps the destination.
   await page.reload();
   await expect(page.getByTestId('move-where')).toContainText('Up to Hill');
 
   await page.getByTestId('move-undo-last').click();
-  await expect(page.getByTestId('move-flash')).toContainText('Manheim (Main) again');
+  await expect(result).toContainText('Taken back');
+  await expect(result).toContainText('Back at Manheim (Main)');
   const it = await item(1);
   expect([it.inbound_site, it.location_code, it.status]).toEqual(['manheim', SHELF_M, 'in_stock']);
-  await expect(list.locator('.so-row').first()).toContainText('taken back');
+  await expect(list.locator('.mv-row').first()).toContainText('taken back');
+  await expect(page.getByTestId('move-undo-last')).not.toContainText(V(1));   // it now names the move before that one
+  await expect(box).toBeFocused();
+});
+
+test('two phones at once: the same pair to two places, and the same move taken back twice', async ({ request }) => {
+  await q(`UPDATE items SET inbound_site = 'manheim', recount_site = NULL, location_id = NULL, location_code = NULL, status = 'needs_shelf' WHERE vin = $1`, [V(5)]);
+  const [a, b] = await Promise.all([
+    post(request, WH, { vin: V(5), site: 'up_to_hill' }),
+    post(request, WH2, { vin: V(5), site: 'kreadys_farm' }),
+  ]);
+  // One after the other, never interleaved: both are saved, the later one starts where the earlier ended.
+  expect([a.status, b.status]).toEqual([200, 200]);
+  const moves = await q(`SELECT from_site, to_site FROM shoe_moves WHERE vin = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 2`, [V(5)]);
+  expect(moves[1].from_site).toBe('manheim');
+  expect(moves[0].from_site).toBe(moves[1].to_site);
+  expect((await item(5)).inbound_site).toBe(moves[0].to_site);
+
+  const [{ id }] = await q(`SELECT id FROM shoe_moves WHERE vin = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1`, [V(5)]);
+  const undone = await Promise.all([post(request, ADMIN, { undo: Number(id) }), post(request, ADMIN, { undo: Number(id) })]);
+  expect(undone.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect((await item(5)).inbound_site).toBe(moves[1].to_site);
+});
+
+test('discarding a count keeps a pair where it was moved AFTER it was counted', async ({ request }) => {
+  const [open] = await q(`SELECT id FROM recounts WHERE status = 'open' LIMIT 1`);
+  test.skip(!!open, 'a count is open in this database');
+  const A = { headers: auth(ADMIN) };
+  const name = `E2E move ${N}`;
+  let r = await request.post('/api/recount', { ...A, data: { action: 'start', name } });
+  expect(r.status()).toBe(200);
+  const [{ id: rid }] = await q('SELECT id FROM recounts WHERE name = $1', [name]);
+  try {
+    // Two pairs received at Manheim are counted at Kready's Farm…
+    for (const n of [2, 8]) await q(`UPDATE items SET inbound_site = 'manheim', recount_site = NULL, recount_id = NULL, status = 'needs_shelf' WHERE vin = $1`, [V(n)]);
+    for (const n of [2, 8]) {
+      const s = await (await request.post('/api/recount/scan', { headers: auth(WH), data: { action: 'vin', vin: V(n), site: 'kreadys_farm' } })).json();
+      expect(s.state, JSON.stringify(s)).toBe('check');
+      expect((await request.post('/api/recount/scan', { headers: auth(WH), data: { action: 'count', token: s.token } })).status()).toBe(200);
+    }
+    expect((await item(2)).recount_site).toBe('kreadys_farm');
+    // …then pair 2 is carried to Up to Hill.
+    expect((await post(request, WH, { vin: V(2), site: 'up_to_hill' })).status).toBe(200);
+    r = await request.post('/api/recount', { ...A, data: { action: 'discard', id: Number(rid), confirm: 'DISCARD' } });
+    expect(r.status(), await r.text()).toBe(200);
+    // The moved pair stays where it was carried; the other goes back to before the count.
+    expect((await item(2)).recount_site).toBe('up_to_hill');
+    const eight = await item(8);
+    expect([eight.recount_site, eight.inbound_site]).toEqual([null, 'manheim']);
+  } finally {
+    await q(`DELETE FROM recount_scans WHERE recount_id = $1`, [rid]);
+    await q(`DELETE FROM recount_pending WHERE recount_id = $1`, [rid]).catch(() => {});
+    await q(`UPDATE items SET recount_id = NULL, recounted_at = NULL, recounted_by = NULL WHERE recount_id = $1`, [rid]);
+    await q(`DELETE FROM recounts WHERE id = $1`, [rid]);
+  }
 });
 
 test('Home has the card, and the pair history says it in words', async ({ page }) => {

@@ -32,7 +32,7 @@ export function eventLabel(e) {
     const d = e.details || {};
     const a = d.fromLabel || d.from || 'no location on record'; const b = d.toLabel || d.to || '—';
     if (d.undo) return `Move taken back: at ${b} again${d.backOnShelf ? `, on shelf ${d.backOnShelf}` : ''} (by ${by})`;
-    return `Moved from ${a} to ${b}${d.offShelf ? ` — taken off shelf ${d.offShelf}, needs a shelf there` : ''} (by ${by})`;
+    return `Moved from ${a} to ${b}${d.offShelf ? ` — taken off shelf ${d.offShelf}` : ''} (by ${by})`;
   }
   if (e.type === 'shelved') return `Shelved at ${e.details?.label || e.details?.locationCode || '—'}${e.details?.gotBox ? ' (box found → With Box)' : ''} (by ${by})`;
   if (e.type === 'ph_update') return `${e.details?.text || 'Updated'} ${(e.details?.soldCascade || e.details?.system) ? '(system-generated)' : `(by ${by})`}`;

@@ -163,12 +163,13 @@ export const HOME_SECTIONS = [
     { key: 'costs', icon: '💵', title: 'Costs', sub: 'Fill in what a pair cost when the supplier left it off the manifest' },
   ] },
   { title: 'Shelves & Stock', accent: 'orders', cards: [
-    { key: 'shelve', icon: '📍', title: 'Shelve / Put-away', sub: 'Scan a shelf, then scan shoes onto it' },
+    // Shelve / Put-away (`shelve`) has NO Home card since 2026-12-18 (owner): after the recount a
+    // pair is kept by LOCATION, not by shelf, and Move Shoe is how its location changes. The page
+    // still opens at /shelve, and Inventory's "Move to shelf" still works.
+    { key: 'move-shoe', icon: '🚚', title: 'Move Shoe', sub: 'Move pairs to another location: pick where they are going, scan each sticker — saved at once, with Undo' },
     { key: 'locations', icon: '🗺️', title: 'Locate Shoe', sub: 'Find which location and shelf a shoe is at' },
     // The full warehouse count (recount.md): pick the location, then scan every pair's sticker.
     { key: 'recount', icon: '🧮', title: 'Recount', sub: 'The full warehouse count: pick where you are counting, scan the sticker on every pair and check it is the right shoe' },
-    // Carry pairs to another saved location (move-shoe.md): pick where they go, scan each sticker.
-    { key: 'move-shoe', icon: '🚚', title: 'Move Shoe', sub: 'Move pairs to another location: pick where they are going, scan each sticker — saved at once, with Undo' },
     // Count Existing Stock (`existing-stock`) has NO Home card since 2026-12-17 (owner): it was a
     // one-off job (647 pairs, almost all Aug–Sep 2026) and the Recount now takes in an old pair
     // the same way (blank sticker, then the box). The page still opens at /existing-stock — its
@@ -328,7 +329,8 @@ export const HOME_ATTENTION = [
   // Shipments received without a manifest and not yet signed off. `query` opens the
   // Batches page already filtered to them (Home writes it after go()).
   { id: 'batches-audit', key: 'batches', label: 'No manifest — audit', count: 'batches_to_audit', query: { audit: 'pending' }, tier: 'now' },
-  { key: 'shelve', label: 'Needs shelf', count: 'needs_shelf', tier: 'backlog' },
+  // No "Needs shelf" chip since 2026-12-18: it led to Shelve / Put-away, which left Home with the
+  // move to locations. The Inventory card still shows the count.
   { key: 'nobox', label: 'No box', count: 'no_box', tier: 'backlog' },
   { key: 'rescale', label: 'Restock', count: 'restock_pending', tier: 'backlog' },
   { key: 'costs', label: 'No cost on file', count: 'missing_cost', tier: 'backlog' },
@@ -340,7 +342,7 @@ export const HOME_ATTENTION = [
 // 2026-12-17, as it did among the cards (scan-out.md) — the first pass missed this row.
 export const HOME_QUICK = [
   { key: 'receiving', label: 'Receive' },
-  { key: 'shelve', label: 'Shelve' },
+  { key: 'move-shoe', label: 'Move shoe' },
   { key: 'scan-out', label: 'Scan out' },
 ];
 

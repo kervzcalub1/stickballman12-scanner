@@ -174,10 +174,21 @@ test('the page: destination first, scan, the list, Undo last', async ({ page }) 
 test('Home has the card, and the pair history says it in words', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/');
-  await expect(page.locator('button', { hasText: 'Move Shoe' }).first()).toBeVisible();
+  // Move Shoe took Shelve / Put-away's place on Home (2026-12-18): first card of Shelves & Stock,
+  // and the middle quick button. Shelve has no card, button or "Needs shelf" chip; its page still opens.
+  const section = page.locator('.home-sections .home-section', { has: page.locator('.home-section-title', { hasText: /^Shelves & Stock$/ }) });
+  const stock = await section.locator('.home-card-title').allTextContents();
+  expect(stock[0]).toBe('Move Shoe');
+  expect(stock).not.toContain('Shelve / Put-away');
+  expect(await page.locator('.home-quick-btn').allTextContents()).toEqual(['Receive', 'Move shoe', 'Scan out']);
+  await expect(page.locator('.home-attention', { hasText: 'Needs shelf' })).toHaveCount(0);
+  await page.locator('.home-quick-btn', { hasText: 'Move shoe' }).click();
+  await expect(page).toHaveURL(/\/move-shoe/);
+  await page.goto('/shelve');
+  await expect(page.getByText('Shelve / Put-away')).toBeVisible();
   const { eventLabel } = await import('../src/lib/history.js');
   expect(eventLabel({ type: 'moved', created_by: 'Emma', details: { fromLabel: 'Manheim (Main)', toLabel: 'Up to Hill', offShelf: 'A2-04' } }))
-    .toBe('Moved from Manheim (Main) to Up to Hill — taken off shelf A2-04, needs a shelf there (by Emma)');
+    .toBe('Moved from Manheim (Main) to Up to Hill — taken off shelf A2-04 (by Emma)');
   expect(eventLabel({ type: 'moved', created_by: 'Emma', details: { undo: true, fromLabel: 'Up to Hill', toLabel: 'Manheim (Main)', backOnShelf: 'A2-04' } }))
     .toBe('Move taken back: at Manheim (Main) again, on shelf A2-04 (by Emma)');
 });

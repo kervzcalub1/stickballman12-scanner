@@ -48,7 +48,7 @@ location); the Locations page moves shelves, not pairs.
 | a number no pair wears | 404; a roll sticker gets the `stickerState` sentence |
 
 - History: `item_events` type **`moved`** `{ from, to, fromLabel, toLabel, offShelf?, statusFrom?,
-  status? }` → "Moved from A to B — taken off shelf X, needs a shelf there" (`src/lib/history.js`).
+  status? }` → "Moved from A to B — taken off shelf X" (`src/lib/history.js`).
 
 ## Undo (`undoMoveShoe`)
 The pair goes back to the location, shelf and status it had (`shoe_moves.prev_*`).
@@ -72,6 +72,12 @@ The pair goes back to the location, shelf and status it had (`shoe_moves.prev_*`
 prev_inbound_site, prev_location_id, prev_location_code, prev_status, shelf_cleared, username,
 user_name, created_at, undone_at, undone_by`). In `LIVE_TABLES`. **Needs `db:setup` on prod
 BEFORE the code deploys** (new table; no column on an existing table).
+
+## Home (2026-12-18, owner)
+Move Shoe took **Shelve / Put-away's place on Home**: its card is first under Shelves & Stock and
+the quick buttons read Receive · Move shoe · Scan out. Shelve / Put-away has no Home card, no
+quick button and no "Needs shelf" chip any more; the page still opens at `/shelve` and
+Inventory's "Move to shelf" is unchanged. Move Shoe's own words no longer send anyone to shelve.
 
 ## Not built
 - Moving many pairs at once from a list or by shelf; a CSV of the day's moves.

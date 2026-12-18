@@ -3,7 +3,7 @@
 // Pick where the pairs are GOING, then scan each sticker. A scan is saved the moment it is
 // made (no list to submit, so a dead phone loses nothing) and the pair's location changes at
 // once on every screen. A pair that was on a shelf at the old location comes off that shelf
-// and reads Needs Shelf: shelve it again where it now is. A wrong scan is taken back with Undo.
+// (In Stock → Needs Shelf). A wrong scan is taken back with Undo.
 //
 // Staff watch the box and the gun, not the screen: every scan answers with a colour banner AND
 // a tone; a scan that did not go through stays in a list with its reason (and in scan_failures).
@@ -93,14 +93,14 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
     if (!dest) return fail(c, 'Pick where the pairs are going first (Moving to), then scan.', 'no_site');
     if (!isVinCode(c)) {
       return fail(c, isLocationCode(c) && !isUpcCode(c)
-        ? `“${c}” is a shelf label. Scan the sticker on the pair. To put a pair on a shelf, use Shelve / Put-away.`
+        ? `“${c}” is a shelf label. Scan the sticker on the pair.`
         : `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
     }
     setBusy(true);
     try {
       const r = await api.moveShoe(c, dest);
       pulse('ok', `Moved · ${shoeWords(r.item)} · ${siteName(r.from)} → ${siteName(dest)}`
-        + (r.shelfCleared ? ` · taken off shelf ${r.shelfCleared}: shelve it at ${siteName(dest)}` : ''), r.shelfCleared ? 4200 : 2600);
+        + (r.shelfCleared ? ` · taken off shelf ${r.shelfCleared}` : ''), r.shelfCleared ? 4200 : 2600);
       await load();
     } catch (e) {
       if (e.unauthorized) return onSignOut();
@@ -190,7 +190,7 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
           </Suspense>
         )}
         {error && <div className="error mt">{error}</div>}
-        <p className="muted sm mt">Pick <b>where the pairs are going</b>, then scan the sticker on each pair you carry there. Each scan is saved at once. A pair that was on a shelf at the old location comes off it and reads <b>Needs Shelf</b>: put it on a shelf at the new location with <b>Shelve / Put-away</b>. Scanned the wrong pair? Tap <b>Undo</b>.</p>
+        <p className="muted sm mt">Pick <b>where the pairs are going</b>, then scan the sticker on each pair you carry there. Each scan is saved at once. A pair that was on a shelf at the old location comes off that shelf. Scanned the wrong pair? Tap <b>Undo</b>.</p>
       </div>
 
       <div className="batch-bar">

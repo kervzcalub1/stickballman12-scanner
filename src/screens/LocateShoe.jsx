@@ -27,6 +27,7 @@ export function LocateShoe({ onHome, onSignOut }) {
   const [input, setInput] = useState(q || '');
   const [counts, setCounts] = useState(null);     // { sites:[{key,label,total}], unknown:{total}, unmatched:{total} }
   const [results, setResults] = useState(null);   // search rows | null
+  const [capped, setCapped] = useState(0);        // > 0 = the search stopped at this many pairs (more match)
   const [list, setList] = useState(null);         // { items, total } for the open location
   const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,7 +65,7 @@ export function LocateShoe({ onHome, onSignOut }) {
     setQ(t); setInput(t);
     if (!t) { setResults(null); return; }
     setBusy(true); setError('');
-    try { const { rows } = await api.itemsQuery({ q: t }); setResults(rows || []); setOpen(new Set()); }
+    try { const d = await api.itemsQuery({ q: t }); setResults(d.rows || []); setCapped(d.capped ? Number(d.limit) || (d.rows || []).length : 0); setOpen(new Set()); }
     catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
     finally { setBusy(false); }
   }
@@ -127,7 +128,9 @@ export function LocateShoe({ onHome, onSignOut }) {
           <div className="mt loc-results" data-testid="locate-results">
             {!results.length ? <p className="muted">No pair matches “{q}”.</p> : (
               <>
-                <p className="muted sm">{results.length} pair{results.length === 1 ? '' : 's'} match “{q}”.</p>
+                {capped
+                  ? <div className="notice" data-testid="locate-capped">Showing the first <b>{capped.toLocaleString()}</b> pairs. More match “{q}”: type more of the name, or the style code, to see them all.</div>
+                  : <p className="muted sm">{results.length.toLocaleString()} pair{results.length === 1 ? '' : 's'} match “{q}”.</p>}
                 {groups.map((g) => {
                   // One shoe found → open; several → each a tappable summary.
                   const collapsible = groups.length > 1;

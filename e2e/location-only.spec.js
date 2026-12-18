@@ -123,12 +123,22 @@ test('Locate Shoe: counts and lists per location, Unknown location, search', asy
   await page.getByTestId('locate-input').press('Enter');
   const res = page.getByTestId('locate-results');
   await expect(res).toContainText('6 pairs match');
+  await expect(page.getByTestId('locate-capped')).toHaveCount(0);
   await expect(res).toContainText('Up to Hill 1');
   await expect(res.locator('.loc-unit-row', { hasText: V(3) }).getByTestId('locate-site')).toHaveText(/Up to Hill/);
   await expect(res.locator('.loc-unit-row', { hasText: V(4) }).getByTestId('locate-site')).toHaveText('Unknown location');
   await expect(res.locator('.loc-unit-row', { hasText: V(5) })).toContainText('not on hand');
   await expect(res.locator('.loc-unit-row', { hasText: V(1) }).locator('.status-pill')).toHaveText('In Stock');
   await expect(page).toHaveURL(/q=ELO/);
+
+  // A search that stops at the cap says so, instead of passing the cap off as the total.
+  await page.route('**/api/items/query?*', async (route) => {
+    const r = await route.fetch(); const j = await r.json();
+    await route.fulfill({ response: r, json: { ...j, capped: true, limit: 2000 } });
+  });
+  await page.getByTestId('locate-input').fill(`${SKU} `);
+  await page.getByTestId('locate-input').press('Enter');
+  await expect(page.getByTestId('locate-capped')).toContainText('Showing the first 2,000 pairs');
 });
 
 test('Inventory screen: the chip, the Location filter, no Move to shelf', async ({ page }) => {

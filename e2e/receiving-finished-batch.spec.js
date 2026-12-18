@@ -81,3 +81,27 @@ test('a finished batch is said on step 1, blocks the box, and reopens from there
   await expect(page.locator('.po-manifest')).toBeVisible();
   await expect(page.locator('.po-manifest')).toContainText(SKU);
 });
+
+test('Finish batch with a box still to receive asks first (the rule, and the Batch page)', async ({ page }) => {
+  const { finishPendingQuestion } = await import('../src/lib/batchFinish.js');
+  expect(finishPendingQuestion([{ box_number: 1, status: 'received' }, { box_number: 2, status: 'received' }], 'B-1')).toBe('');
+  expect(finishPendingQuestion([{ box_number: 2, status: 'pending' }, { box_number: 1, status: 'received' }], 'B-1')).toContain('Box 2 is not received yet. Finish B-1 anyway?');
+  expect(finishPendingQuestion([{ boxNumber: 3, status: 'pending' }, { boxNumber: 1, status: 'pending' }], 'B-1')).toContain('Boxes 1, 3 are not received yet');
+
+  // The batch is open again (previous test) with box 1 still pending.
+  expect((await q('SELECT status FROM batches WHERE id = $1', [batchId]))[0].status).toBe('open');
+  await loginAs(page, 'warehouse');
+  await page.goto('/batches');
+  await page.locator('.batch-nav-row').filter({ hasText: batchCode }).first().click();
+  await expect(page.locator('.batch-page-code')).toContainText(batchCode);
+  const finish = page.getByRole('button', { name: 'Finish batch' });
+  await expect(finish).toBeVisible();
+  let asked = '';
+  page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+  await finish.click();
+  expect(asked).toContain('Box 1 is not received yet');
+  expect((await q('SELECT status FROM batches WHERE id = $1', [batchId]))[0].status).toBe('open');   // "Cancel" finishes nothing
+  page.once('dialog', (d) => d.accept());
+  await finish.click();
+  await expect.poll(async () => (await q('SELECT status FROM batches WHERE id = $1', [batchId]))[0].status).toBe('committed');
+});

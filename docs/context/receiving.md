@@ -808,11 +808,18 @@ went in as a separate batch with no order — the order read 3 pairs short.
   `goStep2` (box mode) refuse with "Tap “Reopen <code>” above…".
 - **Safety net at Submit**: `add-box` / `sync-boxes` answer `code: 'batch_finished'`; the confirm
   window then offers **Reopen the batch and submit this box** — the scanned box is not lost.
-- **Putting a box right that was already received as its own batch**: Merge page (superadmin),
-  source = the stray batch, target = the order's batch. Tried on the local copy 2026-12-17: the
-  pairs join the order (a source with no order is accepted). With no tracking number on the
-  source they arrive unboxed and the pending box stays "pending · 0"; if the source carries the
-  box's tracking number they land IN that box, which still reads pending until someone opens
-  **Edit box** and submits it.
+- **Finish batch with a box still to receive asks first** (`finishPendingQuestion`,
+  `src/lib/batchFinish.js`; the Batch page's button and Receive's own): "Box 1 is not received
+  yet. Finish B-… anyway?" Finishing stays allowed — a box can really be missing.
+- **Putting a box right that was already received as its own batch** (both tried on the local
+  copy 2026-12-17, with PO-100160):
+  - **Link it** (preferred; PH / warehouse / admin, reversible with Unlink): the order →
+    *Link a received shipment* → the stray batch, mapped to the label it was. The order counts its
+    pairs (23 of 23), the batch stays its own and takes the label's tracking number
+    (`po_link_source = 'linked'`). The first batch's pending box still reads "pending · 0".
+  - **Merge it** (superadmin, cannot be undone): source = the stray batch, target = the order's
+    batch. A source with no order is accepted. With no tracking number on the source the pairs
+    arrive unboxed; carrying the box's number they land IN that box, which still reads pending
+    until someone opens **Edit box** and submits it.
 E2E: `e2e/receiving-finished-batch.spec.js`.
 

@@ -5,6 +5,7 @@ import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'rea
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { statusLabel } from '../statuses.js';
+import { finishPendingQuestion } from '../lib/batchFinish.js';
 import { RESCALE_STATUSES, rescanRow, rescanRefusal, loadRescanned, saveRescanned, RESCALE_SLICE } from '../lib/rescale.js';
 import { TopBar, Modal, LabelSheet, PreferencesModal, Pager, PriceInput, RemoveUnitsModal } from '../components/common.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
@@ -2845,6 +2846,8 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   }
   async function finishBatchNow() {
     if (!activeBatch) return;
+    const ask = finishPendingQuestion(boxSlots.map((s, i) => ({ ...s, boxNumber: Number(s.boxNumber) || i + 1 })), activeBatch.batchCode);
+    if (ask && !window.confirm(ask)) return;
     setCommitting(true);
     try {
       await persistBoxSlots(activeBatch.id);

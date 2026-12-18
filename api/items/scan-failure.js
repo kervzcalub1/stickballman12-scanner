@@ -19,7 +19,7 @@ const REASONS = ['not_a_vin', 'not_found', 'available', 'assigned', 'assigned_go
   'recount_no_location', 'partial_code', 'recount_answer_first', 'recount_finish_card', 'recount_refused',
   // Rescale Stock: a 1ID that can't be rescaled (sold, shipped, an empty box), refused at the scan;
   // and a 1ID the system does not know, which is then recorded off its box barcode.
-  'rescale_refused', 'rescale_unknown_vin'];
+  'rescale_refused', 'rescale_unknown_vin', 'rescale_box_mismatch'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);

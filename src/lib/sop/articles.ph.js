@@ -121,7 +121,8 @@ export const PH_ARTICLES = [
     ],
     rules: [
       'No-box pairs are excluded here too.',
-      'In-store pairs can never appear on this worklist — the app refuses to rescale them at source.',
+      'In-store pairs and old stock appear here once the warehouse has rescaled them, so you can correct their listings.',
+      'A yellow "Record fixed at rescale" box at the top lists pairs whose shoe or size the warehouse corrected from the box barcode. Nothing to investigate: move the listing from the old shoe or size to the new one. The line leaves when you mark the pair Restocked.',
     ],
     related: ['rescale-stock', 'ph-new-inventory', 'ph-request-rescale'],
     keywords: ['restock', 'worklist', 'returned', 'relisting', 'restocked', 're-list'],

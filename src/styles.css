@@ -8905,3 +8905,15 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .rcn-move-shoe { min-width: 0; overflow-wrap: anywhere; }
 .rcn-move-alt { margin: 10px 0 0; }
 @media (max-width: 768px) { .rcn-move-row { grid-template-columns: auto 1fr; } .rcn-move-row .rcn-move-shoe, .rcn-move-row .muted { grid-column: 2; } }
+.rescan-back { color: #e9c46a; font-size: 12.5px; margin-top: 2px; }
+
+/* Rescale: box barcode, then 1ID — the check mark on a row, and a red row's two buttons */
+.rescan-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; font: 700 11px/1.5 system-ui, sans-serif; letter-spacing: 0; vertical-align: 1px; }
+.rescan-tag.ok { background: rgba(46, 204, 113, 0.18); color: #7ee0a8; }
+.rescan-tag.bad { background: rgba(255, 107, 107, 0.2); color: #ffa3a3; }
+.rescan-tag.fixed { background: rgba(233, 196, 106, 0.2); color: #e9c46a; }
+.rescan-tag.none { background: rgba(154, 160, 170, 0.16); color: var(--muted); }
+.rescan-fix { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.scan-flash.held-box { justify-content: space-between; flex-wrap: wrap; }
+.held-box-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.ph-fixed { border: 1px solid rgba(233,196,106,.5); background: rgba(233,196,106,.07); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }

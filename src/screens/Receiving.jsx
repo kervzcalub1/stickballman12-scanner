@@ -6,7 +6,7 @@ import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { statusLabel } from '../statuses.js';
 import { finishPendingQuestion } from '../lib/batchFinish.js';
-import { RESCALE_STATUSES, rescanRow, rescanRefusal, loadRescanned, saveRescanned, RESCALE_SLICE } from '../lib/rescale.js';
+import { RESCALE_STATUSES, rescanRow, rescanRefusal, loadRescanned, saveRescanned, RESCALE_SLICE, boxCheck, boxRowFields, pairWords, needsBoxFix, rescaleUnit } from '../lib/rescale.js';
 import { TopBar, Modal, LabelSheet, PreferencesModal, Pager, PriceInput, RemoveUnitsModal } from '../components/common.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
@@ -1058,7 +1058,14 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   const wornVinsRef = useRef(new Set());
   const takeWornVin = () => { const v = wornVinRef.current; if (!v) return null; wornVinRef.current = null; setWornVin(null); wornVinsRef.current.add(v); return v; };
   const skipWornVin = () => { wornVinRef.current = null; setWornVin(null); setFlash(null); };
-  useUnsavedGuard(items.length > 0 || !!draft || rescanned.length > 0 || issues.length > 0 || flaggedCount > 0); // guard the cart against Back/refresh
+  // Rescale, box barcode FIRST (2026-12-19): the barcode is held here until the pair's 1ID
+  // is scanned, then the two are compared with our record (boxCheck). One box at a time.
+  // `ready` resolves to what the catalogue says the barcode is (null when it can't say).
+  const [heldBox, setHeldBox] = useState(null);
+  const heldBoxRef = useRef(null);
+  const holdBox = (b) => { heldBoxRef.current = b; setHeldBox(b ? { code: b.code, product: b.product || null, loading: !!b.loading } : null); };
+  const skipHeldBox = () => { holdBox(null); setFlash(null); if (hasFinePointer()) scanInputRef.current?.focus({ preventScroll: true }); };
+  useUnsavedGuard(items.length > 0 || !!draft || rescanned.length > 0 || !!heldBox || issues.length > 0 || flaggedCount > 0); // guard the cart against Back/refresh
   const [mInput, setMInput] = useState('');
   const [mBusy, setMBusy] = useState(false);
   const [mError, setMError] = useState('');
@@ -1345,7 +1352,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // Resolve a scanned/typed code (auto-detect UPC vs SKU) and fold it into the
   // current draft: start the shoe, +1 the matching size, or (different SKU)
   // prompt to finish the current shoe and start a new one.
-  async function addCode(code, { showInField = false, fromCamera = false } = {}) {
+  async function addCode(code, { showInField = false, fromCamera = false, gated = false } = {}) {
     const c = String(code).trim();
     if (!c) return;
     if (fromCamera) { // live camera re-read of the same barcode — see isCameraReread
@@ -1379,10 +1386,11 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     // Rescale: a scanned/typed VIN is an EXISTING unit — look it up and add it
     // to the rescanned list (its own record gets updated on finish; no new VIN).
     // UPC/SKU still fall through to the product lookup below (new/unlabeled stock).
-    if (isRescale && isVinCode(c)) {
+    if (isRescale && !gated) {
       setMBusy(true);
-      try { await addRescanVin(c, setMError); } finally { setMBusy(false); }
-      return;
+      let handled = false;
+      try { handled = await rescaleScan(c, setMError, (code) => addCode(code, { gated: true })); } finally { setMBusy(false); }
+      if (handled) return;
     }
 
     const isUpc = isUpcCode(c);
@@ -1862,7 +1870,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     return rapidScan(c);
   }
 
-  async function rapidScan(code, { fromCamera = false } = {}) {
+  async function rapidScan(code, { fromCamera = false, gated = false } = {}) {
     const c = String(code).trim();
     if (!c) return;
     // The cooldown exists because a live camera re-reads the SAME barcode many
@@ -1878,10 +1886,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     if (hasFinePointer()) scanInputRef.current?.focus({ preventScroll: true });
 
     // Rescale: a VIN is an EXISTING unit — it updates its own record, no new VIN.
-    if (isRescale && isVinCode(c)) {
-      await addRescanVin(c, setError);
-      return;
-    }
+    // A box barcode is HELD until its 1ID is scanned (rescaleScan); `gated` is that same
+    // barcode coming back to be added as new stock.
+    if (isRescale && !gated && await rescaleScan(c, setError, (code) => rapidScan(code, { gated: true }))) return;
 
     // Raw 1ID mode, second beat: this scan is a STICKER, not a shoe.
     if (rawVinsRef.current && isRollVin(c)) return bindSticker(c);
@@ -2046,8 +2053,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       return [merged, ...arr.filter((x, idx) => idx !== i && x.key !== lineKey)];
     });
     setFlash(size
-      ? { type: 'added', text: `✓ ${p.name || c} · size ${size}${remembered ? ' — same code as the box you sized' : ''}` }
-      : { type: 'warn', text: `${p.name || c} — no size from the catalogue, set it below` });
+      ? { type: 'added', sticky: !!wornForThis, text: wornForThis
+        ? `New pair. ${wornForThis} was not in our records — added as ${p.name || c} · size ${size} from the box barcode.`
+        : `✓ ${p.name || c} · size ${size}${remembered ? ' — same code as the box you sized' : ''}` }
+      : { type: 'warn', text: `${wornForThis ? `New pair ${wornForThis}: ` : ''}${p.name || c} — no size from the catalogue, set it below` });
   }
 
   // One-tap reversal of the last scan: drop the whole line if it's still the
@@ -2359,10 +2368,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     if (statusSel) setRescanned((arr) => arr.map((r) => ({ ...r, statusSel, custom: '' })));
   };
   // Rescale: a scanned 1ID is an EXISTING pair. Refused HERE, with the reason, when it
-  // can't be rescaled (sold, shipped, an empty box) — it used to be accepted and
+  // can't be rescaled (an empty box) — it used to be accepted and
   // only refused at Finish, after everything else had been scanned. Its status starts
   // as the one it has now, so nothing has to be picked unless something changed.
-  async function addRescanVin(code, setErr) {
+  async function addRescanVin(code, setErr, create) {
     const vin = String(code).trim().toUpperCase();
     if (rescannedRef.current.some((r) => r.vin === vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
     // An unknown 1ID is still waiting for its box barcode: one pair at a time, or the
@@ -2374,26 +2383,53 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     }
     if (waiting === vin) { setErr(''); setFlash({ type: 'warn', text: `${vin} is not in the system — now scan the barcode on its box.`, sticky: true }); scanFeedback('dup'); return; }
     if (inCart(vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
+    // The box barcode scanned just before this 1ID (null when the 1ID came by itself).
+    const held = heldBoxRef.current;
     try {
       const { item } = await api.itemLookup(vin);
       const no = rescanRefusal(item);
       if (no) {
         // Said beside the scan field and left there until the next scan: with a long list
         // the error line at the foot of the page is far off the screen.
+        if (held && heldBoxRef.current === held) holdBox(null);
         setErr(''); setFlash({ type: 'refused', text: no, sticky: true }); scanFeedback('dup');
         api.scanFailure({ code: vin, reason: 'rescale_refused', detail: no.slice(0, 200), screen: 'rescale' });
         return;
       }
       if (rescannedRef.current.some((r) => r.vin === item.vin)) { setFlash({ type: 'dup', text: `Already added · ${item.vin}` }); scanFeedback('dup'); return; }
-      const row = { ...rescanRow(item), key: cartKey++ };
+      // Compare the box with the record. No box scanned first = nothing to compare.
+      const result = held ? boxCheck(item, { code: held.code, product: await held.ready }) : null;
+      if (held && heldBoxRef.current === held) holdBox(null);
+      const row = { ...rescanRow(item), ...boxRowFields(result), key: cartKey++ };
       rescannedRef.current = [...rescannedRef.current, row];
       setRescanned((arr) => [...arr, row]);
       setErr('');
-      setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''}` }); scanFeedback('added');
+      const what = `${item.vin} is ${[item.name, item.sku].filter(Boolean).join(' · ') || 'on record'}${item.size ? ` · size ${item.size}` : ''}`;
+      if (result?.check === 'mismatch') {
+        setFlash({ type: 'refused', sticky: true, text: `Does not match. Our record says ${pairWords(item.sku, item.size)}; the box says ${pairWords(row.boxSku, row.boxSize)}. Fix it on the red row below.` });
+        scanFeedback('dup');
+        api.scanFailure({ code: item.vin, reason: 'rescale_box_mismatch', detail: `record ${pairWords(item.sku, item.size)} / box ${pairWords(row.boxSku, row.boxSize)} (${held.code})`.slice(0, 200), screen: 'rescale' });
+      } else if (result?.check === 'match') {
+        setFlash({ type: 'added', text: `✓ Match. ${what}, same as the box.` }); scanFeedback('added');
+      } else if (result) {
+        setFlash({ type: 'warn', text: `✓ ${what}. The barcode could not be read by the catalogue, so the box was not checked.` }); scanFeedback('added');
+      } else {
+        setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''} — barcode not checked (scan the box barcode first to check it).` }); scanFeedback('added');
+      }
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      // Not in the system (404): the pair is real, so it is recorded. Ask for the box.
       if (err.status === 404) {
+        // Not in the system, and its box barcode is already in hand: a NEW pair, made from
+        // that barcode and wearing this 1ID. No prompt, no new sticker.
+        if (held && create) {
+          if (heldBoxRef.current === held) holdBox(null);
+          wornVinRef.current = vin; setWornVin(vin);
+          setErr('');
+          api.scanFailure({ code: vin, reason: 'rescale_unknown_vin', detail: `new pair from box barcode ${held.code}`.slice(0, 200), screen: 'rescale' });
+          await create(held.code);
+          return;
+        }
+        // The 1ID came by itself: ask for the box.
         wornVinRef.current = vin; setWornVin(vin);
         setErr(''); setFlash({ type: 'warn', text: `${vin} is not in the system. Now scan the barcode on its box (UPC) — the pair is recorded with this 1ID and goes on this rescale.`, sticky: true }); scanFeedback('dup');
         api.scanFailure({ code: vin, reason: 'rescale_unknown_vin', detail: 'asked for the box barcode', screen: 'rescale' });
@@ -2402,6 +2438,52 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       setErr(''); setFlash({ type: 'refused', text: `${err.message} Not added — check the sticker and scan again.`, sticky: true }); scanFeedback('dup');
     }
   }
+
+  // What the held box is, in words: "Nike Dunk Low · DD1391-100 · size 9" (or the digits).
+  const heldWords = (b) => {
+    const p = b?.product;
+    return p?.sku || p?.name ? `${[p.name, p.sku].filter(Boolean).join(' · ')}${p.scannedSize ? ` · size ${p.scannedSize}` : ''}` : `barcode ${b?.code || ''}`;
+  };
+
+  // Rescale, every scan: box barcode first, then the 1ID. Returns true when the scan was
+  // dealt with here; false sends it on to the ordinary "add new stock" path. `create(code)`
+  // is that path for the caller's own scan bar.
+  async function rescaleScan(c, setErr, create) {
+    if (isVinCode(c)) { await addRescanVin(c, setErr, create); return true; }
+    const held = heldBoxRef.current;
+    if (held) {
+      // A second barcode before the 1ID: never guessed. Either the 1ID scan was forgotten
+      // or the pair has no sticker — the banner's two buttons say which.
+      setErr('');
+      setFlash({ type: 'refused', sticky: true, text: `Not added. First scan the 1ID sticker of ${heldWords(held)} — or press “This pair has no 1ID” / “Skip this box”.` });
+      scanFeedback('dup');
+      return true;
+    }
+    // A typed style code names no box, and an unknown 1ID is waiting for exactly this
+    // barcode: both go straight to the add path.
+    if (!isUpcCode(c) || wornVinRef.current) return false;
+    const box = { code: c, product: null, loading: true };
+    box.ready = api.searchUpc(c).then((r) => r.product || null, (e) => { if (e?.unauthorized) onSignOut(); return null; });
+    holdBox(box);
+    setErr(''); setFlash(null); scanFeedback('added');
+    const product = await box.ready;
+    if (heldBoxRef.current === box) { box.product = product; box.loading = false; holdBox(box); }
+    return true;
+  }
+  // "This pair has no 1ID": the held box is new stock, and gets a sticker like any other.
+  const heldBoxAsNew = (create) => { const b = heldBoxRef.current; if (!b) return; holdBox(null); setFlash(null); create(b.code); };
+
+  // A red row (record and box disagree), dealt with on the spot:
+  //   Scan again — the wrong box was scanned: the row goes, nothing is changed;
+  //   Box is right — the 1ID stays, the RECORD is changed to what the box says at Finish.
+  const rescanAgain = (r) => {
+    rescannedRef.current = rescannedRef.current.filter((x) => x.key !== r.key);
+    setRescanned((arr) => arr.filter((x) => x.key !== r.key));
+    setFlash({ type: 'warn', text: `${r.vin} taken off the list. Scan the barcode on its box again, then its 1ID.` });
+    if (hasFinePointer()) scanInputRef.current?.focus({ preventScroll: true });
+  };
+  const fixFromBox = (key) => setRescanned((arr) => arr.map((r) => (r.key === key ? { ...r, fixed: true, error: '' } : r)));
+  const unfixFromBox = (key) => setRescanned((arr) => arr.map((r) => (r.key === key ? { ...r, fixed: false } : r)));
 
   // Tracking photo → barcode decode (zxing) → OCR digits (Tesseract) fallback.
   async function onTrackingFile(e) {
@@ -2707,6 +2789,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     setError('');
     if (!items.length && !rescanned.length) { setError('Scan at least one item or VIN.'); return; }
     if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; }
+    if (heldBox) { setError(`A box barcode is still waiting for its 1ID (${heldWords(heldBox)}). Scan the 1ID, or press “This pair has no 1ID” or “Skip this box”.`); return; }
+    const unfixed = rescanned.filter(needsBoxFix).length;
+    if (unfixed) { setError(`${unfixed} pair${unfixed === 1 ? ' does' : 's do'} not match ${unfixed === 1 ? 'its' : 'their'} box (marked in red). On each one press “Scan again” or “Box is right, fix the record”.`); return; }
     const noStatus = rescanned.filter((r) => !effRescaleStatus(r)).length;
     if (noStatus) { setError(`${noStatus} rescanned pair${noStatus === 1 ? ' has' : 's have'} no status (marked in red). Pick it on the row — or use “Set every pair to…” above the list to fill them all in one tap.`); return; }
     setShowConfirm(true);
@@ -3123,7 +3208,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         try {
           for (let i = 0; i < rescanned.length; i += RESCALE_SLICE) {
             const slice = rescanned.slice(i, i + RESCALE_SLICE);
-            const r = await api.rescaleBulk(slice.map((x) => ({ vin: x.vin, status: effRescaleStatus(x) })), reasonLabel);
+            const r = await api.rescaleBulk(slice.map((x) => rescaleUnit(x, effRescaleStatus(x))), reasonLabel);
             const ok = new Set(r.done || []);
             const bad = new Map((r.failed || []).map((f) => [f.vin, f.error]));
             bad.forEach((v, k) => rescaleFailed.set(k, v));
@@ -3691,7 +3776,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                 <div className="scanbar">
                   <form className="searchrow" onSubmit={(e) => { e.preventDefault(); rapidScan(scanInput); }}>
                     <input ref={scanInputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
-                      placeholder={isRescale ? 'Scan or type VIN / UPC / SKU'
+                      placeholder={isRescale ? 'Scan the box barcode, then the 1ID'
                         : rawVins ? (awaitingSticker ? 'Now scan the 1ID sticker' : preSellSome ? 'Scan a shoe (UPC / SKU) — or a 1ID' : 'Scan the shoe (UPC / SKU)')
                         : 'Scan or type UPC / SKU'}
                       value={scanInput} onChange={(e) => setScanInput(e.target.value)} />
@@ -3727,6 +3812,17 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                   )}
                   <div className="scan-flash-live" role="status" aria-live="polite">
                     {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+                    {isRescale && heldBox && (
+                      <div className="scan-flash warn held-box" data-held-box>
+                        <span>{heldBox.loading
+                          ? <>Reading barcode <b>{heldBox.code}</b>… now scan the <b>1ID sticker</b> of this pair.</>
+                          : <>Waiting for the 1ID of: <b>{heldWords(heldBox)}</b>. Scan its 1ID sticker.</>}</span>
+                        <span className="held-box-btns">
+                          <button type="button" className="btn sm" data-held-new onClick={() => heldBoxAsNew((code) => rapidScan(code, { gated: true }))}>This pair has no 1ID</button>
+                          <button type="button" className="btn sm" data-held-skip onClick={skipHeldBox}>Skip this box</button>
+                        </span>
+                      </div>
+                    )}
                     {isRescale && wornVin && (
                       <div className="scan-flash warn worn-vin" data-worn-vin>
                         <span><b>{wornVin}</b> is not in the system. Scan the barcode on its box to record the pair.</span>
@@ -3826,7 +3922,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                     </span>
                   </div>
                 )}
-                {!items.length ? <p className="muted">{isRescale ? 'No new stock — scan a UPC/SKU above for unlabeled stock, or scan VINs to rescan existing units.' : 'No items yet — scan a box above. Keep scanning; each one drops straight into this list.'}</p> : (
+                {!items.length ? <p className="muted">{isRescale ? 'No new stock. A new pair lands here when its 1ID is not in our records, or when you press “This pair has no 1ID”.' : 'No items yet — scan a box above. Keep scanning; each one drops straight into this list.'}</p> : (
                   <div className="recv-items">
                     {items.map((it) => (
                       <div className={`recv-item ${it.withBox ? '' : 'nobox'} ${isUnresolved(it) ? 'needs-fix' : ''}`} key={it.key} data-sku={it.sku || ''}>
@@ -3941,7 +4037,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
               {isRescale && (
                 <div className="card">
                   <h3 className="rows-title">Rescanned existing stock <span className="muted">({rescaledCount} VIN{rescaledCount === 1 ? '' : 's'})</span></h3>
-                  {!rescanned.length ? <p className="muted">Scan a VIN (gun or <Icon name="camera" /> in “Add Item”) to rescan a unit already in inventory. Each keeps its own history — no new VIN.</p> : (
+                  {!rescanned.length ? <p className="muted">For each pair: scan the <b>barcode on the box</b>, then its <b>1ID sticker</b>. The two are checked against our record. A pair with no readable barcode: scan the 1ID alone.</p> : (
                     <>
                     <div className="rescan-all">
                       <span className="muted sm">Each pair keeps the status it has now. Same new status for all of them?</span>
@@ -3952,12 +4048,34 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                     </div>
                     <div className="rescan-list">
                       {rescanned.map((r) => (
-                        <div className={`rescan-row${r.error || !effRescaleStatus(r) ? ' bad' : ''}`} key={r.key}>
-                          {r.image ? <img className="cart-thumb sm" src={r.image} alt="" /> : <div className="cart-thumb sm placeholder">—</div>}
+                        <div className={`rescan-row${r.error || !effRescaleStatus(r) || needsBoxFix(r) ? ' bad' : ''}`} key={r.key} data-rescan-row={r.vin} data-check={needsBoxFix(r) ? 'mismatch' : r.fixed ? 'fixed' : r.check || 'none'}>
+                          {(r.fixed && r.boxImage) || r.image ? <img className="cart-thumb sm" src={(r.fixed && r.boxImage) || r.image} alt="" /> : <div className="cart-thumb sm placeholder">—</div>}
                           <div className="rescan-info">
-                            <span className="vin">{r.vin}</span>
-                            <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>
+                            <span className="vin">{r.vin}
+                              {needsBoxFix(r) ? <span className="rescan-tag bad">Does not match</span>
+                                : r.fixed ? <span className="rescan-tag fixed">Record fixed</span>
+                                  : r.check === 'match' ? <span className="rescan-tag ok">✓ Box checked</span>
+                                    : <span className="rescan-tag none">Barcode not checked</span>}
+                            </span>
+                            {r.fixed
+                              ? <span className="muted sm">{(r.boxSku !== r.sku && r.boxName) || r.name || '—'} · {r.boxSku || r.sku || '—'}{(r.boxSize || r.size) ? ` · size ${r.boxSize || r.size}` : ''}</span>
+                              : <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>}
                             {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}{r.shelf ? ` · ${r.shelf}` : ''}</span>}
+                            {needsBoxFix(r) && (
+                              <>
+                                <span className="rescan-err" data-mismatch>Our record says: <b>{pairWords(r.sku, r.size)}</b></span>
+                                <span className="rescan-err">The box says: <b>{pairWords(r.boxSku, r.boxSize || r.size)}</b>{r.boxName && r.boxSku !== r.sku ? ` (${r.boxName})` : ''}</span>
+                                <span className="rescan-fix">
+                                  <button type="button" className="btn sm" data-scan-again onClick={() => rescanAgain(r)}>Scan again</button>
+                                  <button type="button" className="btn sm primary" data-fix-record onClick={() => fixFromBox(r.key)}>Box is right, fix the record</button>
+                                </span>
+                              </>
+                            )}
+                            {r.fixed && (
+                              <span className="rescan-back" data-fixed>Was {pairWords(r.sku, r.size)}, now {pairWords(r.boxSku || r.sku, r.boxSize || r.size)}. The record is changed when you finish.{r.boxSku && r.boxSku !== r.sku ? ' Different shoe: the cost will be marked to check.' : ''}{' '}
+                                <button type="button" className="linklike" onClick={() => unfixFromBox(r.key)}>Undo</button></span>
+                            )}
+                            {r.cameBack && !r.error && <span className="rescan-back" data-came-back>Was {statusLabel(r.cur)} — back in stock as a return. Remove it if this pair is on its way out to a customer.</span>}
                             {r.error && <span className="rescan-err">{r.error}</span>}
                           </div>
                           <div className="rescan-status">
@@ -4328,7 +4446,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
             </div>
             <form className="searchrow" onSubmit={(e) => { e.preventDefault(); reselectRef.current = true; addCode(mInput, { showInField: true }); }}>
               <input ref={mInputRef} autoFocus autoCapitalize="characters" autoCorrect="off"
-                placeholder={isRescale ? 'Scan or type VIN / UPC / SKU' : 'Scan or type UPC / SKU'} value={mInput} onChange={(e) => setMInput(e.target.value)} disabled={mBusy} />
+                placeholder={isRescale ? 'Scan the box barcode, then the 1ID' : 'Scan or type UPC / SKU'} value={mInput} onChange={(e) => setMInput(e.target.value)} disabled={mBusy} />
               <button className="btn primary" disabled={mBusy}>{mBusy ? '…' : 'Add'}</button>
               <button type="button" className={`btn ${mCam ? 'primary' : 'ghost'}`} onClick={() => setMCam((v) => !v)} title="Scan with camera"><Icon name="camera" /></button>
             </form>
@@ -4340,6 +4458,17 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
             )}
             <div className="scan-flash-live" role="status" aria-live="polite">
               {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+              {isRescale && heldBox && (
+                <div className="scan-flash warn held-box" data-held-box>
+                  <span>{heldBox.loading
+                    ? <>Reading barcode <b>{heldBox.code}</b>… now scan the <b>1ID sticker</b> of this pair.</>
+                    : <>Waiting for the 1ID of: <b>{heldWords(heldBox)}</b>. Scan its 1ID sticker.</>}</span>
+                  <span className="held-box-btns">
+                    <button type="button" className="btn sm" data-held-new onClick={() => heldBoxAsNew((code) => addCode(code, { gated: true }))}>This pair has no 1ID</button>
+                    <button type="button" className="btn sm" data-held-skip onClick={skipHeldBox}>Skip this box</button>
+                  </span>
+                </div>
+              )}
               {isRescale && wornVin && (
                       <div className="scan-flash warn worn-vin" data-worn-vin>
                         <span><b>{wornVin}</b> is not in the system. Scan the barcode on its box to record the pair.</span>

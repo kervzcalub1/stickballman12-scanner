@@ -627,6 +627,9 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // Pulled after listing (ph-report.md): pairs removed, or declared not sellable, AFTER they
   // were ticked as listed. They are gone from this grid, so the grid alone would hide that a
   // platform still offers them — this is the list, until PH says each is off the platforms.
+  // Rescale tab: pairs whose record the warehouse corrected from the box barcode at this
+  // rescale (rescale.md → Box barcode, then 1ID). PH moves the listing; nothing to solve.
+  const fixedAtRescale = useMemo(() => (kind === 'rescale' ? (rows || []).filter((r) => r.rescale_fix && (r.rescale_fix.sku_to || r.rescale_fix.size_to)) : []), [rows, kind]);
   const [pulled, setPulled] = useState([]);
   const [delisting, setDelisting] = useState('');
   const loadPulled = useCallback(async () => {
@@ -1379,6 +1382,19 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
           {q ? <button type="button" className="btn ghost sm" onClick={() => setQ('')}>Clear</button> : null}
           {q ? <span className="muted sm">{groups.length} of {statusGroups.length} line{statusGroups.length === 1 ? '' : 's'}{hiddenBySearch > 0 ? '' : ' · nothing filtered'}</span> : null}
         </div>
+        {kind === 'rescale' && fixedAtRescale.length > 0 && (
+          <div className="ph-fixed" data-rescale-fixed>
+            <div className="ph-pulled-head"><b>Record fixed at rescale</b> <span className="muted sm">— the warehouse scanned the box and corrected {fixedAtRescale.length === 1 ? 'this pair' : `these ${fixedAtRescale.length} pairs`}. Nothing to investigate: move the listing from the old shoe / size to the new one. The line leaves when the pair is marked Restocked.</span></div>
+            {fixedAtRescale.map((r) => (
+              <div className="ph-pulled-unit sm" key={r.vin} data-fixed-vin={r.vin}>
+                <code>{r.vin}</code> · was <b>{r.rescale_fix.sku_from || '—'}{r.rescale_fix.size_from ? ` size ${r.rescale_fix.size_from}` : ''}</b>, now <b>{r.rescale_fix.sku_to || '—'}{r.rescale_fix.size_to ? ` size ${r.rescale_fix.size_to}` : ''}</b>
+                {r.rescale_fix.listed ? <span className="szq-minus"> · was listed under the old one</span> : null}
+                {r.rescale_fix.cost_check ? <span className="muted"> · different shoe: check the cost</span> : null}
+                {r.created_by ? <span className="muted"> · by {r.created_by}</span> : null}
+              </div>
+            ))}
+          </div>
+        )}
         {kind === 'receiving' && pulledGroups.length > 0 && (
           <div className="ph-pulled" data-pulled>
             <div className="ph-pulled-head"><b>Take these off the platforms</b> <span className="muted sm">— {pulled.length} pair{pulled.length === 1 ? '' : 's'} removed or marked not sellable after {pulled.length === 1 ? 'it was' : 'they were'} listed. Lower the quantity on each platform shown, then tap Delisted.</span></div>

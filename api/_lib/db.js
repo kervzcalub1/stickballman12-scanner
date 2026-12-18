@@ -2315,13 +2315,14 @@ export async function phListItems(from, to, kind = null) {
              i.ph_note, i.first_edit_by, i.first_edit_at, i.last_edit_by, i.last_edit_at,
              i.pre_sell, b.pre_sell AS from_pre_sell,
              i.original_sku, i.original_size,  -- GS received as men's (receiving.md)
+             ev.details -> 'fix' AS rescale_fix,  -- record fixed from the box at this rescale
              (SELECT count(*)::int FROM product_photos p WHERE p.sku = i.sku) AS photo_count,
              (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
                 ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2 WHEN 'outsole' THEN 3 WHEN 'rear' THEN 4 ELSE 5 END, (p.source = 'ph_edited') DESC, p.created_at LIMIT 1) AS photo_url
       FROM items i
       LEFT JOIN batches b ON b.id = i.batch_id
       LEFT JOIN LATERAL (
-        SELECT e.created_at, e.created_by FROM item_events e
+        SELECT e.created_at, e.created_by, e.details FROM item_events e
         WHERE e.item_id = i.id AND e.type = 'rescaled'
         ORDER BY e.created_at DESC LIMIT 1
       ) ev ON true
@@ -5332,11 +5333,13 @@ export async function getEventsForVins(vins, limit = 500) {
 // and — when a new status/tag is given — a 'status_change' event, and updates
 // the item's status. All in one transaction so the unit keeps a single,
 // continuous history (no new VIN is minted; the physical shoe stays one record).
-export async function rescaleItem({ itemId, status, note = null, reason = null, createdBy }) {
+// `fix`: what "Box is right, fix the record" changed on this pair (api/_lib/rescale.js) —
+// kept on the rescaled event so PH's Rescale list can say "was size 9, now size 10".
+export async function rescaleItem({ itemId, status, note = null, reason = null, createdBy, fix = null }) {
   const sql = db();
   const queries = [sql`
     INSERT INTO item_events (item_id, type, details, created_by)
-    VALUES (${itemId}, 'rescaled', ${JSON.stringify({ reason, note })}::jsonb, ${createdBy || null})
+    VALUES (${itemId}, 'rescaled', ${JSON.stringify({ reason, note, ...(fix ? { fix } : {}) })}::jsonb, ${createdBy || null})
   `];
   // Rescanned units are restock-pending until the team marks them restocked.
   if (status) {

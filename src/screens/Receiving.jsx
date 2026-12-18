@@ -1049,6 +1049,15 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // { fix: null } (Alias was right) or { fix: product } (the box says another code).
   const codeDecisionsRef = useRef(new Map());
   const rescannedRef = useRef([]); rescannedRef.current = rescanned; // mirror so the camera callback dedupes against fresh state
+  // Rescale: a 1ID the system does not know (2026-12-18). The pair is in a hand, so it is
+  // recorded, not turned away: the NEXT box barcode scanned says which shoe it is, and the
+  // pair goes in wearing the sticker it already has. `wornVinsRef` remembers those 1IDs so
+  // no second label is printed for them.
+  const [wornVin, setWornVin] = useState(null);
+  const wornVinRef = useRef(null); wornVinRef.current = wornVin;
+  const wornVinsRef = useRef(new Set());
+  const takeWornVin = () => { const v = wornVinRef.current; if (!v) return null; wornVinRef.current = null; setWornVin(null); wornVinsRef.current.add(v); return v; };
+  const skipWornVin = () => { wornVinRef.current = null; setWornVin(null); setFlash(null); };
   useUnsavedGuard(items.length > 0 || !!draft || rescanned.length > 0 || issues.length > 0 || flaggedCount > 0); // guard the cart against Back/refresh
   const [mInput, setMInput] = useState('');
   const [mBusy, setMBusy] = useState(false);
@@ -1443,8 +1452,12 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     // scanned onto it next. Minting here filled every pair's VIN slot, so the sticker
     // had nowhere to go and the pair saved under a number no shoe is wearing.
     if (!rawVinsRef.current) {
-      try { const res = await api.reserveVins(total, header.dateReceived); vins = res.vins || []; }
-      catch (err) { if (err.unauthorized) { onSignOut(); return null; } /* else proceed; server assigns on commit */ }
+      // Rescale, after an unknown 1ID: the first pair of this shoe is the one wearing it.
+      const worn = isRescale ? takeWornVin() : null;
+      try {
+        const res = total - (worn ? 1 : 0) > 0 ? await api.reserveVins(total - (worn ? 1 : 0), header.dateReceived) : { vins: [] };
+        vins = [...(worn ? [worn] : []), ...(res.vins || [])];
+      } catch (err) { if (err.unauthorized) { onSignOut(); return null; } vins = worn ? [worn] : []; /* else proceed; server assigns on commit */ }
     }
     let idx = 0;
     const sizes = rows.map((r) => {
@@ -1906,6 +1919,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     setFlash({ type: 'added', text: `Scanning ${c}…` });
     scanFeedback('added');
 
+    // Rescale, after a 1ID the system did not know: THIS box is that pair, and it keeps
+    // the sticker it is wearing — nothing new is minted for it.
+    const wornForThis = isRescale ? takeWornVin() : null;
     // The VIN is reserved alongside the lookup so the number is on screen for
     // stickering the moment the line resolves — even when the lookup itself fails.
     // In raw-1ID mode we mint NOTHING: the pair's number comes off the sticker that's
@@ -1915,7 +1931,8 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       (isUpc ? api.searchUpc(c) : api.searchSku(c)).then((r) => ({ ok: true, product: r.product }), (e) => ({ ok: false, err: e })),
       rawVinsRef.current
         ? Promise.resolve(null)
-        : api.reserveVins(1, header.dateReceived).then((r) => r.vins?.[0] || null, () => null),
+        : wornForThis ? Promise.resolve(wornForThis)
+          : api.reserveVins(1, header.dateReceived).then((r) => r.vins?.[0] || null, () => null),
     ]);
     if (lastScanRef.current?.lineKey === lineKey) lastScanRef.current.vin = vin;
 
@@ -2342,12 +2359,21 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     if (statusSel) setRescanned((arr) => arr.map((r) => ({ ...r, statusSel, custom: '' })));
   };
   // Rescale: a scanned 1ID is an EXISTING pair. Refused HERE, with the reason, when it
-  // can't be rescaled (sold, shipped, in-store, old stock) — it used to be accepted and
+  // can't be rescaled (sold, shipped, an empty box) — it used to be accepted and
   // only refused at Finish, after everything else had been scanned. Its status starts
   // as the one it has now, so nothing has to be picked unless something changed.
   async function addRescanVin(code, setErr) {
     const vin = String(code).trim().toUpperCase();
     if (rescannedRef.current.some((r) => r.vin === vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
+    // An unknown 1ID is still waiting for its box barcode: one pair at a time, or the
+    // barcode scanned next could land on the wrong sticker.
+    const waiting = wornVinRef.current;
+    if (waiting && waiting !== vin) {
+      setErr(''); setFlash({ type: 'refused', text: `First finish ${waiting}: scan the barcode on its box (or press “Skip this 1ID”). Then scan ${vin} again.`, sticky: true }); scanFeedback('dup');
+      return;
+    }
+    if (waiting === vin) { setErr(''); setFlash({ type: 'warn', text: `${vin} is not in the system — now scan the barcode on its box.`, sticky: true }); scanFeedback('dup'); return; }
+    if (inCart(vin)) { setFlash({ type: 'dup', text: `Already added · ${vin}` }); scanFeedback('dup'); return; }
     try {
       const { item } = await api.itemLookup(vin);
       const no = rescanRefusal(item);
@@ -2366,6 +2392,13 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       setFlash({ type: 'added', text: `✓ ${item.vin}${item.size ? ` · size ${item.size}` : ''}` }); scanFeedback('added');
     } catch (err) {
       if (err.unauthorized) return onSignOut();
+      // Not in the system (404): the pair is real, so it is recorded. Ask for the box.
+      if (err.status === 404) {
+        wornVinRef.current = vin; setWornVin(vin);
+        setErr(''); setFlash({ type: 'warn', text: `${vin} is not in the system. Now scan the barcode on its box (UPC) — the pair is recorded with this 1ID and goes on this rescale.`, sticky: true }); scanFeedback('dup');
+        api.scanFailure({ code: vin, reason: 'rescale_unknown_vin', detail: 'asked for the box barcode', screen: 'rescale' });
+        return;
+      }
       setErr(''); setFlash({ type: 'refused', text: `${err.message} Not added — check the sticker and scan again.`, sticky: true }); scanFeedback('dup');
     }
   }
@@ -3059,7 +3092,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         const printItems = (rawVins || isBoxesPo) ? [] : (res.vins || []).map((vin, i) => ({
           vin, name: out[i]?.name, sku: out[i]?.sku, size: out[i]?.size,
           upc: out[i]?.upc, colorway: out[i]?.colorway, gender: out[i]?.gender, withBox: out[i]?.withBox,
-        })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || ''));
+        })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || '') && !wornVinsRef.current.has(String(x.vin || '').toUpperCase()));
         const noStickerCount = out.filter((o) => o.noSticker).length;
         setItems([]); setIssues([]); setKeyNotes(''); setRescanned([]); setUnitIssues({}); resetScanState(); setBoxIssue({ type: 'box_no_lid', note: '', photos: [] }); setClaimPhotos({}); setNoSlip(false);
         if (isMultiBoxNew) {
@@ -3122,7 +3155,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       const printItems = (rawVins || isBoxesPo) ? [] : (batchRes?.vins || []).map((vin, i) => ({
         vin, name: out[i]?.name, sku: out[i]?.sku, size: out[i]?.size,
         upc: out[i]?.upc, colorway: out[i]?.colorway, gender: out[i]?.gender, withBox: out[i]?.withBox,
-      })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || ''));
+      })).filter((x, i) => !out[i]?.boxSwap && !out[i]?.preSell && !isRollVin(x.vin || '') && !wornVinsRef.current.has(String(x.vin || '').toUpperCase()));
       setResult({
         batchCode: batchRes?.batchCode || null,
         newCount: batchRes?.count || 0,
@@ -3694,6 +3727,12 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                   )}
                   <div className="scan-flash-live" role="status" aria-live="polite">
                     {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+                    {isRescale && wornVin && (
+                      <div className="scan-flash warn worn-vin" data-worn-vin>
+                        <span><b>{wornVin}</b> is not in the system. Scan the barcode on its box to record the pair.</span>
+                        <button type="button" className="btn sm" onClick={skipWornVin}>Skip this 1ID</button>
+                      </div>
+                    )}
                     {missedStickers.length > 0 && (
                       <div className="scan-missed" data-scan-missed role="alert">
                         <b>{missedStickers.length === 1 ? 'This 1ID is NOT on a pair:' : `These ${missedStickers.length} 1IDs are NOT on a pair:`}</b>
@@ -4301,6 +4340,12 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
             )}
             <div className="scan-flash-live" role="status" aria-live="polite">
               {flash && <div className={`scan-flash ${flash.type}`}>{flash.text}</div>}
+              {isRescale && wornVin && (
+                      <div className="scan-flash warn worn-vin" data-worn-vin>
+                        <span><b>{wornVin}</b> is not in the system. Scan the barcode on its box to record the pair.</span>
+                        <button type="button" className="btn sm" onClick={skipWornVin}>Skip this 1ID</button>
+                      </div>
+                    )}
               {rawOffer && !rawVins && <button type="button" className="btn sm primary raw-offer" onClick={turnOnRawVins}>Turn on Raw 1ID stickers</button>}
             </div>
             {mError && <div className="error sm mt">{mError}</div>}

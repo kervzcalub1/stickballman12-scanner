@@ -148,6 +148,9 @@ Current work log / next steps: `june22-progress.md`. Full feature history:
   enough on its own: check anything keyed on the *inverse* of the flag too (the
   In-Store Listing badge is keyed on `is_instore`, deliberately)
   (`docs/context/in-store.md`, `docs/context/existing-stock.md`).
+  **One deliberate exception (2026-12-18): a pair of these kinds that the warehouse RESCALED
+  is on PH's Rescale list while `restock_pending` is set** — `PH_RESCALE_KINDS`, three paths
+  only (`docs/context/rescale.md` "Every 1ID can be rescaled"). Never widen it to New Inventory.
   **`items.pre_sell` is a second, parallel exclusion on the same paths** — a *unit*
   state rather than a batch kind, so it must be guarded alongside the kind check,
   not instead of it (`docs/context/pre-sell.md`). **`items.waitlist_until > now()`** is a

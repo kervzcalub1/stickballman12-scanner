@@ -18,6 +18,10 @@ const WH = { uid: 'e2e-wh', username: 'e2e_wh', name: 'E2E Warehouse', role: 'wa
 const auth = (u) => ({ authorization: `Bearer ${signToken(u)}`, 'content-type': 'application/json' });
 const item = async (vin) => (await q('SELECT * FROM items WHERE vin = $1', [vin]))[0];
 const events = (vin, type) => q('SELECT e.details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.type = $2 ORDER BY e.id', [vin, type]);
+const UNKNOWN = `SBM-990405-7${N}1`;    // a sticker on a pair, but not in the system
+const UNKNOWN2 = `SBM-990405-7${N}2`;
+const UPC = `19${N}000017`.slice(0, 12);
+const PH = { uid: 'e2e-ph', username: 'e2e_ph', name: 'E2E PH', role: 'ph_team' };
 let batchId; let oldBatchId; let storeBatchId;
 
 test.describe.configure({ mode: 'serial' });
@@ -32,14 +36,15 @@ test.beforeAll(async () => {
   await mk(2, '9.5', 'needs_shelf');
   await mk(3, '10', 'missing');          // "Probably Sold", and here it is in a hand
   await mk(4, '10.5', 'sold');           // refused at the scan
-  await mk(5, '11', 'in_stock', oldBatchId);     // old stock: refused at the scan
-  await mk(6, '11.5', 'in_stock', storeBatchId); // in-store: refused at the scan
+  await mk(5, '11', 'in_stock', oldBatchId);     // old stock: rescaled like any pair (2026-12-18)
+  await mk(6, '11.5', 'in_stock', storeBatchId); // in-store: the same
   await mk(7, '12', 'in_stock');
   await mk(8, '13', 'in_stock');         // sold while it sat in the list
 });
 test.afterAll(async () => {
-  const ids = [batchId, oldBatchId, storeBatchId];
-  await q(`DELETE FROM scan_failures WHERE screen = 'rescale' AND code LIKE $1`, [`SBM-990404-7${N}%`]);
+  const made = await q(`SELECT DISTINCT batch_id FROM items WHERE vin = ANY($1)`, [[UNKNOWN, UNKNOWN2]]);
+  const ids = [batchId, oldBatchId, storeBatchId, ...made.map((r) => r.batch_id)];
+  await q(`DELETE FROM scan_failures WHERE screen = 'rescale' AND (code LIKE $1 OR code = ANY($2))`, [`SBM-990404-7${N}%`, [UNKNOWN, UNKNOWN2]]);
   await q('DELETE FROM items WHERE batch_id = ANY($1)', [ids]);
   await q('DELETE FROM batches WHERE id = ANY($1)', [ids]);
   await pool.end();
@@ -70,25 +75,24 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   // Pairs that can't be rescaled are refused AT THE SCAN, with what to do.
   await scan(page, V(4));
   await expect(page.locator('.scan-flash.refused')).toContainText('is marked Sold');
-  await scan(page, V(5));
-  await expect(page.locator('.scan-flash.refused')).toContainText('old stock');
-  await scan(page, V(6));
-  await expect(page.locator('.scan-flash.refused')).toContainText('in-store pair');
   // It stays beside the scan field until the next scan (the usual message goes after 2 seconds).
   await page.waitForTimeout(2500);
   await expect(page.locator('.scan-flash.refused')).toBeVisible();
-  await scan(page, 'SBM-990404-0000000');
-  await expect(page.locator('.scan-flash.refused')).toContainText('No item found');
-  await expect(page.locator('.rescan-row')).toHaveCount(3);
-  await expect.poll(async () => (await q(`SELECT count(*)::int AS n FROM scan_failures WHERE screen = 'rescale' AND reason = 'rescale_refused' AND code LIKE $1`, [`SBM-990404-7${N}%`]))[0].n).toBe(3);
+  // Counted-in old stock and in-store pairs ARE rescaled: they used to be refused here.
+  await scan(page, V(5));
+  await expect(row(page, 5)).toContainText('Now: In Stock');
+  await scan(page, V(6));
+  await expect(row(page, 6).locator('select')).toHaveValue('in_stock');
+  await expect(page.locator('.rescan-row')).toHaveCount(5);
+  await expect.poll(async () => (await q(`SELECT count(*)::int AS n FROM scan_failures WHERE screen = 'rescale' AND reason = 'rescale_refused' AND code LIKE $1`, [`SBM-990404-7${N}%`]))[0].n).toBe(1);
 
   // The same sticker twice is one row.
   await scan(page, V(1));
-  await expect(page.locator('.rescan-row')).toHaveCount(3);
+  await expect(page.locator('.rescan-row')).toHaveCount(5);
 
   await scan(page, V(7));
   await scan(page, V(8));
-  await expect(page.locator('.rescan-row')).toHaveCount(5);
+  await expect(page.locator('.rescan-row')).toHaveCount(7);
   // A good scan replaces the last refusal.
   await expect(page.locator('.scan-flash.refused')).toHaveCount(0);
 
@@ -96,7 +100,7 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   page.once('dialog', (d) => d.accept());
   await page.reload();
   await page.getByRole('button', { name: 'Next →' }).click();
-  await expect(page.locator('.rescan-row')).toHaveCount(5);
+  await expect(page.locator('.rescan-row')).toHaveCount(7);
   await expect(row(page, 3).locator('select')).toHaveValue('needs_shelf');
 
   // No "Sold" / "Shipped" on offer: a pair that leaves goes through Scan Out.
@@ -105,7 +109,7 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
 
   // One picker for the whole list, then one row changed back by hand.
   await page.getByLabel('Set every pair to').selectOption('needs_shelf');
-  for (const n of [1, 2, 3, 7, 8]) await expect(row(page, n).locator('select')).toHaveValue('needs_shelf');
+  for (const n of [1, 2, 3, 5, 6, 7, 8]) await expect(row(page, n).locator('select')).toHaveValue('needs_shelf');
   await row(page, 7).locator('select').selectOption('in_stock');
 
   // A row with no status stops Finish, and the message says how to fill it.
@@ -118,10 +122,10 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   await q(`UPDATE items SET status = 'sold' WHERE vin = $1`, [V(8)]);
   await page.getByRole('button', { name: 'Finish rescale' }).click();
   await page.getByRole('button', { name: 'Yes, commit' }).click();
-  await expect(page.getByText('4 existing unit(s) rescanned & updated.')).toBeVisible();
+  await expect(page.getByText('6 existing unit(s) rescanned & updated.')).toBeVisible();
   await expect(page.getByText('1 pair could NOT be rescaled')).toBeVisible();
 
-  for (const [n, status] of [[1, 'needs_shelf'], [2, 'needs_shelf'], [3, 'needs_shelf'], [7, 'in_stock']]) {
+  for (const [n, status] of [[1, 'needs_shelf'], [2, 'needs_shelf'], [3, 'needs_shelf'], [5, 'needs_shelf'], [6, 'needs_shelf'], [7, 'in_stock']]) {
     const it = await item(V(n));
     expect(it.status, V(n)).toBe(status);
     expect(it.restock_pending, V(n)).toBe(true);
@@ -133,6 +137,15 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   expect(sold.status).toBe('sold');
   expect(sold.restock_pending).toBe(false);
   expect(await events(V(8), 'rescaled')).toHaveLength(0);
+
+  // PH's Rescale list shows the old-stock and in-store pairs with the rest, and PH can save on them.
+  const list = await page.request.get('/api/ph/list?kind=rescale', { headers: auth(PH) });
+  const vins = JSON.stringify(await list.json());
+  for (const n of [1, 5, 6]) expect(vins, V(n)).toContain(V(n));
+  // New Inventory still never shows them.
+  const fresh = JSON.stringify(await (await page.request.get('/api/ph/list?kind=receiving', { headers: auth(PH) })).json());
+  expect(fresh).not.toContain(V(5));
+  expect(fresh).not.toContain(V(6));
 
   // The refused pair is the only one left on the list, with its reason.
   await page.getByRole('button', { name: 'Start another' }).click();
@@ -152,11 +165,10 @@ test('rescale-bulk: each pair on its own, the same sticker once, never to Sold',
   } });
   expect(r.status()).toBe(200);
   const body = await r.json();
-  expect(body.done).toEqual([V(1)]);
-  expect(body.failed.map((f) => f.vin)).toEqual([V(2), V(5), 'SBM-990404-0000000', V(7)]);
+  expect(body.done).toEqual([V(1), V(5)]);
+  expect(body.failed.map((f) => f.vin)).toEqual([V(2), 'SBM-990404-0000000', V(7)]);
   expect(body.failed[0].error).toContain('Scan Out');
-  expect(body.failed[1].error).toContain('existing stock');
-  expect(body.failed[2].error).toContain('No item found');
+  expect(body.failed[1].error).toContain('No item found');
   expect(await events(V(1), 'rescaled')).toHaveLength(2);   // the UI run + this one, not three
   expect((await item(V(2))).status).toBe('in_stock');
 
@@ -166,4 +178,46 @@ test('rescale-bulk: each pair on its own, the same sticker once, never to Sold',
   expect(many.status()).toBe(400);
   const ph = await request.post('/api/items/rescale-bulk', { headers: auth({ uid: 'e2e-ph', username: 'e2e_ph', name: 'E2E PH', role: 'ph_team' }), data: { units: [{ vin: V(1), status: 'in_stock' }] } });
   expect(ph.status()).toBe(403);
+});
+
+// A 1ID the system does not know (2026-12-18). The pair is in a hand: it is recorded off its
+// box barcode, wearing the sticker it has, on PH's Rescale list and NOT on New Inventory.
+test('an unknown 1ID asks for the box barcode, then the pair is recorded with that 1ID', async ({ page }) => {
+  await page.route('**/api/upc-search', (route) => route.fulfill({ json: { ok: true, product: { name: `E2E Unknown Pair ${N}`, sku: `${SKU}-U`, image: '', source: 'nike', scannedSize: '10', sizes: [] } } }));
+  await loginAs(page, 'warehouse');
+  await page.goto('/rescale');
+  await page.getByRole('button', { name: 'Next →' }).click();
+
+  await scan(page, UNKNOWN);
+  const ask = page.locator('[data-worn-vin]');
+  await expect(ask).toContainText(UNKNOWN);
+  await expect(ask).toContainText('Scan the barcode on its box');
+  await expect(page.locator('.rescan-row')).toHaveCount(0);
+  // One pair at a time: another sticker waits until this one has its box (or is skipped).
+  await scan(page, V(7));
+  await expect(page.locator('.scan-flash.refused')).toContainText(`First finish ${UNKNOWN}`);
+  await expect(page.locator('.rescan-row')).toHaveCount(0);
+  // Skip drops it, and nothing is recorded for it.
+  await ask.getByRole('button', { name: 'Skip this 1ID' }).click();
+  await expect(ask).toHaveCount(0);
+
+  await scan(page, UNKNOWN2);
+  await expect(ask).toContainText(UNKNOWN2);
+  await scan(page, UPC);
+  await expect(ask).toHaveCount(0);
+  const line = page.locator(`.recv-item[data-sku="${SKU}-U"]`);
+  await expect(line).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole('button', { name: 'Finish rescale' }).click();
+  await page.getByRole('button', { name: 'Yes, commit' }).click();
+  await expect.poll(async () => (await item(UNKNOWN2))?.sku).toBe(`${SKU}-U`);
+  const it = await item(UNKNOWN2);
+  expect(it.size).toBe('10');
+  expect(it.restock_pending).toBe(true);
+  expect((await q('SELECT kind FROM batches WHERE id = $1', [it.batch_id]))[0].kind).toBe('rescale');
+  expect(await item(UNKNOWN)).toBeUndefined();
+  // On PH's Rescale list, never on New Inventory.
+  expect(JSON.stringify(await (await page.request.get('/api/ph/list?kind=rescale', { headers: auth(PH) })).json())).toContain(UNKNOWN2);
+  expect(JSON.stringify(await (await page.request.get('/api/ph/list?kind=receiving', { headers: auth(PH) })).json())).not.toContain(UNKNOWN2);
+  expect((await q(`SELECT count(*)::int AS n FROM scan_failures WHERE reason = 'rescale_unknown_vin' AND code = ANY($1)`, [[UNKNOWN, UNKNOWN2]]))[0].n).toBe(2);
 });

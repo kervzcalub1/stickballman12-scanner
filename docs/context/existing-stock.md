@@ -171,14 +171,14 @@ would silently drop every batchless row.
 | `phUpdateGroup` | a PH write landing on old stock (row is skipped) |
 | `getItemsForGiRefresh` | "Refresh prices" re-pricing it |
 | `recomputeUnlistedPrices` | a margin change re-pricing it |
-| `rescaleItem` / `POST /api/items/rescale` | **409** — rescale sets `restock_pending`, which surfaces on PH's Rescale grid |
+| `rescaleItem` / `POST /api/items/rescale` | **allowed since 2026-12-18** (owner): the pair goes on PH's Rescale list while `restock_pending` is set, and only there (`PH_RESCALE_KINDS`, `rescale.md`). Was a 409. |
 
 ⚠️ **`pendingCounts` keeps `is_instore` separate from `ph_managed`.** The In-Store
 Listing badge means *specifically* in-store; keying it on "everything PH ignores"
 would pour every counted old pair into Brent's In-Store Listing worklist.
 
-Re-shelving existing stock is **"Move to shelf"** (a transfer), which stays allowed —
-only *Rescale* is refused.
+Re-shelving existing stock is **"Move to shelf"** (a transfer), which stays allowed.
+Rescale is allowed too since 2026-12-18 (row above).
 
 ## De-listing
 **None.** When an existing pair sells, marking it sold/shipped here is inventory

@@ -18,8 +18,9 @@ export const RESCALE_SLICE = 100;
 export function rescanRefusal(item) {
   if (!item) return 'No item found.';
   const vin = item.vin;
-  if (item.kind === 'instore') return `${vin} is an in-store pair — it does not go through Rescale. Put it aside; in-store pairs are listed by hand.`;
-  if (item.kind === 'existing') return `${vin} is old stock (already listed) — it does not go through Rescale. To change its shelf use Shelve; nothing else is needed.`;
+  // In-store pairs and counted-in old stock ARE rescaled (2026-12-18): the PH team corrects
+  // the listings from its Rescale list, whatever way the pair first came in.
+  if (item.kind === 'boxes') return `${vin} is an empty shoe box, not a pair — it does not go through Rescale.`;
   if (item.status === 'sold' || item.status === 'shipped')
     return `${vin} is marked ${item.status === 'sold' ? 'Sold' : 'Shipped'} — it can't be rescaled back into stock. If the pair is really here, put it aside and tell your lead.`;
   if (item.status === 'used') return `${vin} is an empty box already used on a pair — it can't be rescaled.`;

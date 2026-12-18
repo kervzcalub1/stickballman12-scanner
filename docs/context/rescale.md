@@ -11,6 +11,27 @@ Two connected flows: warehouse rescales stock; PH requests a rescale (audit).
   `api/items/restock-done.js` (`markRestocked`) clears the flag → the unit drops
   off the worklist and behaves as normal inventory.
 
+### Every 1ID can be rescaled (owner, 2026-12-18)
+A rescale is how the warehouse says what it really holds of a shoe; PH reads its **Rescale
+Stock** list and corrects the listings. So nothing is turned away for how it first came in:
+- **In-store pairs and counted-in old stock (`kind` `instore` / `existing`) are rescaled like
+  any pair.** They were refused (409, and since #579 at the scan) because they are hidden from
+  PH — which left 600+ old-stock pairs nobody could correct. While `restock_pending` is set they
+  are on PH's Rescale list and PH can price / tick / note them; **✓ Restocked** clears the flag
+  and they are out of PH's world again. `PH_RESCALE_KINDS` in `db.js`, used in exactly three
+  places: `phListItems` rescale branch, `phUpdateGroup`, `getItemsForGiRefresh`. **New
+  Inventory, the badges and every other PH path keep the plain `PH_EXCLUDED_KINDS` rule.**
+  An empty box (`boxes`) is still refused — it is not a pair.
+- **A 1ID the system does not know is recorded, not refused.** `items/lookup` 404 → the screen
+  holds it (`wornVin`) and asks for **the barcode on its box**; that scan makes the pair as
+  new rescale stock (`kind='rescale'` batch → `restock_pending` → PH Rescale list, never New
+  Inventory) **wearing the sticker it already has** — no VIN is minted and no label printed for
+  it. One at a time: another 1ID is refused until the box is scanned or **Skip this 1ID** is
+  pressed. Leaves a `scan_failures` row (`rescale_unknown_vin`).
+- **Still refused:** Sold / Shipped / Used (a sold pair waiting to ship sits in the building;
+  putting it back in stock is how a pair gets sold twice), a pair held by an inbound issue.
+- E2E: `e2e/rescale-stock.spec.js`, `e2e/existing-stock.spec.js`.
+
 ### Rescale by 1ID on the warehouse screen (`/rescale`, 2026-12-17)
 Until December every rescale was a box-barcode scan (new stock → batch commit, a fresh VIN).
 The first big run of **1ID** scans (Alex, 12-17) met a wall at **Finish rescale**: every scanned
@@ -300,9 +321,8 @@ size table are `flex: 1 0 100%`; the worksheet scrolls inside `.ph-audit-scroll`
 row never scrolls sideways.
 
 ## Notes
-- **`api/items/rescale.js` rejects an in-store VIN (409)** — rescaling sets
-  `restock_pending`, which would leak an in-store pair onto the PH Rescale grid;
-  in-store bypasses PH entirely (`in-store.md`).
+- **In-store and old-stock VINs are rescaled since 2026-12-18** ("Every 1ID can be rescaled"
+  above); they reach PH only through the Rescale list while `restock_pending` is set.
 - The two halves loop: PH request → warehouse audits/rescans → restock worklist
   → PH re-lists. Reasons may be revised after team confirmation.
 - `db:reset` clears `rescale_requests` along with inventory.

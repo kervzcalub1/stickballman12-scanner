@@ -223,7 +223,10 @@ test.describe('Existing Stock · intake', () => {
     await expect(page.locator('body')).not.toContainText('E2E-EXIST-A');
   });
 
-  test('rescanning existing stock for Rescale is refused', async ({ page }) => {
+  // Owner, 2026-12-18: a rescale is how the warehouse corrects what it holds, however the
+  // pair first came in. It used to be refused (409). Now it goes on PH's Rescale list —
+  // and only there — until PH marks it restocked.
+  test('rescanning existing stock for Rescale puts it on the PH Rescale list, nowhere else', async ({ page }) => {
     test.skip(!vins.length, 'commit test did not run');
     await loginAs(page, 'warehouse');
     await page.goto('/');
@@ -238,8 +241,31 @@ test.describe('Existing Stock · intake', () => {
       });
       return { status: r.status, body: await r.json() };
     }, vins[0]);
-    expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/existing stock/i);
+    expect(res.status).toBe(200);
+    expect((await q('SELECT restock_pending FROM items WHERE vin = $1', [vins[0]]))[0].restock_pending).toBe(true);
+
+    await loginAs(page, 'ph_team');
+    await page.goto('/');
+    const read = (kind) => page.evaluate(async (k) => {
+      const r = await fetch(`/api/ph/list?kind=${k}`, { headers: { authorization: `Bearer ${sessionStorage.getItem('sb_session_token')}` } });
+      return JSON.stringify(await r.json());
+    }, kind);
+    expect(await read('rescale')).toContain(vins[0]);
+    expect(await read('receiving'), 'never on New Inventory').not.toContain(vins[0]);
+    // PH can work the row (a note here; price and store ticks go through the same save).
+    const saved = await page.evaluate(async (vin) => {
+      const r = await fetch('/api/ph/update', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionStorage.getItem('sb_session_token')}` }, body: JSON.stringify({ vin, fields: { ph_note: 'e2e rescale old stock' }, baseEditedAt: null }) });
+      return r.status;
+    }, vins[0]);
+    expect(saved).toBe(200);
+    expect((await q('SELECT ph_note FROM items WHERE vin = $1', [vins[0]]))[0].ph_note).toBe('e2e rescale old stock');
+    // Restocked: the flag clears and the pair is out of PH's world again.
+    const done = await page.evaluate(async (vin) => {
+      const r = await fetch('/api/items/restock-done', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionStorage.getItem('sb_session_token')}` }, body: JSON.stringify({ vins: [vin] }) });
+      return r.status;
+    }, vins[0]);
+    expect(done).toBe(200);
+    expect(await read('rescale')).not.toContain(vins[0]);
   });
 });
 

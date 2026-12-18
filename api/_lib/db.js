@@ -128,6 +128,20 @@ export function dbConfigured() {
 // NULL, which would silently drop every batchless row.
 export const PH_EXCLUDED_KINDS = ['instore', 'existing', 'boxes'];
 
+// THE ONE EXCEPTION (owner, 2026-12-18): a pair the WAREHOUSE RESCALED is PH's to re-list,
+// however it first came in. A rescale is how the warehouse says "this is what we really
+// hold of this shoe" and the PH Rescale worklist is where PH reads that and corrects the
+// listings — refusing in-store and counted-in old stock there left 600+ pairs that could
+// never be corrected. So while `restock_pending` is set, a pair of these two kinds is
+// on the Rescale worklist and PH may price and flag it; ✓ Restocked clears the flag and
+// the pair is out of PH's world again. Empty boxes ('boxes') are never stock: not here.
+//
+// Use ONLY on the paths the Rescale worklist needs (phListItems' rescale branch,
+// phUpdateGroup, getItemsForGiRefresh), as:
+//   (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}) OR (i.restock_pending AND b.kind = ANY(${PH_RESCALE_KINDS})))
+// New Inventory, the badges and every other PH path keep the plain exclusion.
+export const PH_RESCALE_KINDS = ['instore', 'existing'];
+
 // Batch kinds that are a real inbound SHIPMENT — a courier label, a supplier, a tracking
 // number, boxes that arrive one at a time and get committed one at a time. A shipment of
 // empty shoe boxes is one of these in every mechanical sense; only its contents differ.
@@ -1279,7 +1293,8 @@ export async function getItemsForGiRefresh(vins) {
     FROM items i
     LEFT JOIN batches b ON b.id = i.batch_id
     WHERE i.vin = ANY(${list}) AND i.status NOT IN ('sold', 'shipped')
-      AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))  -- in-store/existing bypass PH/GI pricing
+      -- in-store/existing bypass PH/GI pricing, except a pair on the Rescale worklist
+      AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}) OR (i.restock_pending AND b.kind = ANY(${PH_RESCALE_KINDS})))
       AND NOT i.pre_sell                                           -- pre-sell is not listed, so not priced
       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())  -- waitlisted: priced when it comes back
       AND i.status <> 'box_swap'                                   -- box swap pending: not PH's yet
@@ -2304,7 +2319,8 @@ export async function phListItems(from, to, kind = null) {
         AND i.status <> 'no_box'      -- no-box units aren't postable; PH never lists them
         AND i.status <> 'box_swap'    -- set aside for its box + sticker; never PH's (no-box.md)
         AND i.status <> 'issue'       -- held by an open inbound issue (inbound-issues.md)
-        AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))  -- in-store/existing bypass PH entirely
+        -- in-store/existing bypass PH, except once the warehouse has rescaled the pair (PH_RESCALE_KINDS)
+        AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}) OR b.kind = ANY(${PH_RESCALE_KINDS}))
         AND NOT i.pre_sell            -- released units clear the flag; unreleased ones stay out
         AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())  -- still on the waitlist (waitlist.md)
         AND (${from}::date IS NULL OR (coalesce(ev.created_at, i.updated_at) AT TIME ZONE 'America/New_York')::date >= ${from}::date)
@@ -4934,7 +4950,7 @@ export async function phUpdateGroup(sizeUpdates, by, baseEditedAt = undefined) {
     FROM items i
     LEFT JOIN batches b ON b.id = i.batch_id
     WHERE i.vin = ANY(${allVins}) AND i.status NOT IN ('sold', 'shipped')
-      AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}))
+      AND (b.kind IS NULL OR b.kind <> ALL(${PH_EXCLUDED_KINDS}) OR (i.restock_pending AND b.kind = ANY(${PH_RESCALE_KINDS})))
       -- On the waitlist = held out of listing until its date (waitlist.md). The grid shows
       -- those rows read-only; this is the guard for a tab that loaded before the hold.
       AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())

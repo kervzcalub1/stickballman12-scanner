@@ -20,14 +20,11 @@ export async function rescaleOne({ vin: rawVin, status: rawStatus, note = null, 
   const found = await getItemByVin(vin);
   if (!found) return { ok: false, vin, code: 404, error: `No item found for ${vin}.` };
   const it = found.item;
-  // Guard: in-store buys and existing (old) stock bypass the PH team entirely.
-  // Rescale sets restock_pending, which surfaces a unit on PH's Rescale worklist —
-  // so neither kind may ever be rescaled. Re-shelving one is "Move to shelf"
-  // (a transfer), which is a different path and stays allowed.
-  if (it.kind === 'instore')
-    return { ok: false, vin, code: 409, error: `${vin} is an in-store pair — in-store buys are listed to Alias by hand and don't go through Rescale or the PH team.` };
-  if (it.kind === 'existing')
-    return { ok: false, vin, code: 409, error: `${vin} is existing stock — it was already listed to II and the stores, so it doesn't go through Rescale or the PH team. Use "Move to shelf" to change its location.` };
+  // In-store buys and counted-in old stock CAN be rescaled (owner, 2026-12-18): the pair goes
+  // on PH's Rescale worklist like any other, so PH corrects the listings (PH_RESCALE_KINDS
+  // in db.js). They were refused here until then. An empty box is not a pair.
+  if (it.kind === 'boxes')
+    return { ok: false, vin, code: 409, error: `${vin} is an empty shoe box, not a pair — it doesn't go through Rescale.` };
   // Guard: a sold/shipped unit has left inventory — don't rescan it back into
   // stock (double-sell risk). Requires a deliberate status change, not a rescale.
   if (isTerminalStatus(it.status))

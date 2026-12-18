@@ -211,7 +211,7 @@ export const WAREHOUSE_ARTICLES = [
     ],
     rules: [
       'In-store buys never reach the PH team. They are listed to the stores by hand on the In-Store Listing page.',
-      'You cannot rescale an in-store pair — the app refuses it, because rescaling would push it onto the PH worklist.',
+      'An in-store pair can be rescaled like any other: it goes on the PH team’s Rescale list so they can correct the listings.',
       'Everything else works normally: shelving, locating, labels, the no-box queue, sold and shipped.',
     ],
     diagram: 'instore-split',
@@ -492,9 +492,9 @@ export const WAREHOUSE_ARTICLES = [
       { do: 'PH re-prices and re-lists them, then ticks "✓ Restocked", and they drop off the worklist.' },
     ],
     rules: [
-      'An in-store pair cannot be rescaled — the app returns an error. In-store stock bypasses PH entirely by design.',
+      'In-store pairs and old stock (counted in as existing stock) can be rescaled like any other pair. They go on the PH team’s Rescale list.',
       'A sold or shipped pair cannot be rescanned back into an active state — the scan is refused and says so.',
-      'Old stock (counted in as existing stock) does not go through Rescale either.',
+      'A 1ID the app does not know is not turned away: scan the barcode on its box next, and the pair is recorded with that 1ID and goes on the same rescale.',
       'The scanned list stays on your device if the page is refreshed. It is cleared when you finish.',
     ],
     related: ['rescale-requests-audit', 'ph-rescale', 'instore-buying'],

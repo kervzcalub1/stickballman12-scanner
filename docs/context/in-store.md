@@ -49,7 +49,10 @@ guarded in every PH path:
   `NOT ph_managed` — otherwise every counted existing pair would land in this
   worklist.
 - `recomputeUnlistedPrices` — a margin change must not re-price it.
-- `rescaleItem` / `POST /api/items/rescale` — **rejects** an in-store VIN (409, root
+- **Changed 2026-12-18 (owner): a rescaled in-store pair IS shown on PH's Rescale list** while
+  `restock_pending` is set (`PH_RESCALE_KINDS`, `rescale.md` "Every 1ID can be rescaled"). Every
+  other path in this list still excludes it. What follows is the rule as it was:
+- `rescaleItem` / `POST /api/items/rescale` — **rejected** an in-store VIN (409, root
   cause: in-store must never enter `restock_pending`).
 - `phUpdateGroup` — its current-row query excludes in-store, so a PH write to an
   in-store VIN is silently skipped.

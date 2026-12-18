@@ -5,6 +5,7 @@ import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'rea
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { statusLabel } from '../statuses.js';
+import { finishPendingQuestion } from '../lib/batchFinish.js';
 import { RESCALE_STATUSES, rescanRow, rescanRefusal, loadRescanned, saveRescanned, RESCALE_SLICE } from '../lib/rescale.js';
 import { TopBar, Modal, LabelSheet, PreferencesModal, Pager, PriceInput, RemoveUnitsModal } from '../components/common.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
@@ -236,6 +237,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     let cancelled = false;
     api.batchFull(batchContext.id).then((r) => {
       if (cancelled) return;
+      setFinishedBatch(r.batch && r.batch.status !== 'open' ? { id: r.batch.id, code: r.batch.batch_code } : null);
       // What is already in the box being continued — and [] for a box that isn't in the
       // batch yet, which is a real answer ("nothing"), not a missing one.
       const mine = boxTarget
@@ -357,9 +359,28 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // A store-order box whose number and label disagree (add-box 409): the reason, and the
   // person's "receive it not tied to a store" answer for the retry.
   const [untieAsk, setUntieAsk] = useState(null);
+  // The batch this box goes into is already FINISHED ({ id, code }): said on step 1 with a
+  // Reopen button, before anything is scanned. It used to surface only at Submit — "This
+  // batch is already finished — reopen it to add a box" — with every pair of the box
+  // already scanned and no way forward on that screen (Jadielys, 2026-12-17: the box was
+  // then received as a separate batch, off its order).
+  const [finishedBatch, setFinishedBatch] = useState(null);
+  const [reopening, setReopening] = useState(false);
+  const [reopenAsk, setReopenAsk] = useState(null);   // the same refusal, met at Submit
+  // True while the active batch is the one an ORDER brought with it (applyPo's resume). That
+  // batch — and whether it is finished — belongs to that order: picking another order, or
+  // unlinking, must drop both, or the next box would go into (or be blocked by) the wrong batch.
+  const poBatchRef = useRef(false);
+  // Which order pick is the current one: a batch read that answers AFTER another order was
+  // picked (or the order unlinked) is the earlier order's, and must not land on this one.
+  const poPickRef = useRef(0);
+  const dropPoBatch = () => {
+    poPickRef.current += 1;
+    if (poBatchRef.current) { poBatchRef.current = false; setActiveBatch(null); } setFinishedBatch(null); };
   const untieOk = useRef(false);
   function applyPo(data) {
     const boxes = data.boxes || [];
+    dropPoBatch();   // the previous order's batch is not this order's
     setReceivingPo(data);
     // Make the PO's supplier selectable so the <select> doesn't show blank when it
     // isn't in the seeded list (the batch still commits with this supplier).
@@ -388,9 +409,13 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     // mid-receive), load it so received boxes show done and we REUSE that batch —
     // ensureBatch won't create a duplicate, and received boxes can't be re-added.
     if (data.po.received_batch_id) {
+      const pick = poPickRef.current;
       api.batchFull(data.po.received_batch_id).then((r) => {
+        if (pick !== poPickRef.current) return;   // another order was picked meanwhile
         if (!r?.batch) return;
         setActiveBatch({ id: r.batch.id, batchCode: r.batch.batch_code });
+        poBatchRef.current = true;
+        setFinishedBatch(r.batch.status !== 'open' ? { id: r.batch.id, code: r.batch.batch_code } : null);
         // The shipment's pre-sell answer was given on its first box and belongs to the
         // batch. A fresh session resuming the order must take it over — otherwise box 2
         // of a pre-sell shipment defaults every shoe to ordinary stock.
@@ -425,11 +450,12 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         }));
       }).catch((e) => {
         if (e?.unauthorized) return onSignOut();
+        if (pick !== poPickRef.current) return;   // the failed read was an earlier order's
         // NOT "treat as fresh": this order already has an open batch, and what was said
         // about it on its first box (pre-sell or not, which boxes are done) could not be
         // read. Receiving on would guess — and a pre-sell shipment guessed ordinary lists
         // somebody's order. Unlink it and say so; picking the order again retries.
-        setReceivingPo(null); setBoxSlots([]); setActiveBatch(null);
+        setReceivingPo(null); setBoxSlots([]); setActiveBatch(null); setFinishedBatch(null); poBatchRef.current = false;
         // A box opened in the moment before this failed goes with it: its cart was built
         // on an answer that could not be read, and must not be saved to some other batch.
         setActiveSlot(null); setItems([]); resetScanState(); setStep(1);
@@ -437,7 +463,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       });
     }
   }
-  const clearPo = () => setReceivingPo(null); // unlink; keep whatever's typed
+  const clearPo = () => { dropPoBatch(); setReceivingPo(null); }; // unlink; keep whatever's typed
   // A STORE order (one supplier, many stores): each label is one store's box, and which
   // store a pair came from is decided by the label its box is received from
   // (docs/store-orders-plan.md §4.4). The slot carries the store so the box line can say it.
@@ -2792,8 +2818,26 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   }
   // Start scanning items into box slot i (→ Items step). Details are validated
   // here so the batch can be created with them on the first commit.
+  const finishedMsg = finishedBatch ? `${finishedBatch.code} is finished. Tap “Reopen ${finishedBatch.code}” above before you scan this box into it.` : '';
+  // Reopen the finished batch from here. Any warehouse account may (the Batch page's own
+  // Reopen is the same call); the batch finishes itself again when its last box is in.
+  async function reopenFinishedBatch({ thenCommit = false } = {}) {
+    const fb = finishedBatch || (activeBatch ? { id: activeBatch.id, code: activeBatch.batchCode } : isBoxMode ? { id: batchContext.id, code: batchContext.batch_code } : null);
+    if (!fb) return;
+    setReopening(true); setError('');
+    try {
+      await api.batchSetStatus(fb.id, 'open');
+      setFinishedBatch(null); setReopenAsk(null);
+      if (thenCommit) return await doCommit();   // `reopening` stays true until the commit settles: no second tap
+      setFlash({ type: 'added', text: `${fb.code} is open again — scan the box.` });
+    } catch (err) {
+      if (err.unauthorized) return onSignOut();
+      setError(err.message);
+    } finally { setReopening(false); }
+  }
   function openBoxSlot(i) {
     setError('');
+    if (finishedBatch && boxSlots[i]?.status !== 'received') { setError(finishedMsg); return; }
     if (!header.inboundSite) { setError(SITE_MISSING); return; }
     if (!activeBatch) {
       if (!String(header.supplier).trim()) { setError('Select a supplier first.'); return; }
@@ -2817,6 +2861,8 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   }
   async function finishBatchNow() {
     if (!activeBatch) return;
+    const ask = finishPendingQuestion(boxSlots.map((s, i) => ({ ...s, boxNumber: Number(s.boxNumber) || i + 1 })), activeBatch.batchCode);
+    if (ask && !window.confirm(ask)) return;
     setCommitting(true);
     try {
       await persistBoxSlots(activeBatch.id);
@@ -2834,6 +2880,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     setError('');
     // Asked of every shipment, a box of an open batch included: the boxes of one batch
     // can be received in different places.
+    if (isBoxMode && finishedBatch) { setError(finishedMsg); return; }
     if (!noShipment && !header.inboundSite) { setError(SITE_MISSING); return; }
     // Box-mode inherits supplier/buyer/date from the batch — only the box tracking matters.
     if (!noShipment && !isBoxMode && !String(header.supplier).trim()) { setError('Select a supplier.'); return; }
@@ -2983,14 +3030,22 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         try {
           ({ box } = await api.batchAddBox(batchId, boxTracking, boxNumber, { poBoxId, untied: untieOk.current }));
         } catch (e) {
+          if (e.status === 409 && e.data?.code === 'batch_finished') { setReopenAsk(`${batchCode} is finished, so this box cannot be added to it yet. Nothing you scanned is lost.`); return; }
           if (isStorePo && e.status === 409 && e.data?.code) { setUntieAsk(e.message); return; }
           throw e;
         }
         untieOk.current = false; setUntieAsk(null);
-        const res = await api.boxCommit({
-          batchId, boxId: box.id, items: out, unitIssues: flatUnitIssues,
-          issues: issuePayload(), evidence: evidencePayload(), inboundSite: header.inboundSite,
-        });
+        let res;
+        try {
+          res = await api.boxCommit({
+            batchId, boxId: box.id, items: out, unitIssues: flatUnitIssues,
+            issues: issuePayload(), evidence: evidencePayload(), inboundSite: header.inboundSite,
+          });
+        } catch (e) {
+          // Finished by someone else between adding the box and saving its pairs.
+          if (e.status === 409 && e.data?.code === 'batch_finished') { setReopenAsk(`${batchCode} was finished while you were scanning, so this box cannot be saved into it yet. Nothing you scanned is lost.`); return; }
+          throw e;
+        }
         setShowConfirm(false);
         // Raw 1ID mode: the pair already wears its number, so there is nothing to
         // print — a label per shoe here would put a SECOND number on it. Same rule
@@ -3124,6 +3179,18 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
 
           {step === 1 && (
             <>
+              {finishedBatch && !noShipment && (
+                <div className="card batch-finished-note" role="alert" data-testid="batch-finished">
+                  <div>
+                    <b>{finishedBatch.code} is already finished.</b> A box cannot be received into a finished batch.
+                    If this box belongs to it, reopen the batch first — it finishes itself again when its last box is in.
+                    <span className="muted sm"> Do not receive the box as a separate batch: its pairs would come off the order.</span>
+                  </div>
+                  <button type="button" className="btn primary" disabled={reopening} onClick={() => reopenFinishedBatch()}>
+                    {reopening ? 'Reopening…' : `Reopen ${finishedBatch.code}`}
+                  </button>
+                </div>
+              )}
               <div className="card">
                 <h3 className="rows-title">{isRescale ? 'Rescale details' : isInstore ? 'In-store trip' : isBoxMode ? (boxTarget ? `Continue box ${boxTarget.box_number}` : 'Add a box') : 'Shipment details'}</h3>
                 {isBoxMode && (
@@ -4382,9 +4449,18 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                 </button>
               </div>
             )}
+            {reopenAsk && (
+              <div className="warn-line store-untie" data-testid="reopen-ask">
+                <p>{reopenAsk}</p>
+                <button type="button" className="btn sm primary" disabled={committing || reopening}
+                  onClick={() => reopenFinishedBatch({ thenCommit: true })}>
+                  {reopening ? 'Reopening…' : 'Reopen the batch and submit this box'}
+                </button>
+              </div>
+            )}
             <div className="modal-actions">
-              <button className="btn ghost" onClick={() => { setShowConfirm(false); setUntieAsk(null); untieOk.current = false; }} disabled={committing}>No</button>
-              <button className="btn primary" onClick={doCommit} disabled={committing || !!untieAsk}>{committing ? 'Saving…' : 'Yes, commit'}</button>
+              <button className="btn ghost" onClick={() => { setShowConfirm(false); setUntieAsk(null); setReopenAsk(null); untieOk.current = false; }} disabled={committing || reopening}>No</button>
+              <button className="btn primary" onClick={doCommit} disabled={committing || reopening || !!untieAsk || !!reopenAsk}>{committing ? 'Saving…' : 'Yes, commit'}</button>
             </div>
           </div>
         </div>

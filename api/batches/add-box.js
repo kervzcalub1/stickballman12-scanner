@@ -35,7 +35,7 @@ export default async function handler(req, res) {
   try {
     const found = await getBatchWithBoxes(batchId);
     if (!found || !SHIPMENT_KINDS.includes(found.batch.kind)) return send(res, 404, { ok: false, error: 'Batch not found.' });
-    if (found.batch.status !== 'open') return send(res, 409, { ok: false, error: 'This batch is already finished — reopen it to add a box.' });
+    if (found.batch.status !== 'open') return send(res, 409, { ok: false, code: 'batch_finished', error: 'This batch is already finished — reopen it to add a box.' });
     let tie = {};
     let saveOnLabel = null;
     if (found.batch.po_id) {

@@ -793,3 +793,41 @@ only link between an online order and a batch. Each hit says why: `matched_skus`
 (`SKU × pairs`, up to 6), `po_code`, `matched_oo` → the blue line under the row. The date /
 supplier / PO / audit filters and the PH-excluded kinds apply exactly as before.
 E2E: `e2e/inventory-alltime-batch-search.spec.js`.
+
+## A box for a batch that is already finished (2026-12-17)
+Jadielys scanned box 1 of PO-100160 (3 pairs) and was stopped at **Submit box**: "This batch is
+already finished — reopen it to add a box." (`add-box` 409). The batch (B-103124) had been
+finished on Dec 12 with box 1 still pending. Nothing on that screen reopens a batch, so the box
+went in as a separate batch with no order — the order read 3 pairs short.
+- **Said on step 1, before anything is scanned** (`finishedBatch` in `Receiving.jsx`): both ways
+  into a batch read its status — picking a purchase order whose batch exists
+  (`received_batch_id`) and box mode from the Batch page. A card says "<code> is already
+  finished…" with **Reopen <code>** (`POST /api/batches/set-status { status: 'open' }`, the Batch
+  page's own Reopen; any warehouse account). The batch finishes itself again on its last box.
+- **Nothing is scanned into it until then**: `openBoxSlot` (a box still to receive) and
+  `goStep2` (box mode) refuse with "Tap “Reopen <code>” above…".
+- **Safety net at Submit**: `add-box` / `sync-boxes` answer `code: 'batch_finished'`; the confirm
+  window then offers **Reopen the batch and submit this box** — the scanned box is not lost.
+- **Finish batch with a box still to receive asks first** (`finishPendingQuestion`,
+  `src/lib/batchFinish.js`; the Batch page's button and Receive's own): "Box 1 is not received
+  yet. Finish B-… anyway?" Finishing stays allowed — a box can really be missing.
+- **Putting a box right that was already received as its own batch** (both tried on the local
+  copy 2026-12-17, with PO-100160):
+  - **Link it** (preferred; PH / warehouse / admin, reversible with Unlink): the order →
+    *Link a received shipment* → the stray batch, mapped to the label it was. The order counts its
+    pairs (23 of 23), the batch stays its own and takes the label's tracking number
+    (`po_link_source = 'linked'`). The first batch's pending box still reads "pending · 0".
+  - **Merge it** (superadmin, cannot be undone): source = the stray batch, target = the order's
+    batch. A source with no order is accepted. With no tracking number on the source the pairs
+    arrive unboxed; carrying the box's number they land IN that box, which still reads pending
+    until someone opens **Edit box** and submits it.
+- **After Codex's QA (2026-12-17):** `box-commit` refuses a finished batch too — in the handler
+  and inside `commitBoxItems`' claim (`AND EXISTS … b.status = 'open'`; not a lock — a Finish landing
+  between the claim and the inserts, milliseconds, still gets the pairs), so a batch
+  finished by another phone between add-box and the commit saves nothing and the screen makes
+  the same reopen offer. While the reopen-and-submit runs, **Yes** and **No** are disabled.
+  The batch an order brought with it (`poBatchRef`) is dropped, with its finished mark, when
+  another order is picked or the order is unlinked — it used to stay the active batch, so the
+  next order's box would have gone into the first order's batch. The Batch page itself offers
+  no *Add items* / *+ Add box* on a finished batch, only Reopen.
+E2E: `e2e/receiving-finished-batch.spec.js`.

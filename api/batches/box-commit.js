@@ -52,6 +52,9 @@ export default async function handler(req, res) {
     const box = found.boxes.find((b) => Number(b.id) === boxId);
     if (!box) return send(res, 404, { ok: false, error: 'Box not found in this batch.' });
     if (box.status === 'received') return send(res, 409, { ok: false, error: 'This box was already submitted.' });
+    // Said before any VIN is minted; commitBoxItems holds the same rule atomically.
+    if (found.batch.status !== 'open')
+      return send(res, 409, { ok: false, code: 'batch_finished', error: 'This batch is already finished — reopen it to add a box.' });
 
     const defaultCost = toCost(found.batch.default_cost);
     // The batch decides how MUCH, not the box — but "this shipment is a pre-sell one"
@@ -107,7 +110,7 @@ export default async function handler(req, res) {
     enrichGlobalIndicators(created, items).catch((e) => console.warn('[box-commit] GI enrichment failed:', e.message));
     return;
   } catch (e) {
-    if (e.conflict) return send(res, 409, { ok: false, error: e.message });
+    if (e.conflict) return send(res, 409, { ok: false, error: e.message, ...(e.code ? { code: e.code } : {}) });
     const dupe = duplicateVin(e);
     if (dupe) return send(res, 409, {
       ok: false, vin: dupe,

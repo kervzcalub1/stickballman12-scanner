@@ -3,6 +3,7 @@
 // to see its boxes + progress and manage it: add a box (→ scan items into it via
 // the Receiving box-mode), or finish / reopen. The Receiving page remains the
 // main place to START a batch (expected boxes + tag live there).
+import { finishPendingQuestion } from '../lib/batchFinish.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, StatusPill, Modal, Pager, FormModal } from '../components/common.jsx';
@@ -807,7 +808,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
         <div className="batch-bar">
           <button className="btn ghost" onClick={closeBatch}>← Back</button>
           {!readOnly && (isOpen
-            ? <button className="btn ghost" disabled={busy} onClick={() => setStatus(b.id, 'done')}>Finish batch</button>
+            ? <button className="btn ghost" disabled={busy} onClick={() => { const ask = finishPendingQuestion(boxes, b.batch_code); if (!ask || window.confirm(ask)) setStatus(b.id, 'done'); }}>Finish batch</button>
             : <button className="btn ghost" disabled={busy} onClick={() => setReopenId(b.id)}>Reopen</button>)}
           {isOpen && !readOnly && <button className="btn primary" onClick={() => onAddBox(b)}>+ Add box</button>}
         </div>

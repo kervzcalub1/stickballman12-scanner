@@ -2065,9 +2065,22 @@ export async function commitBoxItems({ batchId, boxId, items, createdBy, dateRec
            received_by = coalesce(received_by, ${createdBy || null}),
            received_at = coalesce(received_at, now())
     WHERE id = ${boxId} AND batch_id = ${batchId} AND status <> 'received'
+      -- The batch must still be OPEN when the box is claimed: finished by another phone
+      -- between add-box and this commit, the pairs used to go into a finished batch.
+      -- Not a lock: a Finish that commits between this claim and the inserts below still
+      -- gets the pairs (a window of milliseconds; closing it needs the claim and the
+      -- inserts in one transaction with FOR SHARE on the batch row).
+      AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ${batchId} AND b.status = 'open')
     RETURNING id
   `;
-  if (!claim.length) { const e = new Error('This box was already submitted.'); e.conflict = true; throw e; }
+  if (!claim.length) {
+    const [st] = await db()`SELECT b.status AS batch_status, bx.status AS box_status FROM batches b
+                             LEFT JOIN batch_boxes bx ON bx.id = ${boxId} AND bx.batch_id = b.id WHERE b.id = ${batchId}`;
+    const finished = st && st.batch_status !== 'open' && st.box_status !== 'received';
+    const e = new Error(finished ? 'This batch is already finished — reopen it to add a box.' : 'This box was already submitted.');
+    e.conflict = true; if (finished) e.code = 'batch_finished';
+    throw e;
+  }
   const withBox = items.map((it) => ({ ...it, boxId, inboundSite }));
   const created = await insertItems(batchId, withBox, createdBy, dateReceived);
   await insertIntakeEvents(created.map((r) => r.id), createdBy, 'receiving');

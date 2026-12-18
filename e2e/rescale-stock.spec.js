@@ -66,11 +66,11 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   await expect(row(page, 1)).toContainText('Now: In Stock');
   await expect(row(page, 1).locator('select')).toHaveValue('in_stock');
   await scan(page, V(2));
-  await expect(row(page, 2).locator('select')).toHaveValue('needs_shelf');
+  await expect(row(page, 2).locator('select')).toHaveValue('in_stock');
   // Probably Sold, but it is in a hand: it comes back as Needs Shelf.
   await scan(page, V(3));
   await expect(row(page, 3)).toContainText('Now: Probably Sold');
-  await expect(row(page, 3).locator('select')).toHaveValue('needs_shelf');
+  await expect(row(page, 3).locator('select')).toHaveValue('in_stock');
 
   // Pairs that can't be rescaled are refused AT THE SCAN, with what to do.
   await scan(page, V(4));
@@ -101,22 +101,22 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   await page.reload();
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.rescan-row')).toHaveCount(7);
-  await expect(row(page, 3).locator('select')).toHaveValue('needs_shelf');
+  await expect(row(page, 3).locator('select')).toHaveValue('in_stock');
 
   // No "Sold" / "Shipped" on offer: a pair that leaves goes through Scan Out.
   await expect(row(page, 1).locator('select option', { hasText: /^Sold$/ })).toHaveCount(0);
   await expect(row(page, 1).locator('select option', { hasText: /^Shipped$/ })).toHaveCount(0);
 
   // One picker for the whole list, then one row changed back by hand.
-  await page.getByLabel('Set every pair to').selectOption('needs_shelf');
-  for (const n of [1, 2, 3, 5, 6, 7, 8]) await expect(row(page, n).locator('select')).toHaveValue('needs_shelf');
+  await page.getByLabel('Set every pair to').selectOption('returned');
+  for (const n of [1, 2, 3, 5, 6, 7, 8]) await expect(row(page, n).locator('select')).toHaveValue('returned');
   await row(page, 7).locator('select').selectOption('in_stock');
 
   // A row with no status stops Finish, and the message says how to fill it.
   await row(page, 2).locator('select').selectOption('');
   await page.getByRole('button', { name: 'Finish rescale' }).click();
   await expect(page.locator('.error')).toContainText('1 rescanned pair has no status');
-  await row(page, 2).locator('select').selectOption('needs_shelf');
+  await row(page, 2).locator('select').selectOption('returned');
 
   // Pair 8 is sold while it waits in the list: Finish saves the others and keeps it, with the reason.
   await q(`UPDATE items SET status = 'sold' WHERE vin = $1`, [V(8)]);
@@ -125,7 +125,7 @@ test('scan stickers → each keeps its status, one picker sets all, Finish saves
   await expect(page.getByText('6 existing unit(s) rescanned & updated.')).toBeVisible();
   await expect(page.getByText('1 pair could NOT be rescaled')).toBeVisible();
 
-  for (const [n, status] of [[1, 'needs_shelf'], [2, 'needs_shelf'], [3, 'needs_shelf'], [5, 'needs_shelf'], [6, 'needs_shelf'], [7, 'in_stock']]) {
+  for (const [n, status] of [[1, 'returned'], [2, 'returned'], [3, 'returned'], [5, 'returned'], [6, 'returned'], [7, 'in_stock']]) {
     const it = await item(V(n));
     expect(it.status, V(n)).toBe(status);
     expect(it.restock_pending, V(n)).toBe(true);

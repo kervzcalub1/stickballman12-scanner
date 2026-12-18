@@ -34,6 +34,11 @@ export default async function handler(req, res) {
   try {
     const found = await getItemByVin(vin);
     if (!found) return send(res, 404, { ok: false, error: `No item found for ${vin}.` });
+    // An empty shoe box that went onto a pair is spent: it never comes back as stock (it would
+    // hand one carton to two pairs). The shelf rule used to stop this by accident; it is said
+    // outright now that In Stock needs no shelf.
+    if (type === 'status_change' && found.item.status === 'used' && details.status !== 'used')
+      return send(res, 409, { ok: false, error: 'This empty shoe box was already used on a pair. It cannot go back into stock.' });
     // Held by an open inbound issue: only its case moves it (a note is still fine).
     if (type === 'status_change') {
       const holds = await inboundHoldsByVin([found.item.vin]);

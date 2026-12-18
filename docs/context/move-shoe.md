@@ -45,12 +45,11 @@ writes `scan_failures` (`screen = 'move-shoe'`, a missing destination included).
   - A **Discard** of the count the pair was counted in leaves a pair where it was carried when
     the move is NEWER than its counted scan (`discardRecount`: `shoe_moves.created_at >
     recount_scans.created_at`, move not taken back). Its counted marks are still cleared.
-- **The shelf (legacy data).** A shelf at ANOTHER location is no longer where the pair is:
-  `location_id` and `location_code` are cleared and `in_stock` → `needs_shelf`, because until
-  shelving is retired "In Stock" still means "on a shelf" everywhere else in the app (Codex
-  suggested leaving the status alone; kept for consistency, to be revisited with the retirement —
-  `docs/archive/shelving/`). A shelf that already belongs to the destination is kept. **None of
-  this is said on the screen**; it is in the pair's history only.
+- **The location, and nothing else** (since shelving was retired, 2026-12-18): the status and any
+  old shelf on file are left exactly as they are; a shelf no longer says where a pair is, so
+  "already there" is simply `from === to`. (For a few hours the first version took a pair off a
+  shelf at another location and turned In Stock into Needs Shelf; `shoe_moves.shelf_cleared` and
+  the undo of it are kept for rows of that kind, though none reached production.)
 - **Every status travels** (pre-sold, no box, returned, held for an issue, a custom tag: the
   status is not touched), except:
 

@@ -8913,6 +8913,12 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .ls-tile .ls-pin { color: var(--site, var(--primary)); }
 .ls-tile--unknown { border-style: dashed; border-left-style: dashed; border-color: rgba(233, 196, 106, 0.6); }
 .ls-tile--unknown .loc-tile-icon { color: #e9c46a; font-weight: 800; font-size: 20px; align-items: center; }
+/* A pair's row in a location's list: on a phone the name gets a line of its own, so it is not
+   squeezed to three letters by the size, kind and status chips. */
+@media (max-width: 600px) {
+  .ls-items .loc-item-top { flex-wrap: wrap; row-gap: 4px; }
+  .ls-items .loc-item-name { flex: 1 0 100%; white-space: normal; }
+}
 .ls-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 /* "Unknown location": a pair we hold with no location on record (shelving retired 2026-12-18). */
 .loc-chip--unknown { border: 1px dashed rgba(233, 196, 106, 0.75); color: #e9c46a; background: rgba(233, 196, 106, 0.08); }

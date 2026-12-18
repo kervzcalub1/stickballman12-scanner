@@ -107,7 +107,7 @@ test('Locate Shoe: counts and lists per location, Unknown location, search', asy
   await expect(tiles.locator('[data-site="__unknown"]')).toContainText('Unknown location');
   await expect(page.locator('.app')).not.toContainText(/shelf|shelve|bulk add/i);
 
-  await tiles.locator('[data-site="__unknown"]').click();
+  await tiles.locator('[data-site="__unknown"] .loc-tile-body').click();
   await expect(page).toHaveURL(/at=__unknown/);
   const list = page.getByTestId('locate-list');
   await page.getByTestId('locate-filter').fill(SKU);
@@ -123,6 +123,7 @@ test('Locate Shoe: counts and lists per location, Unknown location, search', asy
   await page.getByTestId('locate-input').press('Enter');
   const res = page.getByTestId('locate-results');
   await expect(res).toContainText('6 pairs match');
+  await expect(res).toContainText('Up to Hill 1');
   await expect(res.locator('.loc-unit-row', { hasText: V(3) }).getByTestId('locate-site')).toHaveText(/Up to Hill/);
   await expect(res.locator('.loc-unit-row', { hasText: V(4) }).getByTestId('locate-site')).toHaveText('Unknown location');
   await expect(res.locator('.loc-unit-row', { hasText: V(5) })).toContainText('not on hand');

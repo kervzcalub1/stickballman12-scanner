@@ -3957,7 +3957,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                           <div className="rescan-info">
                             <span className="vin">{r.vin}</span>
                             <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>
-                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}{r.shelf ? ` · ${r.shelf}` : ''}</span>}
+                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}</span>}
                             {r.error && <span className="rescan-err">{r.error}</span>}
                           </div>
                           <div className="rescan-status">

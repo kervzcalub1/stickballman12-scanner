@@ -147,7 +147,16 @@ The full list with file and line is in `code-map.md`. In short:
   the shelf's site); the server's location rule falls back to the shelf; empty boxes and the
   Platform Profit report count stock by these two statuses.
 
-## 8. Removal — proposal, NOT started
+## 8a. Progress
+- **2026-12-18 — Step 1 built** on branch `feat/location-only-1` (not deployed when written):
+  the design is Codex's (one stored held status, "Unknown location" derived, Locate Shoe kept as
+  a per-location page, shelf data kept hidden, statuses migrated only in step 2). See
+  `docs/context/statuses.md` "Shelving retired — step 1" and `docs/context/locations.md` "Now".
+- Owner's answers that day: a held pair with no known location should read "Unknown location"
+  (pairs and empty boxes); Locate Shoe = whatever Codex recommends; shelf data and rack labels:
+  no answer (kept; labels are the owner's to take down).
+
+## 8. Removal — the first proposal (superseded in its ORDER by Codex's, see 8a)
 
 Nothing below is done. It needs the owner's decisions first.
 

@@ -36,8 +36,10 @@ export function LocateShoe({ onHome, onSignOut }) {
   const [open, setOpen] = useState(() => new Set());
   const atRef = useRef(at); atRef.current = at;
   const filterRef = useRef(filter); filterRef.current = filter;
+  const listSeq = useRef(0);   // only the LATEST list request may write (an older, slower one must not)
 
-  const chip = (k) => ({ '--site': siteColour(k, siteList) });
+  // `--chip` colours a location chip (as Inventory does), `--site` the tile's edge and pin.
+  const chip = (k) => { const c = siteColour(k, siteList); return c ? { '--chip': c, '--site': c } : undefined; };
   const nameOf = (k) => (k === UNKNOWN ? UNKNOWN_LOCATION : k === UNMATCHED ? 'Not matched to a saved location'
     : (counts?.sites || []).find((x) => x.key === k)?.label || siteList.find((x) => x.key === k)?.label || k);
 
@@ -48,13 +50,14 @@ export function LocateShoe({ onHome, onSignOut }) {
   async function loadList(key = atRef.current, { more = false } = {}) {
     if (!key) { setList(null); return; }
     setBusy(true); setError('');
+    const seq = ++listSeq.current;
     try {
       const offset = more ? (list?.items.length || 0) : 0;
       const d = await api.locationSiteItems(key, { limit: PAGE, offset, q: filterRef.current.trim() });
-      if (atRef.current !== key) return;   // another location was opened meanwhile
+      if (seq !== listSeq.current || atRef.current !== key) return;   // a newer request, or another location, since
       setList((cur) => (more && cur ? { items: [...cur.items, ...d.items], total: d.total } : { items: d.items, total: d.total }));
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
-    finally { setBusy(false); }
+    finally { if (seq === listSeq.current) setBusy(false); }
   }
   async function runSearch(term) {
     const t = String(term || '').trim();
@@ -67,7 +70,13 @@ export function LocateShoe({ onHome, onSignOut }) {
   }
   useEffect(() => { loadCounts(); if (q.trim()) runSearch(q); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setFilter(''); filterRef.current = ''; setList(null); if (at) loadList(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
-  useLive(['items', 'inbound_sites', 'shoe_moves'], () => { loadCounts(); if (atRef.current) loadList(atRef.current); }, { mount: false, every: 60_000, minGap: 4000 });
+  // Live: the counts follow at once. An OPEN list is re-read only while it is on its first page
+  // and not narrowed - a refresh under someone reading page 3 of a narrowed list would lose their place.
+  const listRef = useRef(list); listRef.current = list;
+  useLive(['items', 'inbound_sites', 'shoe_moves'], () => {
+    loadCounts();
+    if (atRef.current && !filterRef.current.trim() && (listRef.current?.items.length || 0) <= PAGE) loadList(atRef.current);
+  }, { mount: false, every: 60_000, minGap: 4000 });
 
   const tiles = [
     ...((counts?.sites) || siteList.map((x) => ({ key: x.key, label: x.label, total: null }))),
@@ -75,16 +84,13 @@ export function LocateShoe({ onHome, onSignOut }) {
   const unknownN = counts?.unknown?.total ?? null;
   const unmatchedN = counts?.unmatched?.total || 0;
 
-  // Search results, one block per shoe, with where its pairs are.
-  const groups = [];
-  if (results) {
-    const by = new Map();
-    for (const r of results) {
-      const key = `${r.sku || ''}|${r.name || ''}`;
-      if (!by.has(key)) { by.set(key, { key, sample: r, units: [] }); groups.push(by.get(key)); }
-      by.get(key).units.push(r);
-    }
-  }
+  // Search results, one block per shoe (by style code), shoes by name, sizes in order.
+  const groups = results ? Object.values(results.reduce((acc, it) => {
+    const key = it.sku || it.name || '(unknown)';
+    (acc[key] ||= { key, sample: it, units: [] }).units.push(it);
+    return acc;
+  }, {})).sort((a, b) => (a.sample.name || '').localeCompare(b.sample.name || '')) : [];
+  groups.forEach((g) => g.units.sort((a, b) => (parseFloat(a.size) || 0) - (parseFloat(b.size) || 0)));
   const whereWords = (units) => {
     const n = new Map();
     for (const u of units) {
@@ -105,8 +111,8 @@ export function LocateShoe({ onHome, onSignOut }) {
       <div className="card">
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); runSearch(input); }}>
           <input autoCapitalize="characters" autoCorrect="off" aria-label="Find a shoe" data-testid="locate-input"
-            placeholder="Scan a sticker, or type a style code or name" value={input} onChange={(e) => setInput(e.target.value)} />
-          <button className="btn primary" disabled={busy}>Find</button>
+            placeholder="Find a shoe: scan a sticker, or type a style code or name" value={input} onChange={(e) => setInput(e.target.value)} />
+          <button className="btn primary">Locate</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera" aria-label="Scan with camera"><Icon name="camera" /></button>
           {results !== null && <button type="button" className="btn ghost" onClick={() => runSearch('')}>Clear</button>}
         </form>
@@ -118,16 +124,21 @@ export function LocateShoe({ onHome, onSignOut }) {
         {error && <div className="error mt">{error}</div>}
 
         {results !== null && (
-          <div className="mt" data-testid="locate-results">
+          <div className="mt loc-results" data-testid="locate-results">
             {!results.length ? <p className="muted">No pair matches “{q}”.</p> : (
               <>
                 <p className="muted sm">{results.length} pair{results.length === 1 ? '' : 's'} match “{q}”.</p>
                 {groups.map((g) => {
-                  const collapsible = groups.length > 1 && g.units.length > 1;
+                  // One shoe found → open; several → each a tappable summary.
+                  const collapsible = groups.length > 1;
                   const isOpen = !collapsible || open.has(g.key);
+                  // Old stock / in-store pairs are flagged on the HEADER too: a collapsed group
+                  // would otherwise hide the chip while someone scans the list.
+                  const oddKind = ['existing', 'instore'].find((k) => g.units.some((u) => u.kind === k));
+                  const oddCount = oddKind ? g.units.filter((u) => u.kind === oddKind).length : 0;
                   const info = (
                     <div className="loc-group-info">
-                      <span className="loc-group-name">{g.sample.name || '—'}</span>
+                      <span className="loc-group-name">{g.sample.name || '—'}{oddKind && <IntakeChip kind={oddKind} mixed={oddCount < g.units.length} />}</span>
                       <span className="loc-group-meta">{g.sample.sku || '—'} · {g.units.length} pair{g.units.length === 1 ? '' : 's'}{whereWords(g.units) ? <> · <b>{whereWords(g.units)}</b></> : null}</span>
                     </div>
                   );
@@ -168,24 +179,24 @@ export function LocateShoe({ onHome, onSignOut }) {
           <h3 className="rows-title">Where the pairs are</h3>
           <div className="loc-tiles">
             {tiles.map((t) => (
-              <div className="loc-tile ls-tile" key={t.key} style={chip(t.key)}>
-                <button type="button" className="loc-tile-body" onClick={() => setAt(t.key)} data-site={t.key}>
+              <div className="loc-tile ls-tile" key={t.key} style={chip(t.key)} data-kind="site" data-site={t.key}>
+                <button type="button" className="loc-tile-body" onClick={() => setAt(t.key)}>
                   <span className="loc-tile-icon ls-pin"><Icon name="pin" /></span>
                   <span className="loc-tile-name">{t.label}</span>
-                  <span className="loc-tile-sub">{t.total == null ? '…' : `${t.total.toLocaleString()} pair${t.total === 1 ? '' : 's'}`}</span>
+                  <span className="loc-tile-sub" data-testid="loc-tile-count">{t.total == null ? '…' : `${t.total.toLocaleString()} pair${t.total === 1 ? '' : 's'}`}</span>
                 </button>
               </div>
             ))}
-            <div className="loc-tile ls-tile ls-tile--unknown">
-              <button type="button" className="loc-tile-body" onClick={() => setAt(UNKNOWN)} data-site={UNKNOWN}>
+            <div className="loc-tile ls-tile ls-tile--unknown" data-kind="unknown" data-site={UNKNOWN}>
+              <button type="button" className="loc-tile-body" onClick={() => setAt(UNKNOWN)}>
                 <span className="loc-tile-icon">?</span>
                 <span className="loc-tile-name">{UNKNOWN_LOCATION}</span>
                 <span className="loc-tile-sub">{unknownN == null ? '…' : `${unknownN.toLocaleString()} pair${unknownN === 1 ? '' : 's'}`}</span>
               </button>
             </div>
             {unmatchedN > 0 && (
-              <div className="loc-tile ls-tile ls-tile--unknown">
-                <button type="button" className="loc-tile-body" onClick={() => setAt(UNMATCHED)} data-site={UNMATCHED}>
+              <div className="loc-tile ls-tile ls-tile--unknown" data-kind="unmatched" data-site={UNMATCHED}>
+                <button type="button" className="loc-tile-body" onClick={() => setAt(UNMATCHED)}>
                   <span className="loc-tile-icon">?</span>
                   <span className="loc-tile-name">{nameOf(UNMATCHED)}</span>
                   <span className="loc-tile-sub">{unmatchedN.toLocaleString()} pair{unmatchedN === 1 ? '' : 's'}</span>
@@ -206,10 +217,11 @@ export function LocateShoe({ onHome, onSignOut }) {
           </div>
           <form className="searchrow mt" onSubmit={(e) => { e.preventDefault(); loadList(at); }}>
             <input aria-label="Narrow this list" placeholder="Narrow by sticker, style code or name" value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="locate-filter" />
-            <button className="btn ghost" disabled={busy}>Narrow</button>
+            {/* Never disabled: a disabled submit button stops Enter from submitting, and a scan gun ends on Enter. */}
+            <button className="btn ghost">Narrow</button>
           </form>
           {!list ? <p className="muted mt">Loading…</p> : !list.items.length ? <p className="muted mt">No pairs here{filter.trim() ? ' match that' : ''}.</p> : (
-            <div className="loc-shelf-items mt">
+            <div className="loc-shelf-items ls-items mt">
               {list.items.map((it) => (
                 <div className="loc-item" key={it.vin}>
                   <ShoeThumb url={it.photo_url} size={46} onOpen={() => it.photo_url && setLightbox([it.photo_url])} />

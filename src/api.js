@@ -397,7 +397,7 @@ export const api = {
   locationList: (p = {}) => get(`/api/locations?${new URLSearchParams(Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== ''))).toString()}`),
   locationItems: (id) => get(`/api/locations/items?id=${encodeURIComponent(id)}`),
   // A saved location's pairs that are on none of its shelves ('__none' = a key nobody saved). Paged.
-  locationSiteItems: (site, { limit = 100, offset = 0 } = {}) => get(`/api/locations/items?site=${encodeURIComponent(site)}&limit=${limit}&offset=${offset}`),
+  locationSiteItems: (site, { limit = 100, offset = 0, q = '' } = {}) => get(`/api/locations/items?site=${encodeURIComponent(site)}&limit=${limit}&offset=${offset}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   // Count Existing Stock → Counted old stock, and its check against Shopify (existing-stock.md).
   existingStockList: (p = {}) => get(`/api/existing-stock/list?${new URLSearchParams(Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== ''))).toString()}`),
   existingCheckStart: (payload) => post('/api/existing-stock/check', payload),

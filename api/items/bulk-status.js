@@ -40,17 +40,8 @@ export default async function handler(req, res) {
         error: `Can't reactivate ${blocked.length} already-finalized item${blocked.length === 1 ? '' : 's'} (sold/shipped) as "${status}". Deselect: ${blocked.slice(0, 5).join(', ')}${blocked.length > 5 ? '…' : ''}`,
       });
 
-      // Invariant: a unit is only "In Stock" once it's physically on a shelf.
-      // Manual status changes can't set in_stock without a location — the proper
-      // path is "Move to shelf" (shelveItems), which sets in_stock as it places it.
-      if (status === 'in_stock') {
-        const unshelved = vins.filter((v) => !states[v]?.locationId);
-        if (unshelved.length) return send(res, 409, {
-          ok: false,
-          unshelved,
-          error: `${unshelved.length} item${unshelved.length === 1 ? " isn't" : "s aren't"} on a shelf yet — use “Move to shelf” to place ${unshelved.length === 1 ? 'it' : 'them'}, which also marks ${unshelved.length === 1 ? 'it' : 'them'} In Stock.`,
-        });
-      }
+      // ("In Stock" needed a shelf until 2026-12-18. Shelving is retired: it is the status of
+      // any pair we hold, set like any other.)
     }
     const updated = await bulkSetStatus(vins, status, user.name || user.username || '');
     return send(res, 200, { ok: true, updated });

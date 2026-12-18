@@ -2230,7 +2230,13 @@ function searchTokens(q) {
 // searchTokens), received-date range
 // (from/to), supplier, status. Nulls are ignored. Received date = the batch's
 // date_received (falling back to the item's created date).
-export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, limit = 2000 }) {
+export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, site = null, limit = 2000 }) {
+  // "In Stock" is every pair we hold: the stored keys `in_stock` and `needs_shelf` read the same
+  // since shelving was retired (they become one key at the status migration).
+  const statuses = status === 'in_stock' || status === 'needs_shelf' ? ['in_stock', 'needs_shelf'] : status ? [status] : null;
+  // `site`: a saved location key, or '__unknown' = held with no location on record.
+  const siteUnknown = site === '__unknown';
+  const siteKey = site && !siteUnknown ? site : null;
   const lim = Math.min(5000, Math.max(1, Number(limit) || 2000));
   const toks = searchTokens(q);
   return await db()`
@@ -2261,8 +2267,11 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
     WHERE (${from}::date IS NULL OR coalesce(b.date_received, (i.created_at AT TIME ZONE 'America/New_York')::date) >= ${from}::date)
       AND (${to}::date   IS NULL OR coalesce(b.date_received, (i.created_at AT TIME ZONE 'America/New_York')::date) <= ${to}::date)
       AND (${supplier}::text IS NULL OR b.supplier_name = ${supplier})
-      AND (${status}::text   IS NULL OR i.status = ${status})
+      AND (${statuses}::text[] IS NULL OR i.status = ANY(${statuses}::text[]))
       AND (${kind}::text     IS NULL OR b.kind = ${kind})
+      AND (${siteKey}::text  IS NULL OR coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, '')) = ${siteKey})
+      AND (NOT ${siteUnknown}::boolean OR (i.status NOT IN ('sold','shipped','missing','used')
+            AND nullif(i.recount_site, '') IS NULL AND nullif(i.inbound_site, '') IS NULL))
       AND (${toks}::text[] IS NULL OR NOT EXISTS (
             SELECT 1 FROM unnest(${toks}::text[]) AS s(tok)
              WHERE coalesce(i.vin, '')           NOT ILIKE tok
@@ -2580,9 +2589,12 @@ export async function pendingCounts() {
       -- rows, and folding them in here would triple the warehouse's headline chore
       -- overnight with work that isn't the same work.
       count(*) FILTER (WHERE status = 'needs_shelf' AND NOT is_box)::int AS needs_shelf,
+      -- Pairs we hold with NO location on record ("Unknown location"): what the Home badge
+      -- shows since shelving was retired. Not a chore list - the recount gives them one.
+      count(*) FILTER (WHERE no_site AND NOT is_box AND status NOT IN ('sold','shipped','missing','used'))::int AS unknown_location,
       count(*) FILTER (WHERE status = 'needs_shelf' AND is_box)::int     AS boxes_needs_shelf,
       -- Empty boxes on the shelf, ready to go onto a pair that arrived without one.
-      count(*) FILTER (WHERE is_box AND status = 'in_stock')::int        AS boxes_on_hand,
+      count(*) FILTER (WHERE is_box AND status IN ('in_stock', 'needs_shelf'))::int AS boxes_on_hand,
       -- Pre-sell units still waiting for somebody to say which orders they cover. They
       -- are not in ANY listing backlog, so without their own count the work is invisible.
       -- A pre_sold pair is ANSWERED — it leaves through the ordinary scan-out, not from
@@ -2665,6 +2677,7 @@ export async function pendingCounts() {
              it.pre_sell AS is_presell,
              -- An empty shoe box: real stock, but never a pair and never sellable.
              (b.kind = 'boxes') AS is_box,
+             (nullif(it.recount_site, '') IS NULL AND nullif(it.inbound_site, '') IS NULL) AS no_site,
              -- Costable = the Costs page's backlog, and it must match
              -- listItemsMissingCost exactly or the badge counts rows the page
              -- won't show (COST_EXCLUDED_KINDS is the shared list). missing/issue
@@ -3140,62 +3153,64 @@ export async function deleteLocationGroup(ids = [], { dryRun = false } = {}) {
 // A pair's warehouse location, in SQL - the same rule as `itemSiteKey` (src/lib/inboundSites.js):
 // where it was last counted, else where it was received, else the location of the shelf it is on.
 // `i` = items, `l` = its shelf (LEFT JOIN locations). Keep the two in step.
-const ITEM_SITE_SQL = `coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, ''), l.site_key)`;
+// (2026-12-18, shelving retired step 1: the SHELF no longer says where a pair is. The server
+// used to fall back to the shelf's location and the client never did - two rules, one answer.)
+const ITEM_SITE_SQL = `coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, ''))`;
+// A pair (or empty box) we HOLD - not gone, not closed as not found at a count.
+const HELD_SQL = `i.status NOT IN ('sold','shipped','missing','used')`;
+/** "Unknown location": we hold it and nothing on record says where. Mirrors `locationUnknown` (src/lib/inboundSites.js). */
+export const UNKNOWN_SITE_SQL = `(${HELD_SQL} AND ${ITEM_SITE_SQL} IS NULL)`;
 // "At a location" = still in the building as far as we know. sold / shipped left; `missing` is
 // a pair the Recount closed as not found.
 const SITE_LIVE_SQL = `i.status NOT IN ('sold','shipped','missing')`;
 
 /**
  * Pairs per location for the Locate Shoe top level. `savedKeys` = the keys of the saved list.
- * -> { [key]: { total, loose } }, with '' = the "Not matched to a location" bucket.
- *   total = live pairs whose location (the rule above) is that place. One pair, one place.
- *   loose = of those, the ones NOT on one of that place's own shelves (on no shelf at all, or
- *           on a shelf that belongs to another place) - the "Not on a shelf" list.
- * A pair with no location and no shelf is nowhere on this page and is not counted.
+ * -> { [key]: { total }, '': { total } (a location key nobody saved), __unknown: { total } }.
+ * Pairs we hold (HELD_SQL), empty shoe boxes left out. One pair is in exactly one bucket.
  */
 export async function locationSiteCounts(savedKeys = []) {
   const saved = new Set(savedKeys);
   const { rows } = await pool().query(
-    `SELECT ${ITEM_SITE_SQL} AS k, l.site_key AS sk, (i.location_id IS NOT NULL) AS shelved, count(*)::int AS n
-       FROM items i LEFT JOIN locations l ON l.id = i.location_id
-      WHERE ${SITE_LIVE_SQL}
-        AND (i.location_id IS NOT NULL OR nullif(i.recount_site, '') IS NOT NULL OR nullif(i.inbound_site, '') IS NOT NULL)
-      GROUP BY 1, 2, 3`);
-  const out = {};
+    `SELECT ${ITEM_SITE_SQL} AS k, count(*)::int AS n
+       FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+      WHERE ${HELD_SQL} AND (b.kind IS NULL OR b.kind <> 'boxes')
+      GROUP BY 1`);
+  const out = { __unknown: { total: 0 } };
   for (const r of rows) {
-    if (r.k == null && !r.shelved) continue;
-    const bucket = saved.has(r.k) ? r.k : '';
-    const shelfBucket = r.shelved ? (saved.has(r.sk) ? r.sk : '') : null;
-    const o = (out[bucket] ||= { total: 0, loose: 0 });
-    o.total += r.n;
-    if (shelfBucket !== bucket) o.loose += r.n;
+    const bucket = r.k == null ? '__unknown' : saved.has(r.k) ? r.k : '';
+    (out[bucket] ||= { total: 0 }).total += r.n;
   }
   return out;
 }
 
 /**
- * The "Not on a shelf" list of one location: live pairs whose location is `siteKey` and that
- * are not on one of its shelves. `siteKey: null` = the "Not matched" bucket (a location key
- * nobody saved). Paged - a location can hold thousands. -> { items, total }.
- * Rows are shaped like `listItemsAtLocation` (+ the shelf on file, if any).
+ * The pairs at one location, paged (a location can hold thousands). -> { items, total }.
+ * `siteKey`: a saved key · `null` = a location key nobody saved · `'__unknown'` = Unknown
+ * location (held, nothing on record says where). `q` narrows by sticker / style code / name.
  */
-export async function listItemsAtSite({ siteKey, savedKeys = [], limit = 100, offset = 0 } = {}) {
+export async function listItemsAtSite({ siteKey, savedKeys = [], q = null, limit = 100, offset = 0 } = {}) {
   const lim = Math.min(500, Math.max(1, Number(limit) || 100));
   const off = Math.max(0, Number(offset) || 0);
+  const unknown = siteKey === '__unknown';
   const none = siteKey == null;
-  const where = none
-    ? `${ITEM_SITE_SQL} IS NOT NULL AND NOT (${ITEM_SITE_SQL} = ANY($1::text[]))
-       AND NOT (i.location_id IS NOT NULL AND (l.site_key IS NULL OR NOT (l.site_key = ANY($1::text[]))))`
-    : `${ITEM_SITE_SQL} = $1 AND (i.location_id IS NULL OR l.site_key IS DISTINCT FROM $1)`;
-  const args = none ? [savedKeys] : [siteKey];
-  const from = `FROM items i LEFT JOIN locations l ON l.id = i.location_id LEFT JOIN batches b ON b.id = i.batch_id
-                WHERE ${SITE_LIVE_SQL} AND ${where}`;
+  const args = [];
+  let where;
+  if (unknown) where = `${ITEM_SITE_SQL} IS NULL`;
+  else if (none) { args.push(savedKeys); where = `${ITEM_SITE_SQL} IS NOT NULL AND NOT (${ITEM_SITE_SQL} = ANY($1::text[]))`; }
+  else { args.push(siteKey); where = `${ITEM_SITE_SQL} = $1`; }
+  const term = String(q || '').trim().slice(0, 80);
+  if (term) {
+    args.push(`%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    where += ` AND (i.vin ILIKE $${args.length} OR coalesce(i.sku, '') ILIKE $${args.length} OR coalesce(i.name, '') ILIKE $${args.length})`;
+  }
+  const from = `FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+                WHERE ${HELD_SQL} AND (b.kind IS NULL OR b.kind <> 'boxes') AND ${where}`;
   const p = pool();
   const [{ rows: [{ n }] }, { rows }] = await Promise.all([
     p.query(`SELECT count(*)::int AS n ${from}`, args),
     p.query(
-      `SELECT i.vin, i.name, i.sku, i.size, i.status, i.with_box, i.location_code, i.inbound_site, i.recount_site,
-              l.label AS location_label, b.kind,
+      `SELECT i.vin, i.name, i.sku, i.size, i.status, i.with_box, i.inbound_site, i.recount_site, b.kind,
               COALESCE(
                 (SELECT p.url FROM product_photos p WHERE p.sku = i.sku AND p.angle IN ('side','diagonal','outsole','top','rear')
                    ORDER BY CASE p.angle WHEN 'side' THEN 0 WHEN 'diagonal' THEN 1 WHEN 'top' THEN 2
@@ -20418,10 +20433,9 @@ const MOVE_REFUSED = {
 const MOVE_COLS = `id, item_id, vin, sku, size, name, from_site, to_site, prev_location_code, shelf_cleared, username, user_name, created_at, undone_at, undone_by`;
 const MOVE_ITEM_SQL = `
   SELECT i.id, i.vin, i.name, i.sku, i.size, i.status, i.image_url, i.location_id, i.location_code,
-         nullif(i.recount_site, '') AS recount_site, nullif(i.inbound_site, '') AS inbound_site,
-         l.site_key AS shelf_site, b.kind
-    FROM items i LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN locations l ON l.id = i.location_id`;
-const siteOfRow = (it) => it.recount_site || it.inbound_site || it.shelf_site || null;
+         nullif(i.recount_site, '') AS recount_site, nullif(i.inbound_site, '') AS inbound_site, b.kind
+    FROM items i LEFT JOIN batches b ON b.id = i.batch_id`;
+const siteOfRow = (it) => it.recount_site || it.inbound_site || null;
 
 /**
  * Move one pair to `toSite` (a saved location key the caller has checked).
@@ -20437,20 +20451,18 @@ export async function moveShoe({ vin, toSite, labels = {}, who }) {
     if (it.kind === 'boxes') { await client.query('ROLLBACK'); return { refused: 'That sticker is on an empty shoe box, not a pair. Not moved.' }; }
     if (MOVE_REFUSED[it.status]) { await client.query('ROLLBACK'); return { refused: MOVE_REFUSED[it.status], status: it.status, item: it }; }
     const from = siteOfRow(it);
-    const shelfHere = it.location_id != null && it.shelf_site === toSite;   // its shelf is already at the destination
-    if (from === toSite && (it.location_id == null || shelfHere)) { await client.query('ROLLBACK'); return { already: true, item: it }; }
-    const clearShelf = it.location_id != null && !shelfHere;
-    const newStatus = clearShelf && it.status === 'in_stock' ? 'needs_shelf' : it.status;   // In Stock means on a shelf
+    if (from === toSite) { await client.query('ROLLBACK'); return { already: true, item: it }; }
+    // The location, and nothing else: the status and any old shelf on file are left as they are
+    // (shelving is retired; a shelf no longer says where a pair is).
     await client.query(
       `UPDATE items SET recount_site = CASE WHEN nullif(recount_site, '') IS NOT NULL THEN $2 ELSE recount_site END,
               inbound_site = CASE WHEN nullif(recount_site, '') IS NULL THEN $2 ELSE inbound_site END,
-              location_id = CASE WHEN $3::boolean THEN NULL ELSE location_id END,
-              location_code = CASE WHEN $3::boolean THEN NULL ELSE location_code END,
-              status = $4, updated_at = now() WHERE id = $1`, [it.id, toSite, clearShelf, newStatus]);
+              updated_at = now() WHERE id = $1`, [it.id, toSite]);
+    const clearShelf = false; const newStatus = it.status;
     const by = who?.name || who?.username || null;
     await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'moved', $2::jsonb, $3)`,
       [it.id, JSON.stringify({ from, to: toSite, fromLabel: labels[from] || null, toLabel: labels[toSite] || null,
-        ...(clearShelf ? { offShelf: it.location_code, statusFrom: it.status, status: newStatus } : {}) }), by]);
+      }), by]);
     const { rows: [move] } = await client.query(
       `INSERT INTO shoe_moves (item_id, vin, sku, size, name, from_site, to_site, prev_recount_site, prev_inbound_site,
                                prev_location_id, prev_location_code, prev_status, shelf_cleared, username, user_name)
@@ -20491,8 +20503,8 @@ export async function undoMoveShoe({ id, labels = {}, who, admin = false }) {
     if (newer) return deny('This pair was moved again after that scan. Take the newer move back first.');
     if (siteOfRow(it) !== mv.to_site) return deny('This pair is not at that location any more (it was counted or moved since), so there is nothing to take back.');
     if (['sold', 'shipped', 'missing', 'used'].includes(it.status)) return deny(`This pair is ${it.status === 'missing' ? 'Probably Sold' : it.status} now, so its move is not taken back.`);
-    // The shelf comes back only if the move took it off one, the pair has not been shelved
-    // since, and that shelf still exists.
+    // Rows written before shelving was retired may have taken the pair off a shelf: that shelf
+    // (and In Stock) comes back with the move, if the shelf still exists and nothing re-shelved it.
     let shelf = null;
     if (mv.shelf_cleared && mv.prev_location_id != null && it.location_id == null) {
       const { rows: [loc] } = await client.query(`SELECT id, code FROM locations WHERE id = $1`, [mv.prev_location_id]);

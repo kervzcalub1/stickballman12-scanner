@@ -53,7 +53,7 @@ test.describe('admin screens render', () => {
     ['/shipped', 'Mark Shipped'],
     ['/rescalereq', 'Rescale Requests'],
     ['/shelve', 'Shelve / Put-away'],
-    ['/locations', 'Bulk add'],
+    ['/locations', 'Where the pairs are'],
     ['/sop', 'Standard operating procedures'],
   ];
   for (const [route, marker] of ROUTES) {

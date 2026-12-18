@@ -6,7 +6,7 @@ import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { api } from '../api.js';
 import { useQueryParam, readParam, writeParam } from '../lib/urlstate.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
-import { STATUSES, statusLabel } from '../statuses.js';
+import { STATUSES, statusLabel, statusPick } from '../statuses.js';
 import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance, FormModal } from '../components/common.jsx';
 import { PreSellChip } from '../components/PreSellChip.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
@@ -14,7 +14,7 @@ import { SkuEditModal } from '../components/SkuEdit.jsx';
 import { ShopifyCheckButton } from '../components/ShopifyCheck.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { useUnsavedGuard, useMediaQuery, useLive, useInboundSites } from '../hooks.js';
-import { itemSiteLabel, itemSiteKey, siteColour } from '../lib/inboundSites.js';
+import { itemSiteLabel, itemSiteKey, siteColour, locationUnknown, UNKNOWN_LOCATION } from '../lib/inboundSites.js';
 import { groupPhRows } from '../lib/ph.js';
 import { isCameraReread, isLocationCode, isRollVin, isUpcCode, isVinCode } from '../lib/codes.js';
 import UpcCheck from '../components/UpcCheck.jsx';
@@ -143,7 +143,7 @@ function ScanSession({ rows, onOpen, onUndo, onClear }) {
                       <>
                         <span className="scan-row-name">{r.item.name || r.item.sku || '—'}</span>
                         <span className="muted sm">
-                          {[r.item.sku, r.item.size ? `size ${r.item.size}` : '', itemSiteLabel(r.item) || r.item.location_label || 'no shelf']
+                          {[r.item.sku, r.item.size ? `size ${r.item.size}` : '', itemSiteLabel(r.item) || (locationUnknown(r.item) ? UNKNOWN_LOCATION : '')]
                             .filter(Boolean).join(' · ')}
                         </span>
                       </>
@@ -225,7 +225,7 @@ function StickerResult({ info, onOpenItem }) {
 // Move to shelf. Those endpoints stay warehouse-only server-side, so this flag hides
 // buttons that would 403 rather than granting anything (docs/context/inventory.md).
 export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome, onSignOut, canEditStock = true }) {
-  useInboundSites();   // the saved location names: re-render when they load or one is added
+  const siteList = useInboundSites();   // the saved locations: re-render when they load or one is added
   const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const today = estToday();
   const [mode, setMode] = useState('list'); // 'list' | 'detail'
@@ -239,6 +239,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const [supplier, setSupplier] = useQueryParam('supplier');
   const [status, setStatus] = useQueryParam('status');
   const [intake, setIntake] = useQueryParam('intake'); // '' | 'receiving' | 'rescale'
+  const [site, setSite] = useQueryParam('site');       // '' | a saved location key | '__unknown'
   const [periodMode, setPeriodMode] = useQueryParam('period', 'week'); // 'day' | 'week' | 'month' | 'custom' | 'all'
   // The period anchor is a Date; it round-trips through the URL as a plain ymd string.
   // Falls back to today if absent or unparseable, so a hand-edited URL can't produce an
@@ -280,7 +281,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const [removing, setRemoving] = useState(null); // { title, sku, units } — remove-pairs modal
   const [hist, setHist] = useState({}); // vin -> { loading, events, error } (lazily loaded)
   const [bulkOpen, setBulkOpen] = useState(false);
-  const [bulkStatusSel, setBulkStatusSel] = useState('needs_shelf');
+  const [bulkStatusSel, setBulkStatusSel] = useState('in_stock');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [statusDrafts, setStatusDrafts] = useState({}); // vin -> picked status (applied on Save)
   const [savingStatusVin, setSavingStatusVin] = useState(null);
@@ -392,7 +393,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
 
   async function load(over = {}) {
     setLoading(true); setError(''); setSel(new Set()); setExpanded(new Set()); setHist({});
-    const f = { q, from, to, supplier, status, intake, ...over };
+    const f = { q, from, to, supplier, status, intake, site, ...over };
     const params = {};
     if (f.q) params.q = f.q;
     if (f.from) params.from = f.from;
@@ -400,6 +401,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     if (f.supplier) params.supplier = f.supplier;
     if (f.status) params.status = f.status;
     if (f.intake) params.kind = f.intake;
+    if (f.site) params.site = f.site;
     lastParams.current = params;
     try {
       const res = await api.itemsQuery(params);
@@ -544,7 +546,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   function viewToday() {
     setQ(''); setFrom(today); setTo(today); setSupplier(''); setStatus(''); setIntake('');
     setPeriodMode('day'); setAnchor(new Date());
-    load({ q: '', from: today, to: today, supplier: '', status: '', intake: '' });
+    setSite('');
+    load({ q: '', from: today, to: today, supplier: '', status: '', intake: '', site: '' });
   }
   // Calendar-style navigation: switch period (day/week/month) or step ‹ / › and
   // immediately load that range — no Apply needed.
@@ -678,12 +681,6 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   async function applyBulkStatus() {
     if (!canEditStock) return;
     setBulkBusy(true); setError('');
-    // Picking "In Stock" for unshelved units isn't a status change — it's a
-    // put-away. Route to the shelf scanner instead of a doomed bulk-status call.
-    if (bulkStatusSel === 'in_stock') {
-      const items = selectedItems.filter(shelvable);
-      if (items.length) { setBulkBusy(false); setBulkOpen(false); openShelve(items, `${items.length} selected unit${items.length === 1 ? '' : 's'}`); return; }
-    }
     try { await api.bulkStatus([...sel], bulkStatusSel); setBulkOpen(false); load(); }
     catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setBulkBusy(false); }
@@ -766,13 +763,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const STATUS = STATUSES.map((s) => s.key);
   // The currently-staged status/tag for the open item (defaults to its real
   // status until the user picks a preset or types a custom tag).
-  const draftStatus = detailStatusDraft ?? detail?.item?.status ?? null;
+  const draftStatus = detailStatusDraft ?? statusPick(detail?.item?.status) ?? null;
   const stageStatus = (s) => {
-    // "In Stock" isn't a manual status — it means shelved. Route to put-away
-    // (unless the unit is finalized, which can't be shelved/reactivated).
-    if (s === 'in_stock' && detail?.item && !detail.item.location_id && !isTerminal(detail.item.status)) {
-      openShelve([{ vin: detail.item.vin, size: detail.item.size }], detail.item.name); return;
-    }
     setDetailStatusDraft(s); setCustomTag('');
   };
   const stageCustomTag = () => { const v = customTag.trim(); if (v) setDetailStatusDraft(v); };
@@ -945,10 +937,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                     </dd></div>
                     <div><dt>Status</dt><dd><StatusPill status={it.status} /></dd></div>
                     <div><dt>Location</dt><dd>{itemSiteLabel(it)
-                      ? <span className="loc-chip loc-chip--site" style={siteChip(itemSiteKey(it))} data-testid="item-site" title={it.location_code ? `Shelf on file: ${it.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(it)}</span>
-                      : it.location_code
-                      ? <span className="loc-chip loc-chip--site" title={it.location_code}><Icon name="pin" /> {it.location_warehouse ? `${it.location_warehouse} · ` : ''}{it.location_label || it.location_code}</span>
-                      : <span className="muted">Not shelved</span>}</dd></div>
+                      ? <span className="loc-chip loc-chip--site" style={siteChip(itemSiteKey(it))} data-testid="item-site"><Icon name="pin" /> {itemSiteLabel(it)}</span>
+                      : locationUnknown(it) ? <span className="loc-chip loc-chip--unknown" data-testid="item-site">{UNKNOWN_LOCATION}</span>
+                      : <span className="muted">—</span>}</dd></div>
                     <div><dt>Batch</dt><dd>{it.batch_code || '—'}</dd></div>
                     <div><dt>Intake</dt><dd>{it.kind === 'rescale' ? `Rescaled${it.origin ? ` (${it.origin})` : ''}`
                       : it.kind === 'instore' ? `In-store${it.origin ? ` (${it.origin})` : ''}`
@@ -988,7 +979,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                 <button type="button" className="btn sm ghost" disabled={busy || !customTag.trim()} onClick={stageCustomTag}>Use tag</button>
               </div>
               <input className="status-reason" placeholder="Optional reason — saved with the status change (e.g. why it was returned)" value={statusNote} onChange={(e) => setStatusNote(e.target.value)} />
-              {draftStatus && draftStatus !== it.status && (
+              {draftStatus && draftStatus !== statusPick(it.status) && (
                 <div className="status-save-row">
                   <span className="muted sm">Pending change → <StatusPill status={draftStatus} /></span>
                   <button className="btn primary sm" disabled={busy} onClick={saveItemStatus}>{busy ? 'Saving…' : 'Save'}</button>
@@ -1074,7 +1065,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const groupItems = (g) => rows.filter((r) => g.vins.includes(r.vin));
   // Where a pair is, as shown: its warehouse location (last counted at, else received at —
   // itemSiteLabel), else the shelf it has (stock from before locations were recorded).
-  const placeOf = (r) => itemSiteLabel(r) || r.location_code || null;
+  const placeOf = (r) => itemSiteLabel(r) || (locationUnknown(r) ? UNKNOWN_LOCATION : null);
   const placesLabel = (list) => {
     const locs = [...new Set(list.map(placeOf).filter(Boolean))];
     return locs.length === 0 ? null : locs.length === 1 ? locs[0] : `${locs.length} locations`;
@@ -1108,14 +1099,6 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     if (!canEditStock) return;
     const status = statusDrafts[g.key];
     if (!status || status === g.status) return;
-    // In Stock requires a shelf — route unshelved units to put-away instead.
-    if (status === 'in_stock') {
-      const items = units.filter(shelvable);
-      if (items.length) {
-        setStatusDrafts((d) => { const n = { ...d }; delete n[g.key]; return n; });
-        openShelve(items, g.name); return;
-      }
-    }
     setSavingStatusVin(g.key); setError('');
     try {
       await api.bulkStatus(units.map((r) => r.vin), status);
@@ -1137,7 +1120,6 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const n = gItems.length;
     const locs = [...new Set(gItems.map(placeOf).filter(Boolean))];
     const locLabel = placesLabel(gItems);
-    const unshelved = gItems.filter(shelvable);
     const ticked = gItems.filter((r) => sel.has(r.vin));
     const batches = [...new Set(gItems.map((r) => r.batch_code).filter(Boolean))];
     const suppliers = [...new Set(gItems.map((r) => r.supplier_name).filter(Boolean))];
@@ -1145,7 +1127,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     <div className="inv-detail">
       <dl className="inv-metrics">
         <div><dt>Date received</dt><dd>{receivedSpan(gItems) || '—'}</dd></div>
-        <div><dt>Location</dt><dd>{locLabel ? <span className="loc-chip loc-chip--site" style={placesStyle(gItems)} title={locs.join(', ')}><Icon name="pin" /> {locLabel}</span> : <span className="muted">Not shelved</span>}</dd></div>
+        <div><dt>Location</dt><dd>{locLabel ? <span className={`loc-chip ${locLabel === UNKNOWN_LOCATION ? 'loc-chip--unknown' : 'loc-chip--site'}`} style={placesStyle(gItems)} title={locs.join(', ')}>{locLabel !== UNKNOWN_LOCATION && <Icon name="pin" />} {locLabel}</span> : <span className="muted">—</span>}</dd></div>
         <div><dt>Cost</dt><dd>
           {g.cost != null ? `${g.costMixed ? '~' : ''}$${Number(g.cost).toFixed(2)}` : <span className="muted">no cost</span>}
           {onOpenCosts && g.sku && (
@@ -1173,11 +1155,6 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             <button className="btn sm primary" disabled={(statusDrafts[g.key] ?? g.status) === g.status || savingStatusVin === g.key} onClick={() => saveGroupStatus(g, gItems)}>
               {savingStatusVin === g.key ? 'Saving…' : 'Save'}
             </button>
-            {unshelved.length > 0 && (
-              <button className="btn sm ghost" onClick={() => openShelve(unshelved, g.name)}>
-                <Icon name="pin" /> Move to shelf ({unshelved.length})
-              </button>
-            )}
           </>
         )}
         <button className="btn sm ghost" onClick={() => setLabels(gItems)}><Icon name="print" /> Print labels ({n})</button>
@@ -1220,9 +1197,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             {/* Which shipment this pair is from — the group mixes batches. */}
             {r.batch_code ? <span className="muted sm" title={r.tracking_number ? `Tracking ${r.tracking_number}` : undefined}>
               {r.batch_code}{r.box_number != null ? ` · box ${r.box_number}` : ''}{pairReceived(r) ? ` · ${pairReceived(r)}` : ''}</span> : null}
-            {itemSiteLabel(r) ? <span className="loc-chip sm loc-chip--site" style={siteChip(itemSiteKey(r))} data-testid="unit-site" title={r.location_code ? `Shelf on file: ${r.location_code}` : undefined}><Icon name="pin" /> {itemSiteLabel(r)}</span>
-              : r.location_code ? <span className="loc-chip sm loc-chip--site" title={r.location_code}><Icon name="pin" /> {r.location_code}</span> : <span className="muted sm">unshelved</span>}
-            {canEditStock && shelvable(r) && <button className="btn sm ghost" onClick={() => openShelve([r], r.name || g.name)} title="Place this unit on a shelf"><Icon name="pin" /> Shelve</button>}
+            {itemSiteLabel(r) ? <span className="loc-chip sm loc-chip--site" style={siteChip(itemSiteKey(r))} data-testid="unit-site"><Icon name="pin" /> {itemSiteLabel(r)}</span>
+              : locationUnknown(r) ? <span className="loc-chip sm loc-chip--unknown" data-testid="unit-site">{UNKNOWN_LOCATION}</span> : null}
             <button className="btn sm ghost" onClick={() => openDetail(r.vin)}>Details →</button>
           </div>
         ))}
@@ -1297,6 +1273,13 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
             </select>
           </label>
+          <label>Location
+            <select value={site} onChange={(e) => setSite(e.target.value)} data-testid="inv-site">
+              <option value="">All</option>
+              {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+              <option value="__unknown">{UNKNOWN_LOCATION}</option>
+            </select>
+          </label>
           <label>Intake
             <select value={intake} onChange={(e) => setIntake(e.target.value)}>
               <option value="">All</option>
@@ -1328,12 +1311,6 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             </div>
             <span className="report-actions">
               {canEditStock && <button className="btn sm ghost" disabled={!sel.size} onClick={() => setBulkOpen(true)}>Edit status{sel.size ? ` (${sel.size})` : ''}</button>}
-              {canEditStock && (() => { const u = selectedItems.filter(shelvable); return (
-                <button className="btn sm ghost" disabled={!u.length} title="Place selected units on a shelf (marks them In Stock)"
-                  onClick={() => openShelve(u, `${u.length} selected unit${u.length === 1 ? '' : 's'}`)}>
-                  <Icon name="pin" /> Move to shelf{u.length ? ` (${u.length})` : ''}
-                </button>
-              ); })()}
               <button className="btn sm primary" disabled={!sel.size} onClick={() => setLabels(selectedItems)}><Icon name="print" /> Print {sel.size || ''} label{sel.size === 1 ? '' : 's'}</button>
               {/* Counted from the pairs still ON SCREEN, not from the tick set: a pair someone
                   else removed since stays in the set, and this number must be what is sent. */}

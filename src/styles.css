@@ -8908,6 +8908,14 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 
 /* ---- Move Shoe (MoveShoe.jsx): destination, scan, last result and Undo as one block; today's
    list beside it on a wide screen. ---- */
+/* Locate Shoe (LocateShoe.jsx): one tile per saved location, in its own colour, plus Unknown location. */
+.ls-tile { border-left: 4px solid var(--site, var(--border)); }
+.ls-tile .ls-pin { color: var(--site, var(--primary)); }
+.ls-tile--unknown { border-style: dashed; border-left-style: dashed; border-color: rgba(233, 196, 106, 0.6); }
+.ls-tile--unknown .loc-tile-icon { color: #e9c46a; font-weight: 800; font-size: 20px; align-items: center; }
+.ls-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+/* "Unknown location": a pair we hold with no location on record (shelving retired 2026-12-18). */
+.loc-chip--unknown { border: 1px dashed rgba(233, 196, 106, 0.75); color: #e9c46a; background: rgba(233, 196, 106, 0.08); }
 .mv { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; }
 @media (min-width: 900px) { .mv { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .mv-main { display: flex; flex-direction: column; gap: 12px; margin: 0; }

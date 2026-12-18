@@ -59,3 +59,13 @@ export const inboundSiteLabel = (key) => (key ? (saved.find((s) => s.key === key
  */
 export const itemSiteKey = (it) => (it && (it.recount_site || it.inbound_site)) || null;
 export const itemSiteLabel = (it) => inboundSiteLabel(itemSiteKey(it));
+/**
+ * "Unknown location": a pair (or empty box) we HOLD with nothing on record saying where it is —
+ * never counted at a location, never received with one. Worked out when shown, never stored, so
+ * a count, a move or a receive needs no status change. Mirrors UNKNOWN_SITE_SQL (api/_lib/db.js).
+ */
+export const UNKNOWN_LOCATION = 'Unknown location';
+const NOT_HELD = ['sold', 'shipped', 'missing', 'used'];
+export const locationUnknown = (it) => !!it && !NOT_HELD.includes(it.status) && !itemSiteKey(it);
+/** What to print for where a pair is: its location's name, "Unknown location" when held with none, '' when it left. */
+export const itemPlace = (it) => itemSiteLabel(it) || (locationUnknown(it) ? UNKNOWN_LOCATION : '');

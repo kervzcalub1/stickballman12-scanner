@@ -59,12 +59,13 @@ test('the rules: what moves, what the move changes, and what is refused', async 
   expect((await post(request, WH, { vin: '195866123456', site: 'up_to_hill' })).notVin).toBe(true);
   expect((await post(request, WH, { vin: 'SBM-990505-0000000', site: 'up_to_hill' })).notFound).toBe(true);
 
-  // 1: on a Manheim shelf → Up to Hill. Off the shelf, Needs Shelf, location follows.
+  // 1: an In Stock pair with an old shelf on file → Up to Hill. ONLY the location changes:
+  // shelving is retired, so the status and the old shelf on file are left exactly as they are.
   let r = await post(request, WH, { vin: V(1), site: 'up_to_hill' });
   expect(r.status).toBe(200);
-  expect(r.from).toBe('manheim'); expect(r.shelfCleared).toBe(SHELF_M);
+  expect(r.from).toBe('manheim'); expect(r.shelfCleared).toBe(null);
   let it = await item(1);
-  expect([it.inbound_site, it.recount_site, it.location_id, it.location_code, it.status]).toEqual(['up_to_hill', null, null, null, 'needs_shelf']);
+  expect([it.inbound_site, it.recount_site, Number(it.location_id), it.location_code, it.status]).toEqual(['up_to_hill', null, Number(shelfM), SHELF_M, 'in_stock']);
   // …and scanning it again there is "already", with nothing written.
   r = await post(request, WH, { vin: V(1), site: 'up_to_hill' });
   expect(r.status).toBe(409); expect(r.already).toBe(true);
@@ -87,9 +88,10 @@ test('the rules: what moves, what the move changes, and what is refused', async 
   expect(r.from).toBe(null);
   expect((await item(5)).inbound_site).toBe('cristines_section');
 
-  // 6: its shelf is already at the destination → the shelf and In Stock are kept.
+  // 6: counted at Manheim, with an old shelf of another location on file: the shelf says nothing
+  // about where it is, so it moves from Manheim and everything else is kept.
   r = await post(request, WH, { vin: V(6), site: 'up_to_hill' });
-  expect(r.shelfCleared).toBe(null);
+  expect(r.from).toBe('manheim'); expect(r.shelfCleared).toBe(null);
   it = await item(6);
   expect([it.recount_site, Number(it.location_id), it.location_code, it.status]).toEqual(['up_to_hill', Number(shelfU), SHELF_U, 'in_stock']);
 
@@ -100,7 +102,8 @@ test('the rules: what moves, what the move changes, and what is refused', async 
 
   // History and the failure log.
   const ev = await q(`SELECT details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.type = 'moved'`, [V(1)]);
-  expect(ev[0].details).toMatchObject({ from: 'manheim', to: 'up_to_hill', toLabel: 'Up to Hill', offShelf: SHELF_M, status: 'needs_shelf' });
+  expect(ev[0].details).toMatchObject({ from: 'manheim', to: 'up_to_hill', toLabel: 'Up to Hill' });
+  expect(ev[0].details.offShelf).toBeUndefined();
   expect((await q(`SELECT count(*)::int AS n FROM scan_failures WHERE screen = 'move-shoe' AND code LIKE $1`, [`SBM-990505-8${N}%`]))[0].n).toBeGreaterThanOrEqual(4);
 });
 
@@ -108,7 +111,7 @@ test('undo puts the pair back exactly; only the mover (or an admin), only the la
   const [m1] = await q('SELECT id FROM shoe_moves WHERE vin = $1 ORDER BY id DESC LIMIT 1', [V(1)]);
   expect((await post(request, WH2, { undo: m1.id })).status).toBe(409);   // someone else's move
   let r = await post(request, WH, { undo: m1.id });
-  expect(r.status).toBe(200); expect(r.restored).toBe('manheim'); expect(r.shelf).toBe(SHELF_M);
+  expect(r.status).toBe(200); expect(r.restored).toBe('manheim'); expect(r.shelf).toBe(null);
   let it = await item(1);
   expect([it.inbound_site, Number(it.location_id), it.location_code, it.status]).toEqual(['manheim', Number(shelfM), SHELF_M, 'in_stock']);
   expect((await post(request, WH, { undo: m1.id })).status).toBe(409);    // already taken back

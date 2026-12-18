@@ -2406,6 +2406,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); box-sh
 .btn.icon.remove { width: 40px; height: 40px; flex: none; }
 
 .send { margin-top: 16px; }
+.detail-pair-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.detail-pair-actions .btn { flex: 1 1 180px; }
+.detail-pair-actions .detail-pair-why { flex: 1 1 100%; margin: 0; }
 
 /* Result dialog (success / error) */
 .modal-overlay {

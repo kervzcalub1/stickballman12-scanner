@@ -1012,8 +1012,20 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // for them would overwrite a count they were partway through taking.
   const countAsDeclared = () => setItems((arr) => arr.map((it) => ({
     ...it,
-    sizes: it.sizes.map((s) => (s.expectedQty > 0 ? { ...s, qty: s.expectedQty } : s)),
+    sizes: it.sizes.map((s) => (s.expectedQty > 0 && !s.notHere ? { ...s, qty: s.expectedQty } : s)),
   })));
+  // "Not in this box" (owner, 2026-12-19): an expected pair the label lists but the box does
+  // not hold. The × takes it OFF THE SHEET, never off the record — the row stays in `items`
+  // with `notHere`, so Review still counts it short against the label (manifestSummary).
+  // Deleting the row would have erased the shortage with it. `sizeKey` null = every size of
+  // the shoe that has nothing counted. A pair that turns up and is scanned shows again by
+  // itself: a row is only hidden while its count is 0.
+  const setNotHere = (itemKey, sizeKey, on) => setItems((arr) => arr.map((it) => (
+    it.key !== itemKey && itemKey != null ? it : {
+      ...it,
+      sizes: it.sizes.map((s) => ((sizeKey == null || s.key === sizeKey) && (!on || (!(Number(s.qty) > 0) && Number(s.expectedQty) > 0)) && s.expectedQty != null
+        ? { ...s, notHere: on || undefined } : s)),
+    })));
 
   const removeSizeRow = (itemKey, sizeKey) => { lastPairRef.current = null; actionSeqRef.current += 1; return dropSizeRow(itemKey, sizeKey); };
   const dropSizeRow = (itemKey, sizeKey) => setItems((arr) => arr.flatMap((it) => {
@@ -3738,7 +3750,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                     listedIn={(sku) => [...(skuBoxes.get(String(sku || '').toUpperCase().replace(/[\s-]/g, '')) || [])]
                       .filter((n) => n !== Number(activeBox?.boxNumber)).sort((a, b) => a - b)}
                     items={items} totalItems={totalItems} expectedUnits={manifestExpected} onAddUnexpected={openAddItem}
-                    onSetQty={setSizeQty} onAskClear={(it, sz, n) => setClearAsk({ item: it, size: sz, scanned: n })} onRemoveSize={removeSizeRow} onRemoveItem={removeItem} onSetField={setItemField} onSetSize={setSizeValue} onMergeSize={mergeSizeRow}
+                    onSetQty={setSizeQty} onAskClear={(it, sz, n) => setClearAsk({ item: it, size: sz, scanned: n })} onRemoveSize={removeSizeRow} onRemoveItem={removeItem} onNotHere={setNotHere} onSetField={setItemField} onSetSize={setSizeValue} onMergeSize={mergeSizeRow}
                     rawVins={rawVins && !isBoxesPo} awaiting={awaitingSticker || optionalSticker} preSellHeld={preSellHeld} unresolved={isUnresolved}
                     boxesOrder={isBoxesPo} onCountAsDeclared={countAsDeclared} lineChecks={(it) => <>{skuChoice(it)}{codeCheckUi(it)}</>}
                     onSetBox={setItemBox} />
@@ -4835,7 +4847,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
    list is the picking guide and whatever stays unticked is the shortage. Adjust the
    "got" count for a partial, add unexpected pairs (overage), then Review → per-shoe
    issues → submit the box. */
-function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, listedIn = null, rawVins = false, awaiting = null, preSellHeld = () => false, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
+function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expectedUnits, onAddUnexpected, onSetQty, onAskClear, onRemoveSize, onRemoveItem, onNotHere, onSetField, onSetSize, onMergeSize, unresolved, wholeOrder = false, orderSkus, listedIn = null, rawVins = false, awaiting = null, preSellHeld = () => false, boxesOrder = false, onCountAsDeclared, lineChecks, onSetBox }) {
   // Progress is AGAINST the label: an undeclared pair doesn't make a 3-of-4 box a
   // 4-of-4 one, and a third pair of a size that declared two counts as two.
   const onLabel = items.reduce((n, it) => (!it.expected || it.pending ? n : n + it.sizes.reduce((a, r) => {
@@ -4855,6 +4867,11 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
   // A reship isn't one of the supplier's numbered boxes — every other screen calls it
   // the replacement shipment, and "Box 4" here would read as a fourth original label.
   const title = kind === 'replacement' ? 'Replacement shipment' : `Box ${boxNumber}`;
+  // Taken off the sheet with × ("Not in this box"): hidden only while nothing is counted on it.
+  const gone = (s) => !!s.notHere && !(Number(s.qty) > 0);
+  const goneRows = items.flatMap((it) => (it.expected && !it.pending ? it.sizes.filter(gone).map((s) => ({ it, s })) : []));
+  const gonePairs = goneRows.reduce((n, x) => n + (Number(x.s.expectedQty) || 0), 0);
+  const canMark = !!onNotHere && !wholeOrder;
   return (
     <div className="card po-manifest">
       <div className="step-head">
@@ -4888,7 +4905,7 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
           : 'This label had no expected items. Use “Add unexpected” for anything found in the box.'}</p>
       ) : (
         <div className="po-manifest-list">
-          {items.map((it) => (
+          {items.filter((it) => !(it.expected && !it.pending && it.sizes.length > 0 && it.sizes.every(gone) && !unresolved?.(it))).map((it) => (
             <div className={`po-manifest-item ${it.expected || (wholeOrder && onOrder(it.sku)) || elsewhere(it).length ? '' : 'overage'} ${unresolved?.(it) ? 'needs-fix' : ''}`} key={it.key}>
               <div className="po-manifest-head">
                 {/* A scan the catalogue is still resolving, or couldn't: the line stays,
@@ -4912,6 +4929,9 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                     ? <span className="po-chip ok" title="The supplier listed this shoe for a different box of the same order — it is not an extra. Keep scanning; the order is checked on its totals.">On the order · listed for box {elsewhere(it).join(', ')}</span>
                     : <span className="po-chip receiving">Overage · not on PO</span>}
                 {!it.expected && <button type="button" className="btn icon ghost remove" title="Remove" onClick={() => onRemoveItem(it.key)}>×</button>}
+                {it.expected && !it.pending && canMark && it.sizes.some((s) => Number(s.expectedQty) > 0 && !(Number(s.qty) > 0) && !s.notHere) && (
+                  <button type="button" className="btn icon ghost remove" data-not-here-shoe title="This shoe is not in this box — take it off the sheet (it still counts as short)" aria-label={`${it.sku || it.name} is not in this box`} onClick={() => onNotHere(it.key, null, true)}>×</button>
+                )}
               </div>
               {/* BOX per shoe, on the sheet itself (no-box.md "Box swap"): in raw-sticker mode a
                   pair with no sticker blocks the box from closing, so a pair being set aside
@@ -4927,7 +4947,7 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                   is Alias right about this box). They block the commit, so they must be
                   answerable HERE — the PO sheet showed neither, a dead end. */}
               {lineChecks?.(it)}
-              {[...it.sizes].sort((a, b) => compareSizes(a.size, b.size)).map((s) => {
+              {[...it.sizes].filter((s) => !(it.expected && gone(s))).sort((a, b) => compareSizes(a.size, b.size)).map((s) => {
                 const got = Number(s.qty) || 0;
                 const exp = s.expectedQty;
                 // An untouched row isn't a shortage yet, it's just not pulled — the red
@@ -5002,12 +5022,27 @@ function ManifestChecklist({ boxNumber, tracking, kind, items, totalItems, expec
                       ? <span className="po-flag" title="This shoe is on the label in another size. If the label’s count for the shoe is met, it is a size difference, not an extra.">size not on the label</span>
                       : <span className="po-flag over">extra</span>)}
                     {!it.expected && <button type="button" className="btn icon ghost remove" title="Remove size" onClick={() => onRemoveSize(it.key, s.key)}>×</button>}
+                    {it.expected && canMark && exp > 0 && got === 0 && (
+                      <button type="button" className="btn icon ghost remove" data-not-here title="This pair is not in this box — take it off the sheet (it still counts as short)" aria-label={`${it.sku || it.name} size ${s.size} is not in this box`} onClick={() => onNotHere(it.key, s.key, true)}>×</button>
+                    )}
                   </div>
                 );
               })}
             </div>
           ))}
         </div>
+      )}
+      {goneRows.length > 0 && (
+        <details className="po-not-here" data-not-here-list>
+          <summary><b>Not in this box</b> · {goneRows.length} line{goneRows.length === 1 ? '' : 's'}, {unit(gonePairs)} {boxesOrder ? '' : `pair${gonePairs === 1 ? '' : 's'} `}taken off the sheet <span className="muted sm">— still counted as short against the label</span></summary>
+          {goneRows.map(({ it, s }) => (
+            <div className="po-not-here-row" key={s.key}>
+              <span>{it.name} <span className="muted">— {it.sku || '—'}</span> · size {s.size}{s.dimensions ? ` · ${s.dimensions}` : ''} <span className="muted">· exp {s.expectedQty}</span></span>
+              <button type="button" className="btn sm" data-put-back onClick={() => onNotHere(it.key, s.key, false)}>Put back</button>
+            </div>
+          ))}
+          {goneRows.length > 1 && <button type="button" className="btn sm ghost" data-put-all-back onClick={() => onNotHere(null, null, false)}>Put all back</button>}
+        </details>
       )}
       {/* An empty-box shipment counts cartons, and nothing in it is a pair or gets a
           defect flag — the shoe-shaped version of this line read as if it belonged to a

@@ -784,6 +784,10 @@ export const api = {
   scanOutToday: (all = false) => get(`/api/scan-out${all ? '?all=1' : ''}`),
   scanOut: (vin) => post('/api/scan-out', { vin }),
   scanOutUndo: (id) => post('/api/scan-out', { undo: id }),
+  // Move Shoe: carry a pair to another saved location (saved per scan, with Undo).
+  moveShoeToday: (all = false) => get(`/api/move-shoe${all ? '?all=1' : ''}`),
+  moveShoe: (vin, site) => post('/api/move-shoe', { vin, site }),
+  moveShoeUndo: (id) => post('/api/move-shoe', { undo: id }),
   // Remove pairs outright (miscount fix). Archived to deleted_items first; the
   // server refuses sold/shipped and returns them as `blocked`.
   deleteItems: (vins, reason) => post('/api/items/delete', { vins, reason }),

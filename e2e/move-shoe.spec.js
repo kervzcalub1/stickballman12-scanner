@@ -1,0 +1,183 @@
+// Move Shoe (docs/context/move-shoe.md) — pairs carried from one saved location to another.
+// Pick where they go, scan each sticker; each scan is saved at once and taken back exactly.
+import { test, expect } from '@playwright/test';
+import pg from 'pg';
+import { loginAs, loadEnv } from './helpers/auth.js';
+import { signToken } from '../api/_lib/util.js';
+
+loadEnv();
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const q = (text, values) => pool.query(text, values).then((r) => r.rows);
+const N = String(Date.now()).slice(-6);
+const V = (n) => `SBM-990505-8${N}${n}`;
+const SKU = `EMV${N}-001`;
+const SHELF_M = `E2E-MV-M-${N}`; const SHELF_U = `E2E-MV-U-${N}`;
+const WH = { uid: 'e2e-wh', username: 'e2e_wh', name: 'E2E Warehouse', role: 'warehouse' };
+const WH2 = { uid: 'e2e-wh2', username: `e2e_wh2_${N}`, name: 'E2E Second Mover', role: 'warehouse' };
+const PH = { uid: 'e2e-ph', username: 'e2e_ph', name: 'E2E PH', role: 'ph_team' };
+const ADMIN = { uid: 'admin', username: 'admin', name: 'Alex', role: 'admin' };
+const auth = (u) => ({ authorization: `Bearer ${signToken(u)}`, 'content-type': 'application/json' });
+const item = async (n) => (await q('SELECT * FROM items WHERE vin = $1', [V(n)]))[0];
+const post = async (request, u, data) => { const r = await request.post('/api/move-shoe', { headers: auth(u), data }); return { status: r.status(), ...(await r.json()) }; };
+let batchId; let boxBatchId; let shelfM; let shelfU;
+
+test.describe.configure({ mode: 'serial' });
+test.beforeAll(async () => {
+  [{ id: batchId }] = await q(`INSERT INTO batches (kind, origin, status, created_by, committed_at) VALUES ('receiving', 'E2E move shoe', 'committed', 'e2e', now()) RETURNING id`);
+  [{ id: boxBatchId }] = await q(`INSERT INTO batches (kind, origin, status, created_by, committed_at) VALUES ('boxes', 'E2E move shoe boxes', 'committed', 'e2e', now()) RETURNING id`);
+  [{ id: shelfM }] = await q(`INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label) VALUES ($1, 'manheim', 'Manheim (Main)', 'E2E', 'M9', 1, 'M9-01') RETURNING id`, [SHELF_M]);
+  [{ id: shelfU }] = await q(`INSERT INTO locations (code, site_key, warehouse, area, bay, shelf, label) VALUES ($1, 'up_to_hill', 'Up to Hill', 'E2E', 'U9', 1, 'U9-01') RETURNING id`, [SHELF_U]);
+  const mk = (n, size, status, x = {}) => q(
+    `INSERT INTO items (vin, batch_id, name, sku, size, status, with_box, source, created_by, inbound_site, recount_site, location_id, location_code)
+     VALUES ($1,$2,$3,$4,$5,$6,true,'manual','e2e',$7,$8,$9,$10)`,
+    [V(n), x.batch ?? batchId, `E2E Move Shoe ${N}`, SKU, size, status, x.inbound ?? null, x.recount ?? null, x.shelf ?? null, x.code ?? null]);
+  await mk(1, '9', 'in_stock', { inbound: 'manheim', shelf: shelfM, code: SHELF_M });      // received at Manheim, on a Manheim shelf
+  await mk(2, '9.5', 'needs_shelf', { inbound: 'manheim', recount: 'kreadys_farm' });        // counted at Kready's Farm
+  await mk(3, '10', 'sold', { inbound: 'manheim' });
+  await mk(4, '10.5', 'missing', { inbound: 'manheim' });
+  await mk(5, '11', 'needs_shelf');                                                          // no location on record at all
+  await mk(6, '11.5', 'in_stock', { recount: 'manheim', shelf: shelfU, code: SHELF_U });     // counted at Manheim, shelf already at Up to Hill
+  await mk(7, '12', 'needs_shelf', { inbound: 'manheim', batch: boxBatchId });               // an empty shoe box
+  await mk(8, '13', 'pre_sold', { inbound: 'manheim' });                                     // any live status travels
+});
+test.afterAll(async () => {
+  const ids = [batchId, boxBatchId];
+  await q('DELETE FROM shoe_moves WHERE vin LIKE $1', [`SBM-990505-8${N}%`]);
+  await q(`DELETE FROM scan_failures WHERE screen = 'move-shoe' AND (code LIKE $1 OR user_name LIKE 'E2E%')`, [`SBM-990505-8${N}%`]);
+  await q('DELETE FROM item_events WHERE item_id IN (SELECT id FROM items WHERE batch_id = ANY($1))', [ids]);
+  await q('DELETE FROM items WHERE batch_id = ANY($1)', [ids]);
+  await q('DELETE FROM batches WHERE id = ANY($1)', [ids]);
+  await q('DELETE FROM locations WHERE id = ANY($1)', [[shelfM, shelfU]]);
+  await pool.end();
+});
+
+test('the rules: what moves, what the move changes, and what is refused', async ({ request }) => {
+  // Not for the PH team; a destination is required and must be a saved one.
+  expect((await post(request, PH, { vin: V(1), site: 'up_to_hill' })).status).toBe(403);
+  expect((await post(request, WH, { vin: V(1) })).needSite).toBe(true);
+  expect((await post(request, WH, { vin: V(1), site: 'nowhere' })).needSite).toBe(true);
+  expect((await post(request, WH, { vin: '195866123456', site: 'up_to_hill' })).notVin).toBe(true);
+  expect((await post(request, WH, { vin: 'SBM-990505-0000000', site: 'up_to_hill' })).notFound).toBe(true);
+
+  // 1: on a Manheim shelf → Up to Hill. Off the shelf, Needs Shelf, location follows.
+  let r = await post(request, WH, { vin: V(1), site: 'up_to_hill' });
+  expect(r.status).toBe(200);
+  expect(r.from).toBe('manheim'); expect(r.shelfCleared).toBe(SHELF_M);
+  let it = await item(1);
+  expect([it.inbound_site, it.recount_site, it.location_id, it.location_code, it.status]).toEqual(['up_to_hill', null, null, null, 'needs_shelf']);
+  // …and scanning it again there is "already", with nothing written.
+  r = await post(request, WH, { vin: V(1), site: 'up_to_hill' });
+  expect(r.status).toBe(409); expect(r.already).toBe(true);
+  expect(await q('SELECT count(*)::int AS n FROM shoe_moves WHERE vin = $1', [V(1)])).toEqual([{ n: 1 }]);
+
+  // 2: a counted pair: the counted location is what decides where it is, so that is what moves.
+  r = await post(request, WH, { vin: V(2), site: 'manheim' });
+  expect(r.from).toBe('kreadys_farm');
+  it = await item(2);
+  expect([it.inbound_site, it.recount_site, it.status]).toEqual(['manheim', 'manheim', 'needs_shelf']);
+
+  // 3, 4, 7: left the building / Probably Sold / an empty box are refused, with what to do.
+  r = await post(request, WH, { vin: V(3), site: 'up_to_hill' }); expect(r.status).toBe(409); expect(r.error).toContain('Scan Out');
+  r = await post(request, WH, { vin: V(4), site: 'up_to_hill' }); expect(r.status).toBe(409); expect(r.error).toContain('Probably Sold');
+  r = await post(request, WH, { vin: V(7), site: 'up_to_hill' }); expect(r.status).toBe(409); expect(r.error).toContain('empty shoe box');
+  expect((await item(3)).inbound_site).toBe('manheim');
+
+  // 5: no location on record → it gets one.
+  r = await post(request, WH, { vin: V(5), site: 'cristines_section' });
+  expect(r.from).toBe(null);
+  expect((await item(5)).inbound_site).toBe('cristines_section');
+
+  // 6: its shelf is already at the destination → the shelf and In Stock are kept.
+  r = await post(request, WH, { vin: V(6), site: 'up_to_hill' });
+  expect(r.shelfCleared).toBe(null);
+  it = await item(6);
+  expect([it.recount_site, Number(it.location_id), it.location_code, it.status]).toEqual(['up_to_hill', Number(shelfU), SHELF_U, 'in_stock']);
+
+  // 8: a pre-sold pair travels and stays pre-sold.
+  r = await post(request, WH, { vin: V(8), site: 'kreadys_farm' });
+  expect(r.status).toBe(200);
+  it = await item(8); expect([it.inbound_site, it.status]).toEqual(['kreadys_farm', 'pre_sold']);
+
+  // History and the failure log.
+  const ev = await q(`SELECT details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.type = 'moved'`, [V(1)]);
+  expect(ev[0].details).toMatchObject({ from: 'manheim', to: 'up_to_hill', toLabel: 'Up to Hill', offShelf: SHELF_M, status: 'needs_shelf' });
+  expect((await q(`SELECT count(*)::int AS n FROM scan_failures WHERE screen = 'move-shoe' AND code LIKE $1`, [`SBM-990505-8${N}%`]))[0].n).toBeGreaterThanOrEqual(4);
+});
+
+test('undo puts the pair back exactly; only the mover (or an admin), only the latest move', async ({ request }) => {
+  const [m1] = await q('SELECT id FROM shoe_moves WHERE vin = $1 ORDER BY id DESC LIMIT 1', [V(1)]);
+  expect((await post(request, WH2, { undo: m1.id })).status).toBe(409);   // someone else's move
+  let r = await post(request, WH, { undo: m1.id });
+  expect(r.status).toBe(200); expect(r.restored).toBe('manheim'); expect(r.shelf).toBe(SHELF_M);
+  let it = await item(1);
+  expect([it.inbound_site, Number(it.location_id), it.location_code, it.status]).toEqual(['manheim', Number(shelfM), SHELF_M, 'in_stock']);
+  expect((await post(request, WH, { undo: m1.id })).status).toBe(409);    // already taken back
+
+  // Moved twice: the older move cannot be taken back before the newer one.
+  await post(request, WH, { vin: V(5), site: 'manheim' });
+  const moves = await q('SELECT id FROM shoe_moves WHERE vin = $1 ORDER BY id', [V(5)]);
+  r = await post(request, ADMIN, { undo: moves[0].id }); expect(r.status).toBe(409); expect(r.error).toContain('newer');
+  r = await post(request, ADMIN, { undo: moves[1].id }); expect(r.status).toBe(200);
+  expect((await item(5)).inbound_site).toBe('cristines_section');
+  // An admin may take back someone else's move.
+  r = await post(request, ADMIN, { undo: moves[0].id }); expect(r.status).toBe(200);
+  expect((await item(5)).inbound_site).toBe(null);
+
+  // Counted elsewhere since the move → nothing to take back.
+  const [m2] = await q('SELECT id FROM shoe_moves WHERE vin = $1 ORDER BY id DESC LIMIT 1', [V(2)]);
+  await q(`UPDATE items SET recount_site = 'up_to_hill' WHERE vin = $1`, [V(2)]);
+  r = await post(request, WH, { undo: m2.id }); expect(r.status).toBe(409); expect(r.error).toContain('not at that location any more');
+});
+
+test('the page: destination first, scan, the list, Undo last', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/move-shoe');
+  const box = page.getByLabel('Scan a sticker');
+  const scan = async (code) => { await box.fill(code); await box.press('Enter'); };
+
+  // Nothing moves before a destination is picked.
+  await scan(V(1));
+  await expect(page.getByTestId('move-flash')).toContainText('Pick where the pairs are going first');
+  expect((await item(1)).inbound_site).toBe('manheim');
+
+  await page.getByTestId('move-site').selectOption('up_to_hill');
+  await expect(page.getByTestId('move-where')).toContainText('Up to Hill');
+  await expect(page).toHaveURL(/to=up_to_hill/);
+
+  await page.waitForTimeout(1300);   // the same code within 1.2 s is taken for a double read
+  await scan(V(1));
+  await expect(page.getByTestId('move-flash')).toContainText('Manheim (Main) → Up to Hill');
+  await expect(page.getByTestId('move-flash')).toContainText(`taken off shelf ${SHELF_M}`);
+  const list = page.getByTestId('move-list');
+  await expect(list.locator('.so-row').first()).toContainText(V(1));
+  await expect(list.locator('.so-row').first()).toContainText('Up to Hill');
+  await expect(page.getByTestId('move-where')).toContainText('moved here today');
+
+  // A box barcode and a shelf label are told apart, and kept in the errors list.
+  await scan('195866123456');
+  await expect(page.getByTestId('move-fails')).toContainText('not a sticker');
+  await page.waitForTimeout(1300);
+  await scan(V(1));
+  await expect(page.getByTestId('move-fails')).toContainText('already at Up to Hill');
+
+  // A refresh keeps the destination.
+  await page.reload();
+  await expect(page.getByTestId('move-where')).toContainText('Up to Hill');
+
+  await page.getByTestId('move-undo-last').click();
+  await expect(page.getByTestId('move-flash')).toContainText('Manheim (Main) again');
+  const it = await item(1);
+  expect([it.inbound_site, it.location_code, it.status]).toEqual(['manheim', SHELF_M, 'in_stock']);
+  await expect(list.locator('.so-row').first()).toContainText('taken back');
+});
+
+test('Home has the card, and the pair history says it in words', async ({ page }) => {
+  await loginAs(page, 'warehouse');
+  await page.goto('/');
+  await expect(page.locator('button', { hasText: 'Move Shoe' }).first()).toBeVisible();
+  const { eventLabel } = await import('../src/lib/history.js');
+  expect(eventLabel({ type: 'moved', created_by: 'Emma', details: { fromLabel: 'Manheim (Main)', toLabel: 'Up to Hill', offShelf: 'A2-04' } }))
+    .toBe('Moved from Manheim (Main) to Up to Hill — taken off shelf A2-04, needs a shelf there (by Emma)');
+  expect(eventLabel({ type: 'moved', created_by: 'Emma', details: { undo: true, fromLabel: 'Up to Hill', toLabel: 'Manheim (Main)', backOnShelf: 'A2-04' } }))
+    .toBe('Move taken back: at Manheim (Main) again, on shelf A2-04 (by Emma)');
+});

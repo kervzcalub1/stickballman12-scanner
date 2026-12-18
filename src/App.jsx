@@ -36,6 +36,7 @@ import { StockCheck } from './screens/StockCheck.jsx';
 import { MyScans } from './screens/MyScans.jsx';
 import { StatusScanPage } from './screens/StatusScanPage.jsx';
 import { ScanOut } from './screens/ScanOut.jsx';
+import { MoveShoe } from './screens/MoveShoe.jsx';
 import { RescaleRequestsReport } from './screens/RescaleRequests.jsx';
 import { ShelvePage } from './screens/ShelvePage.jsx';
 import { Locations } from './screens/Locations.jsx';
@@ -298,6 +299,7 @@ export default function App() {
   if (view === 'stock-check') return withAdvisor(<StockCheck onMyScans={() => go('my-scans')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'my-scans') return withAdvisor(<MyScans user={user} onStockCheck={() => go('stock-check')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'box-stock') return withAdvisor(<BoxStock onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'move-shoe') return withAdvisor(<MoveShoe user={user} navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'scan-out') return withAdvisor(<ScanOut user={user} navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'sold') return withAdvisor(<StatusScanPage target="sold" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'shipped') return withAdvisor(<StatusScanPage target="shipped" navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);

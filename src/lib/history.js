@@ -28,6 +28,12 @@ export function eventLabel(e) {
   if (e.type === 'recount_reopened') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} opened again — put back as it was (by ${by})`;
   if (e.type === 'rescaled') return `Rescaled${e.details?.reason ? ` (${e.details.reason})` : ''}${e.details?.note ? ` — ${e.details.note}` : ''} (by ${by})`;
   if (e.type === 'status_change') return `Status → ${statusLabel(e.details?.status)}${e.details?.note ? ` — ${e.details.note}` : ''} (marked by: ${by})`;
+  if (e.type === 'moved') {
+    const d = e.details || {};
+    const a = d.fromLabel || d.from || 'no location on record'; const b = d.toLabel || d.to || '—';
+    if (d.undo) return `Move taken back: at ${b} again${d.backOnShelf ? `, on shelf ${d.backOnShelf}` : ''} (by ${by})`;
+    return `Moved from ${a} to ${b}${d.offShelf ? ` — taken off shelf ${d.offShelf}, needs a shelf there` : ''} (by ${by})`;
+  }
   if (e.type === 'shelved') return `Shelved at ${e.details?.label || e.details?.locationCode || '—'}${e.details?.gotBox ? ' (box found → With Box)' : ''} (by ${by})`;
   if (e.type === 'ph_update') return `${e.details?.text || 'Updated'} ${(e.details?.soldCascade || e.details?.system) ? '(system-generated)' : `(by ${by})`}`;
   if (e.type === 'note') return `Note: ${e.details?.text || ''} (by ${by})`;

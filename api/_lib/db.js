@@ -20387,3 +20387,146 @@ export async function scanOutToday({ username = null, all = false } = {}) {
     undoMinutes: SCAN_OUT_UNDO_MINUTES,
   };
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * Move Shoe (docs/context/move-shoe.md): a pair is carried from one saved warehouse location to
+ * another. One scan = one small transaction, saved at once (no list to submit), and a
+ * `shoe_moves` row keeps who / when and everything the pair had before, so a wrong scan can be
+ * taken back exactly.
+ *
+ * WHERE a pair is, is one rule (ITEM_SITE_SQL): where it was last counted, else where it was
+ * received, else its shelf's location. A move writes the field that is deciding the answer
+ * today - `recount_site` when the pair has one, else `inbound_site` - so every screen that
+ * already reads a pair's location follows, with no second rule to keep in step.
+ * A shelf at ANOTHER location is no longer where the pair is: it comes off that shelf
+ * (In Stock -> Needs Shelf) and is shelved again at the new place. A shelf that already belongs
+ * to the destination is kept.
+ * ------------------------------------------------------------------------------------------- */
+export const MOVE_UNDO_MINUTES = 30;   // how long the person who scanned may take it back
+// A move changes where a pair is, never what it is: every status travels, except a pair that
+// has left the building and one the count closed as not found.
+const MOVE_REFUSED = {
+  sold: 'This pair is marked Sold. It is on its way out, not moving between locations: use Scan Out when it leaves.',
+  shipped: 'This pair is marked Shipped: our record says it already left. If it is in your hand, set it aside and tell a lead.',
+  used: 'This is an empty shoe box that was already used on a pair. It is not a pair of shoes.',
+  missing: 'This pair is marked Probably Sold. It is in your hand, so first bring it back into stock: scan it on Rescale Stock (or count it on the Recount), then move it.',
+};
+const MOVE_COLS = `id, item_id, vin, sku, size, name, from_site, to_site, prev_location_code, shelf_cleared, username, user_name, created_at, undone_at, undone_by`;
+const MOVE_ITEM_SQL = `
+  SELECT i.id, i.vin, i.name, i.sku, i.size, i.status, i.image_url, i.location_id, i.location_code,
+         nullif(i.recount_site, '') AS recount_site, nullif(i.inbound_site, '') AS inbound_site,
+         l.site_key AS shelf_site, b.kind
+    FROM items i LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN locations l ON l.id = i.location_id`;
+const siteOfRow = (it) => it.recount_site || it.inbound_site || it.shelf_site || null;
+
+/**
+ * Move one pair to `toSite` (a saved location key the caller has checked).
+ * -> { move, item, from, shelfCleared } | { notFound } | { refused: sentence } |
+ *    { already: true, item } (it is at that location already).
+ */
+export async function moveShoe({ vin, toSite, labels = {}, who }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [it] } = await client.query(`${MOVE_ITEM_SQL} WHERE i.vin = $1 FOR UPDATE OF i`, [vin]);
+    if (!it) { await client.query('ROLLBACK'); return { notFound: true }; }
+    if (it.kind === 'boxes') { await client.query('ROLLBACK'); return { refused: 'That sticker is on an empty shoe box, not on a pair of shoes.' }; }
+    if (MOVE_REFUSED[it.status]) { await client.query('ROLLBACK'); return { refused: MOVE_REFUSED[it.status], status: it.status }; }
+    const from = siteOfRow(it);
+    const shelfHere = it.location_id != null && it.shelf_site === toSite;   // its shelf is already at the destination
+    if (from === toSite && (it.location_id == null || shelfHere)) { await client.query('ROLLBACK'); return { already: true, item: it }; }
+    const clearShelf = it.location_id != null && !shelfHere;
+    const newStatus = clearShelf && it.status === 'in_stock' ? 'needs_shelf' : it.status;   // In Stock means on a shelf
+    await client.query(
+      `UPDATE items SET recount_site = CASE WHEN nullif(recount_site, '') IS NOT NULL THEN $2 ELSE recount_site END,
+              inbound_site = CASE WHEN nullif(recount_site, '') IS NULL THEN $2 ELSE inbound_site END,
+              location_id = CASE WHEN $3::boolean THEN NULL ELSE location_id END,
+              location_code = CASE WHEN $3::boolean THEN NULL ELSE location_code END,
+              status = $4, updated_at = now() WHERE id = $1`, [it.id, toSite, clearShelf, newStatus]);
+    const by = who?.name || who?.username || null;
+    await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'moved', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ from, to: toSite, fromLabel: labels[from] || null, toLabel: labels[toSite] || null,
+        ...(clearShelf ? { offShelf: it.location_code, statusFrom: it.status, status: newStatus } : {}) }), by]);
+    const { rows: [move] } = await client.query(
+      `INSERT INTO shoe_moves (item_id, vin, sku, size, name, from_site, to_site, prev_recount_site, prev_inbound_site,
+                               prev_location_id, prev_location_code, prev_status, shelf_cleared, username, user_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING ${MOVE_COLS}`,
+      [it.id, it.vin, it.sku, it.size, it.name, from, toSite, it.recount_site, it.inbound_site, it.location_id, it.location_code,
+        it.status, clearShelf, who?.username || null, who?.name || null]);
+    await client.query('COMMIT');
+    return { move, item: { ...it, status: newStatus }, from, shelfCleared: clearShelf ? it.location_code : null };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * Take a move back: the pair returns to the location, shelf and status it had. Only the LATEST
+ * move of a pair, only while the pair is still where that move put it, and for a non-admin only
+ * their own scan within MOVE_UNDO_MINUTES. A shelf that was deleted meanwhile is not put back
+ * (the pair returns to its location as Needs Shelf).
+ * -> { move, restored: site, shelf: code|null } | { missing } | { denied: sentence }
+ */
+export async function undoMoveShoe({ id, labels = {}, who, admin = false }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [mv] } = await client.query(
+      `SELECT m.*, (m.created_at < now() - ($2 || ' minutes')::interval) AS too_old FROM shoe_moves m WHERE m.id = $1 FOR UPDATE`, [id, String(MOVE_UNDO_MINUTES)]);
+    const deny = async (denied) => { await client.query('ROLLBACK'); return { denied }; };
+    if (!mv) { await client.query('ROLLBACK'); return { missing: true }; }
+    if (mv.undone_at) return deny('That move was already taken back.');
+    if (!admin && mv.username !== (who?.username || null)) return deny('Only the person who scanned this move, or an admin, can take it back.');
+    if (!admin && mv.too_old) return deny(`That move is more than ${MOVE_UNDO_MINUTES} minutes old. Ask an admin to take it back.`);
+    const { rows: [it] } = await client.query(`${MOVE_ITEM_SQL} WHERE i.id = $1 FOR UPDATE OF i`, [mv.item_id]);
+    if (!it) return deny('That pair is no longer in the system.');
+    const { rows: [newer] } = await client.query(`SELECT 1 FROM shoe_moves WHERE item_id = $1 AND id > $2 AND undone_at IS NULL LIMIT 1`, [mv.item_id, mv.id]);
+    if (newer) return deny('This pair was moved again after that scan. Take the newer move back first.');
+    if (siteOfRow(it) !== mv.to_site) return deny('This pair is not at that location any more (it was counted or moved since), so there is nothing to take back.');
+    if (['sold', 'shipped', 'missing', 'used'].includes(it.status)) return deny(`This pair is ${it.status === 'missing' ? 'Probably Sold' : it.status} now, so its move is not taken back.`);
+    // The shelf comes back only if the move took it off one, the pair has not been shelved
+    // since, and that shelf still exists.
+    let shelf = null;
+    if (mv.shelf_cleared && mv.prev_location_id != null && it.location_id == null) {
+      const { rows: [loc] } = await client.query(`SELECT id, code FROM locations WHERE id = $1`, [mv.prev_location_id]);
+      if (loc) shelf = loc;
+    }
+    const status = shelf && mv.prev_status === 'in_stock' && it.status === 'needs_shelf' ? 'in_stock' : it.status;
+    await client.query(
+      `UPDATE items SET recount_site = $2, inbound_site = $3,
+              location_id = CASE WHEN $4::bigint IS NOT NULL THEN $4::bigint ELSE location_id END,
+              location_code = CASE WHEN $4::bigint IS NOT NULL THEN $5 ELSE location_code END,
+              status = $6, updated_at = now() WHERE id = $1`,
+      [it.id, mv.prev_recount_site, mv.prev_inbound_site, shelf ? shelf.id : null, shelf ? shelf.code : null, status]);
+    const by = who?.name || who?.username || null;
+    await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'moved', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ undo: true, from: mv.to_site, to: mv.from_site, fromLabel: labels[mv.to_site] || null, toLabel: labels[mv.from_site] || null,
+        ...(shelf ? { backOnShelf: shelf.code } : {}) }), by]);
+    const { rows: [move] } = await client.query(`UPDATE shoe_moves SET undone_at = now(), undone_by = $2 WHERE id = $1 RETURNING ${MOVE_COLS}`, [mv.id, by]);
+    await client.query('COMMIT');
+    return { move, restored: mv.from_site, shelf: shelf ? shelf.code : null };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/** Today (EST) on the Move Shoe page: this person's moves (or everyone's), and totals by person and by destination. */
+export async function moveShoeToday({ username = null, all = false } = {}) {
+  const TODAY = `(created_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date`;
+  const [mine, people, sites] = await Promise.all([
+    rawQuery(`SELECT ${MOVE_COLS}, (created_at >= now() - ($3 || ' minutes')::interval) AS fresh
+                FROM shoe_moves WHERE ${TODAY} AND ($1::boolean OR username = $2) ORDER BY id DESC LIMIT 500`,
+      [all, username, String(MOVE_UNDO_MINUTES)]),
+    rawQuery(`SELECT coalesce(max(user_name), username, '—') AS who, username, count(*)::int AS pairs
+                FROM shoe_moves WHERE ${TODAY} AND undone_at IS NULL GROUP BY username ORDER BY 3 DESC`),
+    rawQuery(`SELECT to_site AS site, count(*)::int AS pairs FROM shoe_moves WHERE ${TODAY} AND undone_at IS NULL GROUP BY to_site ORDER BY 2 DESC`),
+  ]);
+  return {
+    mine: mine.map((r) => ({ ...r, id: Number(r.id) })), people, sites,
+    movedToday: people.reduce((n, p) => n + p.pairs, 0),
+    myToday: people.find((p) => p.username === username)?.pairs || 0,
+    undoMinutes: MOVE_UNDO_MINUTES,
+  };
+}

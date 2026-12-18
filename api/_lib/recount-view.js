@@ -26,10 +26,8 @@ export async function pendingOut(p, item = undefined) {
     token: p.token, state: p.state, vin: p.vin, site: p.site, siteLabel: await inboundSiteLabel(p.site),
     expiresAt: new Date(new Date(p.created_at).getTime() + RECOUNT_PENDING_MINUTES * 60_000).toISOString(),
     ...(it ? { item: pubItem(it) } : {}),
-    // The pair's shelf is on record at ANOTHER location than the one being counted at: the
-    // card says so, so a location left on the wrong value is caught at the first such pair.
-    ...(it?.location_id && it.shelf_site && it.shelf_site !== p.site
-      ? { shelfElsewhere: { site: it.shelf_site, siteLabel: await inboundSiteLabel(it.shelf_site), shelf: it.location_label || it.location_code || null } } : {}),
+    // (Until 2026-12-18 a card warned when the pair's SHELF was at another location. Shelving is
+    // retired: a shelf says nothing about where a pair is, so there is nothing to contradict.)
     ...(p.state === 'already' && it ? { counted: {
       at: it.recounted_at, by: it.recounted_by, site: it.recount_site || null,
       siteLabel: (await inboundSiteLabel(it.recount_site)) || null, sameSite: it.recount_site === p.site,

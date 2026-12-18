@@ -30,6 +30,7 @@ export function LocateShoe({ onHome, onSignOut }) {
   const [capped, setCapped] = useState(0);        // > 0 = the search stopped at this many pairs (more match)
   const [list, setList] = useState(null);         // { items, total } for the open location
   const [filter, setFilter] = useState('');
+  const [narrowed, setNarrowed] = useState('');   // the text the open list was last narrowed by
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showCam, setShowCam] = useState(false);
@@ -56,6 +57,7 @@ export function LocateShoe({ onHome, onSignOut }) {
       const offset = more ? (list?.items.length || 0) : 0;
       const d = await api.locationSiteItems(key, { limit: PAGE, offset, q: filterRef.current.trim() });
       if (seq !== listSeq.current || atRef.current !== key) return;   // a newer request, or another location, since
+      setNarrowed(filterRef.current.trim());
       setList((cur) => (more && cur ? { items: [...cur.items, ...d.items], total: d.total } : { items: d.items, total: d.total }));
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
     finally { if (seq === listSeq.current) setBusy(false); }
@@ -70,7 +72,7 @@ export function LocateShoe({ onHome, onSignOut }) {
     finally { setBusy(false); }
   }
   useEffect(() => { loadCounts(); if (q.trim()) runSearch(q); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setFilter(''); filterRef.current = ''; setList(null); if (at) loadList(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFilter(''); filterRef.current = ''; setNarrowed(''); setList(null); if (at) loadList(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
   // Live: the counts follow at once. An OPEN list is re-read only while it is on its first page
   // and not narrowed - a refresh under someone reading page 3 of a narrowed list would lose their place.
   const listRef = useRef(list); listRef.current = list;
@@ -112,7 +114,7 @@ export function LocateShoe({ onHome, onSignOut }) {
       <div className="card">
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); runSearch(input); }}>
           <input autoCapitalize="characters" autoCorrect="off" aria-label="Find a shoe" data-testid="locate-input"
-            placeholder="Find a shoe: scan a sticker, or type a style code or name" value={input} onChange={(e) => setInput(e.target.value)} />
+            placeholder="Find a shoe" value={input} onChange={(e) => setInput(e.target.value)} />
           <button className="btn primary">Locate</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera" aria-label="Scan with camera"><Icon name="camera" /></button>
           {results !== null && <button type="button" className="btn ghost" onClick={() => runSearch('')}>Clear</button>}
@@ -123,6 +125,7 @@ export function LocateShoe({ onHome, onSignOut }) {
           </Suspense>
         )}
         {error && <div className="error mt">{error}</div>}
+        {results === null && <p className="muted sm mt">Scan a sticker, or type a style code or part of the name, to see where each pair is.</p>}
 
         {results !== null && (
           <div className="mt loc-results" data-testid="locate-results">
@@ -194,7 +197,8 @@ export function LocateShoe({ onHome, onSignOut }) {
               <button type="button" className="loc-tile-body" onClick={() => setAt(UNKNOWN)}>
                 <span className="loc-tile-icon">?</span>
                 <span className="loc-tile-name">{UNKNOWN_LOCATION}</span>
-                <span className="loc-tile-sub">{unknownN == null ? '…' : `${unknownN.toLocaleString()} pair${unknownN === 1 ? '' : 's'}`}</span>
+                <span className="loc-tile-sub" data-testid="loc-tile-count">{unknownN == null ? '…' : `${unknownN.toLocaleString()} pair${unknownN === 1 ? '' : 's'}`}</span>
+                <span className="loc-tile-sub">no location on record yet</span>
               </button>
             </div>
             {unmatchedN > 0 && (
@@ -207,7 +211,7 @@ export function LocateShoe({ onHome, onSignOut }) {
               </div>
             )}
           </div>
-          <p className="muted sm mt"><b>{UNKNOWN_LOCATION}</b> = pairs we hold with nothing on record saying where they are. A pair gets its location when it is received, counted at the Recount, or moved with Move Shoe.</p>
+          <p className="muted sm mt"><b>{UNKNOWN_LOCATION}</b> = pairs we hold with nothing on record saying where they are. It is not a place: to find one, search the shoe above. A pair gets its location when it is received, counted at the Recount, or moved with Move Shoe.</p>
         </div>
       )}
 
@@ -217,6 +221,7 @@ export function LocateShoe({ onHome, onSignOut }) {
             <button type="button" className="btn ghost sm" onClick={() => setAt('')}>← All locations</button>
             <span className={`loc-chip ${at === UNKNOWN || at === UNMATCHED ? 'loc-chip--unknown' : 'loc-chip--site'}`} style={chip(at)}>{at !== UNKNOWN && at !== UNMATCHED && <Icon name="pin" />} {nameOf(at)}</span>
             <b data-testid="locate-total">{list ? `${list.total.toLocaleString()} pair${list.total === 1 ? '' : 's'}` : '…'}</b>
+            {list && narrowed && <span className="muted sm" data-testid="locate-narrowed">matching “{narrowed}”{(() => { const all = at === UNKNOWN ? unknownN : at === UNMATCHED ? unmatchedN : (counts?.sites || []).find((x) => x.key === at)?.total; return all != null ? ` · of ${all.toLocaleString()} here` : ''; })()}</span>}
           </div>
           <form className="searchrow mt" onSubmit={(e) => { e.preventDefault(); loadList(at); }}>
             <input aria-label="Narrow this list" placeholder="Narrow by sticker, style code or name" value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="locate-filter" />

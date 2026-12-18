@@ -86,6 +86,51 @@ test('In Stock is set like any other status: no shelf needed', async ({ request 
   expect((await item(2)).status).toBe('in_stock');
 });
 
+test('a Sold or Shipped pair comes back only with a written reason; bulk still refuses', async ({ request }) => {
+  const ev = (data) => request.post('/api/items/event', { headers: auth(WH), data });
+  let r = await ev({ vin: V(5), type: 'status_change', details: { status: 'in_stock' } });
+  expect(r.status()).toBe(409);
+  expect((await r.json()).needReason).toBe(true);
+  expect((await item(5)).status).toBe('sold');
+  r = await ev({ vin: V(5), type: 'status_change', details: { status: 'in_stock', note: '   ' } });
+  expect(r.status()).toBe(409);
+  // Bulk status has never allowed it, with or without a reason.
+  r = await request.post('/api/items/bulk-status', { headers: auth(WH), data: { vins: [V(5)], status: 'in_stock' } });
+  expect(r.status()).toBe(409);
+  // sold → shipped is not "coming back": no reason asked.
+  r = await ev({ vin: V(5), type: 'status_change', details: { status: 'shipped' } });
+  expect(r.status(), await r.text()).toBe(200);
+  // With a reason it goes through, and the reason is on the pair's history.
+  r = await ev({ vin: V(5), type: 'status_change', details: { status: 'returned', note: 'customer return, order 24-1' } });
+  expect(r.status(), await r.text()).toBe(200);
+  expect((await item(5)).status).toBe('returned');
+  const [h] = await q(`SELECT details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.type = 'status_change' ORDER BY e.id DESC LIMIT 1`, [V(5)]);
+  expect(h.details.note).toBe('customer return, order 24-1');
+  await q(`UPDATE items SET status = 'sold' WHERE vin = $1`, [V(5)]);   // as the tests below expect it
+});
+
+test('Unknown location: the server rule and the screen rule agree for every status', async () => {
+  const { locationUnknown } = await import('../src/lib/inboundSites.js');
+  const { UNKNOWN_SITE_SQL } = await import('../api/_lib/db.js');
+  const statuses = ['needs_shelf', 'in_stock', 'pre_sold', 'no_box', 'returned', 'issue', 'box_swap', 'Custom Tag', 'sold', 'shipped', 'missing', 'used'];
+  for (const status of statuses) for (const [recount, inbound] of [[null, null], ['', ''], [null, 'manheim'], ['up_to_hill', null], ['up_to_hill', 'manheim']]) {
+    const [{ u }] = await q(`SELECT ${UNKNOWN_SITE_SQL} AS u FROM (SELECT $1::text AS status, $2::text AS recount_site, $3::text AS inbound_site) i`, [status, recount, inbound]);
+    expect(u, `${status} / ${recount} / ${inbound}`).toBe(locationUnknown({ status, recount_site: recount, inbound_site: inbound }));
+  }
+});
+
+test('narrowing a location list takes any text literally (%, _, a backslash, a quote)', async ({ request }) => {
+  for (const term of ['%', '_', '\\', "'", "'; DROP TABLE items; --", '%%%_', `${SKU}%`]) {
+    const r = await request.get(`/api/locations/items?site=__unknown&q=${encodeURIComponent(term)}`, { headers: auth(WH) });
+    expect(r.status(), term).toBe(200);
+    const d = await r.json();
+    expect(d.items.every((x) => `${x.vin} ${x.sku} ${x.name}`.includes(term)), term).toBe(true);   // a wildcard is a character, not "everything"
+  }
+  const all = await get(request, `/api/locations/items?site=__unknown&q=${SKU}`);
+  expect(all.total).toBe(3);
+  expect((await q('SELECT count(*)::int AS n FROM items WHERE batch_id = $1', [batchId]))[0].n).toBe(6);
+});
+
 test('Locate Shoe: counts and lists per location, Unknown location, search', async ({ request, page }) => {
   const c = await get(request, '/api/locations?counts=1');
   expect(c.sites.map((s) => s.key)).toEqual(expect.arrayContaining(['manheim', 'up_to_hill', 'kreadys_farm']));
@@ -105,6 +150,7 @@ test('Locate Shoe: counts and lists per location, Unknown location, search', asy
   const tiles = page.getByTestId('locate-tiles');
   await expect(tiles.locator('[data-site="manheim"]')).toContainText('Manheim (Main)');
   await expect(tiles.locator('[data-site="__unknown"]')).toContainText('Unknown location');
+  await expect(tiles.locator('[data-site="__unknown"]')).toContainText('no location on record yet');
   await expect(page.locator('.app')).not.toContainText(/shelf|shelve|bulk add/i);
 
   await tiles.locator('[data-site="__unknown"] .loc-tile-body').click();
@@ -113,6 +159,8 @@ test('Locate Shoe: counts and lists per location, Unknown location, search', asy
   await page.getByTestId('locate-filter').fill(SKU);
   await page.getByTestId('locate-filter').press('Enter');
   await expect(page.getByTestId('locate-total')).toHaveText('3 pairs');
+  await expect(page.getByTestId('locate-narrowed')).toContainText(`matching “${SKU}”`);
+  await expect(page.getByTestId('locate-narrowed')).toContainText('here');
   await expect(list.locator('.loc-item')).toHaveCount(3);
   await expect(list.locator('.loc-item').first()).toContainText(NAME);
   await list.getByRole('button', { name: '← All locations' }).click();

@@ -1215,7 +1215,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       <div className="card">
         {/* One box: scan a VIN (gun or camera) to open it, or type to search. */}
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-          <input ref={searchRef} placeholder="Scan a VIN or shelf — or search by keywords: name, SKU, UPC, shelf, batch, tracking #…" value={q}
+          <input ref={searchRef} placeholder="Scan a sticker — or search by keywords: name, SKU, UPC, batch, tracking #…" value={q}
             onChange={(e) => setQ(e.target.value)} autoCapitalize="characters" />
           <button className="btn primary" disabled={loading}>Go</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}</button>

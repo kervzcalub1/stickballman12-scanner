@@ -2,7 +2,7 @@
 // Adds a history event to an item (status change, note, or issue).
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { getItemByVin, addItemEvent, dbConfigured, inboundHoldsByVin, inboundHoldMessage } from '../_lib/db.js';
-import { normalizeStatus } from '../_lib/statuses.js';
+import { isTerminalStatus, normalizeStatus } from '../_lib/statuses.js';
 
 const TYPES = ['status_change', 'note', 'issue', 'moved'];
 
@@ -39,6 +39,14 @@ export default async function handler(req, res) {
     // outright now that In Stock needs no shelf.
     if (type === 'status_change' && found.item.status === 'used' && details.status !== 'used')
       return send(res, 409, { ok: false, error: 'This empty shoe box was already used on a pair. It cannot go back into stock.' });
+    // A Sold or Shipped pair coming BACK into stock (a return, or a wrong mark): this page is
+    // the one way to do it by hand, so it must be deliberate and on the record - a reason is
+    // required and lands in the pair's history. (Bulk status refuses it outright.) Until
+    // 2026-12-18 "In Stock" also needed a shelf, which hid how open this was.
+    if (type === 'status_change' && isTerminalStatus(found.item.status) && found.item.status !== 'used'
+        && !isTerminalStatus(details.status) && !String(details.note || '').trim())
+      return send(res, 409, { ok: false, needReason: true,
+        error: `This pair is marked ${found.item.status === 'sold' ? 'Sold' : 'Shipped'}. To bring it back into stock, write why in the reason box (for example “customer return”), then save.` });
     // Held by an open inbound issue: only its case moves it (a note is still fine).
     if (type === 'status_change') {
       const holds = await inboundHoldsByVin([found.item.vin]);

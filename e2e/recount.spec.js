@@ -565,18 +565,16 @@ test('sold is not counted; shipped and not-in-the-system stickers ask for a new 
   await expect(page.locator('.rcn-flash--err')).toContainText(/No need to scan the shelf|Scan the sticker \(VIN\) on the pair/);
 });
 
-test('a pair whose shelf is on file at another location says so before it is counted', async ({ page, request }) => {
+test('an old shelf on file at another location is no longer a warning: a shelf does not say where a pair is', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   await loginAs(page, 'warehouse');
   await open(page, 'manheim');
-  await scan(page, V(13));
-  const warn = page.getByTestId('rcn-shelf-elsewhere');
-  await expect(warn).toContainText('Kready');
-  await expect(warn).toContainText('Manheim (Main)');
+  await scan(page, V(13));   // its old shelf is at Kready's Farm
+  await expect(page.getByRole('button', { name: /Same shoe, same size/ })).toBeVisible();
+  await expect(page.getByTestId('rcn-shelf-elsewhere')).toHaveCount(0);
   await page.getByRole('button', { name: /Cancel — this pair is not counted/ }).click();
   expect((await item(V(13))).recount_id).toBeNull();
-  // A pair on a shelf at the SAME location carries no warning.
-  const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'kreadys_farm' });
+  const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'manheim' });
   expect(same.state).toBe('check'); expect(same.shelfElsewhere).toBeUndefined();
   await call(request, WH, { action: 'skip', token: same.token });
 });

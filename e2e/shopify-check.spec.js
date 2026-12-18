@@ -48,7 +48,7 @@ test('the button on a SKU row opens a live Shopify check', async ({ page }) => {
   }, SKU);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
 
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   const row = page.locator('.inv-trow, .dcard').filter({ hasText: SKU }).first();
   await row.getByRole('button', { name: '🛍 Shopify', exact: true }).click();

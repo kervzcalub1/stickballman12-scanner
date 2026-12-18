@@ -2233,7 +2233,8 @@ function searchTokens(q) {
 export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, site = null, limit = 2000 }) {
   // "In Stock" is every pair we hold: the stored keys `in_stock` and `needs_shelf` read the same
   // since shelving was retired (they become one key at the status migration).
-  const statuses = status === 'in_stock' || status === 'needs_shelf' ? ['in_stock', 'needs_shelf'] : status ? [status] : null;
+  // (`needs_shelf` asked for by name - the old Shelve page's own list - is matched exactly.)
+  const statuses = status === 'in_stock' ? ['in_stock', 'needs_shelf'] : status ? [status] : null;
   // `site`: a saved location key, or '__unknown' = held with no location on record.
   const siteUnknown = site === '__unknown';
   const siteKey = site && !siteUnknown ? site : null;
@@ -19825,12 +19826,8 @@ export async function recountProgress(rc, username = null) {
   ]);
   const bySite = sites.map((r) => ({ ...r, new_stock: r.pairs - r.old_stock }));
   const oldStock = bySite.reduce((n, r) => n + r.old_stock, 0);
-  // Counted at one location while the shelf on file belongs to another: either the counter
-  // had the wrong location picked, or the pair moved and its shelf is stale. Never silent.
-  const [{ n: shelfElsewhere }] = await rawQuery(`
-    SELECT count(*)::int AS n FROM items i JOIN locations l ON l.id = i.location_id
-     WHERE i.recount_id = $1 AND i.status NOT IN ('sold','shipped','used')
-       AND l.site_key IS NOT NULL AND nullif(i.recount_site, '') IS NOT NULL AND l.site_key <> i.recount_site`, [rc.id]);
+  // (The "counted at one location, shelf on file at another" count went with shelving, 2026-12-18.)
+  const shelfElsewhere = 0;
   return {
     counted: tot.counted, remaining: tot.remaining, shelf_elsewhere: shelfElsewhere, ...scans,
     old_stock: oldStock, new_stock: tot.counted - oldStock,

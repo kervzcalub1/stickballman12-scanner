@@ -28,9 +28,49 @@ Stock** list and corrects the listings. So nothing is turned away for how it fir
   Inventory) **wearing the sticker it already has** — no VIN is minted and no label printed for
   it. One at a time: another 1ID is refused until the box is scanned or **Skip this 1ID** is
   pressed. Leaves a `scan_failures` row (`rescale_unknown_vin`).
-- **Still refused:** Sold / Shipped / Used (a sold pair waiting to ship sits in the building;
-  putting it back in stock is how a pair gets sold twice), a pair held by an inbound issue.
+- **A Sold or Shipped pair is accepted too (owner, same day):** if its sticker is scanned the
+  pair is in a hand — a customer return. It comes back as **Returned** (`rescanRow`, changeable
+  on the row) and the row says "Was Sold — back in stock as a return. Remove it if this pair is
+  on its way out to a customer" (`cameBack`), because a sold pair waiting to ship also sits in
+  the building. Selling it had already cleared its store ticks, so PH re-lists it.
+- **Still refused:** a used-up empty box (`used`), a pair held by an inbound issue. And a
+  rescale can never SET Sold / Shipped — that is Scan Out.
 - E2E: `e2e/rescale-stock.spec.js`, `e2e/existing-stock.spec.js`.
+
+### Box barcode, then 1ID (owner, 2026-12-19)
+The floor scans the **barcode on the box first, then the 1ID**. The barcode says what the box
+really is (a UPC names one shoe + size); the 1ID says what our record holds. Plan the owner
+approved: `~/Downloads/Rescale Stock - barcode then 1ID plan 2026-12-18.pdf`.
+- **Held box** (`heldBox` in `Receiving.jsx`, `rescaleScan`): a UPC scanned on Rescale Stock is
+  looked up (`upc-search`) and HELD, not added. The banner (`data-held-box`) waits for the 1ID.
+  A second barcode (or a typed SKU) while one is held is refused, never guessed — a forgotten
+  1ID scan used to add a pair that does not exist. **This pair has no 1ID** = today's new stock
+  (VIN minted, label printed). **Skip this box** drops it. Finish is refused while a box is held.
+- **The 1ID arrives** → `boxCheck(item, box)` in `src/lib/rescale.js` (pure, unit-tested in the
+  spec): `match` (the very UPC on record, or the catalogue's SKU + size equal ours — any of a
+  re-released shoe's codes, and `original_sku/size` for GS received as men's), `mismatch`,
+  or `unread` (catalogue can't say what the barcode is, or gives no size: nothing is claimed).
+  Sizes compare through `normalizeSize`, so `9` ≠ `9W`.
+- **Mismatch = a red row the scanner fixes on the spot** (never sent to PH as a problem;
+  Finish is refused while one is red): **Scan again** removes the row, nothing changes;
+  **Box is right, fix the record** marks the row `fixed`. At Finish the unit carries
+  `fix: { sku, size, upc, product }` → `applyBoxFix` (`api/_lib/rescale.js`) → the same
+  `setItemsSku` / `setItemsSize` the Inventory page uses (history lines, GI/price cleared on an
+  unlisted pair), then the box's UPC is stamped. **The 1ID never changes.** The `rescaled`
+  event keeps `details.fix = { sku_from, sku_to, size_from, size_to, listed, cost_check? }`.
+- **PH sees what was fixed, not a problem:** `phListItems` (rescale branch) returns
+  `rescale_fix` from the latest rescaled event; the Rescale tab shows a "Record fixed at
+  rescale" strip (`data-rescale-fixed`) — was / now, "was listed under the old one" — until
+  the pair is marked Restocked.
+- **Cost:** stays with the 1ID. A fix that changes the SHOE sets `cost_check` on the event and
+  says so in the history note and on PH's strip. **Not built:** a list of those on the Costs
+  page (no column for it; find the pair there by its 1ID).
+- **A match fills a blank UPC** (`unit.upc`): only when the pair has none on record.
+- **Unknown 1ID after a barcode** = a new pair from that barcode wearing that 1ID, no prompt
+  (the worn-VIN path below, entered with the barcode already in hand). 1ID first with no
+  barcode still works: a known pair is accepted as "Barcode not checked"; an unknown one asks
+  for the barcode as before.
+- Mismatches are logged to `scan_failures` (`rescale_box_mismatch`).
 
 ### Rescale by 1ID on the warehouse screen (`/rescale`, 2026-12-17)
 Until December every rescale was a box-barcode scan (new stock → batch commit, a fresh VIN).
@@ -44,8 +84,8 @@ things changed, all in `Receiving mode='rescale'` + `src/lib/rescale.js` + `api/
 - **"Set every pair to…"** above the list fills every row in one tap; a row can still be changed
   on its own afterwards. **Sold / Shipped / Used are not offered** and the server refuses them
   as a rescale target — a pair that leaves goes through Scan Out.
-- **A pair that can't be rescaled is refused AT THE SCAN** with what to do (`rescanRefusal`: sold,
-  shipped, used, in-store, old stock `existing`), and leaves a `scan_failures` row
+- **A pair that can't be rescaled is refused AT THE SCAN** with what to do (`rescanRefusal`: since
+  2026-12-18 only a used-up empty box; it was sold, shipped, used, in-store, old stock `existing`), and leaves a `scan_failures` row
   (`rescale_refused`, screen `rescale`). It used to be accepted and only refused at Finish.
 - **Finish sends the list to `POST /api/items/rescale-bulk`** `{ units:[{vin,status}], reason }` →
   `{ done, failed:[{vin,error}] }`, 100 pairs a request (server max 200). Each pair is tried on

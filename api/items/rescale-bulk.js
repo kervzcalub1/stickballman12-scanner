@@ -1,4 +1,6 @@
-// POST /api/items/rescale-bulk  { units: [{ vin, status }], reason }
+// POST /api/items/rescale-bulk  { units: [{ vin, status, fix?, upc? }], reason }
+//   fix = { sku, size, upc, product } — "Box is right, fix the record" (api/_lib/rescale.js)
+//   upc = the barcode read off a box that MATCHED: fills a blank UPC, never replaces one
 //   ->  { ok, done: [vin], failed: [{ vin, error }] }
 // The Rescale wizard's Finish: every 1ID scanned in the session, in ONE request.
 // It used to be one items/rescale call per pair, one after another — a long list ran
@@ -36,7 +38,7 @@ export default async function handler(req, res) {
     if (seen.has(vin)) continue;          // the same sticker twice in one list = one rescale
     seen.add(vin);
     try {
-      const r = await rescaleOne({ vin, status: u?.status, reason, createdBy });
+      const r = await rescaleOne({ vin, status: u?.status, reason, createdBy, fix: u?.fix || null, upc: u?.upc || null });
       if (r.ok) done.push(r.vin); else failed.push({ vin: r.vin, error: r.error });
     } catch (e) {
       console.error('[items/rescale-bulk]', vin, e.message);

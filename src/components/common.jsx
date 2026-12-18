@@ -898,7 +898,8 @@ export function ShelfLabelSheet({ locations, onClose }) {
 // unit lines — so there is nothing to count down. Every pair passed in goes, the whole list
 // is shown, and "newest first" is not applied: when a box was received twice, WHICH sticker
 // is not on a shoe is the entire question, and only a person holding the pairs knows.
-export function RemoveUnitsModal({ title, sku, units, exact = false, onClose, onDone }) {
+// `single` (pair's own page, 2026-12-19): one pair, opened by its 1ID — nothing was ticked, so say that.
+export function RemoveUnitsModal({ title, sku, units, exact = false, single = false, onClose, onDone }) {
   const sizes = React.useMemo(() => {
     const m = new Map();
     for (const u of units || []) {
@@ -960,7 +961,7 @@ export function RemoveUnitsModal({ title, sku, units, exact = false, onClose, on
 
         {exact && (
           <div className="rm-doomed rm-exact">
-            <div className="muted sm">Only the {doomed.length} pair{doomed.length === 1 ? '' : 's'} you ticked will be deleted. Check the VINs against the stickers:</div>
+            <div className="muted sm">{single ? 'Only this pair will be deleted. Check the VIN against the sticker:' : <>Only the {doomed.length} pair{doomed.length === 1 ? '' : 's'} you ticked will be deleted. Check the VINs against the stickers:</>}</div>
             <ul>
               {doomed.map((u) => (
                 <li key={u.vin}>

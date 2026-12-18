@@ -278,6 +278,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   // almost always "where are the 7Ws". Picking the same chip again clears it.
   const [sizePick, setSizePick] = useState({});
   const [removing, setRemoving] = useState(null); // { title, sku, units } — remove-pairs modal
+  const [unsell, setUnsell] = useState(null);     // 🚫 Not sellable: the pairs being marked, or null (declared here — the detail live re-read below pauses on it)
   const [hist, setHist] = useState({}); // vin -> { loading, events, error } (lazily loaded)
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkStatusSel, setBulkStatusSel] = useState('needs_shelf');
@@ -474,7 +475,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     if (!v) return;
     const d = await api.itemLookup(v);
     setDetail((cur) => (cur?.item?.vin !== v || JSON.stringify(cur) === JSON.stringify(d) ? cur : d));
-  }, { mount: false, paused: mode !== 'detail' || !detail?.item?.vin || !!detailStatusDraft || busy || skuEdit || sizeEdit });
+  }, { mount: false, paused: mode !== 'detail' || !detail?.item?.vin || !!detailStatusDraft || busy || skuEdit || sizeEdit || !!removing || !!unsell });
   useEffect(() => {
     let cancelled = false;
     api.suppliers()
@@ -647,14 +648,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   // 🚫 Not sellable (inbound-issues.md): the pair stays in inventory — still counted as
   // received on its PO, so reconciliation does not move — but is held off listing, and PH
   // gets a case to claim it with. The other choice here, Remove pairs, DELETES it.
-  const [unsell, setUnsell] = useState(null);       // the pairs being marked, or null
   async function markUnsellable(units, note) {
     const r = await api.markNotSellable(units.map((u) => u.vin), note);
     const good = (r.results || []).filter((x) => x.ok);
     const bad = (r.results || []).filter((x) => !x.ok);
     setNotice(`${good.length} pair${good.length === 1 ? '' : 's'} marked NOT sellable${good.length ? ` (case ${good.map((x) => `#${x.caseId}`).join(', ')}) — held off listing, PH was told` : ''}.`
       + (bad.length ? ` Not marked: ${bad.map((x) => `${x.vin} — ${x.error}`).join('; ')}.` : ''));
-    setUnsell(null); setSel(new Set()); load();
+    setUnsell(null); setSel(new Set());
+    // Marked from the pair's own page: stay on it and show its new state (held, with the case).
+    if (mode === 'detail' && detail?.item?.vin) openDetail(detail.item.vin); else load();
   }
   const unsellModal = unsell && (
           <FormModal title={`Mark ${unsell.length === 1 ? unsell[0].vin : `${unsell.length} pairs`} NOT sellable`}
@@ -671,7 +673,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const kept = res?.blocked?.length || 0;
     setNotice(`${gone} pair${gone === 1 ? '' : 's'} removed${kept ? ` — ${kept} refused (already sold/shipped)` : ''}.`);
     setSel(new Set());
-    load();
+    // Removed from the pair's own page: that pair no longer exists, so go back to the list
+    // (which reloads). If the server refused it (sold/shipped), stay and show why.
+    if (mode === 'detail' && gone) backToList(); else load();
   }
 
   // Report: bulk status change over the selected VINs.
@@ -897,7 +901,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             }} />
         )}
         {sticker ? <StickerResult info={sticker} onOpenItem={openDetail} />
-          : !detail ? <p className="muted">Loading…</p> : (
+          : !detail ? (error
+            ? <p className="muted">There is no pair with this 1ID in inventory. If it was removed, it is filed under Deleted. Use ← Back to list to keep working.</p>
+            : <p className="muted">Loading…</p>) : (
           <>
             <div className="card result">
               <div className="result-grid">
@@ -1004,6 +1010,35 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               </>)}
 
               <div className="send"><button className="btn ghost wide" onClick={() => setLabels([{ vin: it.vin, sku: it.sku, size: it.size, name: it.name, upc: it.upc, colorway: it.colorway, gender: it.gender, withBox: it.with_box }])}><Icon name="print" /> Print this label</button></div>
+              {/* The same two choices the list gives for a row, for someone who got here by
+                  scanning the sticker: Remove DELETES this pair (filed under Deleted); Not
+                  sellable KEEPS it, held off listing, with a case for PH. Not for a pair
+                  that is already sold or shipped — the server refuses those. */}
+              {it.status !== 'sold' && it.status !== 'shipped' && (
+                <div className="send detail-pair-actions">
+                  <button className="btn ghost danger" title="Deletes this pair and files it under Deleted"
+                    onClick={() => setRemoving({ title: `${it.name || it.sku || 'This pair'} · ${it.vin}`, sku: it.sku, units: [it], exact: true, single: true })}>
+                    Remove this pair…
+                  </button>
+                  {/* Not sellable opens a claim against a supplier delivery, so the server only
+                      takes it for a received pair (inbound-issues/unsellable.js) — say so here
+                      rather than let someone fill the form and be refused. */}
+                  {(it.batch_id && (!it.kind || it.kind === 'receiving')) ? (
+                    <button className="btn ghost inv-unsell" title="Keeps the pair in inventory (still counted as received on its PO) but holds it off listing and opens a case for the PH team"
+                      onClick={() => setUnsell([it])}>
+                      🚫 Not sellable…
+                    </button>
+                  ) : (
+                    <button className="btn ghost inv-unsell" disabled title="Not sellable is only for pairs received from a supplier delivery. This pair is in-store, existing stock, rescale or has no batch — use Remove this pair instead.">
+                      🚫 Not sellable — supplier deliveries only
+                    </button>
+                  )}
+                  {/* A `title` cannot be read on a phone, so the reason is on the page too. */}
+                  {!(it.batch_id && (!it.kind || it.kind === 'receiving')) && (
+                    <p className="muted sm detail-pair-why">Not sellable is only for pairs received from a supplier delivery. To take this pair out of inventory, use Remove this pair.</p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="card">

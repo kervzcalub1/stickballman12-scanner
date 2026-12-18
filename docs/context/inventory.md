@@ -317,6 +317,13 @@ The pick list, the PH grid, Inbound Issues and the Recount card show no shelf at
   here**. On success the list refreshes so moved units show their shelf chip.
 
 ## Removing pairs (miscount fix) + the Deleted archive
+- **On the pair's own page** (detail view, reached by scanning / opening a 1ID — also on
+  `/ph/inventory`): **Remove this pair…** (the same modal in `exact` mode with just this VIN;
+  on success the page returns to the list, because the pair no longer exists) and
+  **🚫 Not sellable…** (same `unsellModal`; the page stays on the pair and reloads it). Both
+  are hidden for a `sold` / `shipped` pair; Not sellable is shown disabled ("supplier
+  deliveries only") for an in-store / existing / rescale pair or one with no batch, which the endpoint refuses
+  (`!it.batch_id || !isDelivery(it.kind)`). The detail live re-read is paused while either modal is open. Guarded by `e2e/inventory-detail-remove.spec.js`.
 - **"Remove pairs…"** on an Inventory group (and **"Remove…"** on a PH New Inventory
   row — `ph-report.md`) opens the shared `RemoveUnitsModal` (`components/common.jsx`).
   Both pages use the same component so the two teams never see different behaviour.

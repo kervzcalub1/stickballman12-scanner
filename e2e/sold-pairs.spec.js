@@ -60,7 +60,9 @@ test.describe('Shopify orders → sold pairs', () => {
 test.describe('which of our pairs is shown', () => {
   const sold = (size, more = {}) => ({ order: '#1', channel: 'GOAT', orderedAt: '2026-12-10T10:00:00Z', shipped: false, name: 'Dunk (AA1111-001)', sku: 'AA1111-001', size, ...more });
 
-  test('on a shelf first, then the oldest inbound; never the same pair twice', () => {
+  // (Until 2026-12-18 a pair "on a shelf" came first. Shelving is retired: every held pair is the
+  // same status, so the rule is simply the oldest inbound first.)
+  test('the oldest inbound first, whichever key it is stored under; never the same pair twice', () => {
     const items = [
       item('V-NEW-SHELF', 'AA1111-001', '10', { created_at: '2026-11-20T15:00:00Z' }),
       item('V-OLD-FLOOR', 'AA1111-001', '10', { status: 'needs_shelf', location_code: null, created_at: '2026-10-01T15:00:00Z' }),
@@ -68,8 +70,8 @@ test.describe('which of our pairs is shown', () => {
       item('V-OTHER', 'AA1111-001', '11'),
     ];
     const rows = matchSold([sold('10'), sold('10'), sold('10'), sold('10')], items);
-    expect(rows.map((r) => r.vin)).toEqual(['V-OLD-SHELF', 'V-NEW-SHELF', 'V-OLD-FLOOR', '']);
-    expect(rows[0]).toMatchObject({ inboundedBy: 'Brent', inboundedAt: '2026-11-02T15:00:00Z', shelf: 'MNH-WH-A1-01', onHand: 3, found: 'here', batch: 'B-1', supplier: 'Joey' });
+    expect(rows.map((r) => r.vin)).toEqual(['V-OLD-FLOOR', 'V-OLD-SHELF', 'V-NEW-SHELF', '']);
+    expect(rows[1]).toMatchObject({ inboundedBy: 'Brent', inboundedAt: '2026-11-02T15:00:00Z', shelf: 'MNH-WH-A1-01', onHand: 3, found: 'here', batch: 'B-1', supplier: 'Joey' });
     expect(rows[3]).toMatchObject({ found: 'taken', onHand: 3 });
     // The oldest and latest inbound on record for the SKU + size are on every row, the unmatched one too.
     for (const r of rows) expect(r).toMatchObject({ oldestAt: '2026-10-01T15:00:00Z', oldestBy: 'Emma', latestAt: '2026-11-20T15:00:00Z', latestBy: 'Emma', records: 3 });

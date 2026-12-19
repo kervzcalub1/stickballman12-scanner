@@ -397,7 +397,7 @@ export const api = {
   locationList: (p = {}) => get(`/api/locations?${new URLSearchParams(Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== ''))).toString()}`),
   locationItems: (id) => get(`/api/locations/items?id=${encodeURIComponent(id)}`),
   // A saved location's pairs that are on none of its shelves ('__none' = a key nobody saved). Paged.
-  locationSiteItems: (site, { limit = 100, offset = 0 } = {}) => get(`/api/locations/items?site=${encodeURIComponent(site)}&limit=${limit}&offset=${offset}`),
+  locationSiteItems: (site, { limit = 100, offset = 0, q = '' } = {}) => get(`/api/locations/items?site=${encodeURIComponent(site)}&limit=${limit}&offset=${offset}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   // Count Existing Stock → Counted old stock, and its check against Shopify (existing-stock.md).
   existingStockList: (p = {}) => get(`/api/existing-stock/list?${new URLSearchParams(Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== ''))).toString()}`),
   existingCheckStart: (payload) => post('/api/existing-stock/check', payload),
@@ -784,6 +784,10 @@ export const api = {
   scanOutToday: (all = false) => get(`/api/scan-out${all ? '?all=1' : ''}`),
   scanOut: (vin) => post('/api/scan-out', { vin }),
   scanOutUndo: (id) => post('/api/scan-out', { undo: id }),
+  // Move Shoe: carry a pair to another saved location (saved per scan, with Undo).
+  moveShoeToday: (all = false) => get(`/api/move-shoe${all ? '?all=1' : ''}`),
+  moveShoe: (vin, site) => post('/api/move-shoe', { vin, site }),
+  moveShoeUndo: (id) => post('/api/move-shoe', { undo: id }),
   // Remove pairs outright (miscount fix). Archived to deleted_items first; the
   // server refuses sold/shipped and returns them as `blocked`.
   deleteItems: (vins, reason) => post('/api/items/delete', { vins, reason }),

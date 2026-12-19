@@ -683,11 +683,25 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     const id = setTimeout(() => {
       // Box mode adds a box to an EXISTING batch — that batch's own boxes aren't "before".
       api.checkTracking(t, batchContext?.id || null)
-        .then(({ exists, batchCode, batchId, supplier }) => { if (!cancelled) setDupBatch(exists ? { code: batchCode, id: batchId, supplier } : null); })
+        .then(({ exists, batchCode, batchId, supplier, waitingBox, poCode }) => { if (!cancelled) setDupBatch(exists ? { code: batchCode, id: batchId, supplier, waitingBox: waitingBox ?? null, poCode: poCode || null } : null); })
         .catch(() => { /* ignore — warning is best-effort */ });
     }, 500);
     return () => { cancelled = true; clearTimeout(id); };
   }, [header.tracking, isRescale]);
+
+  // "Receive against PO-…" on the waiting-box warning: the same switch the PO suggestion
+  // offers, still there after somebody tapped "No, plain receive" on it.
+  const [dupOpening, setDupOpening] = useState(false);
+  async function openDupPo() {
+    setDupOpening(true); setError('');
+    try {
+      const data = await api.poLookup(String(header.tracking || '').trim());
+      if (data?.po) { applyPo(data); setPoSuggest(null); } else setError('Could not open that purchase order — use “Receive against a purchase order” above.');
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      setError('Could not open that purchase order — use “Receive against a purchase order” above.');
+    } finally { setDupOpening(false); }
+  }
 
   // --- In-receiving multi-box builder (Feature 7 UX) ------------------------
   // When "Boxes expected" > 1, the box list renders INLINE on step 1 (the main
@@ -778,7 +792,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     const id = setTimeout(() => {
       for (const k of todo) {
         api.checkTracking(k, activeBatch?.id)
-          .then((r) => setSlotDup((m) => ({ ...m, [k]: r.exists ? { code: r.batchCode, supplier: r.supplier } : null })))
+          .then((r) => setSlotDup((m) => ({ ...m, [k]: r.exists ? { code: r.batchCode, supplier: r.supplier, waitingBox: r.waitingBox ?? null, poCode: r.poCode || null } : null })))
           .catch(() => { /* best-effort, like the header check */ });
       }
     }, 500);
@@ -800,6 +814,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     const twin = boxSlots.findIndex((s, j) => j !== i && slotKey(s.tracking) === k);
     if (twin >= 0) return `Same tracking number as box ${Number(boxSlots[twin].boxNumber) || twin + 1} — two packages under one number. It will be logged.`;
     const d = slotDup[k];
+    // A box of another batch that is still WAITING (nothing received on it): not a
+    // duplicate yet — it becomes one if it is received here.
+    if (d && d.waitingBox != null) return `This is box ${d.waitingBox} of ${d.poCode || d.code}${d.poCode ? `, open in ${d.code}` : ''} and it has not been received yet. Receive it there — receiving it here makes a second batch the ${d.poCode ? 'order' : 'first one'} cannot see.`;
     if (d) return `Already received in ${d.code}${d.supplier ? ` (${d.supplier})` : ''}. You can still receive it — it will be logged as a duplicate.`;
     return null;
   };
@@ -3525,8 +3542,23 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                       )}
                     </label>
                   )}
-                  {!noShipment && !isMultiBoxNew && dupBatch && (
-                    <div className="batch-form-wide dup-warn">
+                  {/* The number is a box that is still WAITING in another batch (a PO's label,
+                      opened but nothing received on it). "Already received" was wrong there
+                      and gave no next step: 2026-12-18 such a box was received a second
+                      way, as a plain batch its order could not see. */}
+                  {!noShipment && !isMultiBoxNew && dupBatch && dupBatch.waitingBox != null && (
+                    <div className="batch-form-wide dup-warn" data-dup-waiting>
+                      ⚠ This tracking number is <b>box {dupBatch.waitingBox}</b> of <b>{dupBatch.poCode || dupBatch.code}</b>{dupBatch.poCode ? <>, open in <b>{dupBatch.code}</b></> : null}{dupBatch.supplier ? ` (${dupBatch.supplier})` : ''}. It has <b>not been received yet</b>. Receive it there, so the pairs count on that {dupBatch.poCode ? 'order' : 'batch'}. A plain receive here makes a second batch {dupBatch.poCode ? 'the order' : 'it'} cannot see.
+                      {dupBatch.poCode && !receivingPo && (
+                        <div className="dup-warn-acts">
+                          <button type="button" className="btn sm primary" data-dup-open-po disabled={dupOpening}
+                            onClick={openDupPo}>{dupOpening ? 'Opening…' : `Receive against ${dupBatch.poCode}`}</button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!noShipment && !isMultiBoxNew && dupBatch && dupBatch.waitingBox == null && (
+                    <div className="batch-form-wide dup-warn" data-dup-received>
                       ⚠ This tracking number was already received in <b>{dupBatch.code}</b>{dupBatch.supplier ? ` (${dupBatch.supplier})` : ''}. You can still proceed — it will be logged as a duplicate on the Duplicate Tracking page.
                     </div>
                   )}
@@ -4072,7 +4104,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                             {r.fixed
                               ? <span className="muted sm">{(r.boxSku !== r.sku && r.boxName) || r.name || '—'} · {r.boxSku || r.sku || '—'}{(r.boxSize || r.size) ? ` · size ${r.boxSize || r.size}` : ''}</span>
                               : <span className="muted sm">{r.name || '—'} · {r.sku || '—'}{r.size ? ` · size ${r.size}` : ''}</span>}
-                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}{r.shelf ? ` · ${r.shelf}` : ''}</span>}
+                            {r.cur && <span className="muted sm">Now: {statusLabel(r.cur)}</span>}
                             {needsBoxFix(r) && (
                               <>
                                 <span className="rescan-err" data-mismatch>Our record says: <b>{pairWords(r.sku, r.size)}</b></span>
@@ -4611,7 +4643,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                     <div className="muted">In-store{header.origin?.trim() ? ` · ${header.origin.trim()}` : ''} · {header.dateReceived}</div>
                     {(autoIssues.length + issues.length) > 0 && <div className="muted">{autoIssues.length + issues.length} issue(s) recorded</div>}
                     {flaggedCount > 0 && <div className="muted">{flaggedCount} unit(s) flagged with a defect</div>}
-                    <p className="muted sm">Each pair gets its own VIN and lands in inventory to shelve. In-store buys skip the PH team — list them to Alias by hand.</p>
+                    <p className="muted sm">Each pair gets its own VIN and lands in inventory. In-store buys skip the PH team — list them to Alias by hand.</p>
                   </>)
                 : (<>
                     <div><b>{totalItems}</b> units ({items.length} shoe{items.length === 1 ? '' : 's'}) · total <b>${totalCost.toFixed(2)}</b></div>

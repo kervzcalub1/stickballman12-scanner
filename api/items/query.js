@@ -22,6 +22,8 @@ export default async function handler(req, res) {
   const to = isDate(p.get('to')) ? p.get('to') : null;
   const supplier = p.get('supplier') || null;
   const status = p.get('status') || null;
+  // A saved location key, or '__unknown' (held, no location on record). Checked in the query by value.
+  const site = (p.get('site') || '').slice(0, 60) || null;
   const kindParam = p.get('kind');
   const kind = ['receiving', 'rescale', 'instore', 'existing'].includes(kindParam) ? kindParam : null;
 
@@ -29,11 +31,14 @@ export default async function handler(req, res) {
     // One more than we show, so "there is more" is known rather than guessed. With "All
     // time" on the page (2026-11-21) an unfiltered list really can be longer than this,
     // and a list that silently stops at 2,000 reads as the whole inventory.
-    const found = await queryItems({ q, from, to, supplier, status, kind, limit: MAX_ROWS + 1 });
+    const found = await queryItems({ q, from, to, supplier, status, kind, site, limit: MAX_ROWS + 1 });
     const capped = found.length > MAX_ROWS;
     const rows = capped ? found.slice(0, MAX_ROWS) : found;
     const totals = { count: rows.length, totalCost: 0, byStatus: {} };
     for (const r of rows) {
+      // Every held pair reads In Stock: the stored `needs_shelf` goes out as `in_stock`, so a
+      // SKU's pairs are one group and one total (shelving retired 2026-12-18).
+      if (r.status === 'needs_shelf') r.status = 'in_stock';
       totals.totalCost += Number(r.cost) || 0;
       totals.byStatus[r.status] = (totals.byStatus[r.status] || 0) + 1;
     }

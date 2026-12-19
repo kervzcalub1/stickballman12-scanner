@@ -52,7 +52,7 @@ test.describe('Inventory · click-to-copy', () => {
     await loginAs(page, 'warehouse');
     await page.goto('/inventory');
     await seed(page);
-    await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU);
+    await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
     await page.getByRole('button', { name: 'Go', exact: true }).click();
 
     const name = page.locator('.copytext', { hasText: NAME }).first();
@@ -69,7 +69,7 @@ test.describe('Inventory · click-to-copy', () => {
     await loginAs(page, 'warehouse');
     await page.goto('/inventory');
     await seed(page);
-    await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU);
+    await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
     await page.getByRole('button', { name: 'Go', exact: true }).click();
 
     const before = await page.locator('.inv-detail').count();
@@ -83,7 +83,7 @@ test.describe('Inventory · click-to-copy', () => {
     await loginAs(page, 'warehouse');
     await page.goto('/inventory');
     const v = await seed(page);
-    await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(SKU);
+    await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
     await page.getByRole('button', { name: 'Go', exact: true }).click();
 
     // Expand via the caret — clicking the NAME copies it (that's the point), so
@@ -105,7 +105,7 @@ test.describe('Inventory · click-to-copy', () => {
     await loginAs(page, 'warehouse');
     await page.goto('/inventory');
     const v = await seed(page);
-    await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(v);
+    await page.getByPlaceholder(/Scan a sticker/i).fill(v);
     await page.getByRole('button', { name: 'Go', exact: true }).click();
 
     await expect(page.locator('.details h2')).toContainText(NAME);

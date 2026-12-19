@@ -145,7 +145,7 @@ test('the pencil on the batch’s own contents fixes the size there', async ({ p
 test('the pencil beside Size on the item detail does the same', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto('/inventory');
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(UI_INV);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(UI_INV);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
   await page.getByRole('button', { name: 'Correct the size' }).click();
   const modal = page.locator('.modal.size-edit');

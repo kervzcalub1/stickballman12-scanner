@@ -274,7 +274,7 @@ test('location first; a sticker is shown and must be answered; a refresh brings 
   await scan(page, V(7));
   await expect(card).toContainText(SKU('G'));
   await card.getByRole('button', { name: /Same shoe, same size — count it/ }).click();
-  await expect(page.locator('.rcn-flash--ok')).toContainText('needs a shelf');
+  await expect(page.locator('.rcn-flash--ok')).toContainText('it is back In Stock');
   const g = await item(V(7));
   expect(g.status).toBe('needs_shelf'); expect(g.recount_site).toBe('up_to_hill'); expect(g.recount_missing_id).toBeNull();
   await expect(where).toContainText('You counted 2 here');
@@ -565,18 +565,16 @@ test('sold is not counted; shipped and not-in-the-system stickers ask for a new 
   await expect(page.locator('.rcn-flash--err')).toContainText(/No need to scan the shelf|Scan the sticker \(VIN\) on the pair/);
 });
 
-test('a pair whose shelf is on file at another location says so before it is counted', async ({ page, request }) => {
+test('an old shelf on file at another location is no longer a warning: a shelf does not say where a pair is', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   await loginAs(page, 'warehouse');
   await open(page, 'manheim');
-  await scan(page, V(13));
-  const warn = page.getByTestId('rcn-shelf-elsewhere');
-  await expect(warn).toContainText('Kready');
-  await expect(warn).toContainText('Manheim (Main)');
+  await scan(page, V(13));   // its old shelf is at Kready's Farm
+  await expect(page.getByRole('button', { name: /Same shoe, same size/ })).toBeVisible();
+  await expect(page.getByTestId('rcn-shelf-elsewhere')).toHaveCount(0);
   await page.getByRole('button', { name: /Cancel — this pair is not counted/ }).click();
   expect((await item(V(13))).recount_id).toBeNull();
-  // A pair on a shelf at the SAME location carries no warning.
-  const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'kreadys_farm' });
+  const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'manheim' });
   expect(same.state).toBe('check'); expect(same.shelfElsewhere).toBeUndefined();
   await call(request, WH, { action: 'skip', token: same.token });
 });
@@ -736,7 +734,7 @@ test('progress per location with new and old stock, an admin corrects a location
   const undone = page.getByTestId('rcn-undone');
   await expect(undone).toContainText('1 pair was NOT put back');
   await expect(undone).toContainText(V(14));
-  await expect(undone).toContainText('Needs Shelf');
+  await expect(undone).toContainText('without the old shelf');
 });
 
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {

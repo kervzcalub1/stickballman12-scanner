@@ -75,7 +75,7 @@ test.describe('Inventory → All time', () => {
 
     // A typed search widens to all time, as it always did — and now the bar shows it.
     await page.goto('/inventory');
-    await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(NAME);
+    await page.getByPlaceholder(/Scan a sticker/i).fill(NAME);
     await page.getByRole('button', { name: 'Go', exact: true }).click();
     await expect(rows.first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'All time', exact: true })).toHaveAttribute('aria-pressed', 'true');

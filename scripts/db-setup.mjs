@@ -4873,6 +4873,34 @@ await sql(`
 await sql(`CREATE INDEX IF NOT EXISTS scan_outs_created_idx ON scan_outs (created_at DESC)`);
 await sql(`CREATE INDEX IF NOT EXISTS scan_outs_item_idx ON scan_outs (item_id, id DESC)`);
 
+/* ---- Move Shoe (docs/context/move-shoe.md, 2026-12-18) ----
+   One row per pair carried from one saved location to another. `prev_*` is everything the move
+   changed on the pair, so a wrong scan is taken back exactly. `undone_at` set = taken back. */
+await sql(`
+  CREATE TABLE IF NOT EXISTS shoe_moves (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    item_id            BIGINT NOT NULL,
+    vin                TEXT NOT NULL,
+    sku                TEXT,
+    size               TEXT,
+    name               TEXT,
+    from_site          TEXT,
+    to_site            TEXT NOT NULL,
+    prev_recount_site  TEXT,
+    prev_inbound_site  TEXT,
+    prev_location_id   BIGINT,
+    prev_location_code TEXT,
+    prev_status        TEXT NOT NULL,
+    shelf_cleared      BOOLEAN NOT NULL DEFAULT false,
+    username           TEXT,
+    user_name          TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    undone_at          TIMESTAMPTZ,
+    undone_by          TEXT
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS shoe_moves_created_idx ON shoe_moves (created_at DESC)`);
+await sql(`CREATE INDEX IF NOT EXISTS shoe_moves_item_idx ON shoe_moves (item_id, id DESC)`);
+
 const LIVE_TABLES = [
   'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
@@ -4900,7 +4928,7 @@ const LIVE_TABLES = [
   'cancellations', 'cancellation_photos', 'cancellation_events',
   'inbound_issues', 'inbound_issue_events', 'order_merchants',
   'stock_counts', 'stock_check_scans',
-  'recounts', 'recount_scans', 'scan_outs',
+  'recounts', 'recount_scans', 'scan_outs', 'shoe_moves',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',

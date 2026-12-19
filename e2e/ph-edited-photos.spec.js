@@ -273,29 +273,8 @@ test('Checkbox UX: In-Store Listing "Needs listing only" toggles', async ({ page
   await expect(cb).toHaveJSProperty('checked', !before);
 });
 
-test('Checkbox UX: Locations "Select all" toggles the header + tiles with contents', async ({ page }) => {
-  await loginAs(page, 'admin');
-  await page.goto('/locations');
-  const selectAll = page.locator('label.loc-selall input[type=checkbox]');
-  await expect(selectAll).toBeVisible({ timeout: 10000 });
-  const before = await selectAll.isChecked();
-  await selectAll.click();
-  await expect(selectAll).toHaveJSProperty('checked', !before);
-  // Per-tile checked state is `ids.length > 0 && ids.every(selected)` — a tile
-  // for a site with ZERO location rows (ids=[]) is intentionally never "checked"
-  // (nothing to select), so only assert on tiles that have at least one item.
-  const tiles = page.locator('.loc-tile');
-  const n = await tiles.count();
-  let assertedAny = false;
-  for (let i = 0; i < n; i++) {
-    const t = tiles.nth(i);
-    const countText = (await t.locator('.loc-tile-count').textContent()) || '';
-    if (/^0 /.test(countText.trim())) continue; // skip empty tiles (ids may be [])
-    assertedAny = true;
-    expect(await t.locator('.loc-tile-check').isChecked()).toBe(!before);
-  }
-  test.skip(!assertedAny, 'No non-empty tiles at this level to assert on');
-});
+// (The Locations "Select all" checkbox test went with the shelf tree, 2026-12-18: Locate Shoe has no
+// shelves to select any more. docs/archive/shelving/README.md)
 
 test('Checkbox UX: Shelve "Has a box now?" toggles for a no-box unit', async ({ page }) => {
   test.skip(!shelfCode, 'No shelf locations seeded in this environment');

@@ -20,7 +20,7 @@ export function eventLabel(e) {
   if (e.type === 'recounted') {
     const d = e.details || {};
     const how = d.newSticker === 'old_stock' ? ' — old stock, added on a blank sticker'
-      : d.newSticker ? ` with a new sticker${d.replaced ? ` (was ${d.replaced})` : ''}` : d.wasMissing ? ' — it was marked Probably Sold, it needs a shelf' : '';
+      : d.newSticker ? ` with a new sticker${d.replaced ? ` (was ${d.replaced})` : ''}` : d.wasMissing ? ' — it was marked Probably Sold, it is back In Stock' : '';
     return `Counted at the recount${d.name ? ` “${d.name}”` : ''}${d.siteLabel ? ` at ${d.siteLabel}` : d.label ? ` on ${d.label}` : ''}${how} (by ${by})`;
   }
   if (e.type === 'recount_not_found') return `Not found at the recount${e.details?.name ? ` “${e.details.name}”` : ''} — taken out of stock (closed by ${by})`;
@@ -28,6 +28,12 @@ export function eventLabel(e) {
   if (e.type === 'recount_reopened') return `Recount${e.details?.name ? ` “${e.details.name}”` : ''} opened again — put back as it was (by ${by})`;
   if (e.type === 'rescaled') return `Rescaled${e.details?.reason ? ` (${e.details.reason})` : ''}${e.details?.note ? ` — ${e.details.note}` : ''} (by ${by})`;
   if (e.type === 'status_change') return `Status → ${statusLabel(e.details?.status)}${e.details?.note ? ` — ${e.details.note}` : ''} (marked by: ${by})`;
+  if (e.type === 'moved') {
+    const d = e.details || {};
+    const a = d.fromLabel || d.from || 'no location on record'; const b = d.toLabel || d.to || '—';
+    if (d.undo) return `Move taken back: at ${b} again${d.backOnShelf ? `, on shelf ${d.backOnShelf}` : ''} (by ${by})`;
+    return `Moved from ${a} to ${b}${d.offShelf ? ` — taken off shelf ${d.offShelf}` : ''} (by ${by})`;
+  }
   if (e.type === 'shelved') return `Shelved at ${e.details?.label || e.details?.locationCode || '—'}${e.details?.gotBox ? ' (box found → With Box)' : ''} (by ${by})`;
   if (e.type === 'ph_update') return `${e.details?.text || 'Updated'} ${(e.details?.soldCascade || e.details?.system) ? '(system-generated)' : `(by ${by})`}`;
   if (e.type === 'note') return `Note: ${e.details?.text || ''} (by ${by})`;

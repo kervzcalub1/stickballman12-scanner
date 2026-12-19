@@ -56,7 +56,7 @@ test.afterAll(async () => {
 });
 
 const search = async (page, text) => {
-  await page.getByPlaceholder(/Scan a VIN or shelf/i).fill(text);
+  await page.getByPlaceholder(/Scan a sticker/i).fill(text);
   await page.getByRole('button', { name: 'Go', exact: true }).click();
 };
 const apiQuery = (page, params) => page.evaluate(async (p) => {
@@ -205,7 +205,7 @@ test('on a phone the tracking search shows the same batch sections', async ({ pa
 });
 
 /* ---- QA additions: break attempts on the by-batch layout ---- */
-const goSearchBox = (page) => page.getByPlaceholder(/Scan a VIN or shelf/i);
+const goSearchBox = (page) => page.getByPlaceholder(/Scan a sticker/i);
 
 test('detection: case, spaces, partial 8+ chars group; a short fragment and a SKU search do not; filters keep it', async ({ page }) => {
   await loginAs(page, 'warehouse');

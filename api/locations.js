@@ -32,8 +32,9 @@ export default async function handler(req, res) {
     const counts = await locationSiteCounts(saved.map((x) => x.key));
     return send(res, 200, {
       ok: true, locations,
-      sites: saved.map((x) => ({ key: x.key, label: x.label, total: counts[x.key]?.total || 0, loose: counts[x.key]?.loose || 0 })),
-      unmatched: { total: counts['']?.total || 0, loose: counts['']?.loose || 0 },
+      sites: saved.map((x) => ({ key: x.key, label: x.label, total: counts[x.key]?.total || 0 })),
+      unmatched: { total: counts['']?.total || 0 },
+      unknown: { total: counts.__unknown?.total || 0 },
     });
   } catch (e) {
     console.error('[locations]', e.message);

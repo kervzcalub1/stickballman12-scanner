@@ -8995,3 +8995,10 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 
 /* Duplicate-tracking warning: the button on a box that is still waiting on its order */
 .dup-warn-acts { margin-top: 8px; }
+
+/* PO receiving sheet: expected pairs taken off with × ("Not in this box") */
+.po-not-here { margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.po-not-here summary { cursor: pointer; }
+.po-not-here-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--border); margin-top: 8px; }
+.po-not-here .btn.ghost { margin-top: 8px; }
+.po-manifest-head > .remove { margin-left: auto; }

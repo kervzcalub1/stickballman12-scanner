@@ -1011,6 +1011,16 @@ Tests: `e2e/po-wholeorder-1id.spec.js` — verified to fail without the fix.
       handled**, not pairs-against-the-label: `received` caps an over-count at what was
       declared, while somebody still had every one of them in their hands.
       `e2e/po-scanned-vs-ticked.spec.js`.
+  - **× = "Not in this box" (owner, 2026-12-19).** An expected row could only be left
+      unticked, so a box missing half its label stayed a wall of `to pull` rows. Each expected
+      size row with nothing counted has a × at the far right, and each expected shoe card one
+      at the top right (takes every size with nothing counted). The row is taken **off the
+      sheet, never off the record**: it stays in `items` with `notHere` (`setNotHere`), so
+      `manifestSummary` still reports it missing at Review — deleting it would have erased the
+      shortage. Hidden only while its count is 0, so a pair that turns up and is scanned
+      shows again by itself. A "Not in this box" list under the sheet (`data-not-here-list`)
+      has **Put back** per line / **Put all back**. Not offered on a whole-order PO (nothing
+      is expected per label there). `e2e/po-not-in-box.spec.js`.
   - **Review opens with the box against its label** (`ManifestSummary` ←
     `manifestSummary`): expected · received (against the label — an undeclared pair is
     *extra*, not a fourth of four) · missing · extra / not on PO, then only the rows that

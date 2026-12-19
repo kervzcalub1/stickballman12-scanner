@@ -973,8 +973,18 @@ export async function addSupplier(name, createdBy) {
 export async function findBatchByTracking(tracking, { exceptBatchId = null } = {}) {
   const key = trackingKey(tracking);
   if (!key) return null;
+  // `waiting_box`: the number is a box of that batch that is still WAITING — opened as a
+  // slot (a PO's label, usually) with nothing received on it. That is not "already
+  // received", and the screen has to say so: 2026-12-18 a box of PO-100162 was received a
+  // second way, as a plain batch, because the warning read as a dead end.
   const rows = await db()`
-    SELECT b.id, b.batch_code, b.supplier_name
+    SELECT b.id, b.batch_code, b.supplier_name, b.po_id,
+           (SELECT o.po_code FROM purchase_orders o WHERE o.id = b.po_id) AS po_code,
+           (SELECT bx.box_number FROM batch_boxes bx
+             WHERE bx.batch_id = b.id AND bx.status <> 'received'
+               AND upper(regexp_replace(coalesce(bx.tracking_number, ''), '[[:space:]]', '', 'g')) = ${key}
+               AND NOT EXISTS (SELECT 1 FROM items i WHERE i.box_id = bx.id)
+             ORDER BY bx.box_number LIMIT 1) AS waiting_box
     FROM batches b
     WHERE (${exceptBatchId}::bigint IS NULL OR b.id <> ${exceptBatchId})
       AND (upper(regexp_replace(coalesce(b.tracking_number, ''), '[[:space:]]', '', 'g')) = ${key}

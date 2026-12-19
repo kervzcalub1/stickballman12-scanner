@@ -1,4 +1,4 @@
-// GET /api/batches/check-tracking?tracking=...&exceptBatch=ID -> { ok, exists, batchCode, batchId, supplier }
+// GET /api/batches/check-tracking?tracking=...&exceptBatch=ID -> { ok, exists, batchCode, batchId, supplier, waitingBox, poCode }
 // Non-blocking lookup so the receiving screen can warn when a tracking number
 // was already received (supplier error / unexpected reshipment). The duplicate
 // can still be committed — it just gets flagged via batches.duplicate_of, and the server
@@ -27,6 +27,10 @@ export default async function handler(req, res) {
       batchCode: match?.batch_code || null,
       batchId: match?.id || null,
       supplier: match?.supplier_name || null,
+      // Set when the number is a box of that batch still waiting to be received (nothing
+      // on it yet): the screen then says "receive it there", not "already received".
+      waitingBox: match?.waiting_box != null ? Number(match.waiting_box) : null,
+      poCode: match?.po_code || null,
     });
   } catch (e) {
     console.error('[batches/check-tracking]', e.message);

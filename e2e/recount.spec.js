@@ -809,6 +809,10 @@ test('box first, API: a match counts with no tap; a mismatch cannot be waved thr
   test.skip(!recountId, 'count not started');
   const eventsOf = async (vin) => (await q(`SELECT e.type FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 ORDER BY e.id`, [vin])).map((r) => r.type);
 
+  // On an empty database the Close + Undo test above has run: V(15) was taken out and put back
+  // (as needs_shelf, its made-up shelf code is not a real shelf). Put it as it was seeded, so
+  // this test reads the same whether or not the close ran.
+  await q(`UPDATE items SET status = 'in_stock', location_code = $2, recount_missing_id = NULL WHERE vin = $1 AND recount_id IS NULL`, [V(15), `${SHELF}-P`]);
   // MATCH: the very barcode on the record. Counted in the same call, no waiting scan, shelf and status untouched.
   const m = await call(request, WH, { action: 'vin', vin: V(15), site: 'manheim', upc: UPC(15) });
   expect(m).toMatchObject({ status: 200, state: 'counted', checked: 'box', vin: V(15) });

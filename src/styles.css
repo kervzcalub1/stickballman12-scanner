@@ -8712,6 +8712,22 @@ dt .pr-when { display: block; }
 .rcn-flash--warn { background: rgba(224, 168, 120, 0.16); color: #e0a878; border: 1px solid rgba(224, 168, 120, 0.6); }
 .rcn-flash--err { background: rgba(255, 107, 107, 0.14); color: var(--err); border: 1px solid rgba(255, 107, 107, 0.55); }
 .rcn-pair--warn { border-color: rgba(224, 168, 120, 0.6); }
+/* Box barcode, then sticker (2026-12-19): the box held until its sticker, and the card for a
+   box and a sticker that disagree. */
+.rcn-pair--bad { border: 2px solid rgba(230, 80, 90, 0.85); }
+.rcn-held { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; padding: 12px; border-radius: 10px; background: rgba(79, 124, 255, 0.14); border: 2px solid rgba(79, 124, 255, 0.7); }
+.rcn-held--unknown { background: rgba(224, 168, 120, 0.12); border-color: rgba(224, 168, 120, 0.7); }
+.rcn-held-head { font-size: 19px; font-weight: 700; line-height: 1.25; }
+.rcn-held .btn { align-self: flex-start; }
+.rcn-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+.rcn-side { padding: 8px; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,0.14)); min-width: 0; }
+.rcn-side-lbl { font-size: 12px; font-weight: 800; letter-spacing: 0.06em; margin-bottom: 6px; opacity: 0.85; }
+.rcn-side[data-side="box"] { border-color: rgba(79, 124, 255, 0.7); }
+.rcn-side[data-side="sticker"] { border-color: rgba(224, 168, 120, 0.7); }
+.rcn-answer--col { flex-direction: column; gap: 12px; }
+.rcn-answer--col .btn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 12px; white-space: normal; text-align: center; }
+.rcn-answer--col .btn small { font-size: 13px; font-weight: 500; opacity: 0.9; }
+@media (max-width: 640px) { .rcn-two { grid-template-columns: 1fr; } }
 /* WHERE the counter is: a banner nobody can miss, one colour per location. */
 .rcn-where { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; border: 2px solid var(--where, #4f7cff); background: color-mix(in srgb, var(--where, #4f7cff) 18%, transparent); }
 .rcn-where > div { display: flex; flex-direction: column; min-width: 0; }
@@ -8740,7 +8756,9 @@ dt .pr-when { display: block; }
 .rcn-img { width: 72px; height: 52px; object-fit: contain; border-radius: 8px; background: #fff; flex: none; }
 .rcn-img--none { display: grid; place-items: center; background: var(--panel-2); font-size: 24px; }
 .rcn-shoe-text { flex: 1; min-width: 0; }
-.rcn-name { font-weight: 600; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+/* The whole name, on as many lines as it needs: the counter checks the shoe by it. (An older
+   .rcn-name rule above cuts to one line; this one must win.) */
+.rcn-name { font-weight: 600; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; overflow: visible; text-overflow: clip; color: inherit; }
 .rcn-sku { font-family: ui-monospace, Menlo, monospace; font-size: 17px; font-weight: 700; margin-top: 2px; overflow-wrap: anywhere; }
 .rcn-vin { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
 .rcn-size { flex: none; min-width: 72px; padding: 6px 10px; border-radius: 10px; background: var(--panel-2); text-align: center; display: flex; flex-direction: column; }

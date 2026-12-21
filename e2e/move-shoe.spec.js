@@ -228,7 +228,7 @@ test('discarding a count keeps a pair where it was moved AFTER it was counted', 
     // Two pairs received at Manheim are counted at Kready's Farm…
     for (const n of [2, 8]) await q(`UPDATE items SET inbound_site = 'manheim', recount_site = NULL, recount_id = NULL, status = 'needs_shelf' WHERE vin = $1`, [V(n)]);
     for (const n of [2, 8]) {
-      const s = await (await request.post('/api/recount/scan', { headers: auth(WH), data: { action: 'vin', vin: V(n), site: 'kreadys_farm' } })).json();
+      const s = await (await request.post('/api/recount/scan', { headers: auth(WH), data: { action: 'vin', vin: V(n), site: 'kreadys_farm', noBox: true } })).json();   // no barcode: the look-and-tap check
       expect(s.state, JSON.stringify(s)).toBe('check');
       expect((await request.post('/api/recount/scan', { headers: auth(WH), data: { action: 'count', token: s.token } })).status()).toBe(200);
     }

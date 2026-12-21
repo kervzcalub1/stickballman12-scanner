@@ -19485,6 +19485,7 @@ export async function startRecount(name, by) {
 
 const RECOUNT_ITEM_SQL = `
   SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.image_url, i.status, i.with_box, i.cost, i.gender,
+         i.original_sku, i.original_size, i.synced_alias, i.synced_stockx, i.synced_shopify, i.added_to_intel_inv,
          i.location_id, i.location_code, i.recount_id, i.recounted_at, i.recounted_by, i.recount_missing_id,
          i.recount_site, b.kind, l.label AS location_label, l.site_key AS shelf_site
     FROM items i

@@ -11,6 +11,40 @@ told about a pair / a waiting scan), the "Full warehouse recount" block at the e
 `scripts/sop-pdf.mjs`) — ⚠️ **the PDF and its capture script still describe the shelf flow**
 (before 2026-12-15) and must be redone before the count.
 
+## NOW: box barcode, then sticker (owner + Alex, 2026-12-19) — READ THIS FIRST
+**This replaces "sticker first, then tap Same / Different" below.** Sections further down that
+describe the eye check as the normal path are history; the eye check is now only the fallback.
+Same order and same idea as Rescale Stock (`rescale.md` → "Box barcode, then 1ID"): the barcode
+says what the box is, the sticker says which record, **the system compares them**
+(`boxCheck` in `src/lib/rescale.js`, shared).
+
+| Scan 1 | Scan 2 | What happens |
+|---|---|---|
+| box barcode (known) | sticker of a held pair, same shoe + size | **Counted, no tap** (`state: 'counted'`, scan `checked_by = 'box'`). A blank `items.upc` is filled. |
+| box barcode (known) | sticker of a pair, other shoe or size | Waiting scan `state = 'mismatch'` (its `detail` = the box as JSON). Card shows both sides. **Scan again** (`skip`) · **The box is right — fix the record** (`action: 'fix'` → `applyBoxFix`, the SAME fix Rescale makes: `setItemsSku` / `setItemsSize`, sticker kept, counted, `checked_by = 'box_fixed'`, refused for a pair held for an issue) · **This sticker belongs to another pair** (new roll sticker, old record to the Deleted archive, as "Different" always did). The mismatch is logged as a scan not counted. |
+| box barcode (known, size known) | a BLANK roll sticker | **Old stock added and counted at once** on that sticker (`state: 'added'`, kind `existing`). No "This is the pair" tap: the box said which shoe it is. |
+| box barcode nobody knows | sticker of a pair | Eye check (the old card: Same / Different), `eyeWhy = 'barcode_unknown'`. |
+| box barcode nobody knows | a blank roll sticker | Waiting `blank` card: scan the box again or Type the style code, tap the size, **This is the pair**. |
+| **No barcode** button | sticker of a pair | Eye check, `eyeWhy = 'no_barcode'`. One pair only. |
+| (nothing) | sticker | **Refused**: "Scan the barcode on the box first…" (409 `needBox`, logged). |
+| box | another box | Refused on screen; the first box stays held. **Skip this box** drops it. |
+| any | already counted / shipped / not in system | As before (cards below); the box that was scanned pre-fills the new-sticker card. |
+
+- **The held box lives on the SCREEN** (`heldBox`, sessionStorage `rcn_box`, survives a
+  refresh), not in `recount_pending`: `action: 'box'` without a token only reads the barcode
+  (`readBoxOnce`, a 10-minute in-process cache so the sticker scan does not ask the catalogue
+  again) and returns it. The sticker call carries `upc` (or `noBox: true`). So a waiting scan
+  still starts at the sticker, and every token rule below is unchanged.
+- **Why the server decides, not the screen:** `vin` + `upc` are compared in `api/recount/scan.js`;
+  a match is counted inside the same call. The API cannot count a pair without either a box
+  that matches or an eye-check token (`count`).
+- **A blank-sticker race** (two counters, one sticker): the loser's waiting scan is closed
+  (`stale: true`) instead of waiting for a Cancel tap.
+- **Close tab:** the preview groups by status NAME (two stored keys read "In Stock").
+- **No migration.** `recount_pending.state` and `recount_scans.checked_by` are free text.
+- Printed SOP for this flow: `~/Stickballman12 SOP/Recount SOP.pdf` (made from a simulated count
+  on the local copy, 2026-12-19). `SOP-RECOUNT.pdf` in the repo is the OLD shelf flow.
+
 ## Why
 Year-end count, **Dec 30–31, 2026** (decided 2026-11-30 with Alex + JK): stock value has to
 be right on Jan 1; Alex believes 15 %+ of shelf pairs are not in the system, and stickers are

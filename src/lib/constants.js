@@ -281,6 +281,9 @@ export const PRIVILEGES = [
   { key: 'request_buying', label: 'Raise buying requests', hint: 'Buy stock for the company: list what to buy, get funded, send the receipt back', buyer: true },
   // The supplier's own Buy Log: what they bought from a store that gives no receipt (buy-log.md).
   { key: 'log_buys', label: 'Keep a buy log', hint: 'Declare what they bought for us from a store with no receipt: SKU, cost, pairs — compared with what we receive', buyer: true },
+  // Pre-sell Listings on the supplier side (presell-listings.md → "Supplier side"): the supplier
+  // lists their own pairs on our Alias + StockX accounts. Only a real admin grants it.
+  { key: 'presell_listings', label: 'Pre-sell Listings', hint: 'List their own pairs straight to our Alias + StockX accounts, and see their own pre-sell stock, listings and sales', buyer: true, adminLevel: true },
   // Store orders: mark an order bought from several stores audited (received vs declared vs card).
   { key: 'audit_po', label: 'Audit store orders', hint: 'Check a store order’s pairs, receipts and card charges, then mark it audited', notBuying: true },
   // ADMIN TOOLS on top of a job (2026-10-27): the role — and so the dashboard — stays theirs.

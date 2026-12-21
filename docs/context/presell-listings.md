@@ -1,13 +1,69 @@
 # Pre-sell Listings — list straight to Alias + StockX, with its own stock
 
 Built 2026-10-07. Screen `src/screens/PresellListings.jsx` at **`/presell-listings`** (staff
-home → In-Store Mode) and **`/ph/presell-listings`** (PH home). Warehouse, PH, admin.
+home → In-Store Mode) and **`/ph/presell-listings`** (PH home). Warehouse, PH, admin — and a
+**supplier an admin switched on**, on their own rows only (→ "Supplier side").
 E2E: `e2e/presell-listings.spec.js` (never reaches a marketplace).
 
 **Not the Pre-sell screen** (`pre-sell.md`, `items.pre_sell`, `api.presellList`…), which
 holds back units of a shipment we own. Here a pair is **never an inventory unit** and
 **never goes through Shopify** — the point is listing without Nikki entering it.
 (Client methods are `api.presellListings*` — `api.presellList` was already taken.)
+
+## Supplier side (owner, 2026-12-22)
+"Add pre-sell listing to the supplier side, set by an admin." The same screen on the supplier
+portal (`/presell-listings`, card on `SupplierHome`), for an account holding the privilege
+**`presell_listings`** ("Pre-sell Listings").
+- **Who grants it: a real admin only** (`ADMIN_GRANTED_PRIVILEGES`, `accessRefusal`) — it lists on
+  the company's Alias + StockX accounts. A "Manage user access" holder sees it greyed. It is one
+  of the three privileges a supplier can hold (`BUYER_PRIVILEGE_KEYS`, `setUserPrivileges`,
+  the db:setup strip). Read from the DB on every call (`requirePresellAccess`,
+  `api/_lib/presell-access.js`) — unticking stops the next call; the card itself needs a sign-in.
+- **One owner per row.** `presell_stock` is one row per SKU + size for the whole company, so a
+  row is either the team's (no owner) or ONE supplier's: **`presell_stock_owners (stock_id PK,
+  user_id)`**, written when a supplier lists a size nobody has yet. Never inferred from the
+  supplier text or a PO link. (A shared row could not be split: each party would see the
+  other's pairs, listings and sales — Codex's design review.)
+- **A supplier can't add pairs to a row that isn't theirs**: `create` checks EVERY line first and
+  refuses the whole call (409 `not_yours`, names the sizes, never whose they are) — nothing is
+  added. Same for an Alias size change onto such a row. Rows the team listed for a supplier
+  before this (even against that supplier's PO) stay the team's — no hand-over tool yet.
+- **The team on a supplier's row**: everything still works (oversight). The Stock tab shows
+  **👤 <name>'s (supplier)** (`owner_name`); adding pairs to it returns a warning that the
+  supplier sees them.
+- **What a supplier gets**: List new (PO picker = their own POs, `presellPoOptions(ownerId)`;
+  the supplier name is their ACCOUNT's, never typed; their own cost presets), Stock, Listings,
+  Sales, History (`presell_entries.created_by_user_id` = them; no rebuilt part) — every read
+  filtered in SQL by `ownerId`, the tab counts and the PDF / CSV reports included. Market prices
+  (`prices.js`). Actions on their rows: List N, Pairs…, ✎ Cost & shipment (their own POs only,
+  single and split), go live / off, price, size, delete, re-read. Rows are sent without `raw`,
+  label / shipping papers and the price-engine state (`forSupplier`, list.js).
+- **Refused (403) and not drawn**: ⚔ Compete, 📦 Fulfill + labels, the Telegram settings, the
+  box grid + `boxContents` / `boxUnknown`, `makePo`. Another party's listing answers 404.
+- **Still posted**: the "listed" announce goes to the pre-sell group for their own rows, "by
+  <name> (supplier)" — the team has to know what went up on our accounts.
+- **Review round (our QA + security test + Codex, 2026-12-22)** — what it changed:
+  - The row is made theirs BEFORE a pair is added, in one statement (`ensurePresellStockOwned`:
+    empty row + owner together, `ON CONFLICT DO NOTHING`), in `create` and before an Alias size
+    move — a row that already exists is never touched or taken (it was upsert-then-claim).
+  - The gate reads **approved + role supplier + privilege** in one query
+    (`supplierPresellAllowed`): a rejected or re-roled account stops at once.
+  - **A role change drops the privilege** (`setUserRole`), and a staff account can't hold it
+    (`setUserPrivileges`) — a "Manage user access" holder could carry it onto a supplier.
+  - A supplier's `callId` is keyed `s<uid>:…` — never answered with another account's stored result.
+  - **Received counts hidden**: the Stock read drops `po_received` / `po_batches` / `at_risk` /
+    arrived + released counts and a box's `received` (the `hideReceivedUnits` rule), staff names
+    and the Telegram columns; orders / boxes only for their OWN POs.
+  - **Caps**: 200 pairs per size from a supplier's page (`SUPPLIER_MAX_PAIRS`, create + Pairs…);
+    announce only for a run of the last 30 min; a non-integer `poId` is a 400.
+  - **take over** (Stock tab chip, PH / admin; `action:'takeOver', stockIds`): removes the owner —
+    the row is the team's and the supplier no longer sees it. No hand-over the other way yet.
+- **Known limits, left for the owner**: a PO is not required and nothing is approved by the team
+  before a supplier's pairs go LIVE; a supplier can claim any free SKU + size (the team then sees
+  the chip, and can take over); the 409 names which sizes are already in pre-sell stock; deleting
+  the owner's account makes their rows the team's (FK cascade); History = the entries THEY made
+  (pairs the team adds to their row are not in it).
+- Tests: `e2e/presell-supplier.spec.js` (seeded rows, no marketplace).
 
 ## The model — its own stock
 - `presell_stock` — one row per **SKU + size**: `qty` (pairs we have, incl. sold), `sold`.

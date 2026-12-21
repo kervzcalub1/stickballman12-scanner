@@ -243,8 +243,8 @@ await sql(`ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('wa
 // The one privilege a supplier CAN hold is `request_buying` — the buyer's own gate, set
 // per account because most suppliers only ship boxes and never buy for the company.
 // `log_buys` (2026-11-26) is the second: the supplier's own Buy Log (docs/context/buy-log.md).
-await sql(`UPDATE users SET privileges = ARRAY(SELECT p FROM unnest(privileges) p WHERE p IN ('request_buying', 'log_buys'))
-            WHERE role = 'supplier' AND EXISTS (SELECT 1 FROM unnest(privileges) p WHERE p NOT IN ('request_buying', 'log_buys'))`);
+await sql(`UPDATE users SET privileges = ARRAY(SELECT p FROM unnest(privileges) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings'))
+            WHERE role = 'supplier' AND EXISTS (SELECT 1 FROM unnest(privileges) p WHERE p NOT IN ('request_buying', 'log_buys', 'presell_listings'))`);
 await sql(`CREATE INDEX IF NOT EXISTS users_privileges_idx ON users USING GIN (privileges)`);
 
 // Password reset: a user asks for a reset from the sign-in screen (reset_requested_at
@@ -2893,6 +2893,20 @@ await sql(`
     qty      INT NOT NULL DEFAULT 0 CHECK (qty >= 0),
     PRIMARY KEY (stock_id, po_id)
   )`);
+// Pre-sell Listings on the SUPPLIER side (2026-12-22, docs/context/presell-listings.md →
+// "Supplier side"). presell_stock is one row per SKU + size for everyone, with no owner, so
+// this says which SUPPLIER ACCOUNT a row belongs to — ONE owner per row, or none (= the
+// team's). Written when a supplier lists a SKU + size nobody has in pre-sell stock yet. A
+// supplier's page shows only their rows; they can't add pairs to a row that isn't theirs.
+// Never inferred from the supplier text or a PO link.
+await sql(`
+  CREATE TABLE IF NOT EXISTS presell_stock_owners (
+    stock_id   BIGINT NOT NULL REFERENCES presell_stock(id) ON DELETE CASCADE,
+    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (stock_id)
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS presell_stock_owners_user_idx ON presell_stock_owners (user_id)`);
 // The "orders at risk" count last posted for the row — post again only when it changes.
 await sql(`ALTER TABLE presell_stock ADD COLUMN IF NOT EXISTS at_risk_alerted INT`);
 // Rows linked to a PO before this table existed: their whole qty counts against that PO
@@ -3033,6 +3047,8 @@ await sql(`
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
 await sql(`CREATE INDEX IF NOT EXISTS presell_entries_at_idx ON presell_entries (created_at DESC)`);
+// Who entered it, as an ACCOUNT (created_by is a name): a supplier's History is their own entries.
+await sql(`ALTER TABLE presell_entries ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL`);
 // One row per List new create CALL (the browser's own id for that batch), claimed BEFORE the
 // work. 2026-12-12: a batch of 9 pairs of CT8012-900 size 7 reached the server TWICE, 13 s
 // apart (repeated on the way — the app sends each batch once), and both ran: 9 pairs that
@@ -4921,7 +4937,7 @@ const LIVE_TABLES = [
   // Lost Package Tracker: the run row moves on every order checked, so its progress streams.
   'lost_pkg_runs',
   'email_receipts', 'user_purchase_emails',
-  'presell_stock', 'presell_listings', 'presell_sales', 'presell_comp_sku', 'presell_comp_log', 'presell_entries',
+  'presell_stock', 'presell_listings', 'presell_sales', 'presell_comp_sku', 'presell_comp_log', 'presell_entries', 'presell_stock_owners',
   'ebay_listings', 'ebay_listing_ends', 'ebay_price_edits', 'ebay_price_locks', 'stockx_listings', 'stockx_price_locks', 'stockx_price_edits', 'stockx_teach', 'stockx_daily', 'ebay_coupon_log', 'ebay_orders', 'shein_links',
   'shein_order_units', 'shein_shopify_orders', 'shein_live_runs', 'shein_live_items',
   'shein_listing_products', 'shein_listing_variants', 'shein_size_map', 'shein_listing_jobs', 'shein_listing_job_items', 'product_cutouts', 'shein_listing_actions',

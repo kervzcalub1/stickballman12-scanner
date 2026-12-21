@@ -6,7 +6,7 @@
 // Pre-sell keeps its OWN stock: one row per SKU + size with how many pairs we have; each
 // pair can be listed once per platform, every sale deducts, and once a size is sold out the
 // listings left on the other platform come down by themselves (presell-worker.js).
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { TopBar, Modal, CopyText, ShoeThumb } from '../components/common.jsx';
@@ -33,6 +33,11 @@ const stackOf = (p) => (p ? Object.fromEntries(STACK_FIELDS.map(([k]) => [k, Num
 // "Our own fees" in the preset menu (owner, 2026-10-25): a supplier with no preset — the fees
 // are typed for this purchase from zero, and nothing is saved as a preset.
 const OWN = 'own';
+// SUPPLIER SIDE (2026-12-22, presell-listings.md → "Supplier side"): the same screen on the
+// supplier portal, for an account an admin gave "Pre-sell Listings". true = drawn for a
+// supplier: their own rows only (the server scopes every read and refuses the rest), no
+// Compete / Fulfill, no box grids, no Make-a-PO, and the supplier name is their account's.
+const SupplierSide = createContext(false);
 const stackFor = (id, presets) => (id === OWN ? stackOf({}) : stackOf(presets.find((x) => String(x.id) === String(id))));
 // The stack as sent: a preset's (named), our own fees, or none (the shelf price is the cost).
 const stackToSend = (stack, id, preset, edited, fallbackName = null) => (!stack ? null : id === OWN
@@ -129,13 +134,14 @@ function SourceFields({ value, onChange, pos, presets }) {
   const parsed = parseTrackingList(value.tracking);
   const poTracks = (po?.tracking_numbers || []).filter((t) => !parsed.includes(String(t).replace(/[^0-9a-z]/gi, '').toUpperCase()));
   const names = [...new Set([...presets.map((p) => p.name), ...pos.map((p) => p.supplier_name)].filter(Boolean))].sort();
+  const sup = useContext(SupplierSide);   // a supplier's pairs carry their account's name — nothing to type
   return (
     <div className="ap-source">
-      <label><span className="muted xs">Supplier</span>
+      {!sup && <label><span className="muted xs">Supplier</span>
         <input className="input" list="ap-supplier-names" value={value.supplier} maxLength={80} placeholder="e.g. the supplier’s preset name"
           onChange={(e) => set('supplier', e.target.value)} aria-label="Supplier" />
         <datalist id="ap-supplier-names">{names.map((n) => <option key={n} value={n} />)}</datalist>
-      </label>
+      </label>}
       <label><span className="muted xs">Purchase order (optional)</span>
         <select className="input" value={value.poId || ''} aria-label="Purchase order"
           onChange={(e) => {
@@ -222,20 +228,32 @@ function ReportBar({ kind, from, to, setFrom, setTo, onSignOut, filtersList = fa
   );
 }
 
-export function PresellListings({ onHome, onSignOut }) {
-  const [tab, setTab] = useQueryParam('tab', 'new');
+export function PresellListings({ onHome, onSignOut, user = null }) {
+  const [tabQ, setTab] = useQueryParam('tab', 'new');
+  const sup = user?.role === 'supplier';
+  const TABS = [['new', 'List new'], ['stock', 'Stock'], ['listings', 'Listings'], ['compete', '⚔ Compete'], ['sales', 'Sales'], ['fulfill', '📦 Fulfill'], ['history', '🕘 History']]
+    .filter(([k]) => !sup || !['compete', 'fulfill'].includes(k));
+  const tab = TABS.some(([k]) => k === tabQ) ? tabQ : 'new';
   return (
+    <SupplierSide.Provider value={sup}>
     <div className="app">
       <TopBar title="Pre-sell Listings" onHome={onHome} onSignOut={onSignOut} />
       <div className="card">
-        <p className="muted sm">
+        {sup && (
+          <p className="muted sm" data-testid="presell-supplier-note">
+            <b>Your pre-sell pairs.</b> List the pairs you are sending us straight to our Alias and StockX accounts, and follow
+            what is listed and what sold. You see only the shoes and sizes you listed here. A size our team already
+            has in pre-sell stock can’t be added by you — tell us and we add your pairs.
+          </p>
+        )}
+        {!sup && <p className="muted sm">
           List pairs <b>straight to Alias and StockX</b> — never added to inventory, never through Shopify.
           Pre-sell keeps its own stock: every sale on either platform deducts a pair, and once a size is sold out
           the listings left on the other platform come down by themselves. Sales are posted to the pre-sell Telegram group.
           (Not the shipment <b>Pre-sell</b> screen.)
-        </p>
+        </p>}
         <div className="ap-sections"><Seg label="Section" value={tab} onChange={setTab}
-          options={[['new', 'List new'], ['stock', 'Stock'], ['listings', 'Listings'], ['compete', '⚔ Compete'], ['sales', 'Sales'], ['fulfill', '📦 Fulfill'], ['history', '🕘 History']]} /></div>
+          options={TABS} /></div>
       </div>
       {tab === 'stock' ? <StockTab onSignOut={onSignOut} />
         : tab === 'listings' ? <ListingsTab onSignOut={onSignOut} />
@@ -245,6 +263,7 @@ export function PresellListings({ onHome, onSignOut }) {
           : tab === 'history' ? <HistoryTab onSignOut={onSignOut} />
             : <ListNew onSignOut={onSignOut} onListed={() => setTab('listings')} />}
     </div>
+    </SupplierSide.Provider>
   );
 }
 
@@ -804,6 +823,7 @@ function StockTab({ onSignOut }) {
   const [boxesFor, setBoxesFor] = useState(null);       // { sku, poId } — the 📦 Box contents grid
   const [ticked, setTicked] = useState(() => new Set()); // rows ticked for "📦 In boxes (count unknown)"
   const [unknownFor, setUnknownFor] = useState(false);
+  const sup = useContext(SupplierSide);
   const [presets, setPresets] = useState([]);
   useEffect(() => { api.payoutPresets().then((r) => setPresets(r.presets || [])).catch(() => {}); }, []);
   const pos = usePresellPos();
@@ -838,7 +858,7 @@ function StockTab({ onSignOut }) {
         {rows == null ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">{from || to ? 'Nothing listed in those dates.' : 'No pre-sell stock yet.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table">
-              <thead><tr><th aria-label="Tick" /><th>Shoe</th><th>Size</th><th className="num">Pairs</th><th className="num">Sold</th><th className="num">Left</th><th className="num">Cost</th><th>Alias</th><th>StockX</th><th /></tr></thead>
+              <thead><tr>{!sup && <th aria-label="Tick" />}<th>Shoe</th><th>Size</th><th className="num">Pairs</th><th className="num">Sold</th><th className="num">Left</th><th className="num">Cost</th><th>Alias</th><th>StockX</th><th /></tr></thead>
               <tbody>
                 {rows.map((s) => {
                   const left = pairsLeft(s);
@@ -846,8 +866,15 @@ function StockTab({ onSignOut }) {
                   const links = s.po_links || [];
                   return (
                     <tr key={s.id}>
-                      <td><input type="checkbox" checked={ticked.has(s.id)} onChange={() => tick(s.id)} aria-label={`Tick ${s.sku} size ${s.size}`} /></td>
+                      {!sup && <td><input type="checkbox" checked={ticked.has(s.id)} onChange={() => tick(s.id)} aria-label={`Tick ${s.sku} size ${s.size}`} /></td>}
                       <td><div className="ap-shoe"><ShoeThumb url={s.image} size={36} /><div><b>{s.sku}</b><div className="muted xs">{s.name}</div>
+                        {!sup && s.owner_name && <span className="ap-transit-chip" data-testid="presell-owner-chip" title="Listed by this supplier from their own page. They see this size on their Pre-sell Listings, and pairs you add to it too.">👤 {s.owner_name}’s (supplier)
+                          {' '}<button type="button" className="linklike xs" title="Make this size the team’s: the supplier no longer sees it or can change it. PH or an admin."
+                            onClick={async () => {
+                              if (!window.confirm(`Take ${s.sku} size ${s.size} over from ${s.owner_name}? They will no longer see this size or its listings and sales.`)) return;
+                              try { await api.presellListingsAction({ action: 'takeOver', stockIds: [s.id] }); load(); }
+                              catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+                            }}>take over</button></span>}
                         {s.in_transit && (closedEarly(s)
                           ? <span className="ap-transit-chip arrived" title={`Every order of this pre-sell is shipped or cancelled and nothing is listed, so it was closed. ${s.arrived_qty} of ${s.qty} pairs were counted in at receiving. New pairs of this shoe are received as normal stock.`}>✓ Done — orders shipped {PH_DATE.format(new Date(s.arrived_at))}</span>
                           : s.arrived_at
@@ -865,7 +892,7 @@ function StockTab({ onSignOut }) {
                           </div>
                         )}
                         {links.length <= 1 && s.po_code && <PoBatchChip batches={s.po_batches} poCode={s.po_code} />}
-                        <BoxBreakdown s={s} onOpen={s.po_id ? () => setBoxesFor({ sku: s.sku, poId: s.po_id }) : null} />
+                        <BoxBreakdown s={s} onOpen={s.po_id && !sup ? () => setBoxesFor({ sku: s.sku, poId: s.po_id }) : null} />
                         {/* Against its order (store-orders-plan §4.9): never pre-list more than
                             the order has, and once it lands, say which sold pairs never came. */}
                         {links.length > 0 && Number(s.qty) > links.reduce((n, l) => n + l.qty, 0) && (
@@ -918,7 +945,7 @@ function StockTab({ onSignOut }) {
                           <button type="button" className="btn sm" onClick={() => setRestoreFor(s.sku)} title="List every size of this shoe that's short, on both platforms, in one go">↺ Restore</button>
                         )}
                         <button type="button" className="btn sm ghost" onClick={() => setDetailsFor({ sku: s.sku, focus: s.id })} title="Cost, supplier, PO, tracking numbers, in transit">✎ Cost &amp; shipment</button>
-                        {links.length > 1
+                        {sup ? null : links.length > 1
                           ? links.map((l) => <button key={l.po_id} type="button" className="btn sm ghost" onClick={() => setBoxesFor({ sku: s.sku, poId: l.po_id })} title={`Which of ${l.po_code}'s boxes each size is in`}>📦 {l.po_code}</button>)
                           : s.po_id && <button type="button" className="btn sm ghost" onClick={() => setBoxesFor({ sku: s.sku, poId: s.po_id })} title="Which of the order's boxes each size is in">📦 Boxes</button>}
                         <button type="button" className="btn sm ghost" onClick={() => setQtyFor(s)}>Pairs…</button>
@@ -1298,6 +1325,7 @@ function RestoreDialog({ rows, onSignOut, onClose, onDone }) {
 // sizes to start with — a shipment is per SKU). Only the sections touched are sent, so fixing a cost
 // never wipes tracking numbers and vice versa. The server recomputes the landed cost.
 function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }) {
+  const sup = useContext(SupplierSide);
   const first = rows.find((r) => r.id === focus) || rows[0];
   const sizeNum = (z) => { const m = String(z || '').match(/\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
   const sorted = [...rows].sort((a, b) => sizeNum(a.size) - sizeNum(b.size));
@@ -1486,7 +1514,7 @@ function DetailsDialog({ rows, focus, presets, pos, onSignOut, onClose, onDone }
               <p className="muted xs">Sales count against the oldest order first, because it lands first. Each order is checked on its own when it arrives.</p>
             </div>
           )}
-          {!source.poId && <MakePo rows={sorted.filter((r) => picked.has(r.id) && !r.po_id)} source={source} onSignOut={onSignOut} onMade={onDone} />}
+          {!source.poId && !sup && <MakePo rows={sorted.filter((r) => picked.has(r.id) && !r.po_id)} source={source} onSignOut={onSignOut} onMade={onDone} />}
         </fieldset>
 
         <fieldset className="ap-details-sec">
@@ -2080,7 +2108,8 @@ function SalesTab({ onSignOut }) {
   const [error, setError] = useState('');
   const [cfg, setCfg] = useState(null);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { api.presellListingsSettings().then(setCfg).catch((err) => { if (err.unauthorized) onSignOut(); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const sup = useContext(SupplierSide);   // the Telegram switches are the team's
+  useEffect(() => { if (!sup) api.presellListingsSettings().then(setCfg).catch((err) => { if (err.unauthorized) onSignOut(); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function toggleAll(on) {
     setSaving(true);
     try { setCfg(await api.setPresellListingsSettings({ allSales: on })); }
@@ -2146,10 +2175,10 @@ function SalesTab({ onSignOut }) {
       </div>
       {error && <div className="error mt">{error}</div>}
       <div className="card">
-        {rows == null ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">{from || to || skuQ ? 'No sales match those filters.' : 'No pre-sell sales yet — they appear here (and in the Telegram group) within a minute of selling.'}</p> : (
+        {rows == null ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">{from || to || skuQ ? 'No sales match those filters.' : sup ? 'No sales yet — they appear here within a minute of selling.' : 'No pre-sell sales yet — they appear here (and in the Telegram group) within a minute of selling.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table">
-              <thead><tr><th>Sold</th><th>Shoe</th><th>Size</th><th>Platform</th><th className="num">Price</th><th className="num">Payout</th><th className="num">Cost</th><th className="num">Net</th><th>Order</th><th>Telegram</th></tr></thead>
+              <thead><tr><th>Sold</th><th>Shoe</th><th>Size</th><th>Platform</th><th className="num">Price</th><th className="num">Payout</th><th className="num">Cost</th><th className="num">Net</th><th>Order</th>{!sup && <th>Telegram</th>}</tr></thead>
               <tbody>
                 {rows.map((x) => { const m = saleNet(x); return (
                   <tr key={x.id}>
@@ -2165,7 +2194,7 @@ function SalesTab({ onSignOut }) {
                     </td>
                     <td className="num">{m.profit != null ? <b className={m.profit < 0 ? 'neg' : 'pos'}>{money2(m.profit)}</b> : <span className="muted">—</span>}</td>
                     <td><CopyText text={x.order_id} className="ap-mono">{x.order_id}</CopyText></td>
-                    <td className="xs">{x.notified_at ? 'Sent' : <span className="error xs" title={x.notify_error || ''}>{x.notify_error ? 'Not sent' : '—'}</span>}</td>
+                    {!sup && <td className="xs">{x.notified_at ? 'Sent' : <span className="error xs" title={x.notify_error || ''}>{x.notify_error ? 'Not sent' : '—'}</span>}</td>}
                   </tr>
                 ); })}
               </tbody>

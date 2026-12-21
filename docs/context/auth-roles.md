@@ -114,6 +114,10 @@ becoming an admin — its role, and so its dashboard, stays its own:
 - Read fresh from the DB on every call, like every privilege. The UI's cards come from the
   privileges stored at sign-in, so a newly granted holder signs out and in once to see them.
 - No schema change (privileges is a free TEXT[]). Test: `e2e/admin-privileges.spec.js`.
+- **`presell_listings`** (2026-12-22) is granted the same way — a real admin only
+  (`ADMIN_GRANTED_PRIVILEGES`) — but it is a SUPPLIER's privilege: it opens Pre-sell Listings on
+  the supplier portal, on that supplier's own rows (`presell-listings.md` → "Supplier side").
+  A supplier can now hold three: `request_buying`, `log_buys`, `presell_listings`.
 
 ## Sessions
 - HMAC bearer tokens (`SESSION_SECRET`, ≥16 chars, enforced), ~8h TTL.

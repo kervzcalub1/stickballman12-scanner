@@ -227,7 +227,10 @@ export async function reviewUser(id, status, reviewer) {
 export async function setUserRole(id, role, reviewer) {
   const rows = await db()`
     UPDATE users
-    SET role = ${role}, reviewed_at = now(), reviewed_by = ${reviewer}
+    SET role = ${role}, reviewed_at = now(), reviewed_by = ${reviewer},
+        -- "Pre-sell Listings" is an admin's grant to ONE supplier account: any role change drops
+        -- it (a "Manage user access" holder changing a role must not carry it onto a supplier).
+        privileges = CASE WHEN role IS DISTINCT FROM ${role} THEN array_remove(privileges, 'presell_listings') ELSE privileges END
     WHERE id = ${id}
     RETURNING id, name, username, role, status
   `;
@@ -9500,8 +9503,8 @@ export async function listUserPrivileges(uid) {
 export async function setUserPrivileges(uid, privileges) {
   const rows = await db()`
     UPDATE users SET privileges = CASE WHEN role = 'supplier'
-        THEN ARRAY(SELECT p FROM unnest(${privileges}::text[]) p WHERE p IN ('request_buying', 'log_buys'))
-        ELSE ${privileges}::text[] END
+        THEN ARRAY(SELECT p FROM unnest(${privileges}::text[]) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings'))
+        ELSE array_remove(${privileges}::text[], 'presell_listings') END   -- a supplier's switch: staff have the page by role
      WHERE id = ${uid}
      RETURNING id, username, name, role, privileges`;
   return rows[0] || null;
@@ -12325,13 +12328,58 @@ export async function upsertPresellStock({ sku, size, name, image, upc, addQty, 
   return rows[0];
 }
 
+// ---- Supplier side (docs/context/presell-listings.md → "Supplier side", 2026-12-22) ----
+// A SKU + size row belongs to ONE supplier account (presell_stock_owners) or to the team (no
+// row there). → Map(stock_id → user_id) for the rows that have an owner.
+export async function presellOwners(stockIds) {
+  const ids = [...new Set((stockIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+  if (!ids.length) return new Map();
+  const rows = await db()`SELECT stock_id, user_id FROM presell_stock_owners WHERE stock_id = ANY(${ids}::bigint[])`;
+  return new Map(rows.map((r) => [Number(r.stock_id), Number(r.user_id)]));
+}
+// The supplier's gate, in one read: still an APPROVED supplier account AND holding the
+// privilege, right now (a rejected or re-roled account keeps a valid token for hours).
+export async function supplierPresellAllowed(uid) {
+  const rows = await db()`SELECT 1 FROM users WHERE id = ${uid} AND role = 'supplier' AND status = 'approved'
+                             AND 'presell_listings' = ANY(privileges) LIMIT 1`;
+  return rows.length > 0;
+}
+// The team takes rows back (a supplier claimed a size the team needs, or left): no owner = ours.
+export async function releasePresellStockOwners(stockIds) {
+  const ids = [...new Set((stockIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+  if (!ids.length) return 0;
+  return (await db()`DELETE FROM presell_stock_owners WHERE stock_id = ANY(${ids}::bigint[]) RETURNING stock_id`).length;
+}
+// Is this SKU + size row the supplier's — making it theirs when NOBODY has the size yet?
+// The empty row and its owner are written in ONE statement, so a row is never created without
+// its owner and a row that already exists (the team's, or another supplier's) is never taken
+// or touched. → true when the row is theirs; the caller adds pairs only then.
+export async function ensurePresellStockOwned({ sku, size, name = null, image = null, upc = null }, uid, actor) {
+  await db()`
+    WITH made AS (
+      INSERT INTO presell_stock (sku, size, name, image, upc, qty, created_by, updated_by)
+      VALUES (${sku}, ${size}, ${name}, ${image}, ${upc}, 0, ${actor}, ${actor})
+      ON CONFLICT (sku, size) DO NOTHING RETURNING id)
+    INSERT INTO presell_stock_owners (stock_id, user_id) SELECT id, ${uid} FROM made`;
+  const rows = await db()`
+    SELECT 1 FROM presell_stock s JOIN presell_stock_owners o ON o.stock_id = s.id
+     WHERE s.sku = ${sku} AND s.size = ${size} AND o.user_id = ${uid}`;
+  return rows.length > 0;
+}
+// Which of these purchase orders are this supplier's own → Set(po id).
+export async function supplierOwnPoIds(uid, poIds) {
+  const ids = [...new Set((poIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+  if (!ids.length) return new Set();
+  const rows = await db()`SELECT id FROM purchase_orders WHERE id = ANY(${ids}::bigint[]) AND supplier_user_id = ${uid}`;
+  return new Set(rows.map((r) => Number(r.id)));
+}
 // The PO a pre-sell row is linked to — just enough to check it exists and name it.
 export async function getPoBrief(id) {
   const rows = await db()`SELECT id, po_code, supplier_name, status FROM purchase_orders WHERE id = ${id}`;
   return rows[0] || null;
 }
 // POs to link a pre-sell purchase to (the picker): open ones first, newest first.
-export async function presellPoOptions() {
+export async function presellPoOptions(ownerId = null) {
   return await db()`
     SELECT p.id, p.po_code, p.supplier_name, p.status, p.tag_code, p.created_at,
            ARRAY(SELECT b.tracking_number FROM po_boxes b WHERE b.po_id = p.id AND b.tracking_number IS NOT NULL AND b.tracking_number <> ''
@@ -12339,6 +12387,7 @@ export async function presellPoOptions() {
            ARRAY(SELECT x.batch_code FROM batches x WHERE x.po_id = p.id ORDER BY x.id) AS batch_codes
       FROM purchase_orders p
      WHERE p.status <> 'closed'
+       AND (${ownerId}::bigint IS NULL OR p.supplier_user_id = ${ownerId})   -- a supplier: their own orders only
      ORDER BY (p.status = 'reconciled'), p.created_at DESC LIMIT 400`;
 }
 // Edit a stock row after listing (2026-10-10): cost (shelf + the preset as used, cost
@@ -13106,10 +13155,13 @@ export async function markPresellSaleNotified(id, error = null) {
 }
 // The Stock tab: each SKU + size with how its listings stand per platform.
 // from / to (YYYY-MM-DD, EST): rows first listed in that window — the report's date filter.
-export async function listPresellStock({ q = null, from = null, to = null } = {}) {
+export async function listPresellStock({ q = null, from = null, to = null, ownerId = null } = {}) {
   const like = q ? `%${q}%` : null;
   return await db()`
     SELECT s.*, po.po_code, po.supplier_name AS po_supplier,
+           -- The supplier account this row belongs to (presell_stock_owners), NULL = the team's.
+           (SELECT coalesce(nullif(btrim(u.name), ''), u.username) FROM presell_stock_owners o JOIN users u ON u.id = o.user_id
+             WHERE o.stock_id = s.id) AS owner_name,
            count(l.*) FILTER (WHERE l.platform = 'alias' AND l.status = 'live')::int AS alias_live,
            count(l.*) FILTER (WHERE l.platform = 'alias' AND l.status IN ('pending', 'off'))::int AS alias_other,
            count(l.*) FILTER (WHERE l.platform = 'stockx' AND l.status = 'live')::int AS stockx_live,
@@ -13144,6 +13196,7 @@ export async function listPresellStock({ q = null, from = null, to = null } = {}
       LEFT JOIN purchase_orders po ON po.id = s.po_id
      WHERE (${like}::text IS NULL OR s.sku ILIKE ${like} OR s.name ILIKE ${like} OR s.supplier ILIKE ${like} OR po.po_code ILIKE ${like}
             OR array_to_string(s.tracking_numbers, ' ') ILIKE ${like})
+       AND (${ownerId}::bigint IS NULL OR EXISTS (SELECT 1 FROM presell_stock_owners o WHERE o.stock_id = s.id AND o.user_id = ${ownerId}))
        AND (${from}::date IS NULL OR (s.created_at AT TIME ZONE 'America/New_York')::date >= ${from}::date)
        AND (${to}::date IS NULL OR (s.created_at AT TIME ZONE 'America/New_York')::date <= ${to}::date)
      GROUP BY s.id, po.id ORDER BY s.updated_at DESC LIMIT 2000`;
@@ -13156,7 +13209,7 @@ export async function presellLastPrice(stockId, platform) {
 }
 // view: all (open) | live | off | pending | sold | deleted ; platform: '' | alias | stockx
 // from / to (YYYY-MM-DD, EST): listings CREATED in that window — the Listings report.
-export async function listPresellListings({ view = 'all', platform = null, q = null, stockId = null, from = null, to = null, limit = 1000 } = {}) {
+export async function listPresellListings({ view = 'all', platform = null, q = null, stockId = null, from = null, to = null, limit = 1000, ownerId = null } = {}) {
   const like = q ? `%${q}%` : null;
   const rows = await db()`
     SELECT l.*, s.sku, s.name, s.image, s.size, s.unit_cost, s.supplier, s.in_transit, s.arrived_at, po.po_code
@@ -13165,6 +13218,7 @@ export async function listPresellListings({ view = 'all', platform = null, q = n
      WHERE (${view} = 'all' AND l.status IN ('pending', 'live', 'off', 'failed') OR l.status = ${view})
        AND (${platform}::text IS NULL OR l.platform = ${platform})
        AND (${stockId}::bigint IS NULL OR l.stock_id = ${stockId})
+       AND (${ownerId}::bigint IS NULL OR EXISTS (SELECT 1 FROM presell_stock_owners o WHERE o.stock_id = s.id AND o.user_id = ${ownerId}))
        AND (${like}::text IS NULL OR s.sku ILIKE ${like} OR s.name ILIKE ${like} OR l.external_id ILIKE ${like})
        AND (${from}::date IS NULL OR (l.created_at AT TIME ZONE 'America/New_York')::date >= ${from}::date)
        AND (${to}::date IS NULL OR (l.created_at AT TIME ZONE 'America/New_York')::date <= ${to}::date)
@@ -13174,7 +13228,8 @@ export async function listPresellListings({ view = 'all', platform = null, q = n
            count(*) FILTER (WHERE status = 'live')::int AS live, count(*) FILTER (WHERE status = 'off')::int AS off,
            count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'sold')::int AS sold,
            count(*) FILTER (WHERE status = 'deleted')::int AS deleted
-      FROM presell_listings WHERE (${platform}::text IS NULL OR platform = ${platform})`;
+      FROM presell_listings s WHERE (${platform}::text IS NULL OR platform = ${platform})
+       AND (${ownerId}::bigint IS NULL OR EXISTS (SELECT 1 FROM presell_stock_owners o WHERE o.stock_id = s.stock_id AND o.user_id = ${ownerId}))`;
   return { rows, counts: counts[0] };
 }
 // from / to (YYYY-MM-DD, EST) on the day it SOLD. Cost comes from the stock row as it is
@@ -13218,7 +13273,7 @@ export async function withPresellCost(rows) {
   });
 }
 
-export async function listPresellSales({ limit = 300, from = null, to = null, sku = null } = {}) {
+export async function listPresellSales({ limit = 300, from = null, to = null, sku = null, ownerId = null } = {}) {
   return await db()`
     SELECT x.*, s.sku, s.name, s.image, s.size, s.unit_cost, s.shelf_price, s.cost_stack, s.supplier, s.in_transit, s.arrived_at,
            s.tracking_numbers, s.transit_note, s.po_id AS stock_po_id, po.po_code, po.supplier_name AS po_supplier, l.external_id
@@ -13228,6 +13283,7 @@ export async function listPresellSales({ limit = 300, from = null, to = null, sk
        -- SKU filter (owner, 2026-10-25): part of a SKU, any case.
        AND (${sku ? `%${sku}%` : null}::text IS NULL OR s.sku ILIKE ${sku ? `%${sku}%` : null})
        AND (${to}::date IS NULL OR (COALESCE(x.sold_at, x.created_at) AT TIME ZONE 'America/New_York')::date <= ${to}::date)
+       AND (${ownerId}::bigint IS NULL OR EXISTS (SELECT 1 FROM presell_stock_owners o WHERE o.stock_id = x.stock_id AND o.user_id = ${ownerId}))
      ORDER BY COALESCE(x.sold_at, x.created_at) DESC LIMIT ${limit}`;
 }
 // ---- One create call runs ONCE (2026-12-13; scripts/db-setup.mjs presell_create_calls) ----
@@ -13258,9 +13314,10 @@ export async function releasePresellCreateCall(callId) {
 // because the record failed — callers catch.
 export async function insertPresellEntry(e, actor) {
   await db()`
-    INSERT INTO presell_entries (run_id, kind, activate, in_transit, transit_note, expected_on, supplier, po_id, lines, created_by)
+    INSERT INTO presell_entries (run_id, kind, activate, in_transit, transit_note, expected_on, supplier, po_id, lines, created_by, created_by_user_id)
     VALUES (${e.runId || null}, ${e.kind || 'new'}, ${e.activate ?? null}, ${!!e.inTransit}, ${e.transitNote || null},
-            ${e.expectedOn || null}::date, ${e.supplier || null}, ${e.poId || null}, ${JSON.stringify(e.lines || [])}::jsonb, ${actor})`;
+            ${e.expectedOn || null}::date, ${e.supplier || null}, ${e.poId || null}, ${JSON.stringify(e.lines || [])}::jsonb, ${actor},
+            ${e.userId || null}::bigint)`;
 }
 // Every listing of these stock rows, oldest first — the History tab's "by pair" read
 // (pairTable, src/lib/presellHistory.js). A listing StockX refused ('failed') never existed.
@@ -13275,7 +13332,7 @@ export async function presellListingsOfStocks(stockIds) {
 // → { entries, listings }: history rows in the range, plus the listing rows from BEFORE the
 // first history row (rebuilt into runs by src/lib/presellHistory.js). from / to = EST days;
 // sku = part of a SKU, any case.
-export async function listPresellHistory({ from = null, to = null, sku = null, limit = 1000 } = {}) {
+export async function listPresellHistory({ from = null, to = null, sku = null, limit = 1000, ownerId = null } = {}) {
   const like = sku ? `%${sku}%` : null;
   const entries = await db()`
     SELECT e.id, e.run_id, e.kind, e.activate, e.in_transit, e.transit_note, to_char(e.expected_on, 'YYYY-MM-DD') AS expected_on,
@@ -13284,7 +13341,10 @@ export async function listPresellHistory({ from = null, to = null, sku = null, l
      WHERE (${from}::date IS NULL OR (e.created_at AT TIME ZONE 'America/New_York')::date >= ${from}::date)
        AND (${to}::date IS NULL OR (e.created_at AT TIME ZONE 'America/New_York')::date <= ${to}::date)
        AND (${like}::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(e.lines) x WHERE x->>'sku' ILIKE ${like}))
+       AND (${ownerId}::bigint IS NULL OR e.created_by_user_id = ${ownerId})
      ORDER BY e.created_at DESC LIMIT ${limit}`;
+  // A supplier sees the entries THEY made — never the rebuilt, company-wide part.
+  if (ownerId) return { entries, listings: [] };
   // The FIRST history row is written when its run ENDS, so that run's own listings are a few
   // seconds OLDER than the cutoff — left in, they were rebuilt as a second run and counted
   // twice (2026-11-26: IQ5365-400 showed 98 pairs for 90). Its rows are named by stock id.

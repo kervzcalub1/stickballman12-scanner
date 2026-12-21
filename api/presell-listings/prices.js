@@ -3,7 +3,8 @@
 //   stockx → { "<size>": { lowestAsk, highestBid, sellFaster, earnMore, beatUS } }      the DIRECT market
 // Each platform in ITS OWN words (owner, 2026-10-07). Read-only; shown to everyone on
 // this screen — the warehouse prices these pairs itself. Dollars; null = none.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
+import { requirePresellAccess } from '../_lib/presell-access.js';
 import { aliasCatalogBySku, aliasPriceInsights } from '../_lib/alias.js';
 import { stockxConfigured, stockxDirectMarket, stockxVariantFor } from '../_lib/stockx.js';
 
@@ -19,7 +20,7 @@ async function pool(items, fn) {
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  if (!requireRole(req, res, ['warehouse', 'ph_team'])) return;
+  if (!(await requirePresellAccess(req, res))) return;   // staff, or a supplier holding the privilege
   if (!rateLimit(req, { windowMs: 60_000, max: 60 })) return send(res, 429, { ok: false, error: 'Please wait a moment before looking up prices again.' });
   const b = await getJsonBody(req);
   const platform = b.platform === 'stockx' ? 'stockx' : 'alias';

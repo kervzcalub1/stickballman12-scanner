@@ -17,6 +17,7 @@ import { NavIcon } from '../components/NavIcons.jsx';
 import { PayoutCalculator } from './PayoutCalculator.jsx';
 import { BuyCarts } from './BuyCarts.jsx';
 import { BuyLog } from './BuyLog.jsx';
+import { PresellListings } from './PresellListings.jsx';
 import { Sop } from './Sop.jsx';
 import { carrierName } from '../lib/carriers.js';
 import { readParam, writeParam } from '../lib/urlstate.js';
@@ -98,7 +99,7 @@ function ShipToCard({ shipTo }) {
 // field: a scanned line's size/qty inputs re-seed from the server value, so a re-read
 // landing mid-keystroke would put the old number back under the supplier's cursor.
 
-const SUP_PATHS = { orders: '/orders', payout: '/payout', buying: '/buying', buylog: '/buy-log' };
+const SUP_PATHS = { orders: '/orders', payout: '/payout', buying: '/buying', buylog: '/buy-log', presell: '/presell-listings' };
 const supPathForPage = (p) => SUP_PATHS[p] || '/';
 const supPageForPath = (p) => {
   const path = String(p || '/').replace(/\/+$/, '') || '/';
@@ -144,6 +145,15 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
               <span className="home-card-icon"><NavIcon name="receipts" /></span>
               <span className="home-card-title">Buy Log</span>
               <span className="home-card-sub">Enter what you bought for us: SKU, pairs and cost — then link the order you ship it on.</span>
+            </button>
+          )}
+          {/* Pre-sell Listings (presell-listings.md → "Supplier side"): list their own pairs on
+              our Alias + StockX accounts. Switched on per account by an ADMIN (`presell_listings`). */}
+          {hasPriv(user, 'presell_listings') && (
+            <button className="home-card" onClick={() => onPick('presell')}>
+              <span className="home-card-icon"><NavIcon name="presell-listings" /></span>
+              <span className="home-card-title">Pre-sell Listings</span>
+              <span className="home-card-sub">List the pairs you are sending us straight to Alias + StockX — and see what is listed and what sold.</span>
             </button>
           )}
         </div>
@@ -346,6 +356,12 @@ export function SupplierApp({ user, onSignOut }) {
     // server would answer 403 to every call on the screen anyway.
     if (!hasPriv(user, 'request_buying')) return <SupplierHome user={user} onPick={goPage} onSignOut={onSignOut} onHelp={() => setHelp(true)} />;
     return <BuyCarts user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
+  }
+
+  // The team's own screen, drawn for a supplier: the server gives them only their own rows.
+  if (page === 'presell') {
+    if (!hasPriv(user, 'presell_listings')) return <SupplierHome user={user} onPick={goPage} onSignOut={onSignOut} onHelp={() => setHelp(true)} />;
+    return <PresellListings user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
   }
 
   if (page === 'buylog') {

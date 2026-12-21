@@ -3,8 +3,9 @@
 // Telegram group saying what just went up (Alex, 2026-10-10): each shoe, sizes × pairs,
 // Alias / StockX prices, and whether it's IN TRANSIT or a plain PRE-SELL. Built from our
 // own rows — only listings that actually went through, created since the run started.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { dbConfigured, presellAnnounceRows } from '../_lib/db.js';
+import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
+import { requirePresellAccess } from '../_lib/presell-access.js';
+import { dbConfigured, presellAnnounceRows, presellOwners } from '../_lib/db.js';
 import { sendPresellSale } from '../_lib/telegram.js';
 
 const usd = (c) => `$${Math.round(Number(c) / 100).toLocaleString('en-US')}`;
@@ -53,18 +54,28 @@ export function announceLines(rows, by) {
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  const user = requireRole(req, res, ['warehouse', 'ph_team']);   // admin auto-allowed
-  if (!user) return;
+  const access = await requirePresellAccess(req, res);
+  if (!access) return;
+  const { user, ownerId } = access;
   if (!rateLimit(req, { windowMs: 60_000, max: 20 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   const b = await getJsonBody(req);
   const since = Date.parse(b.since);
   if (!Array.isArray(b.stockIds) || !b.stockIds.length || !Number.isFinite(since) || Date.now() - since > 6 * 3600_000)
     return send(res, 400, { ok: false, error: 'Nothing to announce.' });
-  const rows = await presellAnnounceRows(b.stockIds.slice(0, 500), new Date(since).toISOString());
+  // A supplier's run is announced too — the team has to know what went up on our accounts —
+  // but only for rows that are theirs, and the post says a supplier listed it.
+  let ids = b.stockIds.slice(0, 500).map(Number);
+  if (ownerId) {
+    if (Date.now() - since > 30 * 60_000) return send(res, 400, { ok: false, error: 'Nothing to announce.' });   // only the run just made
+    const owners = await presellOwners(ids);
+    ids = ids.filter((id) => owners.get(id) === ownerId);
+    if (!ids.length) return send(res, 200, { ok: true, sent: false, reason: 'nothing went through' });
+  }
+  const rows = await presellAnnounceRows(ids, new Date(since).toISOString());
   if (!rows.length) return send(res, 200, { ok: true, sent: false, reason: 'nothing went through' });
   try {
-    await sendPresellSale(announceLines(rows, user.name || user.username || ''));
+    await sendPresellSale(announceLines(rows, `${user.name || user.username || ''}${ownerId ? ' (supplier)' : ''}`));
     return send(res, 200, { ok: true, sent: true });
   } catch (e) {
     console.error('[presell-listings/announce]', e.message);

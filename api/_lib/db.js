@@ -19707,6 +19707,10 @@ export async function recountResolveAside({ recount, scanId, decision, who, site
   } catch (e) { try { await client.query('ROLLBACK'); } catch { /* gone */ } throw e; } finally { client.release(); }
 }
 
+/** A kids' (GS) pair received as men's was converted back: the record now IS the box's code, nothing "original" is left. */
+export async function clearOriginalShoe(itemId) {
+  await rawQuery(`UPDATE items SET original_sku = NULL, original_size = NULL, updated_at = now() WHERE id = $1`, [itemId]);
+}
 /** Live pairs whose ROLL sticker number is not six digits (a cut-off read, or a sticker + a barcode read as one). A handful. */
 export async function recountMalformedVins() {
   return rawQuery(`${RECOUNT_ITEM_SQL} WHERE i.vin ~ '^SBM-R-[0-9]+$' AND i.vin !~ '^SBM-R-[0-9]{6}$' AND i.status NOT IN ('sold','shipped','used')`);

@@ -44,6 +44,7 @@ export async function pendingOut(p, item = undefined) {
     ...((p.state === 'check' || p.state === 'issue_ask') && d.why ? { eyeWhy: d.why } : {}),
     ...(p.state === 'issue_ask' ? { checked: d.checked || 'eye' } : {}),
     ...(p.state === 'returned_ask' ? { was: d.was, checked: d.checked || 'eye' } : {}),
+    ...(p.state === 'gs_ask' ? { gs: d.gs || {} } : {}),
     ...(p.state === 'conflict' ? { variants: d.variants || [], upc: d.upc } : {}),
     ...(p.state === 'vinfix_ask' ? { cands: d.cands || [], box: d.box || null } : {}),
   };

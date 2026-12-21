@@ -35,7 +35,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
 import {
   dbConfigured, getOpenRecount, recountItemByVin, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
-  recountSetAside, recountResolveAside, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
+  recountSetAside, recountResolveAside, clearOriginalShoe, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
 import { pubItem, pendingOut } from '../_lib/recount-view.js';
@@ -398,6 +398,14 @@ export default async function handler(req, res) {
         if (!p) return;
         return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
       }
+      // A KIDS' (GS) pair that was received AS MEN'S (items.original_sku/size hold the box's own
+      // code and size). Owner, 2026-12-22: at the count the counter is told and can convert the
+      // record back to the kids' code - by a tap, never silently (the men's listing was deliberate).
+      if (checked === 'box' && String(item.original_sku || '').trim()) {
+        const p = await open('gs_ask', { upc, nb, gs: { sku: item.original_sku, size: item.original_size || item.size } });
+        if (!p) return;
+        return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
+      }
       const p = await open('check', { why, nb });
       if (!p) return;
       // THE BOX AND THE STICKER AGREE: counted, with no tap.
@@ -415,7 +423,7 @@ export default async function handler(req, res) {
 
     // ── "Same shoe, same size": a person checked the pair against the card ──
     if (action === 'count') {
-      const p = await needPending(['check', 'issue_ask']);
+      const p = await needPending(['check', 'issue_ask', 'gs_ask']);
       if (!p) return;
       const item = await recountItemByVin(p.vin);
       const state = stickerStateForCount(item, recount.id);
@@ -423,7 +431,8 @@ export default async function handler(req, res) {
       const siteLabel = await inboundSiteLabel(p.site);
       const d = D(p);
       const r = await recountCountItem({ recount, item, pending: p, siteLabel, who, noBox: !!d.nb,
-        checkedBy: p.state === 'issue_ask' ? (d.checked || 'eye') : 'eye', note: p.state === 'issue_ask' ? 'held for an issue: verified by the counter' : null });
+        checkedBy: p.state === 'issue_ask' ? (d.checked || 'eye') : p.state === 'gs_ask' ? 'box' : 'eye',
+        note: p.state === 'issue_ask' ? 'held for an issue: verified by the counter' : p.state === 'gs_ask' ? 'kids (GS) box, kept as men\'s' : null });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
       if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
@@ -469,6 +478,33 @@ export default async function handler(req, res) {
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.gone) return send(res, 409, { ok: false, error: decision === 'count' ? 'That pair cannot be counted any more: somebody already decided it, or it was sold or shipped since. If it is still on the list, tap Not counted.' : 'Somebody already decided that pair.' });
       return send(res, 200, { ok: true, decision, vin: r.vin });
+    }
+
+    // ── "Convert to kids' (GS)": the record takes the box's own code and size back ──
+    if (action === 'gs_convert') {
+      const p = await needPending(['gs_ask']);
+      if (!p) return;
+      const d = D(p); const gs = d.gs || {};
+      const item = await recountItemByVin(p.vin);
+      const state = stickerStateForCount(item, recount.id);
+      if (state !== 'check' || !String(item.original_sku || '').trim()) return stale(p, state);
+      const by = who.userName || who.username || '';
+      // The kids' name and picture, when the barcode is known to the catalogue (never required).
+      const cat = d.upc ? await readBoxOnce(d.upc).catch(() => null) : null;
+      const known = cat && skuK(cat.sku) === skuK(gs.sku) ? cat : null;
+      let fixed;
+      try { fixed = await applyBoxFix(item, { sku: gs.sku, size: gs.size, upc: d.upc, product: { name: known?.name || null, image: known?.image || null } }, by); }
+      catch (e) { if (e.refusal) return send(res, 409, { ok: false, error: e.refusal }); throw e; }
+      await clearOriginalShoe(item.id);
+      const fresh = await recountItemByVin(p.vin);
+      const siteLabel = await inboundSiteLabel(p.site);
+      const note = `converted back to kids' (GS) from the box: was ${pairWords(item.sku, item.size)}, now ${pairWords(fresh.sku, fresh.size)}${fixed?.listed ? ' — it was listed under the men\'s code' : ''}`;
+      const r = await recountCountItem({ recount, item: fresh, pending: p, siteLabel, who, noBox: !!d.nb, checkedBy: 'box_fixed', note });
+      if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
+      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
+      return send(res, 200, { ok: true, state: 'counted', checked: 'box_fixed', fixed: fixed || null, vin: p.vin,
+        item: pubItem({ ...fresh, status: r.status, recount_site: p.site }), counted: { site: { key: p.site, label: siteLabel }, status: r.status } });
     }
 
     // ── one barcode, saved as different shoes: the counter tapped the one the box label shows ──
@@ -555,13 +591,14 @@ export default async function handler(req, res) {
 
     // ── the card was closed without an answer: nothing is counted, and that is on record ──
     if (action === 'skip') {
-      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'returned_ask', 'issue_ask', 'conflict', 'vinfix_ask']);
+      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'returned_ask', 'issue_ask', 'conflict', 'vinfix_ask', 'gs_ask']);
       if (!p) return;
       // (A mismatch was written down when it was found; "Scan again" adds nothing to the list.)
       if (await recountAnswerPending(p.id, 'skipped') && p.state !== 'already' && p.state !== 'mismatch') {
         const item = ['blank', 'gone', 'vinfix_ask'].includes(p.state) ? null : await recountItemByVin(p.vin);
         const SKIP_NOTE = {
           check: 'sticker scanned, then cancelled without an answer',
+          gs_ask: "kids' (GS) box, saved as men's: cancelled without an answer",
           returned_ask: `record says ${D(p).was || 'sold'}: left where it is, not counted`,
           issue_ask: 'held for an issue: cancelled, not counted (the pair is taken off the shelf)',
           conflict: 'barcode saved as two shoes: cancelled without an answer',

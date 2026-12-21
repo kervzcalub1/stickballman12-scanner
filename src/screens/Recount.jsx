@@ -76,6 +76,7 @@ function stageFromPending(p) {
   if (!p?.token) return null;
   if (p.state === 'returned_ask') return { kind: 'returned', token: p.token, item: p.item, was: p.was, checked: p.checked };
   if (p.state === 'issue_ask') return { kind: 'issue', token: p.token, item: p.item, checked: p.checked, why: p.eyeWhy || '' };
+  if (p.state === 'gs_ask') return { kind: 'gs', token: p.token, item: p.item, gs: p.gs || {} };
   if (p.state === 'conflict') return { kind: 'conflict', token: p.token, item: p.item, variants: p.variants || [] };
   if (p.state === 'vinfix_ask') return { kind: 'vinfix', token: p.token, newVin: p.vin, cands: p.cands || [], box: p.box || {} };
   if (p.state === 'mismatch') return { kind: 'mismatch', token: p.token, item: p.item, box: p.box || {} };
@@ -99,6 +100,28 @@ function Bar({ tone = 'info', children, sub }) {
     <div className={`rcn-bar rcn-bar--${tone}`} role="alert">
       <span className="rcn-bar-sign" aria-hidden="true">{BAR_SIGN[tone]}</span>
       <span className="rcn-bar-text"><b>{children}</b>{sub ? <small>{sub}</small> : null}</span>
+    </div>
+  );
+}
+
+// THE MESSAGE (owner, 2026-12-22): it floats at the top of the screen, over everything, so it is
+// seen wherever the page is scrolled. Green goes away by itself after 6 s; a warning or an error
+// stays until it is tapped away or the next message replaces it. `at` restarts the timer.
+const TOAST_SIGN = { ok: '✓', warn: '⚠️', err: '⛔' };
+function Toast({ kind = 'ok', text, at, onClose, testid }) {
+  useEffect(() => {
+    if (!text || kind !== 'ok') return undefined;
+    const t = setTimeout(onClose, 6000);
+    return () => clearTimeout(t);
+  }, [text, kind, at]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!text) return null;
+  return (
+    <div className="rcn-toast" data-testid={testid}>
+      <div className={`rcn-flash rcn-flash--${kind}`} role={kind === 'ok' ? 'status' : 'alert'} aria-live="assertive">
+        <span className="rcn-toast-sign" aria-hidden="true">{TOAST_SIGN[kind]}</span>
+        <span className="rcn-toast-text">{text}</span>
+        <button type="button" className="rcn-toast-x" aria-label="Close this message" onClick={onClose}>✕</button>
+      </div>
     </div>
   );
 }
@@ -317,7 +340,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (/^SBM-/i.test(code) && !isVinCode(code)) return refuse('partial_code', `Only part of the sticker read (“${code}”). Scan it again.`);
     if (/^SBM-R-(?:\d{1,5}|\d{9,})$/i.test(code)) return refuse('partial_code', `The sticker did not read cleanly (“${code}”). Scan it again, by itself.`);
     // A pair is waiting for its answer: it is never counted, and never dropped, by the next scan.
-    if (['check', 'mismatch', 'already', 'returned', 'issue', 'conflict', 'vinfix'].includes(st?.kind)) return refuse('recount_answer_first', ANSWER_FIRST);
+    if (['check', 'mismatch', 'already', 'returned', 'issue', 'conflict', 'vinfix', 'gs'].includes(st?.kind)) return refuse('recount_answer_first', ANSWER_FIRST);
 
     if (isVinCode(code)) {
       if (st?.kind === 'new' && st.reason === 'old_stock') return refuse('recount_finish_card', st.shoe.sku && st.shoe.size
@@ -384,6 +407,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       if (r.state === 'already') return say('warn', 'ALREADY COUNTED. Nothing was counted now. Look at the card.');
       if (r.state === 'returned_ask') return say('warn', `Our record says this pair was ${r.was === 'sold' ? 'SOLD' : 'SHIPPED'}. Look at the card.`);
       if (r.state === 'issue_ask') return say('warn', 'This pair is held for an issue. Look at the card.');
+      if (r.state === 'gs_ask') return say('warn', 'Kids’ (GS) box, saved as men’s. Look at the card.');
       if (r.state === 'conflict') return say('warn', 'This barcode is saved as two different shoes. Look at the card.');
       if (r.state === 'vinfix_ask') return say('warn', 'We may already have this pair under a wrong sticker number. Look at the card.');
       const known = !!(r.box?.sku && r.box?.size);
@@ -408,6 +432,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const answerReturned = () => answer('returned', {}, (r) => counted(`Counted as RETURNED · ${shoeWords(r.item)} · it is back in stock${tailOf(r)}`));
   const answerIssueCount = () => answer('count', {}, (r) => counted(`Verified and counted · ${shoeWords(r.item)} · it stays held for its issue`));
   const answerAside = () => answer('aside', {}, (r) => { setStage(null); say('warn', `SET ASIDE · ${shoeWords(r.item)} · put it apart. It must be decided before the count can close (list above).`); load(); });
+  const answerGsConvert = () => answer('gs_convert', {}, (r) => counted(`Converted to kids’ (GS) and counted · ${shoeWords(r.item)}`));
+  const answerGsKeep = () => answer('count', {}, (r) => counted(`Counted · ${shoeWords(r.item)} · kept as men’s`));
   const answerConflict = (index) => answer('conflict_pick', { index }, (r) => counted(r.fixed ? `Record fixed and counted · ${shoeWords(r.item)}` : `Counted · ${shoeWords(r.item)}`));
   const answerVinfix = (itemId) => answer('vinfix', { itemId }, (r) => counted(`Counted · ${shoeWords(r.item)} · sticker number corrected (it was saved as ${r.corrected?.from}). It now reads ${r.vin}.`));
   async function resolveAside(scanId, decision) {
@@ -613,7 +639,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               )}
 
               {/* The answer to the last scan sits ABOVE the field: it is the one thing to look at. */}
-              {flash && <div className={`rcn-flash rcn-flash--${flash.kind}`} role="status" aria-live="assertive" key={flash.at}>{flash.text}</div>}
+              <Toast kind={flash?.kind} text={flash?.text} at={flash?.at} onClose={() => setFlash(null)} />
               <form className="rcn-scanrow" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
                 {/* Never disabled: a disabled field is blurred, and a gun's next barcode lands nowhere. */}
                 <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off" aria-label="Scan or type a code"
@@ -721,6 +747,22 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   <button type="button" className="btn ok" disabled={busy} data-testid="rcn-issue-count" onClick={answerIssueCount}>✓ Verified — count it<small>It stays held for its issue</small></button>
                   <button type="button" className="btn primary" disabled={busy} data-testid="rcn-issue-aside" onClick={answerAside}>⏸ Set this pair aside — verify later<small>The count cannot close until it is decided</small></button>
                   <button type="button" className="btn ghost" disabled={busy} data-testid="rcn-issue-cancel" onClick={() => { dropStage(); say('warn', 'NOT counted. Take this pair off the shelf and give it to Alex or Karon.'); }}>✗ Cancel — NOT counted<small>Take the pair off the shelf</small></button>
+                </div>
+              </section>
+            )}
+
+            {stage?.kind === 'gs' && (
+              <section className="card rcn-pair rcn-pair--warn" aria-label="Kids box, saved as men's" data-testid="rcn-gs">
+                <Bar tone="warn" sub="The box is a kids’ (GS) shoe. Our record lists it as men’s.">KIDS’ (GS) BOX · SAVED AS MEN’S</Bar>
+                <div className="rcn-two">
+                  <div className="rcn-side" data-side="box"><div className="rcn-side-lbl">The BOX says (kids’)</div><Shoe shoe={{ ...stage.item, sku: stage.gs.sku, size: stage.gs.size, name: stage.gs.name || stage.item.name }} /></div>
+                  <div className="rcn-side" data-side="sticker"><div className="rcn-side-lbl">Our RECORD says (men’s)</div><Shoe shoe={stage.item} vin={stage.item.vin} /></div>
+                </div>
+                <p className="rcn-note"><b>Same pair, two ways to write it.</b> Converting puts the kids’ code and size from the box on the record. The sticker stays.</p>
+                <div className="rcn-actions rcn-answer rcn-answer--col">
+                  <button type="button" className="btn ok" disabled={busy} data-testid="rcn-gs-convert" onClick={answerGsConvert}>✓ Convert to kids’ (GS) — count it<small>The record becomes {pairText(stage.gs.sku, stage.gs.size)}</small></button>
+                  <button type="button" className="btn primary" disabled={busy} data-testid="rcn-gs-keep" onClick={answerGsKeep}>Keep as men’s — count it<small>Nothing changes on the record</small></button>
+                  <button type="button" className="btn ghost" disabled={busy} onClick={dropStage}>✗ Cancel — this pair is NOT counted</button>
                 </div>
               </section>
             )}
@@ -1127,8 +1169,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
             <button type="button" className="btn primary" disabled={busy || !name.trim()} onClick={() => act('start', { name })}>Start the count</button>
           </div>
         </section>
-        {err && <div className="error">{err}</div>}
-        {msg && <div className="rcn-flash rcn-flash--ok">{msg}</div>}
+        <Toast kind={err ? 'err' : 'ok'} text={err || msg} at={err || msg} onClose={() => { setErr(''); setMsg(''); }} testid="rcn-admin-toast" />
       </>
     );
   }
@@ -1197,8 +1238,7 @@ function CloseTab({ recount, progress, closing, onDone, onSignOut, onDownload })
         )}
       </section>
       {discardCard}
-      {err && <div className="error">{err}</div>}
-      {msg && <div className="rcn-flash rcn-flash--ok">{msg}</div>}
+      <Toast kind={err ? 'err' : 'ok'} text={err || msg} at={err || msg} onClose={() => { setErr(''); setMsg(''); }} testid="rcn-admin-toast" />
     </>
   );
 }

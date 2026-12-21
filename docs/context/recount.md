@@ -63,6 +63,14 @@ old bare words still read), `recount_scans.result` gained `set_aside` / `aside_d
 | **No box** switch (`noBoxPair`, one pair) | Tongue-label barcode (or No barcode), sticker on the LEFT shoe, backing not peeled. Existing pair → `no_box`, `with_box=false`; new pair made as `no_box`. | — |
 | Already counted + the scanned box is another shoe | The card shows both; "A second pair with this sticker" pre-fills the box's shoe | `already` |
 
+- **Kids' (GS) box on a pair received as men's** (`items.original_sku/size`), box verified: waiting
+  `gs_ask` → **`gs_convert`** (owner, 2026-12-22, asked twice: the record goes back to the box's
+  kids' code and size via `applyBoxFix`, `original_*` cleared by `clearOriginalShoe`, counted
+  `box_fixed`) or `count` (kept as men's). Never silent: receiving as men's was a deliberate
+  listing choice (`receiving.md`), so a person taps. 19 such pairs in prod at the time, 2 held.
+- **The message floats** (`Toast` in `Recount.jsx`, `.rcn-toast`): fixed at the top over the page;
+  green leaves after 6 s, a warning or error stays until ✕ or the next message. The Close /
+  Discard tab's errors use it too (the "set aside, cannot close" text sat below the fold).
 - **`recountRestick`** is the one transaction that lets a pair we already hold take a scanned
   sticker (VIN replaced, `vin_stock` claimed, `inbound_issues.vin` follows, events, counted).
 - **Screen:** every card opens with a `.rcn-bar` (red stop / amber attention / blue), every action

@@ -19601,8 +19601,14 @@ const recountErr = (flag) => { const e = new Error(flag); e[flag] = true; return
  * — or none of it. The WHERE on recount_id is what makes two phones count a sticker once.
  * @returns {{ counted: true, status, wasMissing } | { counted: false, closed?: true, stale?: true, already?: true }}
  */
-export async function recountCountItem({ recount, item, pending, siteLabel = null, checkedBy = 'eye', who, note = null }) {
-  const status = statusAfterCount(item);
+// `returned` (2026-12-22): the record says Sold / Shipped, the pair is on the shelf and the counter
+// said it stays: it is counted as 'returned', the status Rescale Stock gives such a pair. This is
+// the ONLY way a sold / shipped pair is counted. `noBox`: the pair was found without its box.
+export async function recountCountItem({ recount, item, pending, siteLabel = null, checkedBy = 'eye', who, note = null, returned = false, noBox = false }) {
+  const wasGone = item.status === 'sold' || item.status === 'shipped';
+  if (returned !== wasGone) return { counted: false, stale: true };
+  const dropBox = noBox && item.with_box !== false && ['in_stock', 'needs_shelf', 'missing', 'returned', 'sold', 'shipped'].includes(item.status);
+  const status = dropBox ? 'no_box' : returned ? 'returned' : statusAfterCount(item);
   const by = who.userName || who.username || null;
   const site = pending.site;
   const client = await pool().connect();
@@ -19612,13 +19618,14 @@ export async function recountCountItem({ recount, item, pending, siteLabel = nul
     if (!(await takePending(client, pending.id, 'counted'))) { await client.query('ROLLBACK'); return { counted: false, stale: true }; }
     const up = await client.query(`
       UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2, recount_missing_id = NULL,
-             recount_site = $3, status = $4, updated_at = now()
-       WHERE id = $5 AND status NOT IN ('sold','shipped','used') AND recount_id IS DISTINCT FROM $1
+             recount_site = $3, status = $4, updated_at = now(), with_box = CASE WHEN $7 THEN false ELSE with_box END
+       WHERE id = $5 AND status = $6 AND status <> 'used' AND recount_id IS DISTINCT FROM $1
       RETURNING id`,
-    [recount.id, by, site, status, item.id]);
+    [recount.id, by, site, status, item.id, item.status, dropBox]);
     if (!up.rowCount) { await client.query('ROLLBACK'); return { counted: false, already: true }; }
     await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
-      [item.id, JSON.stringify({ recount: recount.id, name: recount.name, site, siteLabel, checkedBy, wasMissing: item.status === 'missing', from: item.status, to: status }), by]);
+      [item.id, JSON.stringify({ recount: recount.id, name: recount.name, site, siteLabel, checkedBy, wasMissing: item.status === 'missing', from: item.status, to: status,
+        ...(returned ? { returned: true } : {}), ...(dropBox ? { noBox: true } : {}) }), by]);
     await client.query(`
       INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, site, note, username, user_name, prev_site, prev_mark)
       VALUES ($1,'counted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
@@ -19632,6 +19639,148 @@ export async function recountCountItem({ recount, item, pending, siteLabel = nul
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;
   } finally { client.release(); }
+}
+
+/* ───────── 2026-12-22, after the owner's own test run (designed with Codex, two rounds) ───────── */
+
+// SET ASIDE: a pair held for an open issue that the counter could not verify on the spot. It is
+// written down (recount_scans.result = 'set_aside') and stays OPEN until somebody counts it or
+// says it is not counted. Close is refused while one is open (closeRecount, inside its lock).
+const ASIDE_OPEN_SQL = `
+  s.recount_id = $1 AND s.result = 'set_aside'
+  AND NOT EXISTS (SELECT 1 FROM recount_scans l WHERE l.recount_id = s.recount_id AND l.item_id = s.item_id AND l.id > s.id
+                     AND l.result IN ('counted', 'aside_dismissed', 'set_aside', 'new_sticker', 'retired'))
+  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = s.item_id AND i.recount_id = s.recount_id)`;
+export async function recountAsideOpen(recountId) {
+  const rows = await rawQuery(`
+    SELECT s.id, s.vin, s.item_id, s.sku, s.size, s.name, s.site, s.note, s.created_at, coalesce(s.user_name, s.username) AS who, i.image_url, i.status
+      FROM recount_scans s LEFT JOIN items i ON i.id = s.item_id WHERE ${ASIDE_OPEN_SQL} ORDER BY s.id`, [recountId]);
+  return rows.map((r) => ({ ...r, id: Number(r.id), item_id: r.item_id == null ? null : Number(r.item_id) }));
+}
+export async function recountSetAside({ recount, pending, item, who, note = null }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await recountStillOpen(client, recount.id))) { await client.query('ROLLBACK'); return { closed: true }; }
+    if (!(await takePending(client, pending.id, 'set_aside'))) { await client.query('ROLLBACK'); return { stale: true }; }
+    await client.query(`
+      INSERT INTO recount_scans (recount_id, result, vin, item_id, sku, size, name, upc, site, note, username, user_name)
+      VALUES ($1,'set_aside',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [recount.id, item.vin, item.id, item.sku, item.size, item.name, item.upc || null, pending.site, note, who.username || null, who.userName || null]);
+    await client.query('COMMIT');
+    return { ok: true };
+  } catch (e) { try { await client.query('ROLLBACK'); } catch { /* gone */ } throw e; } finally { client.release(); }
+}
+/** Decide a set-aside pair: `count` (verified, counted where it was set aside) or `dismiss` (not counted). */
+export async function recountResolveAside({ recount, scanId, decision, who, siteLabel = null }) {
+  const by = who.userName || who.username || null;
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await recountStillOpen(client, recount.id))) { await client.query('ROLLBACK'); return { closed: true }; }
+    const { rows: [sc] } = await client.query(`SELECT s.* FROM recount_scans s WHERE s.id = $2 AND ${ASIDE_OPEN_SQL} FOR UPDATE OF s`, [recount.id, scanId]);
+    if (!sc) { await client.query('ROLLBACK'); return { gone: true }; }
+    // Two people tapping at once: the second waited on the lock above, but Postgres does not re-test the
+    // NOT EXISTS parts of the WHERE for a row nobody changed. Ask again, now that the first has committed.
+    if (!(await client.query(`SELECT 1 FROM recount_scans s WHERE s.id = $2 AND ${ASIDE_OPEN_SQL}`, [recount.id, scanId])).rowCount) { await client.query('ROLLBACK'); return { gone: true }; }
+    const { rows: [it] } = await client.query(`SELECT id, vin, sku, size, name, upc, status, recount_id, recounted_at, recounted_by, recount_site FROM items WHERE id = $1 FOR UPDATE`, [sc.item_id]);
+    if (decision === 'count') {
+      if (!it || TERMINAL_STATUSES.includes(it.status)) { await client.query('ROLLBACK'); return { gone: true }; }
+      const status = statusAfterCount(it);
+      await client.query(`UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2, recount_missing_id = NULL, recount_site = $3, status = $4, updated_at = now() WHERE id = $5`,
+        [recount.id, by, sc.site, status, it.id]);
+      await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
+        [it.id, JSON.stringify({ recount: recount.id, name: recount.name, site: sc.site, siteLabel, checkedBy: 'set_aside', from: it.status, to: status }), by]);
+      await client.query(`
+        INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, site, note, username, user_name, prev_site, prev_mark)
+        VALUES ($1,'counted','set_aside',$2,$3,$4,$5,$6,$7,$8,'was set aside; verified and counted',$9,$10,$11,$12::jsonb)`,
+      [recount.id, it.vin, it.id, it.sku, it.size, it.name, it.upc || null, sc.site, who.username || null, who.userName || null, it.recount_site || '',
+        it.recount_id ? JSON.stringify({ id: String(it.recount_id), at: it.recounted_at || null, by: it.recounted_by || null }) : null]);
+    } else {
+      await client.query(`
+        INSERT INTO recount_scans (recount_id, result, vin, item_id, sku, size, name, site, note, username, user_name)
+        VALUES ($1,'aside_dismissed',$2,$3,$4,$5,$6,$7,'was set aside; decided NOT counted',$8,$9)`,
+      [recount.id, sc.vin, sc.item_id, sc.sku, sc.size, sc.name, sc.site, who.username || null, who.userName || null]);
+    }
+    await client.query('COMMIT');
+    return { ok: true, decision, vin: sc.vin };
+  } catch (e) { try { await client.query('ROLLBACK'); } catch { /* gone */ } throw e; } finally { client.release(); }
+}
+
+/** Live pairs whose ROLL sticker number is not six digits (a cut-off read, or a sticker + a barcode read as one). A handful. */
+export async function recountMalformedVins() {
+  return rawQuery(`${RECOUNT_ITEM_SQL} WHERE i.vin ~ '^SBM-R-[0-9]+$' AND i.vin !~ '^SBM-R-[0-9]{6}$' AND i.status NOT IN ('sold','shipped','used')`);
+}
+/** Box-swap pairs of one style code that still wear a system number and were not counted in this count. */
+export async function recountBoxSwapWaiting(sku, recountId) {
+  return rawQuery(`${RECOUNT_ITEM_SQL} WHERE i.status = 'box_swap' AND upper(i.sku) = upper($1) AND i.recount_id IS DISTINCT FROM $2 ORDER BY i.created_at, i.id`, [sku, recountId]);
+}
+/** What our own held pairs say a box barcode is: one row per shoe + size (the box's own code for a GS pair received as men's). */
+export async function recountUpcVariants(upc) {
+  const d = String(upc || '').replace(/\D/g, ''); if (d.length < 8) return [];
+  const bare = d.replace(/^0+/, '');
+  const forms = [...new Set([d, bare, bare.padStart(12, '0'), bare.padStart(13, '0'), bare.padStart(14, '0')])];
+  return rawQuery(`
+    SELECT upper(coalesce(nullif(i.original_sku, ''), i.sku)) AS sku, coalesce(nullif(i.original_size, ''), i.size) AS size,
+           max(i.name) AS name, max(i.image_url) AS image, max(i.gender) AS gender, count(*)::int AS pairs
+      FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.upc = ANY($1::text[]) AND i.status NOT IN ('sold','shipped','used') AND coalesce(i.sku, '') <> '' AND coalesce(i.size, '') <> ''
+       AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
+     GROUP BY 1, 2 ORDER BY 6 DESC LIMIT 4`, [forms, RECOUNT_SKIP_KINDS]);
+}
+/** Did this counter add a no-sticker pair with this very barcode in the last minute? (one box, many stickers) */
+export async function recountJustAdded(recountId, username, upc) {
+  const bare = String(upc || '').replace(/\D/g, '').replace(/^0+/, ''); if (!bare) return false;
+  const r = await rawQuery(`SELECT 1 FROM recount_scans WHERE recount_id = $1 AND username = $2 AND result = 'new_sticker' AND reason = 'old_stock'
+      AND ltrim(coalesce(upc, ''), '0') = $3 AND created_at > now() - interval '60 seconds' LIMIT 1`, [recountId, username, bare]);
+  return r.length > 0;
+}
+
+/**
+ * A pair we already hold TAKES the sticker that was scanned, and is counted - one transaction.
+ *   mode 'vin_corrected'  its sticker number was saved wrong (see recountMalformedVins)
+ *   mode 'box_swap'       a box-swap pair that wore a system number gets its first real sticker
+ * `candidates` = item ids, oldest first; the first one still free is taken (SKIP LOCKED).
+ * @returns null when no candidate is free (nothing written) | { item, oldVin }
+ */
+export async function recountRestick({ recount, pending, candidates, newVin, mode, who, siteLabel = null, checkedBy, noBox = false }) {
+  const by = who.userName || who.username || null;
+  const site = pending.site;
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await recountStillOpen(client, recount.id))) throw recountErr('closed');
+    const { rows: [it] } = await client.query(`
+      SELECT id, vin, sku, size, name, upc, status, with_box, recount_id, recounted_at, recounted_by, recount_site FROM items
+       WHERE id = ANY($1::bigint[]) AND status NOT IN ('sold','shipped','used') AND recount_id IS DISTINCT FROM $2
+         AND ($3::text <> 'box_swap' OR status = 'box_swap')
+       ORDER BY array_position($1::bigint[], id) FOR UPDATE SKIP LOCKED LIMIT 1`, [candidates, recount.id, mode]);
+    if (!it) { await client.query('ROLLBACK'); return null; }
+    if (!(await takePending(client, pending.id, 'counted'))) throw recountErr('stale');
+    // The sticker must still be a blank one of ours; a number vin_stock never heard of is taken as at intake.
+    const st = await client.query(`SELECT status FROM vin_stock WHERE vin = $1 FOR UPDATE`, [newVin]);
+    if (st.rowCount && st.rows[0].status !== 'available') throw recountErr('claimed');
+    if (st.rowCount) await client.query(`UPDATE vin_stock SET status = 'assigned', assigned_item_id = $2, assigned_at = now() WHERE vin = $1`, [newVin, it.id]);
+    const status = noBox && it.with_box !== false && it.status !== 'box_swap' ? 'no_box' : statusAfterCount(it);
+    await client.query(`
+      UPDATE items SET vin = $2, no_sticker = false, recount_id = $3, recounted_at = now(), recounted_by = $4, recount_missing_id = NULL,
+             recount_site = $5, status = $6, with_box = CASE WHEN $7 THEN false ELSE with_box END, updated_at = now() WHERE id = $1`,
+    [it.id, newVin, recount.id, by, site, status, status === 'no_box']);
+    await client.query(`UPDATE inbound_issues SET vin = $2 WHERE item_id = $1`, [it.id, newVin]);
+    await client.query(`
+      INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, $2, $3::jsonb, $5), ($1, 'recounted', $4::jsonb, $5)`,
+    [it.id, mode === 'box_swap' ? 'box_swap_stickered' : 'vin_corrected', JSON.stringify({ from: it.vin, to: newVin, at: 'recount', recount: recount.id }),
+      JSON.stringify({ recount: recount.id, name: recount.name, site, siteLabel, checkedBy, from: it.status, to: status }), by]);
+    await client.query(`
+      INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, replaced_vin, site, note, username, user_name, prev_site, prev_mark)
+      VALUES ($1,'counted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb)`,
+    [recount.id, checkedBy, newVin, it.id, it.sku, it.size, it.name, it.upc || null, it.vin, site,
+      mode === 'box_swap' ? `box-swap pair: first sticker put on (was system number ${it.vin})` : `sticker number corrected: it was saved as ${it.vin}`,
+      who.username || null, who.userName || null, it.recount_site || '',
+      it.recount_id ? JSON.stringify({ id: String(it.recount_id), at: it.recounted_at || null, by: it.recounted_by || null }) : null]);
+    await client.query('COMMIT');
+    return { item: { ...it, vin: newVin, status, recount_site: site }, oldVin: it.vin };
+  } catch (e) { try { await client.query('ROLLBACK'); } catch { /* gone */ } throw e; } finally { client.release(); }
 }
 
 /** The batch every pair MADE at this count is filed under — made on first use, once. */
@@ -19666,7 +19815,7 @@ async function recountBatchId(recount, by) {
  * answered), `e.claimed`, or the unique-VIN error.
  * @returns {{ vin, itemId, retired: string|null }}
  */
-export async function recountAddPair({ recount, pending, siteLabel = null, newVin, shoe, reason, oldItem = null, who }) {
+export async function recountAddPair({ recount, pending, siteLabel = null, newVin, shoe, reason, oldItem = null, who, noBox = false }) {
   const by = who.userName || who.username || '';
   const site = pending.site;
   const retiring = retiresOldSticker(reason) && !!oldItem;
@@ -19693,11 +19842,11 @@ export async function recountAddPair({ recount, pending, siteLabel = null, newVi
     const { rows: [created] } = await client.query(`
       INSERT INTO items (vin, batch_id, name, sku, size, upc, image_url, cost, source, status, with_box, goat_only, pre_sell, no_sticker,
                          gender, created_by, recount_id, recounted_at, recounted_by, recount_site, box_id, inbound_site, created_at, scanned_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual',$9,true,false,false,false,$10,$11,$12,now(),$14,$13,$15,$16,coalesce($17::timestamptz, now()),$18::timestamptz)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual',$9,$19,false,false,false,$10,$11,$12,now(),$14,$13,$15,$16,coalesce($17::timestamptz, now()),$18::timestamptz)
       RETURNING id, vin`,
-    [newVin, keep?.batch_id || batchId, shoe.name || shoe.sku, shoe.sku, shoe.size, shoe.upc || null, shoe.image || null, cost, RECOUNT_NEW_PAIR_STATUS,
+    [newVin, keep?.batch_id || batchId, shoe.name || shoe.sku, shoe.sku, shoe.size, shoe.upc || null, shoe.image || null, cost, noBox ? 'no_box' : RECOUNT_NEW_PAIR_STATUS,
       shoe.gender || null, keep?.created_by || by || null, recount.id, site, by || null,
-      keep?.batch_id ? keep.box_id : null, keep?.inbound_site || null, keep?.created_at || null, keep?.scanned_at || null]);
+      keep?.batch_id ? keep.box_id : null, keep?.inbound_site || null, keep?.created_at || null, keep?.scanned_at || null, !noBox]);
     await client.query(`
       INSERT INTO item_events (item_id, type, details, created_by)
       VALUES ($1, 'scanned', $2::jsonb, $3), ($1, 'counted', '{}'::jsonb, $3), ($1, 'recounted', $4::jsonb, $3)`,
@@ -19822,11 +19971,12 @@ export async function recountProgress(rc, username = null) {
              count(*) FILTER (WHERE result IN ('counted','new_sticker'))::int AS pairs,
              count(*) FILTER (WHERE result = 'new_sticker' AND reason = ANY($2::text[]))::int AS old_stock,
              count(*) FILTER (WHERE result = 'new_sticker' AND NOT (reason = ANY($2::text[])))::int AS new_stickers,
+             count(*) FILTER (WHERE result = 'counted' AND checked_by = 'eye')::int AS eye_checks,
              max(created_at) AS last_at
         FROM recount_scans WHERE recount_id = $1 AND result <> 'site_moved' GROUP BY username ORDER BY 3 DESC`, [rc.id, OLD_STOCK_REASONS]),
     username ? rawQuery(`
-      SELECT id, result, reason, vin, sku, size, name, replaced_vin, site, note, created_at
-        FROM recount_scans WHERE recount_id = $1 AND username = $2 ORDER BY id DESC LIMIT 25`, [rc.id, username]) : [],
+      SELECT id, result, reason, checked_by, vin, sku, size, name, replaced_vin, site, note, created_at
+        FROM recount_scans WHERE recount_id = $1 AND username = $2 ORDER BY id DESC LIMIT 40`, [rc.id, username]) : [],
     rawQuery(`
       SELECT t.site, count(*)::int AS pairs, count(*) FILTER (WHERE t.old)::int AS old_stock,
              max(t.recounted_at) AS last_at, string_agg(DISTINCT t.recounted_by, ', ') AS people
@@ -19940,6 +20090,10 @@ export async function closeRecount(rc, by) {
     await client.query('BEGIN');
     const lock = await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'open' FOR UPDATE`, [rc.id]);
     if (!lock.rowCount) { await client.query('ROLLBACK'); return null; }
+    // Set-aside pairs wait for a decision. Their rows are written under FOR SHARE on this same
+    // row, so none can appear between this check and the commit.
+    const aside = await client.query(`SELECT count(*)::int AS n FROM recount_scans s WHERE ${ASIDE_OPEN_SQL}`, [rc.id]);
+    if (aside.rows[0].n > 0) { await client.query('ROLLBACK'); return { blocked: 'set_aside', asideOpen: aside.rows[0].n }; }
     // A close after an Undo makes a fresh list: nothing of the earlier one is carried over.
     await client.query(`DELETE FROM recount_not_found WHERE recount_id = $1`, [rc.id]);
     const gone = await client.query(`

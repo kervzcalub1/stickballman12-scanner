@@ -8750,6 +8750,24 @@ dt .pr-when { display: block; }
 .rcn-ask { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: rgba(79, 124, 255, 0.16); border: 2px solid rgba(79, 124, 255, 0.7); font-size: 20px; line-height: 1.25; }
 .rcn-ask-head { font-size: 22px; font-weight: 800; }
 .rcn-pair--new { border-color: rgba(79, 124, 255, 0.6); }
+/* 2026-12-22 owner QA: every card says what it is in a bar nobody can miss, every action is
+   plainly a button, and the floating buttons never sit on top of one. */
+.rcn-bar { display: flex; align-items: center; gap: 10px; margin: -4px -4px 12px; padding: 12px 14px; border-radius: 10px; color: #fff; }
+.rcn-bar-sign { font-size: 26px; line-height: 1; flex: none; }
+.rcn-bar-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rcn-bar-text b { font-size: 21px; font-weight: 800; line-height: 1.2; }
+.rcn-bar-text small { font-size: 14px; font-weight: 500; line-height: 1.3; opacity: 0.95; }
+.rcn-bar--stop { background: #c62a3c; }
+.rcn-bar--warn { background: #b7791f; }
+.rcn-bar--info { background: #3558d8; }
+.rcn-pair--warn { border: 2px solid #b7791f; }
+.rcn-pair { scroll-margin-top: 8px; margin-bottom: 110px; }   /* room for the two floating buttons */
+.rcn-pair .rcn-actions .btn { min-height: 56px; font-size: 16px; font-weight: 700; flex: 1 1 100%; white-space: normal; }
+.rcn-pair .btn.danger { background: #c62a3c; border-color: #c62a3c; color: #fff; }
+.rcn-pair .btn.ghost { border: 2px solid rgba(255, 255, 255, 0.55); background: transparent; color: var(--text); }
+.rcn-flash { font-size: 18px; font-weight: 700; line-height: 1.3; }
+.rcn-flash--err { border-width: 2px; }
+.rcn-flash--warn { border-width: 2px; }
 .rcn-pair-head { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
 .rcn-pair-head--box { margin-top: 14px; }
 .rcn-shoe { display: flex; align-items: center; gap: 12px; }

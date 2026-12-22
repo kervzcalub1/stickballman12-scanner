@@ -76,8 +76,9 @@ old bare words still read), `recount_scans.result` gained `set_aside` / `aside_d
   button fixed on the right, above the advisor robot. `recountHelpKey` turns the screen's state
   (tab, open count, location, the card on screen, held box, the two "This pair" switches, open
   set-asides, and the LAST on-screen refusal while its message shows) into one of 31 keys;
-  the sheet shows that one first ("What your screen is showing now": why + what to do), then
-  every other situation as a list. Blue = normal, amber = the screen is asking, red (pulses) =
+  it opens a GUIDED TOUR for that key (`recountTour`): one part of the screen is lit (spotlight,
+  `.rcn-tour-spot`), the rest dimmed, a card says what it is and what to do, Back / Next,
+  "2 of 5"; steps whose element is not on screen are skipped; "Every situation" opens the list. Blue = normal, amber = the screen is asking, red (pulses) =
   stop. **A new card or refusal needs a key there**, or the "?" falls back to the idle text.
 - **`recountRestick`** is the one transaction that lets a pair we already hold take a scanned
   sticker (VIN replaced, `vin_stock` claimed, `inbound_issues.vin` follows, events, counted).

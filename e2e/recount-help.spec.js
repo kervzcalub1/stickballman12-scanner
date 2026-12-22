@@ -1,7 +1,7 @@
 // The "?" guide on the Recount page picks its text from what the screen shows (pure rules,
 // no server): src/lib/recountHelp.js. Every key the screen can produce must have a text.
 import { test, expect } from '@playwright/test';
-import { RECOUNT_HELP, recountHelpKey, refusalHelpKey } from '../src/lib/recountHelp.js';
+import { RECOUNT_HELP, recountHelpKey, refusalHelpKey, recountTour } from '../src/lib/recountHelp.js';
 
 const base = { tab: 'count', open: true, site: 'manheim' };
 
@@ -40,4 +40,17 @@ test('recount help: a refusal on the screen maps to its own text, and every text
     expect(['ok', 'warn', 'stop'], k).toContain(h.tone);
     expect(h.title && h.why && h.steps.length > 0, k).toBeTruthy();
   }
+});
+
+test('recount help: every situation has a walkthrough, each step names what it lights up', () => {
+  for (const k of Object.keys(RECOUNT_HELP)) {
+    const steps = recountTour(k);
+    expect(steps.length, k).toBeGreaterThan(0);
+    for (const st of steps) {
+      expect(typeof st.sel === 'string' && st.sel.length > 0, `${k}: selector`).toBeTruthy();
+      expect(st.hl && st.title && st.points.length > 0, `${k}: ${st.sel}`).toBeTruthy();
+    }
+  }
+  expect(recountTour('mismatch').map((s) => s.hl)).toEqual(['What the BOX says', 'What the STICKER says', 'Scan again', 'The box is right — fix the record', 'This sticker belongs to another pair']);
+  expect(recountTour('sticker_first')[0].hl).toBe('The message');
 });

@@ -33,7 +33,7 @@ import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { NEW_STICKER_REASONS, scanLine, toCsv, closeCheck } from '../lib/recount.js';
-import { RECOUNT_HELP, recountHelpKey, refusalHelpKey } from '../lib/recountHelp.js';
+import { RECOUNT_HELP, recountHelpKey, refusalHelpKey, recountTour } from '../lib/recountHelp.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -127,15 +127,42 @@ function Toast({ kind = 'ok', text, at, onClose, testid }) {
   );
 }
 
-// THE "?" (owner, 2026-12-22): a round button on the right edge that opens a guide for what the
-// screen shows RIGHT NOW (`helpKey`, src/lib/recountHelp.js), with every other situation one
-// tap away. It turns amber / red when the screen is asking for something.
+// THE "?" (owner, 2026-12-22): a GUIDED TOUR of what the screen shows right now. One part of the
+// screen is lit (a "spotlight"), the rest is dimmed, and a small card says what that part is and
+// what to do there - Back / Next, "2 of 5". The steps come from src/lib/recountHelp.js
+// (`recountTour(helpKey)`); a step whose element is not on the screen is skipped. "Every
+// situation" opens the full list. The button is blue / amber / red with the situation.
 function HelpGuide({ helpKey }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false);        // the tour
+  const [list, setList] = useState(false);        // "every situation"
   const [other, setOther] = useState('');
+  const [n, setN] = useState(0);
+  const [rect, setRect] = useState(null);
   const h = RECOUNT_HELP[helpKey] || RECOUNT_HELP.ready;
-  const Block = ({ k, now }) => { const x = RECOUNT_HELP[k]; return (
-    <div className={`rcn-help-block rcn-help-block--${x.tone}`} data-testid={now ? 'rcn-help-now' : undefined} data-help={k}>
+  const find = (sel) => { try { return [...document.querySelectorAll(sel)].find((el) => el.offsetParent !== null || el.getClientRects().length) || null; } catch { return null; } };
+  // Only the steps whose part is on the screen now (worked out when the tour opens).
+  const [steps, setSteps] = useState([]);
+  const start = () => {
+    const all = recountTour(helpKey); const here = all.filter((st) => find(st.sel));
+    setSteps(here.length ? here : [{ sel: null, hl: '', title: h.title, points: [h.why, ...h.steps] }]);
+    setN(0); setList(false); setOther(''); setOpen(true);
+  };
+  const step = steps[n] || null;
+  useEffect(() => {
+    if (!open || !step) return undefined;
+    const el = step.sel ? find(step.sel) : null;
+    if (!el) { setRect(null); return undefined; }
+    try { el.scrollIntoView({ block: 'center', behavior: 'auto' }); } catch { /* old browser */ }
+    const place = () => { const r = el.getBoundingClientRect(); setRect({ x: r.left, y: r.top, w: r.width, h: r.height }); };
+    place();
+    const t = setTimeout(place, 250);
+    window.addEventListener('scroll', place, true); window.addEventListener('resize', place);
+    return () => { clearTimeout(t); window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
+  }, [open, n, step?.sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The card sits away from the lit part: at the top when that part is in the lower half.
+  const atTop = !!rect && rect.y + rect.h / 2 > (typeof window !== 'undefined' ? window.innerHeight : 800) * 0.5;
+  const Block = ({ k }) => { const x = RECOUNT_HELP[k]; return (
+    <div className={`rcn-help-block rcn-help-block--${x.tone}`} data-help={k}>
       <div className="rcn-help-title">{x.title}</div>
       <div className="rcn-help-lab">Why</div><p>{x.why}</p>
       <div className="rcn-help-lab">What to do</div>
@@ -143,26 +170,46 @@ function HelpGuide({ helpKey }) {
       {x.tip && <p className="rcn-help-tip">{x.tip}</p>}
     </div>
   ); };
+  const last = n >= steps.length - 1;
   return (
     <>
-      <button type="button" className={`rcn-help-fab rcn-help-fab--${h.tone}`} aria-label="Help for this screen" data-testid="rcn-help" data-help={helpKey}
-        onClick={() => { setOther(''); setOpen(true); }}>?</button>
-      {open && (
+      <button type="button" className={`rcn-help-fab rcn-help-fab--${h.tone}`} aria-label="Guide for this screen" data-testid="rcn-help" data-help={helpKey} onClick={start}>?</button>
+      {open && !list && step && (
+        <div className="rcn-tour" data-testid="rcn-tour">
+          <div className="rcn-tour-catch" onClick={() => setOpen(false)} />
+          {rect && <div className="rcn-tour-spot" data-testid="rcn-tour-spot" style={{ left: rect.x - 6, top: rect.y - 6, width: rect.w + 12, height: rect.h + 12 }} />}
+          {!rect && <div className="rcn-tour-dim" />}
+          <div className={`rcn-tour-card${atTop ? ' at-top' : ''}`} role="dialog" aria-modal="true" aria-label="Guide">
+            <div className="rcn-tour-head">
+              <span className={`rcn-tour-ico rcn-tour-ico--${h.tone}`} aria-hidden="true">?</span>
+              <span className="rcn-tour-titles"><b data-testid="rcn-tour-title">{step.title}</b><small>Recount · {n + 1} of {steps.length}</small></span>
+              <button type="button" className="rcn-tour-x" aria-label="Close the guide" data-testid="rcn-help-close" onClick={() => setOpen(false)}>✕</button>
+            </div>
+            <div className="rcn-tour-bar" aria-hidden="true">{steps.map((_, i) => <span key={i} className={i <= n ? 'on' : ''} />)}</div>
+            {step.hl && <div className="rcn-tour-hl" data-testid="rcn-tour-hl">Highlighted: {step.hl}</div>}
+            <ol className="rcn-tour-points">{step.points.map((t) => <li key={t}>{t}</li>)}</ol>
+            <div className="rcn-tour-foot">
+              <button type="button" className="rcn-tour-back" disabled={n === 0} onClick={() => setN(n - 1)}>‹ Back</button>
+              <button type="button" className="rcn-tour-all" data-testid="rcn-tour-all" onClick={() => setList(true)}>Every situation</button>
+              <button type="button" className="rcn-tour-next" data-testid="rcn-tour-next" onClick={() => (last ? setOpen(false) : setN(n + 1))}>{last ? 'Done' : 'Next ›'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {open && list && (
         <div className="rcn-help-back" onClick={() => setOpen(false)}>
-          <div className="rcn-help-sheet" role="dialog" aria-modal="true" aria-label="Help" onClick={(e) => e.stopPropagation()}>
-            <div className="rcn-help-head"><span>What your screen is showing now</span>
-              <button type="button" className="rcn-toast-x" aria-label="Close help" data-testid="rcn-help-close" onClick={() => setOpen(false)}>✕</button></div>
-            <Block k={helpKey in RECOUNT_HELP ? helpKey : 'ready'} now />
-            <div className="rcn-help-head rcn-help-head--all"><span>Every other situation</span></div>
+          <div className="rcn-help-sheet" role="dialog" aria-modal="true" aria-label="Every situation" onClick={(e) => e.stopPropagation()}>
+            <div className="rcn-help-head"><span>Every situation</span>
+              <button type="button" className="rcn-toast-x" aria-label="Close" onClick={() => setOpen(false)}>✕</button></div>
             <ul className="rcn-help-list">
-              {Object.keys(RECOUNT_HELP).filter((k) => k !== helpKey).map((k) => (
+              {Object.keys(RECOUNT_HELP).map((k) => (
                 <li key={k}>
                   <button type="button" className="rcn-help-row" aria-expanded={other === k} onClick={() => setOther(other === k ? '' : k)}>{RECOUNT_HELP[k].title}<span aria-hidden="true">{other === k ? '−' : '+'}</span></button>
                   {other === k && <Block k={k} />}
                 </li>
               ))}
             </ul>
-            <button type="button" className="btn primary" style={{ width: '100%', minHeight: 52 }} onClick={() => setOpen(false)}>Close</button>
+            <button type="button" className="btn primary" style={{ width: '100%', minHeight: 52 }} onClick={() => setList(false)}>‹ Back to the guide</button>
           </div>
         </div>
       )}

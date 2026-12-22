@@ -43,7 +43,8 @@ export const RECOUNT_HELP = {
     why: 'In our records this sticker belongs to a different shoe or size than the box you scanned. Either the wrong thing was scanned, our record is wrong, or the sticker is on the wrong box.',
     steps: ['Look at the pair and at the label on the box.',
       '“Scan again”: you scanned the wrong box or sticker. Nothing changes.',
-      '“The box is right — fix the record”: the box label is what you have in your hand. The record is corrected, the sticker stays, the pair is counted.',
+      '“The box is right — fix the record”: ONLY when the pair inside is the same shoe and size as the box label. The record is corrected, the sticker stays, the pair is counted.',
+      'The shoes do not match their own box either: tap “Scan again”, put the pair aside and ask Alex or Karon.',
       '“This sticker belongs to another pair”: the sticker is on the wrong box. This pair gets a fresh sticker.'],
     tip: 'Never guess. Not sure? Tap “Scan again” and scan both once more.' },
   already: { tone: 'warn', title: 'ALREADY COUNTED',
@@ -180,6 +181,9 @@ const TOAST = '.rcn-toast .rcn-flash';
 const SCAN = 'form.rcn-scanrow';
 const CARD = '.rcn-pair';
 const TOURS = {
+  no_count: [
+    { sel: T('rcn-no-count'), hl: 'No count is open', title: 'Nothing to scan right now', points: ['An admin has not started the count, or it was closed.', 'Ask Alex or Karon when the count starts.'] },
+  ],
   pick_location: [
     { sel: 'label.rcn-site', hl: 'Counting at', title: 'Pick where you are counting', points: ['Tap here and pick the place you are standing in.', 'Nothing scans until you pick one.', 'Every pair you count is saved at this location.'] },
   ],
@@ -220,7 +224,7 @@ const TOURS = {
     { sel: '.rcn-side[data-side="box"]', hl: 'What the BOX says', title: 'The box and the sticker do NOT match', points: ['This is the shoe and size of the box you scanned.'] },
     { sel: '.rcn-side[data-side="sticker"]', hl: 'What the STICKER says', title: 'Our record for this sticker', points: ['In our records this sticker belongs to this shoe and size.', 'Look at the pair and the label on the box: which one is right?'] },
     { sel: T('rcn-scan-again'), hl: 'Scan again', title: 'You scanned the wrong thing', points: ['Wrong box or wrong sticker: tap this.', 'Nothing changes. Start this pair again.'] },
-    { sel: T('rcn-fix-record'), hl: 'The box is right — fix the record', title: 'Our record is wrong', points: ['The box label is what you have in your hand.', 'The record is corrected, the sticker stays, the pair is counted.'] },
+    { sel: T('rcn-fix-record'), hl: 'The box is right — fix the record', title: 'Only if the pair matches its box', points: ['First open the box: is the pair inside the SAME shoe and size as the box label?', 'Yes: tap this. Our record is corrected, the sticker stays, the pair is counted.', 'No, the shoes do not match their own box: do NOT tap this. Tap “Scan again”, put the pair aside and ask Alex or Karon.'] },
     { sel: T('rcn-new-sticker'), hl: 'This sticker belongs to another pair', title: 'The sticker is on the wrong box', points: ['This pair gets a fresh sticker from the roll.', 'Never guess. Not sure? Tap “Scan again”.'] },
   ],
   already: [
@@ -292,7 +296,7 @@ const TOURS = {
   ],
   close: [
     { sel: T('rcn-close-preview'), hl: 'What closing takes out', title: 'Read this before you close', points: ['Closing takes every pair nobody scanned out of stock (Probably Sold).', 'Close only when every location is done and nothing is set aside.'] },
-    { sel: T('rcn-close-number'), hl: 'The number', title: 'Type the number if asked', points: ['When under 90% is counted you must type how many pairs will be taken out.'] },
+    { sel: T('rcn-close-number'), hl: 'The number', title: 'Type the number if asked', points: ['When fewer than 90 in 100 pairs are counted, you must type how many pairs will be taken out.', 'With nothing counted, or a pair still set aside, the count will not close at all.'] },
     { sel: T('rcn-discard-word'), hl: 'Discard', title: 'For a test count only', points: ['Discard throws the count away. It cannot be undone.'] },
   ],
 };

@@ -132,8 +132,20 @@ function Toast({ kind = 'ok', text, at, onClose, testid }) {
 // what to do there - Back / Next, "2 of 5". The steps come from src/lib/recountHelp.js
 // (`recountTour(helpKey)`); a step whose element is not on the screen is skipped. "Every
 // situation" opens the full list. The button is blue / amber / red with the situation.
-function HelpGuide({ helpKey }) {
-  const [open, setOpen] = useState(false);        // the tour
+function HelpGuide({ helpKey, closeSignal = 0, onOpenChange }) {
+  const [open, setOpenState] = useState(false);   // the tour
+  const setOpen = (on) => { setOpenState(on); onOpenChange?.(on); };
+  // The screen changed under the guide (a card was answered, expired, a live update, another
+  // tab), or a scan came in: the guide closes. It is never left explaining a screen that is gone.
+  useEffect(() => { if (open) setOpen(false); }, [helpKey, closeSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nextRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    setTimeout(() => nextRef.current?.focus({ preventScroll: true }), 60);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const [list, setList] = useState(false);        // "every situation"
   const [other, setOther] = useState('');
   const [n, setN] = useState(0);
@@ -152,7 +164,9 @@ function HelpGuide({ helpKey }) {
     if (!open || !step) return undefined;
     const el = step.sel ? find(step.sel) : null;
     if (!el) { setRect(null); return undefined; }
-    try { el.scrollIntoView({ block: 'center', behavior: 'auto' }); } catch { /* old browser */ }
+    // A part taller than half the screen goes to the top, so the card (at the bottom) does not sit on it.
+    const tall = el.getBoundingClientRect().height > window.innerHeight * 0.5;
+    try { el.scrollIntoView({ block: tall ? 'start' : 'center', behavior: 'auto' }); } catch { /* old browser */ }
     const place = () => { const r = el.getBoundingClientRect(); setRect({ x: r.left, y: r.top, w: r.width, h: r.height }); };
     place();
     const t = setTimeout(place, 250);
@@ -191,7 +205,7 @@ function HelpGuide({ helpKey }) {
             <div className="rcn-tour-foot">
               <button type="button" className="rcn-tour-back" disabled={n === 0} onClick={() => setN(n - 1)}>‹ Back</button>
               <button type="button" className="rcn-tour-all" data-testid="rcn-tour-all" onClick={() => setList(true)}>Every situation</button>
-              <button type="button" className="rcn-tour-next" data-testid="rcn-tour-next" onClick={() => (last ? setOpen(false) : setN(n + 1))}>{last ? 'Done' : 'Next ›'}</button>
+              <button type="button" ref={nextRef} className="rcn-tour-next" data-testid="rcn-tour-next" onClick={() => (last ? setOpen(false) : setN(n + 1))}>{last ? 'Done' : 'Next ›'}</button>
             </div>
           </div>
         </div>
@@ -347,14 +361,15 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (keepIt) saveShoe(stage.token, stage.newVin || stage.oldVin, stage.shoe);
   }, [stage]);
   // Which refusal the message on screen is about - the "?" guide explains that one.
-  const [lastHelp, setLastHelp] = useState('');
-  useEffect(() => { if (!flash) setLastHelp(''); }, [flash]);
-  function say(kind, text) {
-    if (kind === 'ok') setLastHelp('');
+  // (The "?" guide explains the refusal whose message is on screen: `flash.help`. It is part of
+  // the message itself, so it can never outlive it or belong to an older one - Codex QA.)
+  const tourOpenRef = useRef(false);
+  const [tourClose, setTourClose] = useState(0);   // bump = close the guide
+  function say(kind, text, help = '') {
     // A scan that was REFUSED did nothing, so the same code may be scanned again at once
     // (a sticker before the location is picked, then the same sticker again).
     if (kind === 'err' && codeRef.current) delete recentRef.current[codeRef.current];
-    setFlash({ kind, text, at: Date.now() });
+    setFlash({ kind, text, at: Date.now(), help: kind === 'ok' ? '' : help });
     if (prefs.scanSound !== false) { if (kind === 'ok') beepOk(); else beepErr(); }
     try { navigator.vibrate?.(kind === 'ok' ? 30 : [30, 40, 30]); } catch { /* unsupported */ }
   }
@@ -430,7 +445,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     const st = stageRef.current;
     // A refusal decided on this screen never reaches the server, so it is written down from here
     // (scan_failures): "it kept refusing" has to be answerable from data.
-    const refuse = (reason, text) => { api.scanFailure({ code, reason, detail: text, screen: 'recount' }); say('err', text); setLastHelp(refusalHelpKey(reason, text)); };
+    const refuse = (reason, text) => { api.scanFailure({ code, reason, detail: text, screen: 'recount' }); say('err', text, refusalHelpKey(reason, text)); };
     if (!siteRef.current) return refuse('recount_no_location', 'Pick where you are counting first.');
     if (/^SBM-/i.test(code) && !isVinCode(code)) return refuse('partial_code', `Only part of the sticker read (“${code}”). Scan it again.`);
     if (/^SBM-R-(?:\d{1,5}|\d{9,})$/i.test(code)) return refuse('partial_code', `The sticker did not read cleanly (“${code}”). Scan it again, by itself.`);
@@ -487,9 +502,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       const r = await api.recountScan('vin', { vin, site: siteRef.current, ...how, ...(nbRef.current ? { noBoxPair: true } : {}) });
       setHeldBox(null); setNoBoxNext(false); setNoBoxPair(false);
       if (r.state === 'sold') return say('err', `Sold, waiting to ship: ${shoeWords(r.item)}. Leave it for the picker. It is not counted.`);
-      if (r.state === 'not_a_pair' || r.state === 'gone_mismatch') setTimeout(() => setLastHelp(r.state === 'not_a_pair' ? 'not_a_pair' : 'stop_gone'), 0);
-      if (r.state === 'not_a_pair') return say('err', 'This sticker is not on a pair we count. Set it aside and scan the next pair.');
-      if (r.state === 'gone_mismatch') return say('err', `STOP. Our record says this sticker was ${r.was === 'sold' ? 'SOLD' : 'SHIPPED'}, and the box is a different shoe (${pairText(r.box?.sku, r.box?.size)}). Not counted. Set this pair aside and tell Alex or Karon.`);
+      if (r.state === 'not_a_pair') return say('err', 'This sticker is not on a pair we count. Set it aside and scan the next pair.', 'not_a_pair');
+      if (r.state === 'gone_mismatch') return say('err', `STOP. Our record says this sticker was ${r.was === 'sold' ? 'SOLD' : 'SHIPPED'}, and the box is a different shoe (${pairText(r.box?.sku, r.box?.size)}). Not counted. Set this pair aside and tell Alex or Karon.`, 'stop_gone');
       if (r.state === 'counted') {
         const tail = `${r.note ? ` · ${r.note}` : ''}${r.item?.noBox && !r.note ? ' · no box, take it to the No Box area' : ''}${r.counted?.wasMissing ? ' · it was marked Probably Sold: it is back In Stock' : ''}`;
         if (r.corrected) return counted(`Counted · ${shoeWords(r.item)} · this pair's sticker number was saved wrong (${r.corrected.from}). It is corrected to ${r.vin}.${tail}`);
@@ -612,6 +626,9 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   function scan(raw) {
     const code = String(raw || '').trim().toUpperCase();
     setInput('');
+    // THE GUIDE IS OPEN: the screen is dimmed and the counter is reading, not counting. A scan
+    // now is NOT taken (it would be answered behind the overlay): the guide closes and says so.
+    if (tourOpenRef.current) { if (code) { setTourClose((x) => x + 1); say('warn', 'The guide is closed. That scan was NOT taken — scan it again.'); } return; }
     setTyping(false);   // one typed code does not mean the next one is typed: back to the gun
     if (!code) return;
     const now = Date.now();
@@ -666,7 +683,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         )}
 
         {data && !open && cur !== 'close' && (
-          <div className="card rcn-closed">
+          <div className="card rcn-closed" data-testid="rcn-no-count">
             <b>{recount ? `“${recount.name}” is closed.` : 'No count has been started yet.'}</b>
             <p className="muted sm">{admin ? 'Start a count on the “Close the count” tab.' : 'Nothing to scan right now. Ask Alex or Karon when the count starts.'}</p>
           </div>
@@ -1067,7 +1084,12 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         )}
       </div>
 
-      <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: lastHelp })} />
+      {/* Not before the page knows whether a count is open: a guide for the wrong state is worse than none. */}
+      {data && (
+        <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: flash?.help || '' })}
+          closeSignal={tourClose}
+          onOpenChange={(on) => { tourOpenRef.current = on; if (on) inputRef.current?.blur(); else setScanSeq((x) => x + 1); }} />
+      )}
     </div>
   );
 }

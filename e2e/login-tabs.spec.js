@@ -32,7 +32,7 @@ test('signed in once: a NEW tab of the same browser is signed in; signing out th
   await a.locator('form').getByRole('button', { name: 'Sign in' }).click();
   const status = (await resp).status();
   test.skip(status === 429, 'login rate-limited (rapid re-runs) — restart dev server to reset');
-  await expect(home(a)).toContainText('Hi Alex');
+  await expect(home(a)).toContainText('Hi Admin');   // a real sign-in: the env admin account is shown as "Admin" since 2026-12-22
 
   // The new tab: no sign-in screen.
   const b = await context.newPage();
@@ -40,7 +40,7 @@ test('signed in once: a NEW tab of the same browser is signed in; signing out th
   await expect(loginForm(b)).toHaveCount(0);
   await expect(b).toHaveURL(/\/inventory/);
   await b.goto('/');
-  await expect(home(b)).toContainText('Hi Alex');
+  await expect(home(b)).toContainText('Hi Admin');
 
   // Sign out in the new tab → the first tab follows, and a third tab asks to sign in.
   await b.getByRole('button', { name: 'Sign out' }).first().click();

@@ -1582,12 +1582,15 @@ test('a held pair: "the issue is gone" releases it to the status it was held fro
   expect(await waiting(WH.username)).toMatchObject({ vin: V(95) });
   expect((await call(request, WH, { action: 'skip', token: f.token })).status).toBe(200);
 
-  // 7) no case on file and the pair has no box: back to no_box; a pair counted "no box" is not made boxed
+  // 7) NO OPEN CASE on file (2026-12-23, Codex QA): there is nothing to release the pair from, so it
+  //    stays held - the button is not offered and the server refuses. It can still be counted as held.
   await seed2(96, 'G7', '9', 'issue', { withBox: false });
   const g = await scanV(request, WH, V(96), { noBox: true });
-  expect(g.canRelease).toBe(true);
-  expect((await call(request, WH, { action: 'count', token: g.token, issueGone: true })).status).toBe(200);
-  expect((await item(V(96))).status).toBe('no_box');
+  expect(g.canRelease).toBe(false);
+  expect((await call(request, WH, { action: 'count', token: g.token, issueGone: true })).status).toBe(409);
+  expect((await item(V(96))).status).toBe('issue'); expect((await item(V(96))).recount_id).toBeNull();
+  expect((await call(request, WH, { action: 'count', token: g.token, issueGone: false })).status).toBe(200);
+  expect((await item(V(96))).status).toBe('issue');
 
   // 7b) released, but the counter found the pair WITHOUT its box ("No box" on): it goes to no_box, never to listing
   await seed2(98, 'G9', '9', 'issue');

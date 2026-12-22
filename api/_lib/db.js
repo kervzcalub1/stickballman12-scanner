@@ -19689,15 +19689,12 @@ export async function recountCountItem({ recount, item, pending, siteLabel = nul
       // CASE-AWARE (agreed with Codex): the open cases on this pair are locked and re-read here.
       // A pair marked not sellable, or with a case that is not about the pair itself, STAYS on
       // hold whatever the counter tapped. The case is NOT resolved - that is the PH team's.
-      const cs = await client.query(`SELECT id, scope, held_from_status, not_sellable, disposition FROM inbound_issues WHERE item_id = $1 AND status <> 'resolved' ORDER BY id FOR UPDATE`, [item.id]);
-      const bad = await client.query(`SELECT 1 FROM inbound_issues WHERE item_id = $1 AND (not_sellable = true OR disposition = 'unsellable') LIMIT 1`, [item.id]);
-      if (bad.rowCount || cs.rows.some((c) => c.scope !== 'pair')) { await client.query('ROLLBACK'); return { counted: false, held: true }; }
-      openCases = cs.rows;
-      const prior = cs.rows.find((c) => c.held_from_status)
-        || (await client.query(`SELECT held_from_status FROM inbound_issues WHERE item_id = $1 AND held_from_status IS NOT NULL ORDER BY id DESC LIMIT 1`, [item.id])).rows[0];
-      // Only a status a pair can be LISTED from: a stale or odd value never releases into sold / issue.
-      const back = ['in_stock', 'needs_shelf', 'no_box', 'returned'].includes(prior?.held_from_status) ? prior.held_from_status : null;
-      if (!dropBox) status = back || (item.with_box === false ? 'no_box' : 'needs_shelf');
+      // EVERY case of this pair is locked and read together (Codex QA): open ones and closed ones.
+      const all = (await client.query(`SELECT id, status, scope, held_from_status, not_sellable, disposition FROM inbound_issues WHERE item_id = $1 ORDER BY id FOR UPDATE`, [item.id])).rows;
+      const r = issueReleaseRule(all);
+      if (!r.ok) { await client.query('ROLLBACK'); return { counted: false, held: true }; }
+      openCases = r.open;
+      if (!dropBox) status = r.back;
     }
     if (!(await takePending(client, pending.id, 'counted'))) { await client.query('ROLLBACK'); return { counted: false, stale: true }; }
     const up = await client.query(`
@@ -19804,12 +19801,24 @@ export async function recountResolveAside({ recount, scanId, decision, who, site
 export async function clearOriginalShoe(itemId) {
   await rawQuery(`UPDATE items SET original_sku = NULL, original_size = NULL, updated_at = now() WHERE id = $1`, [itemId]);
 }
-/** May a counter release this held pair? Not when it is marked not sellable, or a case on it is not about the pair itself. */
+// WHEN MAY A COUNTER RELEASE A HELD PAIR? (one rule, used for the button and, under a lock, for the
+// release itself.) Only when: at least one case on the pair is still OPEN; every open case is about
+// the pair itself (scope 'pair'); no case of the pair, open or closed, marks it not sellable (a
+// pair resolved as "not sellable" stays in 'issue' for good); and an open case remembers a status
+// the pair can be listed from. Anything else: the pair stays on hold and the PH team decides.
+const RELEASE_TO = ['in_stock', 'needs_shelf', 'no_box', 'returned'];
+function issueReleaseRule(rows) {
+  const open = rows.filter((c) => c.status !== 'resolved');
+  if (!open.length) return { ok: false };
+  if (open.some((c) => c.scope !== 'pair')) return { ok: false };
+  if (rows.some((c) => c.not_sellable === true || c.disposition === 'unsellable')) return { ok: false };
+  const back = open.map((c) => c.held_from_status).find((v) => RELEASE_TO.includes(v));
+  if (!back) return { ok: false };
+  return { ok: true, open, back };
+}
 export async function recountIssueReleasable(itemId) {
-  const r = await rawQuery(`SELECT count(*) FILTER (WHERE not_sellable = true OR disposition = 'unsellable')::int AS bad,
-                                   count(*) FILTER (WHERE status <> 'resolved' AND scope <> 'pair')::int AS other
-                              FROM inbound_issues WHERE item_id = $1`, [itemId]).catch(() => [{ bad: 1, other: 0 }]);
-  return !(r[0]?.bad || r[0]?.other);
+  const rows = await rawQuery(`SELECT id, status, scope, held_from_status, not_sellable, disposition FROM inbound_issues WHERE item_id = $1`, [itemId]).catch(() => []);
+  return issueReleaseRule(rows).ok;
 }
 /** Live pairs whose ROLL sticker number is not six digits (a cut-off read, or a sticker + a barcode read as one). A handful. */
 export async function recountMalformedVins() {

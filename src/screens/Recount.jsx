@@ -509,7 +509,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
     // A rack label is not used in this count; say so instead of treating it as a typed SKU.
     // (Locations are picked at the top of the page. A location label is never scanned - owner, 2026-12-22.)
-    if (st?.kind !== 'new' && isLocationCode(code)) return refuse('recount_refused', 'That is not a box barcode and it is not a sticker. Scan the barcode on the box.');
+    if (isLocationCode(code)) return refuse('recount_refused', 'That code is not a box barcode and it is not a sticker, so nothing was counted. Scan the barcode on the box.');
     // Anything else is a STYLE CODE typed by hand.
     if (st?.kind === 'new') return typedSku(code, st);
     if (heldRef.current) return refuse('recount_refused', 'You already scanned a box. Scan the sticker that is on it, or tap “Skip this box”.');
@@ -589,13 +589,15 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     catch (e) { fail(e); } finally { setBusy(false); }
   }
   const answerReturned = () => answer('returned', {}, (r) => counted(`This pair is counted, and its status is now Returned: ${pairSay(r.item)}. It keeps the sticker that is on it. You do not need a new sticker.${r.item?.noBox ? ' Put the sticker on the LEFT shoe. Do not peel the backing.' : ''}`));
-  const answerReturnedNo = () => { dropStage(); say('warn', 'This pair is NOT counted, because it is an order waiting to ship. Take it off the shelf and give it to Alex or Karon.'); };
+  // "Not counted" is only said once the server has closed the waiting scan (Codex QA).
+  const answerSkip = (text) => answer('skip', {}, () => { setStage(null); say('warn', text); });
+  const answerReturnedNo = () => answerSkip('This pair is NOT counted, because it is an order waiting to ship. Take it off the shelf and give it to Alex or Karon.');
   const answerIssueStill = () => answer('count', { issueGone: false }, (r) => counted(`This pair is counted: ${pairSay(r.item)}. The issue is still there, so the pair stays on hold. It is NOT for listing yet.`));
   const answerIssueGone = () => answer('count', { issueGone: true }, (r) => counted(`This pair is counted: ${pairSay(r.item)}. You confirmed that the issue is gone, so the pair is released. It will be submitted for listing. The PH team still closes the case.`));
   const answerAside = () => answer('aside', {}, (r) => { setStage(null); say('warn', `This pair is set aside: ${pairSay(r.item)}. Put it apart from the shelf. Somebody must decide it in the “Set aside” list before the count can close.`); load(); });
   const answerSwapDone = () => answer('count', { swapDone: true }, (r) => counted(`This pair is counted: ${pairSay(r.item)}. You confirmed that it has its own box now, so the box swap is done. It will be submitted for listing.`));
   const answerSwapWait = () => answer('count', { swapDone: false }, (r) => counted(`This pair is counted: ${pairSay(r.item)}. It is still waiting for its box swap, so it is NOT for listing yet.`));
-  const answerSoldOrder = () => { dropStage(); say('warn', 'This pair is NOT counted, because it is an order. It does not need a new sticker. Take it off the shelf and give it to Alex or Karon to be packed.'); };
+  const answerSoldOrder = () => answerSkip('This pair is NOT counted, because it is an order. It does not need a new sticker. Take it off the shelf and give it to Alex or Karon to be packed.');
   const answerGsConvert = () => answer('gs_convert', {}, (r) => counted(`This pair is counted: ${pairSay(r.item)}. The system changed our record to the kids’ (GS) style code and size from the box. The sticker stays on the pair.`));
   const answerGsKeep = () => answer('count', {}, (r) => counted(`This pair is counted: ${pairSay(r.item)}. Our record stays as men’s. Nothing was changed.`));
   const answerConflict = (index) => answer('conflict_pick', { index }, (r) => counted(r.fixed ? `This pair is counted: ${pairSay(r.item)}. The system corrected our record to the shoe on the box label. The sticker stays on the pair.` : `This pair is counted: ${pairSay(r.item)}.`));
@@ -779,7 +781,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               )}
               {site && !stage && heldBox && !heldBox.typed && (
                 <div className={`rcn-held${heldBox.box?.sku ? '' : ' rcn-held--unknown'}`} role="status" data-testid="rcn-held-box">
-                  <div className="rcn-held-head">{heldBox.box?.sku ? <>✓ The box is scanned. Now scan the <b>sticker</b> that is on it.</> : <>We do not know this barcode.</>}</div>
+                  <div className="rcn-held-head">{heldBox.box?.sku ? <>✓ The box is scanned. Now scan the <b>sticker</b> that is on this box.</> : <>We do not know this barcode.</>}</div>
                   {heldBox.box?.sku
                     ? <Shoe shoe={heldBox.box} />
                     : <p className="rcn-note">The barcode {heldBox.upc} is not in our records. You can scan the sticker now and check the pair by eye. Or you can type the style code that is printed on the box label.</p>}
@@ -793,7 +795,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               )}
               {site && !stage && heldBox?.typed && (
                 <div className="rcn-held" role="status" data-testid="rcn-held-typed">
-                  <div className="rcn-held-head">{heldBox.box.size ? <>✓ You entered this shoe. Now scan the <b>sticker</b>.</> : <>You typed a style code. Tap the <b>size</b> that is printed on the box label.</>}</div>
+                  <div className="rcn-held-head">{heldBox.box.size ? <>✓ You entered this shoe and size. Now scan the <b>sticker</b> that is on the pair.</> : <>You typed a style code. Tap the <b>size</b> that is printed on the box label.</>}</div>
                   <Shoe shoe={heldBox.box} />
                   <SizePicker shoe={heldBox.box} suffix={heldBox.suffix || ''} onOpen={() => setScanSeq((n) => n + 1)}
                     onSuffix={(x) => setHeldBox({ ...heldBox, suffix: x, box: { ...heldBox.box, size: '' } })}
@@ -954,7 +956,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                     ? <button type="button" className="btn ok" disabled={busy} data-testid="rcn-issue-gone" onClick={answerIssueGone}>✓ I checked: the issue is gone. Count the pair.<small>The pair is counted and released. It will be submitted for listing. The PH team still closes the case.</small></button>
                     : <p className="rcn-note" data-testid="rcn-issue-locked">This pair is marked <b>not sellable</b>, or its case is about more than this pair. It stays on hold even if the problem looks fixed.</p>}
                   <button type="button" className="btn ghost" disabled={busy} data-testid="rcn-issue-aside" onClick={answerAside}>⏸ I cannot check it now. Set this pair aside.<small>The pair is not counted yet. The count cannot close until somebody decides it.</small></button>
-                  <button type="button" className="btn ghost" disabled={busy} data-testid="rcn-issue-cancel" onClick={() => { dropStage(); say('warn', 'This pair is NOT counted. Take it off the shelf and give it to Alex or Karon.'); }}>✗ Do not count this pair.<small>Take the pair off the shelf and give it to Alex or Karon.</small></button>
+                  <button type="button" className="btn ghost" disabled={busy} data-testid="rcn-issue-cancel" onClick={() => answerSkip('This pair is NOT counted. Take it off the shelf and give it to Alex or Karon.')}>✗ Do not count this pair.<small>Take the pair off the shelf and give it to Alex or Karon.</small></button>
                 </div>
               </section>
             )}
@@ -1175,7 +1177,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                       <td data-testid="rcn-eye-share" style={high ? { color: '#e0a878', fontWeight: 700 } : undefined}>{p.eye_checks || 0}{p.pairs ? ` (${Math.round(share * 100)}%)` : ''}{high ? ' ⚠' : ''}</td><td>{when(p.last_at)}</td></tr>;
                   })}</tbody>
                 </table>
-                <p className="muted sm">“Checked by eye” = counted with no barcode check (No barcode, or a barcode we do not know). Above 15% is worth a look.</p>
+                <p className="muted sm">“Checked by eye” means the pair was counted without a matching barcode. Review a counter whose share is more than 15%.</p>
               </>) : <p className="muted sm">Nobody has scanned yet.</p>}
             </section>
             {admin && progress.people.length > 0 && <MoveSite recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} />}

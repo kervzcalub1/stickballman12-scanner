@@ -661,15 +661,28 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <button type="button" className={`btn sm ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera">
                   <Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}
                 </button>
-                {site && !stage && !heldBox && !noBoxNext && (
-                  <button type="button" className="btn sm ghost" data-testid="rcn-no-barcode" title="This pair has no barcode to scan"
-                    onClick={() => { setNoBoxNext(true); setFlash(null); setScanSeq((x) => x + 1); }}>No barcode</button>
-                )}
-                {site && !stage && (
-                  <button type="button" className={`btn sm ${noBoxPair ? 'primary' : 'ghost'}`} data-testid="rcn-no-box" title="The pair in your hand has no box"
-                    onClick={() => { setNoBoxPair(!noBoxPair); setFlash(null); setScanSeq((x) => x + 1); }}>{noBoxPair ? '✓ No box (this pair)' : 'No box'}</button>
-                )}
               </div>
+              {/* NOT ways to scan: facts about the pair in hand (owner + Codex, 2026-12-22). Their own
+                  panel, two independent switches (both can be true), each one pair only. */}
+              {site && !stage && (
+                <div className="rcn-thispair" role="group" aria-label="This pair" data-testid="rcn-thispair">
+                  <div className="rcn-thispair-cap">This pair</div>
+                  <div className="rcn-thispair-row">
+                    {!heldBox && (
+                      <button type="button" className={`rcn-state${noBoxNext ? ' on' : ''}`} aria-pressed={noBoxNext} data-testid="rcn-no-barcode" title="The box has no barcode, or it will not scan"
+                        onClick={() => { setNoBoxNext(!noBoxNext); setFlash(null); setScanSeq((x) => x + 1); }}>
+                        <span className="rcn-state-ico" aria-hidden="true">{noBoxNext ? '✓' : '🚫'}</span>
+                        <span className="rcn-state-txt"><b>No barcode</b><small>{noBoxNext ? 'ON · tap to turn off' : 'Check by eye'}</small></span>
+                      </button>
+                    )}
+                    <button type="button" className={`rcn-state${noBoxPair ? ' on' : ''}`} aria-pressed={noBoxPair} data-testid="rcn-no-box" title="The pair in your hand has no box"
+                      onClick={() => { setNoBoxPair(!noBoxPair); setFlash(null); setScanSeq((x) => x + 1); }}>
+                      <span className="rcn-state-ico" aria-hidden="true">{noBoxPair ? '✓' : '📦'}</span>
+                      <span className="rcn-state-txt"><b>No box</b><small>{noBoxPair ? 'ON · tap to turn off' : 'Use shoe sticker'}</small></span>
+                    </button>
+                  </div>
+                </div>
+              )}
               {showCam && (
                 <Suspense fallback={<p className="muted">Loading camera…</p>}>
                   <CameraScanner continuous mode="rescale" onDetected={scan} onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />

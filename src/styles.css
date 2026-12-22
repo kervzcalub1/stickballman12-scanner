@@ -8767,6 +8767,20 @@ dt .pr-when { display: block; }
 .rcn-pair .btn.ghost { border: 2px solid rgba(255, 255, 255, 0.55); background: transparent; color: var(--text); }
 .rcn-flash { font-size: 18px; font-weight: 700; line-height: 1.3; }
 .rcn-flash--err { border-width: 2px; }
+/* "This pair": what is different about the pair in hand. Set apart from Type / Camera (those
+   are ways to get a code in), bigger, and plainly on or off. */
+.rcn-scanrow { margin-bottom: 12px; }
+.rcn-tools { margin-bottom: 12px; }
+.rcn-thispair { border: 1px dashed rgba(255, 255, 255, 0.28); border-radius: 12px; padding: 10px 10px 12px; }
+.rcn-thispair-cap { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 2px 8px; }
+.rcn-thispair-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.rcn-state { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 12px; border-radius: 10px; border: 2px solid var(--border); background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; }
+.rcn-state-ico { font-size: 22px; flex: none; width: 26px; text-align: center; }
+.rcn-state-txt { display: flex; flex-direction: column; min-width: 0; }
+.rcn-state-txt b { font-size: 16px; line-height: 1.2; }
+.rcn-state-txt small { font-size: 12.5px; color: var(--muted); line-height: 1.25; }
+.rcn-state.on { background: #b7791f; border-color: #f0c070; color: #fff; }
+.rcn-state.on .rcn-state-txt small { color: #fff; font-weight: 700; }
 /* The floating message: fixed at the top, over the page, solid so it reads on anything. */
 .rcn-toast { position: fixed; z-index: 1200; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 58px); display: flex; justify-content: center; padding: 0 10px; pointer-events: none; }
 .rcn-toast .rcn-flash { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; width: 100%; max-width: 560px; margin: 0; padding: 14px 12px 14px 14px; border-radius: 14px; border: 0; color: #fff;

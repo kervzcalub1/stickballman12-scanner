@@ -33,6 +33,7 @@ import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { NEW_STICKER_REASONS, scanLine, toCsv, closeCheck } from '../lib/recount.js';
+import { RECOUNT_HELP, recountHelpKey, refusalHelpKey } from '../lib/recountHelp.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -123,6 +124,49 @@ function Toast({ kind = 'ok', text, at, onClose, testid }) {
         <button type="button" className="rcn-toast-x" aria-label="Close this message" onClick={onClose}>✕</button>
       </div>
     </div>
+  );
+}
+
+// THE "?" (owner, 2026-12-22): a round button on the right edge that opens a guide for what the
+// screen shows RIGHT NOW (`helpKey`, src/lib/recountHelp.js), with every other situation one
+// tap away. It turns amber / red when the screen is asking for something.
+function HelpGuide({ helpKey }) {
+  const [open, setOpen] = useState(false);
+  const [other, setOther] = useState('');
+  const h = RECOUNT_HELP[helpKey] || RECOUNT_HELP.ready;
+  const Block = ({ k, now }) => { const x = RECOUNT_HELP[k]; return (
+    <div className={`rcn-help-block rcn-help-block--${x.tone}`} data-testid={now ? 'rcn-help-now' : undefined} data-help={k}>
+      <div className="rcn-help-title">{x.title}</div>
+      <div className="rcn-help-lab">Why</div><p>{x.why}</p>
+      <div className="rcn-help-lab">What to do</div>
+      <ol>{x.steps.map((t) => <li key={t}>{t}</li>)}</ol>
+      {x.tip && <p className="rcn-help-tip">{x.tip}</p>}
+    </div>
+  ); };
+  return (
+    <>
+      <button type="button" className={`rcn-help-fab rcn-help-fab--${h.tone}`} aria-label="Help for this screen" data-testid="rcn-help" data-help={helpKey}
+        onClick={() => { setOther(''); setOpen(true); }}>?</button>
+      {open && (
+        <div className="rcn-help-back" onClick={() => setOpen(false)}>
+          <div className="rcn-help-sheet" role="dialog" aria-modal="true" aria-label="Help" onClick={(e) => e.stopPropagation()}>
+            <div className="rcn-help-head"><span>What your screen is showing now</span>
+              <button type="button" className="rcn-toast-x" aria-label="Close help" data-testid="rcn-help-close" onClick={() => setOpen(false)}>✕</button></div>
+            <Block k={helpKey in RECOUNT_HELP ? helpKey : 'ready'} now />
+            <div className="rcn-help-head rcn-help-head--all"><span>Every other situation</span></div>
+            <ul className="rcn-help-list">
+              {Object.keys(RECOUNT_HELP).filter((k) => k !== helpKey).map((k) => (
+                <li key={k}>
+                  <button type="button" className="rcn-help-row" aria-expanded={other === k} onClick={() => setOther(other === k ? '' : k)}>{RECOUNT_HELP[k].title}<span aria-hidden="true">{other === k ? '−' : '+'}</span></button>
+                  {other === k && <Block k={k} />}
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="btn primary" style={{ width: '100%', minHeight: 52 }} onClick={() => setOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -255,7 +299,11 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     shoeTokenRef.current = keepIt ? stage.token : null;
     if (keepIt) saveShoe(stage.token, stage.newVin || stage.oldVin, stage.shoe);
   }, [stage]);
+  // Which refusal the message on screen is about - the "?" guide explains that one.
+  const [lastHelp, setLastHelp] = useState('');
+  useEffect(() => { if (!flash) setLastHelp(''); }, [flash]);
   function say(kind, text) {
+    if (kind === 'ok') setLastHelp('');
     // A scan that was REFUSED did nothing, so the same code may be scanned again at once
     // (a sticker before the location is picked, then the same sticker again).
     if (kind === 'err' && codeRef.current) delete recentRef.current[codeRef.current];
@@ -335,7 +383,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     const st = stageRef.current;
     // A refusal decided on this screen never reaches the server, so it is written down from here
     // (scan_failures): "it kept refusing" has to be answerable from data.
-    const refuse = (reason, text) => { api.scanFailure({ code, reason, detail: text, screen: 'recount' }); return say('err', text); };
+    const refuse = (reason, text) => { api.scanFailure({ code, reason, detail: text, screen: 'recount' }); say('err', text); setLastHelp(refusalHelpKey(reason, text)); };
     if (!siteRef.current) return refuse('recount_no_location', 'Pick where you are counting first.');
     if (/^SBM-/i.test(code) && !isVinCode(code)) return refuse('partial_code', `Only part of the sticker read (“${code}”). Scan it again.`);
     if (/^SBM-R-(?:\d{1,5}|\d{9,})$/i.test(code)) return refuse('partial_code', `The sticker did not read cleanly (“${code}”). Scan it again, by itself.`);
@@ -392,6 +440,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       const r = await api.recountScan('vin', { vin, site: siteRef.current, ...how, ...(nbRef.current ? { noBoxPair: true } : {}) });
       setHeldBox(null); setNoBoxNext(false); setNoBoxPair(false);
       if (r.state === 'sold') return say('err', `Sold, waiting to ship: ${shoeWords(r.item)}. Leave it for the picker. It is not counted.`);
+      if (r.state === 'not_a_pair' || r.state === 'gone_mismatch') setTimeout(() => setLastHelp(r.state === 'not_a_pair' ? 'not_a_pair' : 'stop_gone'), 0);
       if (r.state === 'not_a_pair') return say('err', 'This sticker is not on a pair we count. Set it aside and scan the next pair.');
       if (r.state === 'gone_mismatch') return say('err', `STOP. Our record says this sticker was ${r.was === 'sold' ? 'SOLD' : 'SHIPPED'}, and the box is a different shoe (${pairText(r.box?.sku, r.box?.size)}). Not counted. Set this pair aside and tell Alex or Karon.`);
       if (r.state === 'counted') {
@@ -971,6 +1020,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
         )}
       </div>
 
+      <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: lastHelp })} />
     </div>
   );
 }

@@ -8781,6 +8781,31 @@ dt .pr-when { display: block; }
 .rcn-state-txt small { font-size: 12.5px; color: var(--muted); line-height: 1.25; }
 .rcn-state.on { background: #b7791f; border-color: #f0c070; color: #fff; }
 .rcn-state.on .rcn-state-txt small { color: #fff; font-weight: 700; }
+/* The "?" guide: a round button on the right edge, above the robot; a sheet from the bottom. */
+.rcn-help-fab { position: fixed; z-index: 61; right: 18px; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 66px); width: 50px; height: 50px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35);
+  background: #3558d8; color: #fff; font-size: 26px; font-weight: 800; line-height: 1; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.rcn-help-fab--warn { background: #b7791f; }
+.rcn-help-fab--stop { background: #c62a3c; animation: rcn-help-pulse 1.4s ease-in-out 3; }
+@keyframes rcn-help-pulse { 50% { transform: scale(1.12); } }
+body.keypad-open .rcn-help-fab { display: none; }
+.rcn-pair { margin-bottom: 150px; }
+.rcn-help-back { position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.6); display: flex; align-items: flex-end; justify-content: center; }
+.rcn-help-sheet { width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto; background: var(--panel, #171a21); border-radius: 18px 18px 0 0; padding: 14px 14px calc(16px + env(safe-area-inset-bottom)); box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.6); }
+.rcn-help-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin: 2px 2px 8px; }
+.rcn-help-head--all { margin-top: 16px; }
+.rcn-help-block { border-radius: 12px; padding: 12px 14px; border: 2px solid #3558d8; background: rgba(53, 88, 216, 0.14); }
+.rcn-help-block--warn { border-color: #b7791f; background: rgba(183, 121, 31, 0.16); }
+.rcn-help-block--stop { border-color: #c62a3c; background: rgba(198, 42, 60, 0.16); }
+.rcn-help-title { font-size: 20px; font-weight: 800; line-height: 1.25; margin-bottom: 6px; }
+.rcn-help-lab { font-size: 11px; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin-top: 8px; }
+.rcn-help-block p { margin: 2px 0 0; font-size: 15px; line-height: 1.4; }
+.rcn-help-block ol { margin: 4px 0 0; padding-left: 22px; font-size: 16px; line-height: 1.45; }
+.rcn-help-block ol li + li { margin-top: 5px; }
+.rcn-help-tip { margin-top: 8px !important; font-weight: 700; }
+.rcn-help-list { list-style: none; margin: 0 0 14px; padding: 0; }
+.rcn-help-list li { border-top: 1px solid var(--border); }
+.rcn-help-row { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 46px; padding: 10px 4px; border: 0; background: transparent; color: var(--text); font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
+.rcn-help-list .rcn-help-block { margin: 0 0 10px; }
 /* The floating message: fixed at the top, over the page, solid so it reads on anything. */
 .rcn-toast { position: fixed; z-index: 1200; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 58px); display: flex; justify-content: center; padding: 0 10px; pointer-events: none; }
 .rcn-toast .rcn-flash { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; width: 100%; max-width: 560px; margin: 0; padding: 14px 12px 14px 14px; border-radius: 14px; border: 0; color: #fff;

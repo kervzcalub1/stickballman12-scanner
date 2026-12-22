@@ -71,6 +71,14 @@ old bare words still read), `recount_scans.result` gained `set_aside` / `aside_d
 - **The message floats** (`Toast` in `Recount.jsx`, `.rcn-toast`): fixed at the top over the page;
   green leaves after 6 s, a warning or error stays until ✕ or the next message. The Close /
   Discard tab's errors use it too (the "set aside, cannot close" text sat below the fold).
+- **The "?" guide** (owner, 2026-12-22; `HelpGuide` in `Recount.jsx`, text + rules in
+  `src/lib/recountHelp.js`, unit-tested in `e2e/recount-help.spec.js`, pure config): a round
+  button fixed on the right, above the advisor robot. `recountHelpKey` turns the screen's state
+  (tab, open count, location, the card on screen, held box, the two "This pair" switches, open
+  set-asides, and the LAST on-screen refusal while its message shows) into one of 31 keys;
+  the sheet shows that one first ("What your screen is showing now": why + what to do), then
+  every other situation as a list. Blue = normal, amber = the screen is asking, red (pulses) =
+  stop. **A new card or refusal needs a key there**, or the "?" falls back to the idle text.
 - **`recountRestick`** is the one transaction that lets a pair we already hold take a scanned
   sticker (VIN replaced, `vin_stock` claimed, `inbound_issues.vin` follows, events, counted).
 - **Screen:** every card opens with a `.rcn-bar` (red stop / amber attention / blue), every action

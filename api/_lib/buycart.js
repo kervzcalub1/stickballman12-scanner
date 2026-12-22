@@ -48,6 +48,11 @@ export const PRIVILEGES = [
   // The supplier's own Buy Log (docs/context/buy-log.md, 2026-11-26): declare what they bought
   // from a store that gives no receipt. No funds move through it, so it is theirs to hold.
   { key: 'log_buys', label: 'Keep a buy log' },
+  // Pre-sell Listings on the SUPPLIER side (docs/context/presell-listings.md → "Supplier side",
+  // 2026-12-22): a supplier holding it lists THEIR OWN pairs to our Alias + StockX accounts.
+  // Staff have the page by role; this is the supplier's switch, and it lists on the company's
+  // marketplace accounts — so only a real admin grants or removes it (ADMIN_GRANTED_PRIVILEGES).
+  { key: 'presell_listings', label: 'Pre-sell Listings' },
   // Store orders (docs/store-orders-plan.md §4.6): Kevin is ph_team and does this on top.
   // Not a buying-request duty — just the same "permission on top of a job" model.
   { key: 'audit_po', label: 'Audit store orders' },
@@ -62,9 +67,12 @@ export const PRIVILEGES = [
   { key: 'premium_ping', label: 'Tagged on premium shoes in the buying chat' },
 ];
 export const ADMIN_LEVEL_PRIVILEGES = ['manage_access', 'connect_integrations'];
+// What only a real admin may grant or remove (accessRefusal): the two admin tools, plus the
+// supplier's pre-sell switch. A "Manage user access" holder sees them greyed.
+export const ADMIN_GRANTED_PRIVILEGES = [...ADMIN_LEVEL_PRIVILEGES, 'presell_listings'];
 export const PRIVILEGE_KEYS = PRIVILEGES.map((p) => p.key);
 // What a supplier may hold — everything else is stripped (setUserPrivileges, db:setup).
-export const BUYER_PRIVILEGE_KEYS = ['request_buying', 'log_buys'];
+export const BUYER_PRIVILEGE_KEYS = ['request_buying', 'log_buys', 'presell_listings'];
 
 /**
  * Does this account hold a privilege, RIGHT NOW?
@@ -828,10 +836,10 @@ export function accessRefusal(actor, target, { role = null, privileges = null } 
   if (isPrivileged(target.role)) return 'Only an admin can change an admin’s account.';
   if (role === 'admin') return 'Only an admin can make someone an admin.';
   if (privileges) {
-    const had = new Set((target.privileges || []).filter((k) => ADMIN_LEVEL_PRIVILEGES.includes(k)));
-    const want = new Set(privileges.filter((k) => ADMIN_LEVEL_PRIVILEGES.includes(k)));
+    const had = new Set((target.privileges || []).filter((k) => ADMIN_GRANTED_PRIVILEGES.includes(k)));
+    const want = new Set(privileges.filter((k) => ADMIN_GRANTED_PRIVILEGES.includes(k)));
     if (had.size !== want.size || [...had].some((k) => !want.has(k)))
-      return 'Only an admin can grant or remove “Manage user access” and “Connect integrations”.';
+      return 'Only an admin can grant or remove “Manage user access”, “Connect integrations” and “Pre-sell Listings”.';
   }
   return null;
 }

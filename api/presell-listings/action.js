@@ -10,12 +10,13 @@
 //            { action: 'makePo', stockIds, supplierName, trackingNumbers } → a PO (our labels) for rows on no PO
 // Pre-sell Listings (docs/context/presell-listings.md). The row changes only after the
 // platform said yes; a StockX change is PENDING until the watcher confirms it.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit, isPrivileged } from '../_lib/util.js';
+import { requirePresellAccess, ownsAll, NOT_YOURS, SUPPLIER_MAX_PAIRS } from '../_lib/presell-access.js';
 import {
   dbConfigured, getPresellListing, getPresellStock, setPresellStockQty, upsertPresellStock, updatePresellListing, movePresellListing,
   updatePresellStockDetails, getPoBrief, setPresellCompBase, setPresellLock, presellPoCap, bumpPresellStockPo, movePresellStockPo,
   getPoBoxBrief, setPresellBoxLines, addPresellBoxUnknown, presellPoBoxGrid, createPo, linkPresellToNewPo, poCodesByTracking, deleteEmptyPo,
-  insertPresellEntry, setPresellStockPoSplit, trimPresellStockPo, presellStockLinks,
+  insertPresellEntry, setPresellStockPoSplit, trimPresellStockPo, presellStockLinks, ensurePresellStockOwned, supplierOwnPoIds, releasePresellStockOwners,
 } from '../_lib/db.js';
 import { registerTracking } from '../_lib/tracking.js';
 import { cleanCostStack, cleanShelf, parseTrackingList, presellUnitCost } from '../../src/lib/presellDetails.js';
@@ -27,19 +28,35 @@ const sizeNumber = (s) => { const m = String(s || '').match(/\d+(?:\.\d+)?/); re
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  const user = requireRole(req, res, ['warehouse', 'ph_team']);
-  if (!user) return;
+  // Staff by role; a supplier only with "Pre-sell Listings", and only on rows that are theirs
+  // (ownerId, presell-access.js). Every branch below checks ownership BEFORE it writes or
+  // calls a marketplace; the box and make-a-PO actions are the team's alone.
+  const access = await requirePresellAccess(req, res);
+  if (!access) return;
+  const { user, ownerId } = access;
   if (!rateLimit(req, { windowMs: 60_000, max: 60 })) return send(res, 429, { ok: false, error: 'Rate limit exceeded.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
   const b = await getJsonBody(req);
   const actor = user.name || user.username || null;
   try {
-    if (b.action === 'details') return await detailsAction(res, b, actor);
+    if (ownerId && ['boxContents', 'boxUnknown', 'makePo', 'takeOver'].includes(b.action))
+      return send(res, 403, { ok: false, error: 'That part of Pre-sell Listings is done by our team.' });
+    // The team takes a supplier's rows back: { action: 'takeOver', stockIds } → no owner = ours.
+    // The supplier stops seeing them at once. PH / admin, like opening a PO.
+    if (b.action === 'takeOver') {
+      if (!isPrivileged(user.role) && user.role !== 'ph_team') return send(res, 403, { ok: false, error: 'Only PH or an admin can take a supplier’s row over.' });
+      const ids = (Array.isArray(b.stockIds) ? b.stockIds : []).slice(0, 500);
+      if (!ids.length) return send(res, 400, { ok: false, error: 'Which stock rows?' });
+      const n = await releasePresellStockOwners(ids);
+      console.log(`[presell-listings/action] ${actor} took over ${n} supplier row(s): ${ids.join(',')}`);
+      return send(res, 200, { ok: true, released: n });
+    }
+    if (b.action === 'details') return await detailsAction(res, b, actor, user, ownerId);
     if (b.action === 'boxContents') return await boxContentsAction(res, b, actor);
     if (b.action === 'boxUnknown') return await boxUnknownAction(res, b, actor);
     if (b.action === 'makePo') return await makePoAction(res, b, user, actor);
-    if (b.stockId != null) return await stockAction(res, b, actor);
-    return await listingAction(res, b, actor);
+    if (b.stockId != null) return await stockAction(res, b, actor, user, ownerId);
+    return await listingAction(res, b, actor, ownerId);
   } catch (e) {
     console.error('[presell-listings/action]', e.message);
     // A timeout is NOT "nothing changed": the marketplace may have done it after we gave up.
@@ -57,12 +74,21 @@ export default async function handler(req, res) {
 //     supplier?, poId?, trackingNumbers?, inTransit?, transitNote?, expectedOn? }
 // The landed cost is recomputed HERE from shelf + stack (presellUnitCost); a shelf price
 // without any fees IS the cost (owner, 2026-10-25), shown as "shelf only".
-async function detailsAction(res, b, actor) {
+async function detailsAction(res, b, actor, user, ownerId) {
   const ids = [...new Set((Array.isArray(b.stockIds) ? b.stockIds : []).map(Number))].filter((n) => Number.isSafeInteger(n) && n > 0);
   if (!ids.length || ids.length > 200) return send(res, 400, { ok: false, error: 'Which stock rows?' });
+  // A supplier: every row theirs, every order theirs — checked for the whole call first.
+  if (!(await ownsAll(ownerId, ids))) return send(res, 403, { ok: false, error: NOT_YOURS });
+  if (ownerId) {
+    const wanted = [Number(b.poId), ...Object.values(b.poSplit && typeof b.poSplit === 'object' ? b.poSplit : {})
+      .flatMap((v) => (Array.isArray(v) ? v.map((l) => Number(l?.poId)) : []))].filter((n) => Number.isSafeInteger(n) && n > 0);
+    const mine = await supplierOwnPoIds(ownerId, wanted);
+    if (wanted.some((id) => !mine.has(id))) return send(res, 403, { ok: false, error: 'That purchase order isn’t one of yours.' });
+  }
   const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
   const common = {};
-  if (has('supplier')) common.supplier = String(b.supplier ?? '').trim().slice(0, 80) || null;
+  // The supplier name on a supplier's row is their account's, never typed.
+  if (has('supplier')) common.supplier = ownerId ? String(user.name || user.username || '').trim().slice(0, 80) || null : String(b.supplier ?? '').trim().slice(0, 80) || null;
   // SEVERAL ORDERS (owner, 2026-12-12): poSplit = { [stockId]: [{ poId, qty }] } sets each
   // size's pairs per purchase order exactly, and wins over poId. Checked in full before
   // anything is written.
@@ -93,6 +119,7 @@ async function detailsAction(res, b, actor) {
       split.set(id, [...by].map(([poId, qty]) => ({ poId, qty })));
     }
   } else if (has('poId')) {
+    if (b.poId != null && b.poId !== '' && !(Number.isSafeInteger(Number(b.poId)) && Number(b.poId) >= 0)) return send(res, 400, { ok: false, error: 'Which purchase order?' });
     const poId = Number(b.poId) > 0 ? Number(b.poId) : null;
     if (poId && !(await getPoBrief(poId))) return send(res, 400, { ok: false, error: 'That purchase order no longer exists.' });
     common.po_id = poId;
@@ -234,14 +261,16 @@ async function makePoAction(res, b, user, actor) {
   return send(res, 200, { ok: true, poId, poCode: created.po.po_code, linked, labels: trackItems.length });
 }
 
-async function stockAction(res, b, actor) {
+async function stockAction(res, b, actor, user, ownerId) {
   const id = Number(b.stockId);
   if (!Number.isSafeInteger(id) || id <= 0) return send(res, 400, { ok: false, error: 'Which stock row?' });
+  if (!(await ownsAll(ownerId, [id]))) return send(res, 403, { ok: false, error: NOT_YOURS });
   const stock = await getPresellStock(id);
   if (!stock) return send(res, 404, { ok: false, error: 'That stock row no longer exists.' });
   if (b.action === 'qty') {
     const qty = Number(b.qty);
     if (!Number.isInteger(qty) || qty < 0 || qty > 999) return send(res, 400, { ok: false, error: 'The quantity has to be a whole number from 0 to 999.' });
+    if (ownerId && qty > SUPPLIER_MAX_PAIRS && qty > Number(stock.qty)) return send(res, 400, { ok: false, error: `At most ${SUPPLIER_MAX_PAIRS} pairs of one size from your page — ask our team for a bigger buy.` });
     if (qty < Number(stock.sold)) return send(res, 400, { ok: false, error: `${stock.sold} already sold — the quantity can't go below that.` });
     // More pairs on a row listed against a PO: the same cap as listing (create.js). The
     // change is booked against the row's CURRENT PO; lowering is always allowed.
@@ -262,6 +291,7 @@ async function stockAction(res, b, actor) {
     // History: more pairs entered on an existing size (a cut isn't an entry). Best effort.
     if (delta > 0) {
       await insertPresellEntry({ kind: 'pairs', inTransit: !!stock.in_transit, supplier: stock.supplier, poId: stock.po_id ? Number(stock.po_id) : null,
+        userId: Number(user.uid) > 0 ? Number(user.uid) : null,
         lines: [{ stock_id: id, sku: stock.sku, name: stock.name, image: stock.image, size: stock.size, qty: delta, from: Number(stock.qty), to: qty }] }, actor)
         .catch((e) => console.error('[presell-listings/action] history', e.message));
     }
@@ -280,11 +310,13 @@ async function stockAction(res, b, actor) {
   return send(res, 400, { ok: false, error: 'Unknown action.' });
 }
 
-async function listingAction(res, b, actor) {
+async function listingAction(res, b, actor, ownerId) {
   const id = Number(b.listingId);
   if (!Number.isSafeInteger(id) || id <= 0) return send(res, 400, { ok: false, error: 'Which listing?' });
   const l = await getPresellListing(id);
-  if (!l) return send(res, 404, { ok: false, error: 'That listing no longer exists.' });
+  // Not theirs reads the same as not there: a supplier can't probe for other listings.
+  if (!l || !(await ownsAll(ownerId, [l.stock_id]))) return send(res, 404, { ok: false, error: 'That listing no longer exists.' });
+  if (ownerId && !['activate', 'deactivate', 'delete', 'refresh', 'update'].includes(b.action)) return send(res, 400, { ok: false, error: 'Unknown action.' });
   if (['sold', 'deleted'].includes(l.status) && b.action !== 'refresh') return send(res, 409, { ok: false, error: `That listing is already ${l.status}.` });
   if (l.status === 'pending' && b.action !== 'refresh') return send(res, 409, { ok: false, error: 'StockX is still working on the last change to this listing — give it a few seconds.' });
   if (!l.external_id) return send(res, 409, { ok: false, error: 'This listing never reached the marketplace.' });
@@ -309,6 +341,12 @@ async function listingAction(res, b, actor) {
       if (l.platform !== 'alias') return send(res, 400, { ok: false, error: 'StockX can’t change a listing’s size — delete it and list the right size.' });
       newSize = String(b.size).trim().slice(0, 20);
       if (!Number.isFinite(sizeNumber(newSize))) return send(res, 400, { ok: false, error: `"${newSize}" isn't a size Alias can list.` });
+      // A supplier's pair can only move to a size that is theirs too, or that nobody has yet.
+      // Made theirs here (an empty row) when nobody has it — before Alias is asked, so the move
+      // below can only ever land on their own row.
+      if (ownerId) {
+        if (!(await ensurePresellStockOwned({ sku: l.sku, size: newSize, name: l.name, image: l.image }, ownerId, actor))) return send(res, 409, { ok: false, code: 'not_yours', error: `Size ${newSize} of ${l.sku} is already in our pre-sell stock — ask our team to move this pair.` });
+      }
     }
     if (priceCents == null && newSize == null) return send(res, 400, { ok: false, error: 'Nothing to change.' });
     out = await P.update(l, { priceCents: priceCents ?? Number(l.price_cents), sizeValue: newSize ? sizeNumber(newSize) : null });

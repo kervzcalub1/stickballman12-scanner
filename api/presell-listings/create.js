@@ -4,9 +4,10 @@
 // Pre-sell Listings (docs/context/presell-listings.md): `qty` pairs are ADDED to the
 // SKU + size stock row, then each ticked platform is listed up to the pairs left.
 // Nothing touches inventory or Shopify. Prices are whole US dollars per platform.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit } from '../_lib/util.js';
+import { requirePresellAccess, SUPPLIER_MAX_PAIRS } from '../_lib/presell-access.js';
 import { dbConfigured, upsertPresellStock, getPoBrief, presellPoCap, bumpPresellStockPo, presellStockBySkuSize, insertPresellEntry,
-  claimPresellCreateCall, finishPresellCreateCall, releasePresellCreateCall } from '../_lib/db.js';
+  claimPresellCreateCall, finishPresellCreateCall, releasePresellCreateCall, presellOwners, ensurePresellStockOwned, supplierOwnPoIds } from '../_lib/db.js';
 import { topUp, fitPresellLinesToOrders } from '../_lib/presell-create.js';
 import { aliasListingKey } from '../_lib/alias.js';
 import { stockxConfigured } from '../_lib/stockx.js';
@@ -19,8 +20,10 @@ const price = (p) => { const n = Number(p?.price); return Number.isFinite(n) && 
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
-  const user = requireRole(req, res, ['warehouse', 'ph_team']); // admin auto-allowed
-  if (!user) return;
+  // Staff by role; a supplier only with "Pre-sell Listings" (ownerId = their account).
+  const access = await requirePresellAccess(req, res);
+  if (!access) return;
+  const { user, ownerId } = access;
   if (!rateLimit(req, { windowMs: 60_000, max: 20 })) return send(res, 429, { ok: false, error: 'Please wait a moment before listing again.' });
   if (!dbConfigured()) return send(res, 500, { ok: false, error: 'Database is not configured.' });
 
@@ -37,10 +40,14 @@ export default async function handler(req, res) {
   const costStack = cleanCostStack(b.costStack);
   // Where it comes from (2026-10-10): supplier, the PO it was bought on, and every tracking
   // number of the shipment (pasted, many at once). Editable later from the Stock tab.
-  const supplier = text(b.supplier, 80);
+  // A supplier's pairs are named after THEIR account — never a name typed in the browser.
+  const supplier = ownerId ? text(user.name || user.username, 80) : text(b.supplier, 80);
+  if (b.poId != null && b.poId !== '' && !(Number.isSafeInteger(Number(b.poId)) && Number(b.poId) >= 0)) return send(res, 400, { ok: false, error: 'Which purchase order?' });
   const poId = Number(b.poId) > 0 ? Number(b.poId) : null;
   const trackingNumbers = parseTrackingList(b.trackingNumbers);
   if (poId && !(await getPoBrief(poId))) return send(res, 400, { ok: false, error: 'That purchase order no longer exists.' });
+  // …and only against one of their own purchase orders.
+  if (ownerId && poId && !(await supplierOwnPoIds(ownerId, [poId])).has(poId)) return send(res, 403, { ok: false, error: 'That purchase order isn’t one of yours.' });
   const lines = [];
   for (const [i, l] of (Array.isArray(b.items) ? b.items : []).entries()) {
     const sku = text(l?.sku, 60)?.toUpperCase();
@@ -63,6 +70,23 @@ export default async function handler(req, res) {
   if (!lines.length) return send(res, 400, { ok: false, error: 'Add at least one pair to list.' });
   const pairs = lines.reduce((n, l) => n + l.qty * Object.keys(l.want).length, 0);
   if (pairs > MAX_PAIRS) return send(res, 400, { ok: false, error: `That is ${pairs} listings — at most ${MAX_PAIRS} at a time.` });
+  // SUPPLIER SIDE (2026-12-22): a SKU + size row belongs to one supplier or to the team. A
+  // supplier adds pairs only to a size nobody has in pre-sell stock yet, or to one that is
+  // already theirs — checked for EVERY line before anything is added, so a refused run adds
+  // nothing. (Mixing two parties' pairs in one row would show each the other's numbers.)
+  if (ownerId) {
+    const taken = [];
+    for (const l of lines) {
+      const had = await presellStockBySkuSize(l.sku, l.size);
+      if (had && (await presellOwners([had.id])).get(Number(had.id)) !== ownerId) taken.push(`${l.sku} size ${l.size}`);
+      else if (Number(had?.qty || 0) + l.qty > SUPPLIER_MAX_PAIRS)
+        return send(res, 400, { ok: false, error: `${l.sku} size ${l.size}: at most ${SUPPLIER_MAX_PAIRS} pairs of one size from your page — ask our team for a bigger buy.` });
+    }
+    if (taken.length) {
+      return send(res, 409, { ok: false, code: 'not_yours', taken, error:
+        `Already in our pre-sell stock, so you can’t add pairs to ${taken.length === 1 ? 'it' : 'them'}: ${taken.slice(0, 8).join(', ')}${taken.length > 8 ? ` +${taken.length - 8} more` : ''}. Take ${taken.length === 1 ? 'it' : 'them'} off the list and send the rest, and tell our team about ${taken.length === 1 ? 'this one' : 'these'}.` });
+    }
+  }
   // ONE CALL RUNS ONCE (2026-12-13). On 12-12 a batch of 9 pairs reached us twice, 13 s apart,
   // and both ran — 9 pairs that don't exist went into stock and live on both platforms. The
   // browser names each batch (`callId`); an id seen before adds nothing: it gets the first
@@ -70,7 +94,10 @@ export default async function handler(req, res) {
   // If the claim itself can't be made (table not migrated yet) the listing still goes ahead —
   // said in the log — rather than stopping the floor.
   const actor = user.name || user.username || null;
-  const callId = text(b.callId, 80);
+  // A supplier's id is theirs alone: the same text from another account is another call (and
+  // can never be answered with somebody else's stored result).
+  const rawCallId = text(b.callId, 80);
+  const callId = rawCallId && ownerId ? `s${ownerId}:${rawCallId}` : rawCallId;
   let claimed = false;
   if (callId) {
     try {
@@ -97,6 +124,9 @@ export default async function handler(req, res) {
   for (const l of lines) {
     const had = await presellStockBySkuSize(l.sku, l.size);
     l.poId = poId || Number(had?.po_id) || null;
+    // The team adding pairs to a supplier's own row: allowed, and said — that supplier sees them.
+    if (!ownerId && had && (await presellOwners([had.id])).has(Number(had.id)))
+      warnings.push(`${l.sku} size ${l.size} is a supplier’s own pre-sell row — these pairs were added to it, and that supplier sees them on their page.`);
     // The cost: shelf through the fees sent, else through the fees the row already carries (a
     // re-list keeps them — the upsert keeps that stack, so the cost must agree with it), else
     // the shelf price alone (owner, 2026-10-25: shelf is a cost on its own).
@@ -118,7 +148,7 @@ export default async function handler(req, res) {
   // into Stock, even when the run stops part-way. Never fails the listing.
   const runId = text(b.runId, 64);
   const record = () => (!out.length ? null : insertPresellEntry({
-    runId, kind: 'new', activate, inTransit, transitNote, expectedOn, supplier, poId,
+    runId, kind: 'new', activate, inTransit, transitNote, expectedOn, supplier, poId, userId: Number(user.uid) > 0 ? Number(user.uid) : null,
     lines: out.map((r, i) => {
       const l = lines[i];
       const x = { stock_id: r.stockId, sku: l.sku, name: l.name, image: l.image, size: l.size, qty: l.qty, shelf: l.shelfPrice };
@@ -133,6 +163,9 @@ export default async function handler(req, res) {
   }, actor).catch((e) => console.error('[presell-listings/create] history', e.message)));
   try {
     for (const l of lines) {
+      // The supplier's row BEFORE a pair is added: made theirs if nobody has the size, refused
+      // if the team listed it in the moment since the check above — that row is never touched.
+      if (ownerId && !(await ensurePresellStockOwned(l, ownerId, actor))) throw new Error(`${l.sku} size ${l.size} is not this supplier's`);
       const stock = await upsertPresellStock({ sku: l.sku, size: l.size, name: l.name, image: l.image, upc: l.upc, addQty: l.qty, inTransit, transitNote, expectedOn,
         shelfPrice: l.shelfPrice, unitCost: l.unitCost, costStack: l.shelfPrice != null ? costStack : null, supplier, poId, trackingNumbers }, actor);
       if (l.poId && l.poQty > 0) await bumpPresellStockPo(Number(stock.id), l.poId, l.poQty);

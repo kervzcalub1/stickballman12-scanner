@@ -132,19 +132,27 @@ function Toast({ kind = 'ok', text, at, onClose, testid }) {
 // what to do there - Back / Next, "2 of 5". The steps come from src/lib/recountHelp.js
 // (`recountTour(helpKey)`); a step whose element is not on the screen is skipped. "Every
 // situation" opens the full list. The button is blue / amber / red with the situation.
-function HelpGuide({ helpKey, closeSignal = 0, onOpenChange }) {
+function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) {
   const [open, setOpenState] = useState(false);   // the tour
   const setOpen = (on) => { setOpenState(on); onOpenChange?.(on); };
   // The screen changed under the guide (a card was answered, expired, a live update, another
   // tab), or a scan came in: the guide closes. It is never left explaining a screen that is gone.
   useEffect(() => { if (open) setOpen(false); }, [helpKey, closeSignal]); // eslint-disable-line react-hooks/exhaustive-deps
-  const nextRef = useRef(null);
+  // KEYS WHILE THE GUIDE IS OPEN. A scan gun is a keyboard: it types the code and presses Enter
+  // into whatever has the focus. So no control of the guide takes the focus (the card itself
+  // does), and every typed character or Enter is caught HERE, before anything else: the guide
+  // closes and the counter is told the scan was not taken. Never swallowed in silence (Codex QA).
+  const cardRef = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('keydown', onKey);
-    setTimeout(() => nextRef.current?.focus({ preventScroll: true }), 60);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (e) => {
+      if (e.key === 'Escape') { setOpen(false); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length === 1 || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onScanWhileOpen?.(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    setTimeout(() => cardRef.current?.focus({ preventScroll: true }), 60);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const [list, setList] = useState(false);        // "every situation"
   const [other, setOther] = useState('');
@@ -193,7 +201,7 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange }) {
           <div className="rcn-tour-catch" onClick={() => setOpen(false)} />
           {rect && <div className="rcn-tour-spot" data-testid="rcn-tour-spot" style={{ left: rect.x - 6, top: rect.y - 6, width: rect.w + 12, height: rect.h + 12 }} />}
           {!rect && <div className="rcn-tour-dim" />}
-          <div className={`rcn-tour-card${atTop ? ' at-top' : ''}`} role="dialog" aria-modal="true" aria-label="Guide">
+          <div ref={cardRef} tabIndex={-1} className={`rcn-tour-card${atTop ? ' at-top' : ''}`} role="dialog" aria-modal="true" aria-label="Guide">
             <div className="rcn-tour-head">
               <span className={`rcn-tour-ico rcn-tour-ico--${h.tone}`} aria-hidden="true">?</span>
               <span className="rcn-tour-titles"><b data-testid="rcn-tour-title">{step.title}</b><small>Recount · {n + 1} of {steps.length}</small></span>
@@ -205,7 +213,7 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange }) {
             <div className="rcn-tour-foot">
               <button type="button" className="rcn-tour-back" disabled={n === 0} onClick={() => setN(n - 1)}>‹ Back</button>
               <button type="button" className="rcn-tour-all" data-testid="rcn-tour-all" onClick={() => setList(true)}>Every situation</button>
-              <button type="button" ref={nextRef} className="rcn-tour-next" data-testid="rcn-tour-next" onClick={() => (last ? setOpen(false) : setN(n + 1))}>{last ? 'Done' : 'Next ›'}</button>
+               <button type="button" className="rcn-tour-next" data-testid="rcn-tour-next" onClick={() => (last ? setOpen(false) : setN(n + 1))}>{last ? 'Done' : 'Next ›'}</button>
             </div>
           </div>
         </div>
@@ -364,6 +372,16 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   // (The "?" guide explains the refusal whose message is on screen: `flash.help`. It is part of
   // the message itself, so it can never outlive it or belong to an older one - Codex QA.)
   const tourOpenRef = useRef(false);
+  // A scan (or any typing) while the guide is open: the guide closes, and the counter is told.
+  // A gun sends its code one character at a time: the first one closes the guide, the REST of
+  // that same code (and its Enter) would land in the scan field a moment later as a cut-off
+  // code. So for a short moment after, whatever is submitted is dropped too.
+  const guideShutRef = useRef(0);
+  const scanWhileGuide = () => {
+    if (Date.now() < guideShutRef.current) return;
+    guideShutRef.current = Date.now() + 1500;
+    setTourClose((x) => x + 1); say('warn', 'The guide is closed. That scan was NOT taken — scan it again.');
+  };
   const [tourClose, setTourClose] = useState(0);   // bump = close the guide
   function say(kind, text, help = '') {
     // A scan that was REFUSED did nothing, so the same code may be scanned again at once
@@ -628,7 +646,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     setInput('');
     // THE GUIDE IS OPEN: the screen is dimmed and the counter is reading, not counting. A scan
     // now is NOT taken (it would be answered behind the overlay): the guide closes and says so.
-    if (tourOpenRef.current) { if (code) { setTourClose((x) => x + 1); say('warn', 'The guide is closed. That scan was NOT taken — scan it again.'); } return; }
+    if (tourOpenRef.current) { if (code) scanWhileGuide(); return; }
+    if (Date.now() < guideShutRef.current) return;   // the tail of the code that closed the guide
     setTyping(false);   // one typed code does not mean the next one is typed: back to the gun
     if (!code) return;
     const now = Date.now();
@@ -1087,7 +1106,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       {/* Not before the page knows whether a count is open: a guide for the wrong state is worse than none. */}
       {data && (
         <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: flash?.help || '' })}
-          closeSignal={tourClose}
+          closeSignal={tourClose} onScanWhileOpen={scanWhileGuide}
           onOpenChange={(on) => { tourOpenRef.current = on; if (on) inputRef.current?.blur(); else setScanSeq((x) => x + 1); }} />
       )}
     </div>

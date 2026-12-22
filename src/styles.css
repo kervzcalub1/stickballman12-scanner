@@ -8812,6 +8812,7 @@ body.keypad-open .rcn-help-fab { display: none; }
 .rcn-tour-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.62); pointer-events: none; }
 .rcn-tour-spot { position: fixed; border-radius: 14px; border: 3px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.66), 0 0 0 6px rgba(79, 124, 255, 0.55); pointer-events: none; transition: left 0.18s ease, top 0.18s ease, width 0.18s ease, height 0.18s ease; }
 .rcn-tour-card { position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); margin: 0 auto; max-width: 460px; background: #fff; color: #1c1c1e; border-radius: 18px; padding: 16px 16px 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6); }
+.rcn-tour-card:focus { outline: none; }
 .rcn-tour-card.at-top { bottom: auto; top: calc(10px + env(safe-area-inset-top)); }
 .rcn-tour-head { display: flex; align-items: center; gap: 12px; }
 .rcn-tour-ico { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; font-weight: 800; color: #fff; background: #3558d8; }

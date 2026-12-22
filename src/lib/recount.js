@@ -140,12 +140,18 @@ export function statusAfterCount(item) {
 // One line a person can read for a row of the scan log.
 export function scanLine(s) {
   const shoe = [s.name || s.sku, s.size ? `size ${s.size}` : ''].filter(Boolean).join(' · ');
+  if (s.result === 'counted' && s.checked_by === 'box_fixed') return `Record fixed and counted${shoe ? ` — ${shoe}` : ''}${s.note ? ` (${String(s.note).replace(/^record fixed from the box( label)?: /, '')})` : ''}`;
+  if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `Counted, sticker number corrected${shoe ? ` — ${shoe}` : ''}${s.replaced_vin ? ` (was saved as ${s.replaced_vin})` : ''}`;
+  if (s.result === 'counted' && s.checked_by === 'set_aside') return `Counted (it was set aside)${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `Counted as returned${shoe ? ` — ${shoe}` : ''}`;
   if (s.result === 'counted') return `Counted${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'set_aside') return `Set aside, to decide${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'aside_dismissed') return `Was set aside: NOT counted${shoe ? ` — ${shoe}` : ''}`;
   if (s.result === 'moved') return `Moved to another shelf${shoe ? ` — ${shoe}` : ''}`;   // counts before 2026-12-15
-  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `Old stock added${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `Added (it had no sticker)${shoe ? ` — ${shoe}` : ''}`;
   if (s.result === 'new_sticker') return `New sticker${shoe ? ` — ${shoe}` : ''}${s.replaced_vin ? ` (was ${s.replaced_vin})` : ''}`;
   if (s.result === 'retired') return `Old sticker removed${s.note ? ` — ${s.note}` : ''}`;
-  if (s.result === 'refused') return `Not counted — ${s.note || 'see the note'}`;
+  if (s.result === 'refused') return `Not counted — ${String(s.note || 'see the note').replace(/ — waiting for an answer$/, '')}`;
   if (s.result === 'site_moved') return `Location corrected — ${s.note || ''}`;
   return s.result;
 }

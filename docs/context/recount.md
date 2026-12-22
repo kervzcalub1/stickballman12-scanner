@@ -45,6 +45,45 @@ says what the box is, the sticker says which record, **the system compares them*
 - Printed SOP for this flow: `~/Stickballman12 SOP/Recount SOP.pdf` (made from a simulated count
   on the local copy, 2026-12-19). `SOP-RECOUNT.pdf` in the repo is the OLD shelf flow.
 
+## 2026-12-22 — after the owner's own test run (32 printed cases), designed with Codex in two rounds
+Every rule here was argued and agreed (owner findings → my proposal → Codex → settled). Server:
+`api/recount/scan.js` (the `vin` action is one decision tree now), new db functions right
+after `recountCountItem`. **No migration**: `recount_pending.detail` holds JSON (helper `D(p)`,
+old bare words still read), `recount_scans.result` gained `set_aside` / `aside_dismissed`.
+
+| Case | What happens | Waiting state → answers |
+|---|---|---|
+| Record says **Sold / Shipped**, box matches (or eye) | Asked "is it staying on the shelf?" Orders are pulled before the count. | `returned_ask` → `returned` (status **`returned`**, same sticker, counted; the only way a sold/shipped pair is counted) · `skip` (logged, not counted). Box does NOT match → `gone_mismatch`, refused, "set aside, tell Alex or Karon". The forced new sticker for Shipped is gone. |
+| Pair **held for an issue** (`status = 'issue'`) | Counter decides | `issue_ask` → `count` (verified, stays held) · `aside` (**set aside**) · `skip` (not counted, take it off the shelf) |
+| **Set aside** | `recount_scans.result = 'set_aside'`, pair not counted. Open ones: `progress.aside` (list on the Count tab, everyone). `aside_resolve {scanId, decision}` → counted (`checked_by 'set_aside'`) or `aside_dismissed`. **`closeRecount` refuses while one is open** (checked inside its lock; set-aside rows are written under FOR SHARE on the same row). Issue pairs ONLY - not a general parking lot (it would let a mismatch be parked). |
+| Exact barcode on record, but **our own pairs save it as 2+ shoes** (`recountUpcVariants`; 164 such barcodes in prod) | Card lists the variants; the counter taps the one on the box label | `conflict` → `conflict_pick {index}`: same as the record (or `original_sku/size`) → counted `box_conflict_same`; another → `applyBoxFix` + counted `box_fixed`. No catalogue call. **Never a silent conversion** (GS-as-men's is deliberate). |
+| Blank sticker, known box, and a pair whose **sticker number was saved wrong** (`recountMalformedVins`: roll VIN not 6 digits) | EXACT (stored = this sticker + that pair's own barcode, same shoe+size): corrected automatically, counted (`vin_corrected`). PREFIX only: asked. | `vinfix_ask` → `vinfix {itemId}` (`vin_confirmed`) · `add` old_stock ("No — a new pair") |
+| Blank sticker, known box, a **box-swap** pair of that shoe+size waits (`status 'box_swap'`, system number) | It TAKES the sticker (`recountRestick` mode `box_swap`, FOR UPDATE SKIP LOCKED, oldest first), stays `box_swap` / `with_box = false`, counted. "Box swap is done" stays on `/no-box/box-swap`. | — |
+| Same counter, same barcode, second blank sticker inside 60 s | Not auto-added: "Another pair of the same shoe?" | `blank` + `again` → `add` |
+| **No box** switch (`noBoxPair`, one pair) | Tongue-label barcode (or No barcode), sticker on the LEFT shoe, backing not peeled. Existing pair → `no_box`, `with_box=false`; new pair made as `no_box`. | — |
+| Already counted + the scanned box is another shoe | The card shows both; "A second pair with this sticker" pre-fills the box's shoe | `already` |
+
+- **Kids' (GS) box on a pair received as men's** (`items.original_sku/size`), box verified: waiting
+  `gs_ask` → **`gs_convert`** (owner, 2026-12-22, asked twice: the record goes back to the box's
+  kids' code and size via `applyBoxFix`, `original_*` cleared by `clearOriginalShoe`, counted
+  `box_fixed`) or `count` (kept as men's). Never silent: receiving as men's was a deliberate
+  listing choice (`receiving.md`), so a person taps. 19 such pairs in prod at the time, 2 held.
+- **The message floats** (`Toast` in `Recount.jsx`, `.rcn-toast`): fixed at the top over the page;
+  green leaves after 6 s, a warning or error stays until ✕ or the next message. The Close /
+  Discard tab's errors use it too (the "set aside, cannot close" text sat below the fold).
+- **`recountRestick`** is the one transaction that lets a pair we already hold take a scanned
+  sticker (VIN replaced, `vin_stock` claimed, `inbound_issues.vin` follows, events, counted).
+- **Screen:** every card opens with a `.rcn-bar` (red stop / amber attention / blue), every action
+  is a full-width button, Cancel always reads "✗ Cancel — … NOT counted", cards leave room for
+  the floating buttons. The floor never reads "old stock": "Added and counted (it had no sticker)".
+- **Scan log:** no "waiting for an answer"; a fix reads "Record fixed and counted (was … now …)";
+  identical not-counted lines in a row are merged in *My last scans* only ("×n"); CSV keeps all.
+- **Progress → By person:** "Checked by eye" n (%) - above 15 % with 20+ pairs is flagged, never blocked.
+- **A Discard does not undo** a status changed at the count (returned, no_box) or a corrected
+  sticker number: those are facts about the pair, not about the count.
+- **Sticker-first "then Already counted" (owner's #5):** a phone camera in continuous mode read a
+  neighbouring box barcode on the printed sheet; no path sends a sticker without a box.
+
 ## Why
 Year-end count, **Dec 30–31, 2026** (decided 2026-11-30 with Alex + JK): stock value has to
 be right on Jan 1; Alex believes 15 %+ of shelf pairs are not in the system, and stickers are

@@ -19,6 +19,7 @@ import { closeCheck } from '../src/lib/recount.js';
 import {
   dbConfigured, currentRecount, getRecount, getOpenRecount, startRecount, recountProgress,
   closeRecount, reopenRecount, discardRecount, recountClosePreview, recountExpirePending, recountPendingFor, recountMoveSite,
+  recountAsideOpen,
 } from './_lib/db.js';
 import { pendingOut } from './_lib/recount-view.js';
 import { cleanInboundSite, inboundSiteLabel } from './_lib/inbound-sites.js';
@@ -43,6 +44,7 @@ export default async function handler(req, res) {
         pending = await pendingOut(await recountPendingFor(recount.id, username));
       }
       const progress = recount ? await recountProgress(recount, username) : null;
+      if (progress) progress.aside = await recountAsideOpen(recount.id);
       // Admins also get what a close would take out, by status and by location, and whether
       // the close is allowed - the Close tab shows it before anyone types anything.
       let closing = null;
@@ -87,6 +89,8 @@ export default async function handler(req, res) {
           error: `Only ${Math.floor(chk.share * 100)}% of the pairs have been counted. To close, type the number of pairs that will be taken out: ${now.remaining}.` });
       const summary = await closeRecount(recount, by);
       if (!summary) return send(res, 409, { ok: false, error: 'That count is already closed.' });
+      if (summary.blocked === 'set_aside') return send(res, 409, { ok: false, blocked: true, asideOpen: summary.asideOpen,
+        error: `${summary.asideOpen} ${summary.asideOpen === 1 ? 'pair was' : 'pairs were'} set aside and not decided yet. Open the Count tab, decide each one (Count it / Not counted), then close.` });
       return send(res, 200, { ok: true, summary, recount: await getRecount(recount.id) });
     }
 

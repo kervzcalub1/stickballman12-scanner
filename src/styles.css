@@ -8750,6 +8750,49 @@ dt .pr-when { display: block; }
 .rcn-ask { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: rgba(79, 124, 255, 0.16); border: 2px solid rgba(79, 124, 255, 0.7); font-size: 20px; line-height: 1.25; }
 .rcn-ask-head { font-size: 22px; font-weight: 800; }
 .rcn-pair--new { border-color: rgba(79, 124, 255, 0.6); }
+/* 2026-12-22 owner QA: every card says what it is in a bar nobody can miss, every action is
+   plainly a button, and the floating buttons never sit on top of one. */
+.rcn-bar { display: flex; align-items: center; gap: 10px; margin: -4px -4px 12px; padding: 12px 14px; border-radius: 10px; color: #fff; }
+.rcn-bar-sign { font-size: 26px; line-height: 1; flex: none; }
+.rcn-bar-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rcn-bar-text b { font-size: 21px; font-weight: 800; line-height: 1.2; }
+.rcn-bar-text small { font-size: 14px; font-weight: 500; line-height: 1.3; opacity: 0.95; }
+.rcn-bar--stop { background: #c62a3c; }
+.rcn-bar--warn { background: #b7791f; }
+.rcn-bar--info { background: #3558d8; }
+.rcn-pair--warn { border: 2px solid #b7791f; }
+.rcn-pair { scroll-margin-top: 8px; margin-bottom: 110px; }   /* room for the two floating buttons */
+.rcn-pair .rcn-actions .btn { min-height: 56px; font-size: 16px; font-weight: 700; flex: 1 1 100%; white-space: normal; }
+.rcn-pair .btn.danger { background: #c62a3c; border-color: #c62a3c; color: #fff; }
+.rcn-pair .btn.ghost { border: 2px solid rgba(255, 255, 255, 0.55); background: transparent; color: var(--text); }
+.rcn-flash { font-size: 18px; font-weight: 700; line-height: 1.3; }
+.rcn-flash--err { border-width: 2px; }
+/* "This pair": what is different about the pair in hand. Set apart from Type / Camera (those
+   are ways to get a code in), bigger, and plainly on or off. */
+.rcn-scanrow { margin-bottom: 12px; }
+.rcn-tools { margin-bottom: 12px; }
+.rcn-thispair { border: 1px dashed rgba(255, 255, 255, 0.28); border-radius: 12px; padding: 10px 10px 12px; }
+.rcn-thispair-cap { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 2px 8px; }
+.rcn-thispair-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.rcn-state { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 12px; border-radius: 10px; border: 2px solid var(--border); background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; }
+.rcn-state-ico { font-size: 22px; flex: none; width: 26px; text-align: center; }
+.rcn-state-txt { display: flex; flex-direction: column; min-width: 0; }
+.rcn-state-txt b { font-size: 16px; line-height: 1.2; }
+.rcn-state-txt small { font-size: 12.5px; color: var(--muted); line-height: 1.25; }
+.rcn-state.on { background: #b7791f; border-color: #f0c070; color: #fff; }
+.rcn-state.on .rcn-state-txt small { color: #fff; font-weight: 700; }
+/* The floating message: fixed at the top, over the page, solid so it reads on anything. */
+.rcn-toast { position: fixed; z-index: 1200; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 58px); display: flex; justify-content: center; padding: 0 10px; pointer-events: none; }
+.rcn-toast .rcn-flash { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; width: 100%; max-width: 560px; margin: 0; padding: 14px 12px 14px 14px; border-radius: 14px; border: 0; color: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.14) inset; animation: rcn-toast-in 0.18s ease-out; }
+.rcn-toast .rcn-flash--ok { background: #1e8f4e; }
+.rcn-toast .rcn-flash--warn { background: #b7791f; }
+.rcn-toast .rcn-flash--err { background: #c62a3c; }
+.rcn-toast-sign { font-size: 22px; line-height: 1.2; flex: none; }
+.rcn-toast-text { flex: 1; min-width: 0; font-size: 17px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.rcn-toast-x { flex: none; width: 36px; height: 36px; margin: -4px -2px 0 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.22); color: #fff; font-size: 18px; cursor: pointer; }
+@keyframes rcn-toast-in { from { transform: translateY(-14px); opacity: 0; } to { transform: none; opacity: 1; } }
+.rcn-flash--warn { border-width: 2px; }
 .rcn-pair-head { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
 .rcn-pair-head--box { margin-top: 14px; }
 .rcn-shoe { display: flex; align-items: center; gap: 12px; }

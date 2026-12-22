@@ -21,23 +21,31 @@ export const pubItem = (it) => (it ? {
  *   { token, state, vin, site, siteLabel, expiresAt, item?, counted?, sticker? }
  * `site` is where the counter was WHEN THEY SCANNED — the answer is recorded there.
  */
+// What a waiting scan remembers: JSON since 2026-12-22, a bare word before.
+const D = (p) => { const v = safeJson(p?.detail); return v && typeof v === 'object' ? v : (p?.detail ? { why: p.detail, sticker: p.detail } : {}); };
+
 export async function pendingOut(p, item = undefined) {
   if (!p) return null;
   const it = item === undefined ? await recountItemByVin(p.vin) : item;
+  const d = D(p);
   return {
     token: p.token, state: p.state, vin: p.vin, site: p.site, siteLabel: await inboundSiteLabel(p.site),
     expiresAt: new Date(new Date(p.created_at).getTime() + RECOUNT_PENDING_MINUTES * 60_000).toISOString(),
     ...(it ? { item: pubItem(it) } : {}),
-    // (Until 2026-12-18 a card warned when the pair's SHELF was at another location. Shelving is
-    // retired: a shelf says nothing about where a pair is, so there is nothing to contradict.)
+    ...(d.nb ? { noBoxPair: true } : {}),
     ...(p.state === 'already' && it ? { counted: {
       at: it.recounted_at, by: it.recounted_by, site: it.recount_site || null,
       siteLabel: (await inboundSiteLabel(it.recount_site)) || null, sameSite: it.recount_site === p.site,
-    } } : {}),
-    ...(p.state === 'gone' ? { sticker: p.detail || 'not_in_system' } : {}),
+    }, ...(d.box ? { box: d.box } : {}) } : {}),
+    ...(p.state === 'gone' ? { sticker: d.sticker || 'not_in_system' } : {}),
     // The box and the sticker disagree: what the BOX says (kept on the waiting scan), beside the pair.
-    ...(p.state === 'mismatch' ? { box: safeJson(p.detail) } : {}),
+    ...(p.state === 'mismatch' ? { box: d } : {}),
     // An eye check because the barcode could not be compared: why.
-    ...(p.state === 'check' && p.detail ? { eyeWhy: p.detail } : {}),
+    ...((p.state === 'check' || p.state === 'issue_ask') && d.why ? { eyeWhy: d.why } : {}),
+    ...(p.state === 'issue_ask' ? { checked: d.checked || 'eye' } : {}),
+    ...(p.state === 'returned_ask' ? { was: d.was, checked: d.checked || 'eye' } : {}),
+    ...(p.state === 'gs_ask' ? { gs: d.gs || {} } : {}),
+    ...(p.state === 'conflict' ? { variants: d.variants || [], upc: d.upc } : {}),
+    ...(p.state === 'vinfix_ask' ? { cands: d.cands || [], box: d.box || null } : {}),
   };
 }

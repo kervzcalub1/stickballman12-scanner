@@ -1,7 +1,7 @@
 # Auth, roles & security
 
 ## Accounts & login
-- `api/auth/login.js` — `admin` is an env account (username `admin`, name `Alex`,
+- `api/auth/login.js` — `admin` is an env account (username `admin`, name `Admin` since 2026-12-22; it was `Alex`, and older records made under it still say so,
   password `ADMIN_PASSWORD`); everyone else is a DB row. Passwords hashed with
   **scrypt**. Success → `{ token, user }`; client stores both (`sb_session_token`,
   `sb_user`) in `localStorage` AND `sessionStorage` and sends `Authorization: Bearer <token>`.

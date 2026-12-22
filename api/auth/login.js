@@ -80,7 +80,9 @@ export default async function handler(req, res) {
     if (!adminPass) return send(res, 500, { ok: false, error: 'Admin login is not configured.' });
     if (!constantTimeEqual(password, adminPass)) return fail();
     await recordLoginAttempt({ username, ip, success: true });
-    const user = { uid: 'admin', username: 'admin', name: 'Alex', role: 'admin', privileges: PRIVILEGE_KEYS };
+    // The shared admin sign-in is shown as "Admin" (owner, 2026-12-22). It used to say "Alex", but Alex has
+    // his own account, so records made under this sign-in looked like his.
+    const user = { uid: 'admin', username: 'admin', name: 'Admin', role: 'admin', privileges: PRIVILEGE_KEYS };
     return send(res, 200, { ok: true, token: signToken(user), user: publicUser(user) });
   }
 

@@ -32,7 +32,7 @@ test.describe('auth', () => {
     // A 429 is an environment condition, not a product failure — skip, don't fail.
     test.skip(status === 429, 'login rate-limited (rapid re-runs) — restart dev server to reset');
     expect(status).toBe(200);
-    await expect(page.locator('.home-greeting')).toContainText('Hi Alex');
+    await expect(page.locator('.home-greeting')).toContainText('Hi Admin');   // the env admin account is shown as "Admin" since 2026-12-22
     await expect(page.getByText('Receive New')).toBeVisible();
   });
 });

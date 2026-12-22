@@ -35,7 +35,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
 import {
   dbConfigured, getOpenRecount, recountItemByVin, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
-  recountSetAside, recountResolveAside, clearOriginalShoe, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
+  recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
 import { pubItem, pendingOut } from '../_lib/recount-view.js';
@@ -166,7 +166,13 @@ export default async function handler(req, res) {
         return send(res, 400, { ok: false, error: 'Scan a NEW 1ID sticker from the roll (SBM-R-…).' });
 
       let oldItem = null;
-      if (reason === 'wrong_sticker' || reason === 'shipped_on_shelf' || reason === 'duplicate_sticker') {
+      if (reason === 'sold_other') {
+        // The scanned sticker stays with the sold / shipped pair it belongs to: nothing of that
+        // record is touched. The pair in hand is made new, on the fresh sticker.
+        oldItem = await recountItemByVin(p.vin);
+        const state = stickerStateForCount(oldItem, recount.id);
+        if (state !== 'sold' && state !== 'shipped') return stale(p, state);
+      } else if (reason === 'wrong_sticker' || reason === 'shipped_on_shelf' || reason === 'duplicate_sticker') {
         oldItem = await recountItemByVin(p.vin);
         const state = stickerStateForCount(oldItem, recount.id);
         if (state !== ADD_REASON_NEEDS[reason]) return stale(p, state);
@@ -193,6 +199,25 @@ export default async function handler(req, res) {
         sameSkuAsOld: !!oldItem && sameSku(oldItem.sku, sku), oldVin: reason === 'not_in_system' ? p.vin : null,
       };
       const siteLabel = await inboundSiteLabel(p.site);
+      if (reason === 'old_stock' && !given) {
+        // A box-swap pair of this very shoe and size still wears a system number: IT takes the
+        // sticker. (The scan path does this itself; this covers a shoe named by typing or by a tap.)
+        const swaps = (await recountBoxSwapWaiting(sku, recount.id)).filter((x) => sizeK(x.size) === sizeK(size));
+        if (swaps.length) {
+          try {
+            const r = await recountRestick({ recount, pending: p, candidates: swaps.map((x) => x.id), newVin, mode: 'box_swap', who, siteLabel, checkedBy: 'eye' });
+            if (r) { const src = swaps.find((x) => String(x.id) === String(r.item.id)) || swaps[0];
+              return send(res, 200, { ok: true, state: 'counted', vin: newVin, boxSwap: { was: r.oldVin }, note: LEFT_SHOE,
+                item: pubItem({ ...src, ...r.item }), shoe: { sku: src.sku, size: src.size, name: src.name, image: src.image_url, upc: src.upc },
+                counted: { site: { key: p.site, label: siteLabel }, status: r.item.status } }); }
+          } catch (e) {
+            if (e.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
+            if (e.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+            if (e.claimed || duplicateVin(e)) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, error: `Sticker ${newVin} is already on another pair. Take a fresh sticker.` }); }
+            throw e;
+          }
+        }
+      }
       try {
         const noBox = !!D(p).nb;
         const r = await recountAddPair({ recount, pending: p, siteLabel, newVin, shoe, reason, oldItem, who, noBox });
@@ -242,8 +267,15 @@ export default async function handler(req, res) {
       // The box that was scanned before this sticker (`upc`), or the counter said there is no
       // barcode to scan (`noBox`). A sticker on its own is refused: the order is box, then sticker.
       const upc = cleanUpc(body.upc);
-      const noBox = body.noBox === true && !upc;
-      if (!upc && !noBox) {
+      // TYPED (owner, 2026-12-23): the counter typed the style code and tapped the size - a
+      // barcode that will not scan, a tongue label with none, or a barcode that does not match
+      // its style code. It names the shoe like a barcode does; it is recorded as checked_by 'typed'.
+      const tSku = !upc && body.typed ? cleanSku(body.typed.sku) : '';
+      const tSize = tSku ? normalizeSize(cleanText(body.typed.size, 12)) : '';
+      const typed = tSku && tSize ? { sku: tSku.replace(/\s+/g, '-').toUpperCase(), size: tSize, name: cleanText(body.typed.name, 200) || null,
+        image: /^https:\/\//.test(String(body.typed.image || '')) ? String(body.typed.image).slice(0, 500) : null, via: 'typed' } : null;
+      const noBox = body.noBox === true && !upc && !typed;
+      if (!upc && !noBox && !typed) {
         await log({ result: 'refused', vin, site, note: 'sticker scanned before the box barcode' });
         return send(res, 409, { ok: false, needBox: true, error: BOX_FIRST });
       }
@@ -258,9 +290,9 @@ export default async function handler(req, res) {
       }
       // What the box is. The very barcode on the pair's record needs no look-up at all.
       const sameUpc = !!upc && !!item?.upc && upcBare(item.upc) === upcBare(upc);
-      const box = upc && !sameUpc ? await readBoxOnce(upc) : null;
+      const box = typed || (upc && !sameUpc ? await readBoxOnce(upc) : null);
       const product = box ? { sku: box.sku, scannedSize: box.size, name: box.name, image: box.image } : null;
-      const cmp = upc && item ? boxCheck(item, { code: upc, product }) : null;   // match | mismatch | unread
+      const cmp = (upc || typed) && item ? boxCheck(item, { code: upc || '', product }) : null;   // match | mismatch | unread
       const siteLabel = await inboundSiteLabel(site);
       const open = async (pState, detail) => {
         const p = await recountOpenPending({ recountId: recount.id, who, vin, state: pState, detail: detail ? J(detail) : null, site, itemId: item?.id ?? null });
@@ -280,11 +312,16 @@ export default async function handler(req, res) {
       //    before the count, so the counter is asked - only once the box agrees with the record. ──
       if (state === 'sold' || state === 'shipped') {
         if (cmp?.check === 'mismatch') {
+          // The sticker belongs to a pair that was sold / shipped, and the box in hand is ANOTHER
+          // shoe. Owner, 2026-12-23: the counter says whether this pair is an order (not counted)
+          // or stays on the shelf - then this sticker is not its own and it gets a fresh one.
+          const p = await open('sold_other', { was: state, box: { ...cmp.box, upc: upc || null }, nb });
+          if (!p) return;
           await log({ result: 'refused', vin, itemId: item.id, sku: item.sku, size: item.size, name: item.name, upc, site,
             note: `record says ${state}, and the box does not match: sticker ${pairWords(item.sku, item.size)}, box ${pairWords(cmp.box.sku, cmp.box.size)}` });
-          return send(res, 200, { ok: true, state: 'gone_mismatch', was: state, item: pubItem(item), box: cmp.box });
+          return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
         }
-        const p = await open('returned_ask', { was: state, checked: cmp?.check === 'match' ? 'box' : 'eye', nb });
+        const p = await open('returned_ask', { was: state, checked: cmp?.check === 'match' && !typed ? 'box' : 'eye', nb });
         if (!p) return;
         return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
       }
@@ -306,6 +343,11 @@ export default async function handler(req, res) {
           return send(res, 200, { ok: true, ...(await pendingOut(p, null)), ...(box ? { box: { ...box, upc } } : upc ? { box: { upc } } : {}) });
         }
         const shoe = { sku: box.sku, size: box.size, name: box.name, image: box.image, upc };
+        if (typed) {   // named by typing: shown on the card, added only by the "This is the pair" tap
+          const p = await open('blank', { nb });
+          if (!p) return;
+          return send(res, 200, { ok: true, ...(await pendingOut(p, null)), box: shoe, typed: true });
+        }
 
         // 1) A pair whose sticker number was SAVED WRONG (a cut-off read, or the sticker and a
         //    barcode read as one). Candidates: the stored digits start like this sticker, the
@@ -380,8 +422,10 @@ export default async function handler(req, res) {
           note: `box and sticker do not match: sticker ${pairWords(item.sku, item.size)}, box ${pairWords(cmp.box.sku, cmp.box.size)}` });
         return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
       }
-      const checked = cmp?.check === 'match' ? 'box' : 'eye';
-      const why = checked === 'box' ? null : cmp ? 'barcode_unknown' : 'no_barcode';
+      // A TYPED style code never counts a pair by itself (a typo or a wrong size tap would count
+      // the wrong pair): a typed match still goes to the eye-check card. Only a barcode is proof.
+      const checked = cmp?.check === 'match' && !typed ? 'box' : 'eye';
+      const why = checked === 'box' ? null : typed ? 'typed' : cmp ? 'barcode_unknown' : 'no_barcode';
       // The very barcode on this record - but our OWN pairs are saved as different shoes under
       // it (164 such barcodes, 2026-12): the counter says which one the box label shows.
       if (sameUpc && item.status !== 'issue') {
@@ -394,14 +438,20 @@ export default async function handler(req, res) {
       }
       // Held for an open issue: the counter decides (verified / set aside / cancel).
       if (item.status === 'issue') {
-        const p = await open('issue_ask', { checked, why, nb });
+        const p = await open('issue_ask', { checked, why, nb, rel: await recountIssueReleasable(item.id) });
+        if (!p) return;
+        return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
+      }
+      // Waiting for a box swap: never assumed. The counter says whether the pair has its box now.
+      if (item.status === 'box_swap') {
+        const p = await open('swap_ask', { checked, why, nb });
         if (!p) return;
         return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
       }
       // A KIDS' (GS) pair that was received AS MEN'S (items.original_sku/size hold the box's own
       // code and size). Owner, 2026-12-22: at the count the counter is told and can convert the
       // record back to the kids' code - by a tap, never silently (the men's listing was deliberate).
-      if (checked === 'box' && String(item.original_sku || '').trim()) {
+      if (checked === 'box' && String(item.original_sku || '').trim()) {   // (not for a typed code: the box barcode is the proof here)
         const p = await open('gs_ask', { upc, nb, gs: { sku: item.original_sku, size: item.original_size || item.size } });
         if (!p) return;
         return send(res, 200, { ok: true, ...(await pendingOut(p, item)) });
@@ -414,7 +464,7 @@ export default async function handler(req, res) {
         if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
         if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
         // The barcode the pair was just seen with fills a blank one on its record (never replaces one).
-        if (!String(item.upc || '').trim()) await setItemUpc(item.id, upc).catch(() => {});
+        if (upc && !String(item.upc || '').trim()) await setItemUpc(item.id, upc).catch(() => {});
         return countedOut(item, r, { checked: 'box', ...(nb ? { note: LEFT_SHOE } : {}) });
       }
       // No barcode, or one nobody knows: the counter checks by eye.
@@ -423,21 +473,29 @@ export default async function handler(req, res) {
 
     // ── "Same shoe, same size": a person checked the pair against the card ──
     if (action === 'count') {
-      const p = await needPending(['check', 'issue_ask', 'gs_ask']);
+      const p = await needPending(['check', 'issue_ask', 'gs_ask', 'swap_ask']);
       if (!p) return;
       const item = await recountItemByVin(p.vin);
       const state = stickerStateForCount(item, recount.id);
       if (state !== 'check') return stale(p, state);
       const siteLabel = await inboundSiteLabel(p.site);
       const d = D(p);
-      const r = await recountCountItem({ recount, item, pending: p, siteLabel, who, noBox: !!d.nb,
-        checkedBy: p.state === 'issue_ask' ? (d.checked || 'eye') : p.state === 'gs_ask' ? 'box' : 'eye',
-        note: p.state === 'issue_ask' ? 'held for an issue: verified by the counter' : p.state === 'gs_ask' ? 'kids (GS) box, kept as men\'s' : null });
+      // What the counter confirmed about a held pair / a box-swap pair (the two buttons).
+      const release = p.state === 'issue_ask' && body.issueGone === true ? 'issue_gone' : p.state === 'swap_ask' && body.swapDone === true ? 'swap_done' : null;
+      // A finished box swap is only taken when a BARCODE proved the box (agreed with Codex).
+      if (release === 'swap_done' && d.checked !== 'box')
+        return send(res, 409, { ok: false, error: 'Scan the barcode on its box to confirm a finished box swap. Without it, the pair can only be counted as still waiting.' });
+      const r = await recountCountItem({ recount, item, pending: p, siteLabel, who, noBox: !!d.nb, release,
+        checkedBy: ['issue_ask', 'swap_ask'].includes(p.state) ? (d.checked || 'eye') : p.state === 'gs_ask' ? 'box' : 'eye',
+        note: p.state === 'issue_ask' ? (release ? 'held for an issue: the counter confirmed the issue is gone — released for listing' : 'held for an issue: the issue is still there — counted, not for listing yet')
+          : p.state === 'swap_ask' ? (release ? 'box swap confirmed done — the pair has its box, released for listing' : 'still waiting for its box swap — counted, not for listing yet')
+          : p.state === 'gs_ask' ? 'kids (GS) box, kept as men\'s' : null });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
-      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (r.held) return send(res, 409, { ok: false, error: 'This pair is marked not sellable, or its case is not only about this pair. It stays on hold. Tap “The issue is still there. Count the pair.”, or set the pair aside.' });
+      if (r.stale) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN }); }
       if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
       return send(res, 200, {
-        ok: true, item: pubItem({ ...item, status: statusAfterCount(item), recount_site: p.site }),
+        ok: true, item: pubItem({ ...item, status: r.status, recount_site: p.site }), release,
         counted: { site: { key: p.site, label: siteLabel }, status: r.status, wasMissing: !!r.wasMissing },
       });
     }
@@ -466,7 +524,7 @@ export default async function handler(req, res) {
       if (stickerStateForCount(item, recount.id) !== 'check') return stale(p, stickerStateForCount(item, recount.id));
       const r = await recountSetAside({ recount, pending: p, item, who, note: 'held for an issue: set aside, to verify before the count closes' });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
-      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (r.stale) { await recountAnswerPending(p.id, 'stale').catch(() => {}); return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN }); }
       return send(res, 200, { ok: true, state: 'set_aside', vin: p.vin, item: pubItem(item) });
     }
     // ── …and decided: "Count it" (verified) or "Not counted" ──
@@ -501,7 +559,7 @@ export default async function handler(req, res) {
       const note = `converted back to kids' (GS) from the box: was ${pairWords(item.sku, item.size)}, now ${pairWords(fresh.sku, fresh.size)}${fixed?.listed ? ' — it was listed under the men\'s code' : ''}`;
       const r = await recountCountItem({ recount, item: fresh, pending: p, siteLabel, who, noBox: !!d.nb, checkedBy: 'box_fixed', note });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
-      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (r.stale) { await recountAnswerPending(p.id, 'stale').catch(() => {}); return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN }); }
       if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
       return send(res, 200, { ok: true, state: 'counted', checked: 'box_fixed', fixed: fixed || null, vin: p.vin,
         item: pubItem({ ...fresh, status: r.status, recount_site: p.site }), counted: { site: { key: p.site, label: siteLabel }, status: r.status } });
@@ -528,7 +586,7 @@ export default async function handler(req, res) {
       const note = fixed ? `record fixed from the box label: was ${pairWords(fixed.sku_from, fixed.size_from)}, now ${pairWords(fixed.sku_to, fixed.size_to)}${fixed.cost_check ? ' — different shoe, check its cost' : ''}` : 'barcode saved as two shoes: the box label is this pair\'s record';
       const r = await recountCountItem({ recount, item: fresh, pending: p, siteLabel, who, noBox: !!d.nb, checkedBy: fixed ? 'box_fixed' : 'box_conflict_same', note });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
-      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (r.stale) { await recountAnswerPending(p.id, 'stale').catch(() => {}); return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN }); }
       if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
       return send(res, 200, { ok: true, state: 'counted', checked: fixed ? 'box_fixed' : 'box', fixed: fixed || null, vin: p.vin,
         item: pubItem({ ...fresh, status: r.status, recount_site: p.site }), counted: { site: { key: p.site, label: siteLabel }, status: r.status } });
@@ -580,7 +638,7 @@ export default async function handler(req, res) {
       const note = fixed ? `record fixed from the box: was ${pairWords(fixed.sku_from, fixed.size_from)}, now ${pairWords(fixed.sku_to, fixed.size_to)}${fixed.cost_check ? ' — different shoe, check its cost' : ''}` : 'box confirmed';
       const r = await recountCountItem({ recount, item: fresh, pending: p, siteLabel, checkedBy: 'box_fixed', who, note, noBox: !!b.nb });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
-      if (r.stale) return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN });
+      if (r.stale) { await recountAnswerPending(p.id, 'stale').catch(() => {}); return send(res, 409, { ok: false, stale: true, error: SCAN_AGAIN }); }
       if (!r.counted) { await recountAnswerPending(p.id, 'stale'); return send(res, 409, { ok: false, stale: true, state: 'already', error: 'Somebody else just counted that pair.' }); }
       return send(res, 200, {
         ok: true, state: 'counted', checked: 'box_fixed', vin: p.vin, fixed: fixed || null,
@@ -591,7 +649,7 @@ export default async function handler(req, res) {
 
     // ── the card was closed without an answer: nothing is counted, and that is on record ──
     if (action === 'skip') {
-      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'returned_ask', 'issue_ask', 'conflict', 'vinfix_ask', 'gs_ask']);
+      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'returned_ask', 'issue_ask', 'conflict', 'vinfix_ask', 'gs_ask', 'swap_ask', 'sold_other']);
       if (!p) return;
       // (A mismatch was written down when it was found; "Scan again" adds nothing to the list.)
       if (await recountAnswerPending(p.id, 'skipped') && p.state !== 'already' && p.state !== 'mismatch') {
@@ -601,6 +659,8 @@ export default async function handler(req, res) {
           gs_ask: "kids' (GS) box, saved as men's: cancelled without an answer",
           returned_ask: `record says ${D(p).was || 'sold'}: left where it is, not counted`,
           issue_ask: 'held for an issue: cancelled, not counted (the pair is taken off the shelf)',
+          swap_ask: 'waiting for a box swap: cancelled without an answer, not counted',
+          sold_other: `record says ${D(p).was || 'sold'} and the box is another shoe: it is an order — not counted, given to Alex or Karon`,
           conflict: 'barcode saved as two shoes: cancelled without an answer',
         };
         await log({ result: 'refused', vin: p.vin, itemId: item?.id ?? null, sku: item?.sku, size: item?.size, name: item?.name, site: p.site,
@@ -624,7 +684,7 @@ export default async function handler(req, res) {
         }
         return send(res, 200, { ok: true, held: true, upc, box: await readBoxOnce(upc) });
       }
-      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'vinfix_ask']);
+      const p = await needPending(['check', 'mismatch', 'blank', 'already', 'shipped', 'gone', 'vinfix_ask', 'sold_other']);
       if (!p) return;
       return send(res, 200, { ok: true, box: await readBoxOnce(upc) });
     }

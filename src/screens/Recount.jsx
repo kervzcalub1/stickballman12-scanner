@@ -148,7 +148,7 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) 
     const onKey = (e) => {
       if (e.key === 'Escape') { setOpen(false); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key.length === 1 || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onScanWhileOpen?.(); }
+      if (e.key.length === 1 || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onScanWhileOpen?.(false); if (e.key === 'Enter') onScanWhileOpen?.(true); }
     };
     window.addEventListener('keydown', onKey, true);
     setTimeout(() => cardRef.current?.focus({ preventScroll: true }), 60);
@@ -376,9 +376,13 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   // A gun sends its code one character at a time: the first one closes the guide, the REST of
   // that same code (and its Enter) would land in the scan field a moment later as a cut-off
   // code. So for a short moment after, whatever is submitted is dropped too.
+  // The drop ENDS WITH THAT CODE: at its Enter (caught by the guide, or arriving in the scan
+  // field), so the re-scan the warning asks for is always taken. 1.5 s is only the fallback for
+  // a code that never sends an Enter.
   const guideShutRef = useRef(0);
-  const scanWhileGuide = () => {
-    if (Date.now() < guideShutRef.current) return;
+  const scanWhileGuide = (ended = false) => {
+    if (ended) { guideShutRef.current = 0; return; }             // the swallowed code's Enter: over
+    if (Date.now() < guideShutRef.current) return;                // more characters of the same code
     guideShutRef.current = Date.now() + 1500;
     setTourClose((x) => x + 1); say('warn', 'The guide is closed. That scan was NOT taken — scan it again.');
   };
@@ -647,7 +651,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     // THE GUIDE IS OPEN: the screen is dimmed and the counter is reading, not counting. A scan
     // now is NOT taken (it would be answered behind the overlay): the guide closes and says so.
     if (tourOpenRef.current) { if (code) scanWhileGuide(); return; }
-    if (Date.now() < guideShutRef.current) return;   // the tail of the code that closed the guide
+    if (Date.now() < guideShutRef.current) { guideShutRef.current = 0; return; }   // the tail of the code that closed the guide: dropped, and that ends it
     setTyping(false);   // one typed code does not mean the next one is typed: back to the gun
     if (!code) return;
     const now = Date.now();
@@ -1106,7 +1110,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       {/* Not before the page knows whether a count is open: a guide for the wrong state is worse than none. */}
       {data && (
         <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: flash?.help || '' })}
-          closeSignal={tourClose} onScanWhileOpen={scanWhileGuide}
+          closeSignal={tourClose} onScanWhileOpen={(ended) => scanWhileGuide(ended === true)}
           onOpenChange={(on) => { tourOpenRef.current = on; if (on) inputRef.current?.blur(); else setScanSeq((x) => x + 1); }} />
       )}
     </div>

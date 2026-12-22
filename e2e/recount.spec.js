@@ -118,9 +118,12 @@ test.afterAll(async () => {
     await q('DELETE FROM recounts WHERE id = $1', [recountId]);   // its scans and waiting scans go with it
   }
   if (batchId) { await q('DELETE FROM items WHERE batch_id = $1', [batchId]); await q('DELETE FROM batches WHERE id = $1', [batchId]); }
+  await q(`DELETE FROM inbound_issues WHERE sku LIKE $1`, [`E2E-RC-%${N}`]).catch(() => {});   // its events go with it
   await q('DELETE FROM locations WHERE code = $1', [SHELF2]).catch(() => {});
   await q(`DELETE FROM deleted_items WHERE vin = ANY($1) OR vin LIKE $2 OR vin LIKE $3`, [[...VINS, ...ROLLS, ...ROLLS2], `SBM-990101-9${N}%`, `SBM-R-_${N.slice(-5)}%`]);
-  await q(`DELETE FROM vin_stock WHERE vin = ANY($1) OR vin LIKE $2`, [[...ROLLS, ...ROLLS2], `SBM-R-_${N.slice(-5)}%`]);
+  await q(`DELETE FROM vin_stock WHERE vin = ANY($1) OR vin LIKE $2 OR vin LIKE $3`, [[...ROLLS, ...ROLLS2], `SBM-R-_${N.slice(-5)}%`, `SBM-R-6__${N.slice(-3)}`]);
+  await q(`DELETE FROM deleted_items WHERE vin LIKE $1`, [`SBM-R-6__${N.slice(-3)}`]).catch(() => {});
+  await q(`DELETE FROM items WHERE vin LIKE $1`, [`SBM-R-6__${N.slice(-3)}`]).catch(() => {});
   await pool.end();
 });
 
@@ -281,7 +284,7 @@ test('location first; with no barcode a sticker is shown and must be answered; a
   const card = page.getByLabel('Check this pair');
   await expect(card).toContainText(SKU('A'));
   await expect(card.locator('.rcn-size-num')).toHaveText('9');
-  await expect(card.getByRole('button', { name: /Same shoe, same size — count it/ })).toBeVisible();
+  await expect(card.getByRole('button', { name: /Same shoe, same size/ })).toBeVisible();
   await expect(card.getByRole('button', { name: /Different shoe or size/ })).toBeVisible();
   await expect(card.getByTestId('rcn-eye-why')).toContainText('No barcode was scanned');
   expect((await item(V(1))).recount_id).toBeNull();
@@ -309,8 +312,8 @@ test('location first; with no barcode a sticker is shown and must be answered; a
   await expect(where).toContainText('Up to Hill');
   await expect(page).toHaveURL(/site=up_to_hill/);
 
-  await card.getByRole('button', { name: /Same shoe, same size — count it/ }).click();
-  await expect(page.locator('.rcn-flash--ok')).toContainText('Counted');
+  await card.getByRole('button', { name: /Same shoe, same size/ }).click();
+  await expect(page.locator('.rcn-flash--ok')).toContainText(/is counted/);
   await expect(card).toHaveCount(0);
   const a = await item(V(1));
   expect(Number(a.recount_id)).toBe(recountId);
@@ -324,8 +327,8 @@ test('location first; with no barcode a sticker is shown and must be answered; a
   await noBarcode(page);
   await scan(page, V(7));
   await expect(card).toContainText(SKU('G'));
-  await card.getByRole('button', { name: /Same shoe, same size — count it/ }).click();
-  await expect(page.locator('.rcn-flash--ok')).toContainText('it is back In Stock');
+  await card.getByRole('button', { name: /Same shoe, same size/ }).click();
+  await expect(page.locator('.rcn-flash--ok')).toContainText('it is back in stock now');
   const g = await item(V(7));
   expect(g.status).toBe('needs_shelf'); expect(g.recount_site).toBe('up_to_hill'); expect(g.recount_missing_id).toBeNull();
   await expect(where).toContainText('You counted 2 here');
@@ -371,8 +374,8 @@ test('location first; with no barcode a sticker is shown and must be answered; a
   const again = page.getByLabel('Already counted');
   await expect(again).toContainText('at Up to Hill');
   await expect(again.getByRole('button', { name: /this shelf/i })).toHaveCount(0);
-  await expect(again.getByRole('button', { name: /A second pair with this sticker/ })).toBeVisible();
-  await again.getByRole('button', { name: /Scanned twice — nothing to do/ }).click();
+  await expect(again.getByRole('button', { name: /A second pair has this same sticker/ })).toBeVisible();
+  await again.getByRole('button', { name: /Scanned twice/ }).click();
   expect((await q(`SELECT count(*)::int AS n FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, V(1)]))[0].n).toBe(1);
   expect((await item(V(1))).recount_site).toBe('up_to_hill');
   await expect.poll(() => waiting(WH.username)).toBeUndefined();
@@ -394,7 +397,7 @@ test('old stock: a blank sticker after a known box is added at once; after an un
   await scan(page, UPC(1));
   await expect(page.getByTestId('rcn-held-box')).toContainText(SKU('A'));
   await scan(page, R(1));
-  await expect(page.locator('.rcn-flash--ok')).toContainText('Added and counted (it had no sticker)');
+  await expect(page.locator('.rcn-flash--ok')).toContainText('had no sticker, so it was added to our system and counted');
   await expect(page.locator('.rcn-flash--ok')).toContainText(R(1));
   expect(await waiting(WH.username)).toBeUndefined();
   const n = await item(R(1));
@@ -475,7 +478,7 @@ test('"Different shoe or size": the old sticker is retired, the pair is counted 
   await expect(card).toContainText(SKU('B'));
   await card.getByRole('button', { name: /Different shoe or size/ }).click();
   const fresh = page.getByLabel('New sticker');
-  await expect(fresh).toContainText('The sticker is on the wrong shoe');
+  await expect(fresh).toContainText('This pair needs a new sticker');
   expect((await item(V(2))).recount_id).toBeNull();           // not counted, not removed yet
 
   await scan(page, UPC(3));                                   // inside the replacement a box IS accepted: shoe C, size 11
@@ -488,8 +491,8 @@ test('"Different shoe or size": the old sticker is retired, the pair is counted 
   await expect(page.locator('.rcn-flash--err')).toContainText('already on another pair');
   await expect(fresh).toContainText(SKU('C'));                // the pair still waits
   await scan(page, R(4));
-  await expect(page.locator('.rcn-flash--ok')).toContainText(`New sticker ${R(4)}`);
-  await expect(page.locator('.rcn-flash--ok')).toContainText(`old sticker ${V(2)} removed`);
+  await expect(page.locator('.rcn-flash--ok')).toContainText(`new sticker ${R(4)}`);
+  await expect(page.locator('.rcn-flash--ok')).toContainText(`old sticker ${V(2)} was removed`);
 
   expect(await item(V(2))).toBeUndefined();
   const [gone] = await q('SELECT reason, status, events FROM deleted_items WHERE vin = $1', [V(2)]);
@@ -607,6 +610,7 @@ test('sold / shipped with no barcode: the counter is asked, "No" leaves it and c
   await scan(page, V(4));
   await expect(page.getByTestId('rcn-returned')).toBeVisible();
   await page.getByTestId('rcn-returned-no').click();
+  await expect(page.locator('.rcn-flash--warn')).toContainText(/Alex or Karon/);   // the counter is told where the pair goes
   expect((await item(V(4))).recount_id).toBeNull();
   expect((await item(V(4))).status).toBe('sold');
   await expect.poll(() => waiting(WH.username)).toBeUndefined();
@@ -622,7 +626,7 @@ test('sold / shipped with no barcode: the counter is asked, "No" leaves it and c
   // A dated number no pair wears is NOT a blank sticker: numbers are never reused.
   await noBarcode(page);
   await scan(page, V(8));
-  await expect(fresh).toContainText('not in the system');
+  await expect(fresh).toContainText('not in our system');
   await expect(page.locator('.rcn-ask')).toHaveCount(0);
   await fresh.getByRole('button', { name: 'Cancel' }).click();
   expect(await item(V(8))).toBeUndefined();
@@ -630,7 +634,7 @@ test('sold / shipped with no barcode: the counter is asked, "No" leaves it and c
 
   // Nobody scans a shelf any more.
   await scan(page, 'MAN-A-01-01');
-  await expect(page.locator('.rcn-flash--err')).toContainText(/That label is not used for the count/);
+  await expect(page.locator('.rcn-flash--err')).toContainText(/not a box barcode and it is not a sticker/);
 });
 
 test('an old shelf on file at another location is no longer a warning: a shelf does not say where a pair is', async ({ page, request }) => {
@@ -641,7 +645,7 @@ test('an old shelf on file at another location is no longer a warning: a shelf d
   await scan(page, V(13));   // its old shelf is at Kready's Farm
   await expect(page.getByRole('button', { name: /Same shoe, same size/ })).toBeVisible();
   await expect(page.getByTestId('rcn-shelf-elsewhere')).toHaveCount(0);
-  await page.getByRole('button', { name: /Cancel — this pair is not counted/i }).click();
+  await page.getByRole('button', { name: /Cancel. This pair is NOT counted/i }).click();
   expect((await item(V(13))).recount_id).toBeNull();
   const same = await call(request, WH, { action: 'vin', vin: V(13), site: 'manheim', noBox: true });
   expect(same.state).toBe('check'); expect(same.shelfElsewhere).toBeUndefined();
@@ -906,7 +910,7 @@ test('box first, screen: match counts with no tap, a held box survives a refresh
   await scan(page, UPC(20));
   await expect(page.getByTestId('rcn-held-box')).toContainText(SKU('U'));
   await scan(page, V(20));
-  await expect(page.locator('.rcn-flash--ok')).toContainText('Counted');
+  await expect(page.locator('.rcn-flash--ok')).toContainText(/is counted/);
   await expect(page.getByLabel('Check this pair')).toHaveCount(0);
   expect(Number((await item(V(20))).recount_id)).toBe(recountId);
   await expect(page.getByTestId('rcn-held-box')).toHaveCount(0);
@@ -978,7 +982,7 @@ test('box first, screen: "the box is right" fixes the record and keeps the stick
   const mm = page.getByTestId('rcn-mismatch');
   await expect(mm.locator('[data-side="sticker"]')).toContainText(SKU('S'));
   await mm.getByTestId('rcn-fix-record').click();
-  await expect(page.locator('.rcn-flash--ok')).toContainText('Record fixed and counted');
+  await expect(page.locator('.rcn-flash--ok')).toContainText('The system corrected our record to the shoe and size on the box');
   await expect(mm).toHaveCount(0);
   const fx = await item(V(17));
   expect(fx.sku).toBe(SKU('P')); expect(fx.size).toBe('9');            // the box's shoe and size
@@ -1001,7 +1005,7 @@ test('box first, screen: "the box is right" fixes the record and keeps the stick
   await expect(fresh).toContainText(SKU('P'));                          // pre-filled from the box
   expect((await item(V(18))).recount_id).toBeNull();                    // nothing yet
   await scan(page, R2(1));
-  await expect(page.locator('.rcn-flash--ok')).toContainText(`New sticker ${R2(1)}`);
+  await expect(page.locator('.rcn-flash--ok')).toContainText(`new sticker ${R2(1)}`);
   expect(await item(V(18))).toBeUndefined();
   const [gone] = await q('SELECT reason, status FROM deleted_items WHERE vin = $1', [V(18)]);
   expect(gone.reason).toContain('Wrong sticker at recount');
@@ -1034,13 +1038,22 @@ test('sold / shipped pair in a hand: wrong box refused, the right box asks, Yes 
   await seed2(33, 'RC', '8', 'shipped', { upc: null });
   await seed2(34, 'RD', '7', 'sold', { upc: null });
 
-  // sold + a box that is ANOTHER shoe: refused at the scan, no waiting scan, one refused row.
+  // sold + a box that is ANOTHER shoe (2026-12-23): a waiting scan 'sold_other'. Nothing fits it but
+  // "it is an order" (skip) or a pair made on a fresh sticker; the sold record is never touched.
   const gm = await scanV(request, WH, V(31), { upc: UPC(32) });
-  expect(gm).toMatchObject({ status: 200, state: 'gone_mismatch', was: 'sold' });
+  expect(gm).toMatchObject({ status: 200, state: 'sold_other', was: 'sold' });
   expect(gm.box).toMatchObject({ sku: SKU('RB') });
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(31), state: 'sold_other' });
+  for (const a of ['count', 'returned', 'aside', 'gs_convert'])
+    expect((await call(request, WH, { action: a, token: gm.token })).status, a).toBe(409);
+  expect((await call(request, WH, { action: 'add', token: gm.token, reason: 'wrong_sticker', newVin: R2(6), shoe: { sku: SKU('RB'), size: '10' } })).status).toBe(409);
+  expect((await call(request, WH2, { action: 'skip', token: gm.token })).status).toBe(409);   // not somebody else's
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(31), state: 'sold_other' });
+  expect((await call(request, WH, { action: 'skip', token: gm.token })).status).toBe(200);
   expect(await waiting(WH.username)).toBeUndefined();
-  expect((await lastScan(V(31), 'refused')).note).toContain('record says sold, and the box does not match');
+  expect((await lastScan(V(31), 'refused')).note).toContain('it is an order');
   expect((await item(V(31))).status).toBe('sold');
+  expect((await item(V(31))).recount_id).toBeNull();
 
   // the right box: the counter is asked.
   const ask = await scanV(request, WH, V(31), { upc: UPC(31) });
@@ -1405,7 +1418,7 @@ test('screen at 390px: the returned card, the issue card with Set aside, and the
   await expect(page.getByTestId('rcn-aside')).toBeVisible();
   await expect(page.getByTestId('rcn-aside-row')).toContainText(V(61));
   expect((await item(V(61))).recount_id).toBeNull();
-  await page.getByTestId('rcn-aside-row').getByRole('button', { name: /Not counted/ }).click();
+  await page.getByTestId('rcn-aside-row').getByRole('button', { name: /Do not count this pair/ }).click();
   await expect(page.getByTestId('rcn-aside')).toHaveCount(0);
   // the No box switch shows a banner and goes with the next pair
   await page.getByTestId('rcn-no-box').click();
@@ -1421,6 +1434,407 @@ test('screen at 390px: the returned card, the issue card with Set aside, and the
   await expect.poll(async () => (await item(RS(15)))?.sku).toBe(SKU('SV'));
   // no horizontal scroll at phone width
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+});
+
+// ─────────────── 2026-12-23: box-swap pairs, issue release, sold + other box, typed style code ───────────────
+const RT = (k) => `SBM-R-6${String(k).padStart(2, '0')}${N.slice(-3)}`;     // a six-digit roll sticker of this run
+const mkCase = async (vin, o = {}) => (await q(
+  `INSERT INTO inbound_issues (scope, type, description, item_id, vin, sku, held_from_status, not_sellable, disposition, status, source)
+   SELECT $2, 'damaged', 'e2e', i.id, i.vin, i.sku, $3, $4, $5, $6, 'e2e' FROM items i WHERE i.vin = $1 RETURNING id`,
+  [vin, o.scope || 'pair', o.held ?? null, o.notSellable || false, o.disposition ?? null, o.status || 'open']))[0].id;
+const evTypes = async (vin) => (await q(`SELECT e.type, e.details FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 ORDER BY e.id`, [vin]));
+
+test('box-swap pairs are counted: only a BARCODE can confirm the swap is done; the eye or a typed code cannot; a mismatch is a normal mismatch', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  await seed2(80, 'W1', '9', 'box_swap', { withBox: false });
+  await seed2(81, 'W2', '9', 'box_swap', { withBox: false });
+  await seed2(82, 'W3', '9', 'box_swap', { withBox: false });
+  await seed2(83, 'W4', '9', 'box_swap', { withBox: false });
+  await seed2(84, 'W5', '9', 'box_swap', { withBox: false });
+  await seed2(85, 'W6', '9', 'used');
+  await seed2(86, 'W7', '9', 'needs_shelf');
+
+  // box matches: swap_ask (checked box). Wrong actions do not fit; Done = counted + needs_shelf + with_box
+  const a = await scanV(request, WH, V(80), { upc: UPC(80) });
+  expect(a).toMatchObject({ status: 200, state: 'swap_ask', checked: 'box' });
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(80), state: 'swap_ask' });
+  for (const act of ['returned', 'aside', 'gs_convert']) expect((await call(request, WH, { action: act, token: a.token })).status, act).toBe(409);
+  expect((await call(request, WH2, { action: 'count', token: a.token, swapDone: true })).status).toBe(409);   // not somebody else's
+  expect((await item(V(80))).status).toBe('box_swap');
+  const done = await call(request, WH, { action: 'count', token: a.token, swapDone: true });
+  expect(done).toMatchObject({ status: 200, release: 'swap_done' });
+  expect(done.item.status).toBe('needs_shelf');
+  const w1 = await item(V(80));
+  expect(w1.status).toBe('needs_shelf'); expect(w1.with_box).toBe(true); expect(Number(w1.recount_id)).toBe(recountId); expect(w1.recount_site).toBe('manheim');
+  expect((await evTypes(V(80))).map((e) => e.type)).toEqual(expect.arrayContaining(['box_swapped', 'recounted']));
+  expect((await lastScan(V(80), 'counted')).checked_by).toBe('box');
+  expect(await waiting(WH.username)).toBeUndefined();
+  expect((await call(request, WH, { action: 'count', token: a.token, swapDone: true })).status).toBe(409);   // answered twice
+
+  // by eye: a finished swap is refused (409), the waiting scan stays open, "still waiting" counts it and it stays box_swap
+  const b = await scanV(request, WH, V(81), { noBox: true });
+  expect(b).toMatchObject({ status: 200, state: 'swap_ask', checked: 'eye' });
+  const refused = await call(request, WH, { action: 'count', token: b.token, swapDone: true });
+  expect(refused.status).toBe(409); expect(refused.error).toMatch(/barcode/);
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(81), state: 'swap_ask' });
+  expect((await item(V(81))).status).toBe('box_swap'); expect((await item(V(81))).recount_id).toBeNull();
+  expect((await call(request, WH, { action: 'count', token: b.token, swapDone: false })).status).toBe(200);
+  const w2 = await item(V(81));
+  expect(w2.status).toBe('box_swap'); expect(w2.with_box).toBe(false); expect(Number(w2.recount_id)).toBe(recountId);
+  expect((await evTypes(V(81))).map((e) => e.type)).not.toContain('box_swapped');
+  expect(await waiting(WH.username)).toBeUndefined();
+
+  // a box that is another shoe: the normal mismatch card, nothing waits as swap_ask
+  const m = await scanV(request, WH, V(82), { upc: UPC(80) });
+  expect(m.state).toBe('mismatch');
+  expect((await call(request, WH, { action: 'skip', token: m.token })).status).toBe(200);
+
+  // a typed style code is the eye, never a barcode
+  const t = await scanV(request, WH, V(83), { typed: { sku: SKU('W4'), size: '9' } });
+  expect(t).toMatchObject({ status: 200, state: 'swap_ask', checked: 'eye', eyeWhy: 'typed' });
+  expect((await call(request, WH, { action: 'count', token: t.token, swapDone: true })).status).toBe(409);
+  expect((await call(request, WH, { action: 'skip', token: t.token })).status).toBe(200);
+  expect((await lastScan(V(83), 'refused')).note).toMatch(/box swap/);
+  expect((await item(V(83))).recount_id).toBeNull();
+
+  // the pair changed under the card: stale, nothing written, the scan is closed
+  const s = await scanV(request, WH, V(84), { upc: UPC(84) });
+  expect(s.state).toBe('swap_ask');
+  await q(`UPDATE items SET status = 'in_stock', with_box = true WHERE vin = $1`, [V(84)]);
+  const st = await call(request, WH, { action: 'count', token: s.token, swapDone: true });
+  expect(st.status).toBe(409); expect((await item(V(84))).recount_id).toBeNull();
+  expect(await waiting(WH.username)).toBeUndefined();
+
+  // an empty-box record is still not a pair; the two switches mean nothing on an ordinary card
+  expect(await scanV(request, WH, V(85), { upc: UPC(85) })).toMatchObject({ status: 200, state: 'not_a_pair' });
+  const o = await scanV(request, WH, V(86), { noBox: true });
+  expect(o.state).toBe('check');
+  expect((await call(request, WH, { action: 'count', token: o.token, swapDone: true, issueGone: true })).status).toBe(200);
+  expect((await item(V(86))).status).toBe('needs_shelf');
+  expect((await evTypes(V(86))).map((e) => e.type)).not.toContain('box_swapped');
+});
+
+test('a held pair: "the issue is gone" releases it to the status it was held from and leaves the case OPEN; a not-sellable pair or another kind of case never lets go', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  // 1) a plain pair case: released, the case stays open with a recount_released line
+  await seed2(90, 'G1', '9', 'issue');
+  const c1 = await mkCase(V(90), { held: 'in_stock' });
+  const a = await scanV(request, WH, V(90), { upc: UPC(90) });
+  expect(a).toMatchObject({ status: 200, state: 'issue_ask', checked: 'box', canRelease: true });
+  const go = await call(request, WH, { action: 'count', token: a.token, issueGone: true });
+  expect(go).toMatchObject({ status: 200, release: 'issue_gone' });
+  const p1 = await item(V(90));
+  expect(p1.status).toBe('in_stock'); expect(Number(p1.recount_id)).toBe(recountId);
+  const [cs1] = await q(`SELECT status, resolved_at FROM inbound_issues WHERE id = $1`, [c1]);
+  expect(cs1.status).toBe('open'); expect(cs1.resolved_at).toBeNull();
+  expect((await q(`SELECT action, actor FROM inbound_issue_events WHERE issue_id = $1`, [c1])).map((e) => e.action)).toContain('recount_released');
+  const ev = (await evTypes(V(90))).find((e) => e.type === 'status_change' && e.details.releasedAt === 'recount');
+  expect(ev.details).toMatchObject({ from: 'issue', status: 'in_stock', caseStillOpen: true });
+  expect(await waiting(WH.username)).toBeUndefined();
+
+  // 2) "still there": counted, stays held, no case line, no release event
+  await seed2(91, 'G2', '9', 'issue');
+  const c2 = await mkCase(V(91), { held: 'needs_shelf' });
+  const b = await scanV(request, WH, V(91), { upc: UPC(91) });
+  expect((await call(request, WH, { action: 'count', token: b.token, issueGone: false })).status).toBe(200);
+  expect((await item(V(91))).status).toBe('issue'); expect(Number((await item(V(91))).recount_id)).toBe(recountId);
+  expect(await q(`SELECT 1 FROM inbound_issue_events WHERE issue_id = $1 AND action = 'recount_released'`, [c2])).toHaveLength(0);
+
+  // 3) NOT SELLABLE: the card cannot offer the release, and the API refuses it; the waiting scan stays open
+  await seed2(92, 'G3', '9', 'issue');
+  await mkCase(V(92), { held: 'needs_shelf', notSellable: true });
+  const c = await scanV(request, WH, V(92), { upc: UPC(92) });
+  expect(c).toMatchObject({ state: 'issue_ask', canRelease: false });
+  const nope = await call(request, WH, { action: 'count', token: c.token, issueGone: true });
+  expect(nope.status).toBe(409);
+  expect((await item(V(92))).status).toBe('issue'); expect((await item(V(92))).recount_id).toBeNull();
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(92), state: 'issue_ask' });
+  expect((await call(request, WH, { action: 'count', token: c.token, issueGone: false })).status).toBe(200);   // the pair can still be counted as held
+  expect((await item(V(92))).status).toBe('issue');
+
+  // 4) a case that is about more than this pair (a shipment case), alongside a pair case: held
+  await seed2(93, 'G4', '9', 'issue');
+  await mkCase(V(93), { held: 'needs_shelf' });
+  await mkCase(V(93), { held: 'needs_shelf', scope: 'shipment' });
+  const d = await scanV(request, WH, V(93), { noBox: true });
+  expect(d).toMatchObject({ state: 'issue_ask', canRelease: false });
+  expect((await call(request, WH, { action: 'count', token: d.token, issueGone: true })).status).toBe(409);
+  expect((await item(V(93))).status).toBe('issue');
+  expect((await call(request, WH, { action: 'skip', token: d.token })).status).toBe(200);
+
+  // 5) PH marked it unsellable (disposition) on a case that is closed: still no release
+  await seed2(94, 'G5', '9', 'issue');
+  await mkCase(V(94), { held: 'needs_shelf', status: 'resolved', disposition: 'unsellable' });
+  const e = await scanV(request, WH, V(94), { upc: UPC(94) });
+  expect(e.canRelease).toBe(false);
+  expect((await call(request, WH, { action: 'count', token: e.token, issueGone: true })).status).toBe(409);
+  expect((await call(request, WH, { action: 'skip', token: e.token })).status).toBe(200);
+
+  // 6) flagged not sellable AFTER the card opened: the server re-reads under a lock, nothing is released
+  await seed2(95, 'G6', '9', 'issue');
+  const c6 = await mkCase(V(95), { held: 'needs_shelf' });
+  const f = await scanV(request, WH, V(95), { upc: UPC(95) });
+  expect(f.canRelease).toBe(true);
+  await q(`UPDATE inbound_issues SET not_sellable = true WHERE id = $1`, [c6]);
+  expect((await call(request, WH, { action: 'count', token: f.token, issueGone: true })).status).toBe(409);
+  expect((await item(V(95))).status).toBe('issue'); expect((await item(V(95))).recount_id).toBeNull();
+  expect(await q(`SELECT 1 FROM inbound_issue_events WHERE issue_id = $1`, [c6])).toHaveLength(0);
+  expect(await waiting(WH.username)).toMatchObject({ vin: V(95) });
+  expect((await call(request, WH, { action: 'skip', token: f.token })).status).toBe(200);
+
+  // 7) no case on file and the pair has no box: back to no_box; a pair counted "no box" is not made boxed
+  await seed2(96, 'G7', '9', 'issue', { withBox: false });
+  const g = await scanV(request, WH, V(96), { noBox: true });
+  expect(g.canRelease).toBe(true);
+  expect((await call(request, WH, { action: 'count', token: g.token, issueGone: true })).status).toBe(200);
+  expect((await item(V(96))).status).toBe('no_box');
+
+  // 7b) released, but the counter found the pair WITHOUT its box ("No box" on): it goes to no_box, never to listing
+  await seed2(98, 'G9', '9', 'issue');
+  await mkCase(V(98), { held: 'in_stock' });
+  const nb = await scanV(request, WH, V(98), { upc: UPC(98), noBoxPair: true });
+  expect(nb.state).toBe('issue_ask');
+  expect((await call(request, WH, { action: 'count', token: nb.token, issueGone: true })).status).toBe(200);
+  expect((await item(V(98))).status).toBe('no_box'); expect((await item(V(98))).with_box).toBe(false);
+
+  // 8) the pair changed under the card: stale, the scan closes
+  await seed2(97, 'G8', '9', 'issue');
+  await mkCase(V(97), { held: 'in_stock' });
+  const h = await scanV(request, WH, V(97), { upc: UPC(97) });
+  await q(`UPDATE items SET status = 'in_stock' WHERE vin = $1`, [V(97)]);
+  expect((await call(request, WH, { action: 'count', token: h.token, issueGone: true })).status).toBe(409);
+  expect((await item(V(97))).recount_id).toBeNull();
+  expect(await waiting(WH.username)).toBeUndefined();
+});
+
+const VX = (k) => `${V(0).slice(0, -2)}1${String(k).padStart(2, '0')}`;   // more numbers than V() has room for
+const seedX = (k, x, size, status, extra = {}) => seed2(100 + k, x, size, status, { vin: VX(k), upc: extra.upc === undefined ? UPC(100 + k) : extra.upc, ...extra });
+
+test('a sold / shipped sticker with another shoe\'s box: "this pair is NOT an order" gives the pair in hand a fresh sticker and leaves the sold record alone', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  await seedX(1, 'SO', '9', 'sold');                  // the sold pair that owns the sticker
+  await seedX(2, 'SB', '10', 'in_stock');             // the shoe the box in hand is (UPC 102 = shoe SB, size 10)
+  await seedX(3, 'SS', '8', 'shipped');
+  await blankStickers(RT(1), RT(2), RT(3));
+  const soldOther = (vin, upc) => scanV(request, WH, vin, { upc });
+
+  // the card, then the wrong ways out
+  const a = await soldOther(VX(1), UPC(102));
+  expect(a).toMatchObject({ status: 200, state: 'sold_other', was: 'sold' });
+  expect(a.box).toMatchObject({ sku: SKU('SB'), size: '10' });
+  const shoe = { sku: SKU('SB'), size: '10' };
+  expect((await call(request, WH, { action: 'add', token: a.token, reason: 'old_stock', newVin: VX(1), shoe })).status).toBe(409);   // wrong reason for this card
+  expect((await call(request, WH, { action: 'add', token: a.token, reason: 'sold_other', newVin: VX(1), shoe })).status).toBe(400);   // the sold pair's OWN sticker is not a fresh one
+  expect((await call(request, WH, { action: 'add', token: a.token, reason: 'sold_other', newVin: VX(3), shoe })).status).toBe(400);    // not a roll sticker
+  const taken = await call(request, WH, { action: 'add', token: a.token, reason: 'sold_other', newVin: R(1), shoe });              // a sticker already on a pair (made in the old-stock test)
+  expect(taken.status).toBe(409);
+  expect(await waiting(WH.username)).toMatchObject({ vin: VX(1), state: 'sold_other' });                                              // still waiting
+  expect((await call(request, WH2, { action: 'add', token: a.token, reason: 'sold_other', newVin: RT(1), shoe })).status).toBe(409);
+  expect(await item(RT(1))).toBeUndefined();
+
+  // "NOT an order": a NEW pair on the fresh sticker; the sold record keeps its sticker and its status
+  const ok = await call(request, WH, { action: 'add', token: a.token, reason: 'sold_other', newVin: RT(1), shoe: { ...shoe, name: 'E2E Recount SB' } });
+  expect(ok).toMatchObject({ status: 200, vin: RT(1) });
+  const made = await item(RT(1));
+  expect(made.sku).toBe(SKU('SB')); expect(made.size).toBe('10'); expect(Number(made.recount_id)).toBe(recountId); expect(made.recount_site).toBe('manheim');
+  const sold = await item(VX(1));
+  expect(sold.status).toBe('sold'); expect(sold.recount_id).toBeNull(); expect(sold.sku).toBe(SKU('SO'));
+  expect(await item(VX(1))).toBeTruthy();
+  const ns = await lastScan(RT(1), 'new_sticker');
+  expect(ns.reason).toBe('sold_other'); expect(ns.replaced_vin).toBe(VX(1));
+  expect((await q(`SELECT status FROM vin_stock WHERE vin = $1`, [RT(1)]))[0].status).toBe('assigned');
+  expect(await q(`SELECT 1 FROM deleted_items WHERE vin = $1`, [VX(1)])).toHaveLength(0);      // the sold pair's sticker is NOT retired
+  expect(await waiting(WH.username)).toBeUndefined();
+  expect((await call(request, WH, { action: 'add', token: a.token, reason: 'sold_other', newVin: RT(2), shoe })).status).toBe(409);   // answered once
+
+  // a shipped pair works the same; the pair changed under the card (back in stock) = stale, nothing made
+  const b = await soldOther(VX(3), UPC(102));
+  expect(b).toMatchObject({ state: 'sold_other', was: 'shipped' });
+  await q(`UPDATE items SET status = 'in_stock' WHERE vin = $1`, [VX(3)]);
+  expect((await call(request, WH, { action: 'add', token: b.token, reason: 'sold_other', newVin: RT(2), shoe })).status).toBe(409);
+  expect(await item(RT(2))).toBeUndefined();
+  expect(await waiting(WH.username)).toBeUndefined();
+
+  // the SAME box (the right one) is still the normal "Yes / No" question, not sold_other
+  await seedX(4, 'SQ', '7', 'sold');
+  expect(await soldOther(VX(4), UPC(104))).toMatchObject({ state: 'returned_ask', checked: 'box' });
+  await call(request, WH, { action: 'skip', token: (await waiting(WH.username)) && (await q(`SELECT token FROM recount_pending WHERE recount_id = $1 AND username = $2 AND answered_at IS NULL`, [recountId, WH.username]))[0].token });
+});
+
+test('a typed style code names the shoe but never counts by itself: a match asks by eye, a mismatch is a mismatch, a blank sticker waits for "This is the pair"', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  await seedX(10, 'TY', '9', 'needs_shelf', { upc: null });
+  await seedX(11, 'TZ', '8', 'needs_shelf', { upc: null });
+  await seedX(12, 'TS', '9', 'sold', { upc: null });
+  await seedX(13, 'TI', '9', 'issue', { upc: null });
+  await blankStickers(RT(10), RT(11), RT(12));
+  const typed = (sku, size, extra = {}) => ({ typed: { sku, size, ...extra }, ...extra });
+
+  // nothing typed completely: still needs a box
+  expect(await scanV(request, WH, VX(10), { typed: { sku: SKU('TY') } })).toMatchObject({ status: 409, needBox: true });
+  expect(await scanV(request, WH, VX(10), { typed: { size: '9' } })).toMatchObject({ status: 409, needBox: true });
+  expect((await item(VX(10))).recount_id).toBeNull();
+
+  // typed match: the eye card, nothing counted until the tap (and the tap is a normal 'count')
+  const m = await scanV(request, WH, VX(10), typed(SKU('TY'), '9'));
+  expect(m).toMatchObject({ status: 200, state: 'check', eyeWhy: 'typed' });
+  expect((await item(VX(10))).recount_id).toBeNull();
+  expect(await waiting(WH.username)).toMatchObject({ vin: VX(10), state: 'check' });
+  expect((await call(request, WH, { action: 'count', token: m.token })).status).toBe(200);
+  expect(Number((await item(VX(10))).recount_id)).toBe(recountId);
+  expect((await lastScan(VX(10), 'counted')).checked_by).toMatch(/eye|typed/);
+  expect((await item(VX(10))).upc).toBeNull();                       // a typed code never writes a barcode on the record
+
+  // size spelled another way (9.0 / lower-case SKU) still matches the same pair
+  await seedX(14, 'TY', '9.5', 'needs_shelf', { upc: null });
+  const m2 = await scanV(request, WH, VX(14), typed(SKU('TY').toLowerCase(), '9.5'));
+  expect(m2).toMatchObject({ state: 'check', eyeWhy: 'typed' });
+  expect((await call(request, WH, { action: 'skip', token: m2.token })).status).toBe(200);
+
+  // typed mismatch: the normal mismatch card, with both sides
+  const mm = await scanV(request, WH, VX(11), typed(SKU('TY'), '9'));
+  expect(mm.state).toBe('mismatch');
+  expect(mm.box).toMatchObject({ sku: SKU('TY'), size: '9' }); expect(mm.item).toMatchObject({ sku: SKU('TZ'), size: '8' });
+  expect((await item(VX(11))).recount_id).toBeNull();
+  expect((await call(request, WH, { action: 'count', token: mm.token })).status).toBe(409);       // a mismatch cannot be waved through
+  expect((await call(request, WH, { action: 'skip', token: mm.token })).status).toBe(200);
+  // same style, wrong size = mismatch too
+  const ms = await scanV(request, WH, VX(11), typed(SKU('TZ'), '9'));
+  expect(ms.state).toBe('mismatch');
+  expect((await call(request, WH, { action: 'skip', token: ms.token })).status).toBe(200);
+
+  // a held (issue) pair: still the issue card, and a typed code is the eye
+  const is = await scanV(request, WH, VX(13), typed(SKU('TI'), '9'));
+  expect(is).toMatchObject({ state: 'issue_ask', checked: 'eye' });
+  expect((await call(request, WH, { action: 'skip', token: is.token })).status).toBe(200);
+
+  // sold + typed match: the Yes / No question (a tap is still needed)
+  const so = await scanV(request, WH, VX(12), typed(SKU('TS'), '9'));
+  expect(so).toMatchObject({ state: 'returned_ask', was: 'sold', checked: 'eye' });   // typed is never proof
+  expect((await item(VX(12))).recount_id).toBeNull();
+  expect((await call(request, WH, { action: 'skip', token: so.token })).status).toBe(200);
+  // sold + typed OTHER shoe: sold_other
+  const so2 = await scanV(request, WH, VX(12), typed(SKU('TY'), '9'));
+  expect(so2).toMatchObject({ state: 'sold_other', was: 'sold' });
+  expect((await call(request, WH, { action: 'skip', token: so2.token })).status).toBe(200);
+
+  // blank roll sticker + a typed shoe: the card waits, NOTHING is made until old_stock is confirmed
+  const bl = await scanV(request, WH, RT(10), typed(SKU('NEWTYPED'), '10', { name: 'Typed Shoe' }));
+  expect(bl).toMatchObject({ status: 200, state: 'blank', typed: true });
+  expect(bl.box).toMatchObject({ sku: SKU('NEWTYPED'), size: '10' });
+  expect(await item(RT(10))).toBeUndefined();
+  expect(await waiting(WH.username)).toMatchObject({ vin: RT(10), state: 'blank' });
+  const add = await call(request, WH, { action: 'add', token: bl.token, reason: 'old_stock', shoe: { sku: SKU('NEWTYPED'), size: '10', name: 'Typed Shoe' } });
+  expect(add).toMatchObject({ status: 200, vin: RT(10) });
+  const nn = await item(RT(10));
+  expect(nn.sku).toBe(SKU('NEWTYPED')); expect(nn.status).toBe('needs_shelf'); expect(Number(nn.recount_id)).toBe(recountId);
+  expect(await waiting(WH.username)).toBeUndefined();
+});
+
+test('an explicit old-stock add lets a waiting box-swap pair of that shoe and size take the sticker, instead of making a new pair', async ({ request }) => {
+  test.skip(!recountId, 'count not started');
+  await seedX(20, 'XS', '9', 'box_swap', { upc: UPC(120), withBox: false });
+  await seedX(21, 'XS', '11', 'box_swap', { upc: UPC(121), withBox: false });
+  await blankStickers(RT(20), RT(21), RT(22));
+  // a typed shoe on a blank sticker: waits, then the tap adds - and the swap pair takes it
+  const bl = await scanV(request, WH, RT(20), { typed: { sku: SKU('XS'), size: '9' } });
+  expect(bl).toMatchObject({ state: 'blank', typed: true });
+  const add = await call(request, WH, { action: 'add', token: bl.token, reason: 'old_stock', shoe: { sku: SKU('XS'), size: '9' } });
+  expect(add).toMatchObject({ status: 200, state: 'counted', boxSwap: { was: VX(20) } });
+  const took = await item(RT(20));
+  expect(took.status).toBe('box_swap'); expect(took.with_box).toBe(false); expect(Number(took.recount_id)).toBe(recountId);
+  expect(await item(VX(20))).toBeUndefined();                                            // it IS that pair: its old number is gone
+  expect((await item(VX(21))).vin).toBe(VX(21));                                         // the other size is not touched
+  expect((await q(`SELECT count(*)::int AS n FROM items WHERE sku = $1 AND size = '9'`, [SKU('XS')]))[0].n).toBe(1);   // no second pair
+  expect((await lastScan(RT(20), 'counted'))).toBeTruthy();
+  expect(await waiting(WH.username)).toBeUndefined();
+  // no swap pair left in that size: the same tap now makes a new pair
+  const bl2 = await scanV(request, WH, RT(21), { typed: { sku: SKU('XS'), size: '9' } });
+  const add2 = await call(request, WH, { action: 'add', token: bl2.token, reason: 'old_stock', shoe: { sku: SKU('XS'), size: '9' } });
+  expect(add2).toMatchObject({ status: 200, vin: expect.stringContaining('SBM-R-6') });
+  // a different size on the tap: the size-11 swap pair is not used for a size-9 shoe
+  const bl3 = await scanV(request, WH, RT(22), { typed: { sku: SKU('XS'), size: '10' } });
+  const add3 = await call(request, WH, { action: 'add', token: bl3.token, reason: 'old_stock', shoe: { sku: SKU('XS'), size: '10' } });
+  expect(add3).toMatchObject({ status: 200, vin: expect.stringContaining('SBM-R-6') });
+  expect((await item(VX(21))).vin).toBe(VX(21));
+});
+
+test('screen at 390px: a typed style code (size, sticker, eye card, count), the box-swap card, the sold-sticker-on-another-shoe card and its fresh sticker', async ({ page }) => {
+  test.skip(!recountId, 'count not started');
+  await seedX(30, 'TT', '9', 'needs_shelf', { upc: null });
+  await seedX(31, 'WS', '10', 'box_swap', { upc: UPC(131), withBox: false });
+  await seedX(32, 'WE', '10', 'box_swap', { upc: UPC(132), withBox: false });
+  await seedX(33, 'OS', '9', 'sold', { upc: UPC(133) });
+  await seedX(34, 'OB', '11', 'in_stock', { upc: UPC(134) });      // the shoe the box in hand is
+  await blankStickers(RT(30));
+  await loginAs(page, 'warehouse');
+  await open(page, 'manheim');
+  const flat = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+
+  // ── typed: the style code, then the size, then the sticker; the eye card says why; the tap counts ──
+  await scan(page, SKU('TT'));
+  const typedBox = page.getByTestId('rcn-held-typed');
+  await expect(typedBox).toBeVisible();
+  await expect(typedBox).toContainText(SKU('TT'));
+  await flat();
+  await typedBox.getByRole('button', { name: '9', exact: true }).click();
+  await expect(typedBox).toContainText('You entered this shoe');
+  expect((await item(VX(30))).recount_id).toBeNull();
+  await scan(page, VX(30));
+  const eye = page.getByLabel('Check this pair');
+  await expect(eye).toBeVisible();
+  await expect(eye.getByTestId('rcn-eye-why')).toContainText('typed the style code');
+  expect((await item(VX(30))).recount_id).toBeNull();                 // a typed code counts nothing by itself
+  await flat();
+  await eye.getByRole('button', { name: /Same shoe, same size/ }).click();
+  await expect(page.locator('.rcn-flash--ok')).toContainText(/is counted/);
+  expect(Number((await item(VX(30))).recount_id)).toBe(recountId);
+
+  // ── the box-swap card: with the box scanned both answers; "Yes" releases it for listing ──
+  await scan(page, UPC(131)); await scan(page, VX(31));
+  const swap = page.getByTestId('rcn-swap');
+  await expect(swap).toBeVisible();
+  await expect(page.getByTestId('rcn-swap-done')).toBeVisible();
+  await flat();
+  await page.reload();                                                // a refresh brings the same card back
+  await expect(page.getByTestId('rcn-swap-done')).toBeVisible();
+  await page.getByTestId('rcn-swap-done').click();
+  await expect.poll(async () => (await item(VX(31))).status).toBe('needs_shelf');
+  expect((await item(VX(31))).with_box).toBe(true);
+  await expect(swap).toHaveCount(0);
+  // without a barcode the "done" answer is not offered at all
+  await noBarcode(page);
+  await scan(page, VX(32));
+  await expect(page.getByTestId('rcn-swap')).toBeVisible();
+  await expect(page.getByTestId('rcn-swap-done')).toHaveCount(0);
+  await page.getByTestId('rcn-swap-wait').click();
+  await expect.poll(async () => Number((await item(VX(32))).recount_id)).toBe(recountId);
+  expect((await item(VX(32))).status).toBe('box_swap');
+
+  // ── a sold sticker, and the box in hand is another shoe ──
+  await scan(page, UPC(134)); await scan(page, VX(33));
+  const so = page.getByTestId('rcn-soldother');
+  await expect(so).toBeVisible();
+  await expect(so.locator('[data-side="box"]')).toContainText(SKU('OB'));
+  await expect(so.locator('[data-side="sticker"]')).toContainText(SKU('OS'));
+  await flat();
+  await page.reload();                                                // a refresh brings the same card back
+  await expect(page.getByTestId('rcn-soldother')).toBeVisible();
+  await scan(page, RT(30));                                          // another scan while the card waits: refused, the card stays
+  await expect(page.locator('.rcn-flash--err')).toContainText('Finish this pair first');
+  await expect(so).toBeVisible();
+  await page.getByTestId('rcn-soldother-new').click();
+  const fresh = page.getByLabel('New sticker');
+  await expect(fresh).toContainText(SKU('OB'));
+  expect(await item(RT(30))).toBeUndefined();
+  await scan(page, RT(30));
+  await expect(page.locator('.rcn-flash--ok')).toContainText(`new sticker ${RT(30)}`);
+  const nn = await item(RT(30));
+  expect(nn.sku).toBe(SKU('OB')); expect(nn.size).toBe('11'); expect(Number(nn.recount_id)).toBe(recountId);
+  expect((await item(VX(33))).status).toBe('sold');
+  expect((await item(VX(33))).recount_id).toBeNull();
+  await expect.poll(() => waiting(WH.username)).toBeUndefined();
+  await flat();
 });
 
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {

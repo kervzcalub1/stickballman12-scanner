@@ -42,8 +42,10 @@ export async function pendingOut(p, item = undefined) {
     ...(p.state === 'mismatch' ? { box: d } : {}),
     // An eye check because the barcode could not be compared: why.
     ...((p.state === 'check' || p.state === 'issue_ask') && d.why ? { eyeWhy: d.why } : {}),
-    ...(p.state === 'issue_ask' ? { checked: d.checked || 'eye' } : {}),
+    ...(p.state === 'issue_ask' ? { checked: d.checked || 'eye', canRelease: d.rel === true } : {}),
     ...(p.state === 'returned_ask' ? { was: d.was, checked: d.checked || 'eye' } : {}),
+    ...(p.state === 'swap_ask' ? { checked: d.checked || 'eye', eyeWhy: d.why || undefined } : {}),
+    ...(p.state === 'sold_other' ? { was: d.was, box: d.box || {} } : {}),
     ...(p.state === 'gs_ask' ? { gs: d.gs || {} } : {}),
     ...(p.state === 'conflict' ? { variants: d.variants || [], upc: d.upc } : {}),
     ...(p.state === 'vinfix_ask' ? { cands: d.cands || [], box: d.box || null } : {}),

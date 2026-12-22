@@ -45,6 +45,23 @@ says what the box is, the sticker says which record, **the system compares them*
 - Printed SOP for this flow: `~/Stickballman12 SOP/Recount SOP.pdf` (made from a simulated count
   on the local copy, 2026-12-19). `SOP-RECOUNT.pdf` in the repo is the OLD shelf flow.
 
+## 2026-12-23 — owner QA round 3 (with the "?" guide), settled with Codex in two rounds
+**The writing rule (owner, GENERAL): every text on this screen, in the guide, the scan log and
+the SOPs is a COMPLETE SENTENCE** - what is true, what to tap, what happens to the pair AND to
+its sticker, and whether the pair goes for listing. No fragments ("same sticker", "New sticker:").
+`e2e/recount-help.spec.js` fails a guide text that does not end as a sentence.
+**Never assume a pair's status**: a pair that holds a special status is ASKED about.
+
+| Case | Now |
+|---|---|
+| **Box-swap pair** (`status 'box_swap'`) scanned | No longer refused. Waiting `swap_ask`. **Yes, it has its own box now** (only offered / accepted when a BARCODE matched: `checked === 'box'`) → `release: 'swap_done'`: `with_box = true`, `needs_shelf`, event `box_swapped`, "will be submitted for listing". **No, still waiting** → counted, stays `box_swap`, "NOT for listing yet". |
+| **Pair held for an issue** | Card asks "is the problem still there?" **Still there** → counted, stays `issue`. **I checked: the issue is gone** → `release: 'issue_gone'` (case-aware, in the count transaction: the open `inbound_issues` rows are locked; a not-sellable pair or a case that is not `scope 'pair'` stays held, 409, the button is not shown - `canRelease`); status back to `held_from_status`; **the case is NOT resolved** - it gets an `inbound_issue_events` row `recount_released`, and the item event says `caseStillOpen`. Set aside / Do not count as before. (Codex first refused any release; this is the agreed version that keeps the owner's rule.) |
+| **Sold / shipped sticker + a box of another shoe** | A card, not a dead end: waiting `sold_other`. **This pair is still an order** → not counted, no sticker, to Alex or Karon. **I checked: this pair is NOT an order** → the pair is made NEW on a fresh roll sticker (reason `sold_other`); the sold record and its number are untouched. |
+| **"No, it is an order waiting to ship"** | Not counted, and told to take the pair off the shelf to Alex or Karon. |
+| **Typed style code** (`typed: {sku, size}` on the `vin` scan; idle screen: type a code + Enter → size picker → sticker) | For a barcode that will not scan, a tongue label with none, or a barcode that disagrees with its style code. **It never counts by itself**: a typed match → the eye-check card (`eyeWhy 'typed'`), a typed mismatch → the mismatch card, a blank sticker → the card with the shoe filled in, added only by the tap. Works with No box / No barcode on. |
+| Any explicit `add` of a no-sticker pair | First lets a waiting box-swap record of that shoe + size take the sticker (was: only the auto path). |
+| Rack / shelf labels | Not scanned anywhere (the location picker replaced them); a scanned label reads "That is not a box barcode and it is not a sticker." |
+
 ## 2026-12-22 — after the owner's own test run (32 printed cases), designed with Codex in two rounds
 Every rule here was argued and agreed (owner findings → my proposal → Codex → settled). Server:
 `api/recount/scan.js` (the `vin` action is one decision tree now), new db functions right

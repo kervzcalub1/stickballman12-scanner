@@ -62,6 +62,7 @@ export const NEW_STICKER_REASONS = {
   shipped_on_shelf: 'Our record said shipped, but the pair is on the shelf',
   not_in_system: 'Sticker not in the system',
   old_stock: 'Old stock: sticker had no shoe',
+  sold_other: 'The sticker belongs to a sold or shipped pair of another shoe',
 };
 // "Old stock" on the Progress tab: pairs the system did not hold before this count — a blank
 // sticker put on an old pair (`no_sticker` = the same thing in rows from before 2026-12-15).
@@ -74,7 +75,7 @@ export const RECOUNT_PENDING_MINUTES = 15;
 // What the sticker scan must have found for a pair to be MADE for this reason. `no_sticker`
 // is not here: nothing makes it any more (the key above is kept for old rows).
 export const ADD_REASON_NEEDS = {
-  old_stock: 'blank', wrong_sticker: 'check', duplicate_sticker: 'already', shipped_on_shelf: 'shipped', not_in_system: 'gone',
+  old_stock: 'blank', wrong_sticker: 'check', duplicate_sticker: 'already', shipped_on_shelf: 'shipped', not_in_system: 'gone', sold_other: 'sold_other',
 };
 // Only this one retires the old sticker's record: the others either have no record
 // (no sticker, not in the system) or the record belongs to another pair (duplicate, shipped).
@@ -107,7 +108,8 @@ export const sameSize = (a, b) => !!sizeKey(a) && sizeKey(a) === sizeKey(b);
  */
 export function stickerStateForCount(item, recountId) {
   if (!item) return 'gone';
-  if (RECOUNT_SKIP_KINDS.includes(item.kind) || item.status === 'used' || item.status === 'box_swap') return 'not_a_pair';
+  // (A box-swap pair IS counted since 2026-12-23: the counter confirms whether its box swap is done.)
+  if (RECOUNT_SKIP_KINDS.includes(item.kind) || item.status === 'used') return 'not_a_pair';
   if (item.status === 'sold') return 'sold';
   if (item.status === 'shipped') return 'shipped';
   if (recountId != null && String(item.recount_id ?? '') === String(recountId)) return 'already';
@@ -140,18 +142,18 @@ export function statusAfterCount(item) {
 // One line a person can read for a row of the scan log.
 export function scanLine(s) {
   const shoe = [s.name || s.sku, s.size ? `size ${s.size}` : ''].filter(Boolean).join(' · ');
-  if (s.result === 'counted' && s.checked_by === 'box_fixed') return `Record fixed and counted${shoe ? ` — ${shoe}` : ''}${s.note ? ` (${String(s.note).replace(/^record fixed from the box( label)?: /, '')})` : ''}`;
-  if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `Counted, sticker number corrected${shoe ? ` — ${shoe}` : ''}${s.replaced_vin ? ` (was saved as ${s.replaced_vin})` : ''}`;
-  if (s.result === 'counted' && s.checked_by === 'set_aside') return `Counted (it was set aside)${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `Counted as returned${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'counted') return `Counted${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'set_aside') return `Set aside, to decide${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'aside_dismissed') return `Was set aside: NOT counted${shoe ? ` — ${shoe}` : ''}`;
+  if (s.result === 'counted' && s.checked_by === 'box_fixed') return `This pair was counted, and the system corrected our record${shoe ? `: ${shoe}` : ''}${s.note ? ` (${String(s.note).replace(/^record fixed from the box( label)?: /, '')})` : ''}`;
+  if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `This pair was counted, and the system corrected its sticker number${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (it was saved as ${s.replaced_vin})` : ''}.`;
+  if (s.result === 'counted' && s.checked_by === 'set_aside') return `This pair was set aside, then checked and counted${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `This pair was counted, and its status is now Returned${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'counted') return `This pair was counted${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'set_aside') return `This pair was set aside and waits for a decision${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'aside_dismissed') return `This pair was set aside, and then it was decided NOT to count it${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'moved') return `Moved to another shelf${shoe ? ` — ${shoe}` : ''}`;   // counts before 2026-12-15
-  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `Added (it had no sticker)${shoe ? ` — ${shoe}` : ''}`;
-  if (s.result === 'new_sticker') return `New sticker${shoe ? ` — ${shoe}` : ''}${s.replaced_vin ? ` (was ${s.replaced_vin})` : ''}`;
-  if (s.result === 'retired') return `Old sticker removed${s.note ? ` — ${s.note}` : ''}`;
-  if (s.result === 'refused') return `Not counted — ${String(s.note || 'see the note').replace(/ — waiting for an answer$/, '')}`;
+  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `A pair with no sticker was added and counted${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'new_sticker') return `This pair got a new sticker and was counted${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (the old sticker was ${s.replaced_vin})` : ''}.`;
+  if (s.result === 'retired') return `An old sticker was removed from our system${s.note ? `: ${s.note}` : ''}.`;
+  if (s.result === 'refused') return `This scan was NOT counted: ${String(s.note || 'see the note').replace(/ — waiting for an answer$/, '')}.`;
   if (s.result === 'site_moved') return `Location corrected — ${s.note || ''}`;
   return s.result;
 }

@@ -19664,28 +19664,61 @@ const recountErr = (flag) => { const e = new Error(flag); e[flag] = true; return
 // `returned` (2026-12-22): the record says Sold / Shipped, the pair is on the shelf and the counter
 // said it stays: it is counted as 'returned', the status Rescale Stock gives such a pair. This is
 // the ONLY way a sold / shipped pair is counted. `noBox`: the pair was found without its box.
-export async function recountCountItem({ recount, item, pending, siteLabel = null, checkedBy = 'eye', who, note = null, returned = false, noBox = false }) {
+// `release` (2026-12-23, owner: never assume a held pair's state - the counter confirms it):
+//   'issue_gone'  the pair was held for an issue and the counter says the issue is no longer
+//                 there: it goes back to the status it was held from (as resolving the case
+//                 with "keep" does), so it can be listed. The CASE stays open for PH to close.
+//   'swap_done'   a box-swap pair now has its proper box: with_box = true, needs_shelf (what
+//                 the Box Swap page writes), so it can be listed.
+export async function recountCountItem({ recount, item, pending, siteLabel = null, checkedBy = 'eye', who, note = null, returned = false, noBox = false, release = null }) {
   const wasGone = item.status === 'sold' || item.status === 'shipped';
   if (returned !== wasGone) return { counted: false, stale: true };
-  const dropBox = noBox && item.with_box !== false && ['in_stock', 'needs_shelf', 'missing', 'returned', 'sold', 'shipped'].includes(item.status);
-  const status = dropBox ? 'no_box' : returned ? 'returned' : statusAfterCount(item);
+  if (release === 'issue_gone' && item.status !== 'issue') return { counted: false, stale: true };
+  if (release === 'swap_done' && item.status !== 'box_swap') return { counted: false, stale: true };
+  const dropBox = noBox && item.with_box !== false && release !== 'swap_done' && (release === 'issue_gone' || ['in_stock', 'needs_shelf', 'missing', 'returned', 'sold', 'shipped'].includes(item.status));
+  let status = dropBox ? 'no_box' : returned ? 'returned' : statusAfterCount(item);
+  if (release === 'swap_done') status = 'needs_shelf';
+  let openCases = [];
   const by = who.userName || who.username || null;
   const site = pending.site;
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
     if (!(await recountStillOpen(client, recount.id))) { await client.query('ROLLBACK'); return { counted: false, closed: true }; }
+    if (release === 'issue_gone') {
+      // CASE-AWARE (agreed with Codex): the open cases on this pair are locked and re-read here.
+      // A pair marked not sellable, or with a case that is not about the pair itself, STAYS on
+      // hold whatever the counter tapped. The case is NOT resolved - that is the PH team's.
+      const cs = await client.query(`SELECT id, scope, held_from_status, not_sellable, disposition FROM inbound_issues WHERE item_id = $1 AND status <> 'resolved' ORDER BY id FOR UPDATE`, [item.id]);
+      const bad = await client.query(`SELECT 1 FROM inbound_issues WHERE item_id = $1 AND (not_sellable = true OR disposition = 'unsellable') LIMIT 1`, [item.id]);
+      if (bad.rowCount || cs.rows.some((c) => c.scope !== 'pair')) { await client.query('ROLLBACK'); return { counted: false, held: true }; }
+      openCases = cs.rows;
+      const prior = cs.rows.find((c) => c.held_from_status)
+        || (await client.query(`SELECT held_from_status FROM inbound_issues WHERE item_id = $1 AND held_from_status IS NOT NULL ORDER BY id DESC LIMIT 1`, [item.id])).rows[0];
+      // Only a status a pair can be LISTED from: a stale or odd value never releases into sold / issue.
+      const back = ['in_stock', 'needs_shelf', 'no_box', 'returned'].includes(prior?.held_from_status) ? prior.held_from_status : null;
+      if (!dropBox) status = back || (item.with_box === false ? 'no_box' : 'needs_shelf');
+    }
     if (!(await takePending(client, pending.id, 'counted'))) { await client.query('ROLLBACK'); return { counted: false, stale: true }; }
     const up = await client.query(`
       UPDATE items SET recount_id = $1, recounted_at = now(), recounted_by = $2, recount_missing_id = NULL,
-             recount_site = $3, status = $4, updated_at = now(), with_box = CASE WHEN $7 THEN false ELSE with_box END
+             recount_site = $3, status = $4, updated_at = now(), with_box = CASE WHEN $7 THEN false WHEN $8 THEN true ELSE with_box END
        WHERE id = $5 AND status = $6 AND status <> 'used' AND recount_id IS DISTINCT FROM $1
       RETURNING id`,
-    [recount.id, by, site, status, item.id, item.status, dropBox]);
+    [recount.id, by, site, status, item.id, item.status, dropBox, release === 'swap_done']);
     if (!up.rowCount) { await client.query('ROLLBACK'); return { counted: false, already: true }; }
     await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'recounted', $2::jsonb, $3)`,
       [item.id, JSON.stringify({ recount: recount.id, name: recount.name, site, siteLabel, checkedBy, wasMissing: item.status === 'missing', from: item.status, to: status,
-        ...(returned ? { returned: true } : {}), ...(dropBox ? { noBox: true } : {}) }), by]);
+        ...(returned ? { returned: true } : {}), ...(dropBox ? { noBox: true } : {}), ...(release ? { release } : {}) }), by]);
+    if (release) await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, $2, $3::jsonb, $4)`,
+      [item.id, release === 'swap_done' ? 'box_swapped' : 'status_change',
+        JSON.stringify(release === 'swap_done'
+          ? { text: 'Box swap confirmed done at the recount: the pair has its box now', recount: recount.id, from: 'box_swap', status }
+          : { status, from: 'issue', releasedAt: 'recount', caseStillOpen: openCases.length > 0, recount: recount.id,
+              text: 'At the recount the counter confirmed the issue is no longer on the pair, and released it for listing. The case stays open for the PH team to close.' }), by]);
+    // The case's own history says what happened - nothing here pretends PH resolved it.
+    for (const c of openCases) await client.query(`INSERT INTO inbound_issue_events (issue_id, action, actor, detail) VALUES ($1, 'recount_released', $2, $3)`,
+      [c.id, by, `At the recount (${recount.name}), ${by || 'the counter'} confirmed the issue is no longer on the pair and released it for listing. Close this case when the supplier side is settled.`]);
     await client.query(`
       INSERT INTO recount_scans (recount_id, result, checked_by, vin, item_id, sku, size, name, upc, site, note, username, user_name, prev_site, prev_mark)
       VALUES ($1,'counted',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
@@ -19770,6 +19803,13 @@ export async function recountResolveAside({ recount, scanId, decision, who, site
 /** A kids' (GS) pair received as men's was converted back: the record now IS the box's code, nothing "original" is left. */
 export async function clearOriginalShoe(itemId) {
   await rawQuery(`UPDATE items SET original_sku = NULL, original_size = NULL, updated_at = now() WHERE id = $1`, [itemId]);
+}
+/** May a counter release this held pair? Not when it is marked not sellable, or a case on it is not about the pair itself. */
+export async function recountIssueReleasable(itemId) {
+  const r = await rawQuery(`SELECT count(*) FILTER (WHERE not_sellable = true OR disposition = 'unsellable')::int AS bad,
+                                   count(*) FILTER (WHERE status <> 'resolved' AND scope <> 'pair')::int AS other
+                              FROM inbound_issues WHERE item_id = $1`, [itemId]).catch(() => [{ bad: 1, other: 0 }]);
+  return !(r[0]?.bad || r[0]?.other);
 }
 /** Live pairs whose ROLL sticker number is not six digits (a cut-off read, or a sticker + a barcode read as one). A handful. */
 export async function recountMalformedVins() {
@@ -20035,7 +20075,7 @@ export async function recountProgress(rc, username = null) {
              count(*) FILTER (WHERE result IN ('counted','new_sticker'))::int AS pairs,
              count(*) FILTER (WHERE result = 'new_sticker' AND reason = ANY($2::text[]))::int AS old_stock,
              count(*) FILTER (WHERE result = 'new_sticker' AND NOT (reason = ANY($2::text[])))::int AS new_stickers,
-             count(*) FILTER (WHERE result = 'counted' AND checked_by = 'eye')::int AS eye_checks,
+             count(*) FILTER (WHERE result = 'counted' AND checked_by IN ('eye', 'typed'))::int AS eye_checks,
              max(created_at) AS last_at
         FROM recount_scans WHERE recount_id = $1 AND result <> 'site_moved' GROUP BY username ORDER BY 3 DESC`, [rc.id, OLD_STOCK_REASONS]),
     username ? rawQuery(`

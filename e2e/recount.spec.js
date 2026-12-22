@@ -964,7 +964,7 @@ test('box first, screen: match counts with no tap, a held box survives a refresh
   await expect(page.getByTestId('rcn-held-box')).toContainText('We do not know this barcode');
   await scan(page, V(16));
   await expect(page.getByLabel('Check this pair')).toContainText(SKU('Q'));
-  await expect(page.getByTestId('rcn-eye-why')).toContainText('could not read which shoe');
+  await expect(page.getByTestId('rcn-eye-why')).toContainText('could not tell which shoe');
   await page.getByLabel('Check this pair').getByRole('button', { name: /Cancel/ }).click();
   await expect(page.getByLabel('Check this pair')).toHaveCount(0);
 });

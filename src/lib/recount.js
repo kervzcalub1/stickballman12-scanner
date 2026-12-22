@@ -147,14 +147,14 @@ export function scanLine(s) {
   if (s.result === 'counted' && s.checked_by === 'set_aside') return `This pair was set aside, then checked and counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `This pair was counted, and its status is now Returned${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'counted') return `This pair was counted${shoe ? `: ${shoe}` : ''}.`;
-  if (s.result === 'set_aside') return `This pair was set aside and waits for a decision${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'set_aside') return `This pair is set aside and it is waiting for a decision${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'aside_dismissed') return `This pair was set aside, and then it was decided NOT to count it${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'moved') return `The recorded place of this pair was changed${shoe ? `: ${shoe}` : ''}.`;   // counts before 2026-12-15
-  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `A pair with no sticker was added and counted${shoe ? `: ${shoe}` : ''}.`;
-  if (s.result === 'new_sticker') return `This pair got a new sticker and was counted${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (the old sticker was ${s.replaced_vin})` : ''}.`;
+  if (s.result === 'new_sticker' && s.reason === 'old_stock') return `A pair with no sticker was added with a new sticker and counted${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'new_sticker') return `This pair was counted under its new sticker${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (the old sticker was ${s.replaced_vin})` : ''}.`;
   if (s.result === 'retired') return `An old sticker was removed from our system${s.note ? `: ${s.note}` : ''}.`;
   if (s.result === 'refused') return `This scan was NOT counted: ${String(s.note || 'see the note').replace(/ — waiting for an answer$/, '')}.`;
-  if (s.result === 'site_moved') return `An admin corrected a location: ${s.note || ''}.`;
+  if (s.result === 'site_moved') return `An admin corrected the location of counted pairs: ${s.note || 'the location was changed'}.`;
   return `This scan has the result “${s.result}”. Ask an admin what it means.`;
 }
 

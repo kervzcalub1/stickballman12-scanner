@@ -74,7 +74,7 @@ const pairSay = (x) => [x?.name || x?.sku, x?.size ? `size ${x.size}` : ''].filt
 const saveBox = (b) => { try { if (b) sessionStorage.setItem(BOX_KEY, JSON.stringify(b)); else sessionStorage.removeItem(BOX_KEY); } catch { /* private mode */ } };
 const pairText = (sku, size) => `${sku || '—'}${size ? ` · size ${size}` : ''}`;
 // Why a pair is being checked by eye, in a few words (the server's `eyeWhy`).
-const EYE_WHY = { no_barcode: 'No barcode was scanned for this pair.', barcode_unknown: 'We could not read which shoe that barcode is.', typed: 'You typed the style code for this pair. A typed code is not proof, so the pair is checked by eye.' };
+const EYE_WHY = { no_barcode: 'No barcode was scanned for this pair.', barcode_unknown: 'We could not tell which shoe this barcode belongs to.', typed: 'You typed the style code for this pair. A typed code is not proof, so the pair is checked by eye.' };
 
 function stageFromPending(p) {
   if (!p?.token) return null;
@@ -418,7 +418,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (st?.token) api.recountScan('skip', { token: st.token }).catch(() => {});
   }
   const ANSWER_FIRST = 'Finish this pair first: tap one of the buttons on its card.';
-  const BOX_FIRST = 'Scan the barcode on the box first, then the sticker. No barcode on the box? Tap “No barcode”.';
+  const BOX_FIRST = 'Scan the barcode on the box first. Then scan the sticker. Nothing was counted. If the box has no barcode, tap “No barcode” and check the pair by eye.';
   // THE BOX SCANNED FIRST (owner + Alex, 2026-12-18): held here until its sticker is scanned.
   // `noBoxNext` = the counter said this pair has no barcode to scan: the next sticker is checked by eye. One pair only.
   const [heldBox, setHeldBoxState] = useState(savedBox);
@@ -481,17 +481,17 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
     if (isVinCode(code)) {
       if (st?.kind === 'new' && st.reason === 'old_stock') return refuse('recount_finish_card', st.shoe.sku && st.shoe.size
-        ? `Tap “This is the pair” for sticker ${st.newVin} first, or tap Cancel.`
-        : `Scan the barcode on the box for sticker ${st.newVin} first, or tap Cancel.`);
+        ? `Tap “This is the pair” to add and count the pair with sticker ${st.newVin}. Or tap Cancel, and the pair is not counted.`
+        : `Scan the barcode on the box for sticker ${st.newVin} first. Or tap Cancel, and the pair is not counted.`);
       if (st?.kind === 'new') {
         if (!isRollVin(code)) return refuse('recount_finish_card', 'That sticker is already used. Scan a fresh sticker from the roll (SBM-R-…).');
-        if (!st.shoe.sku || !st.shoe.size) return refuse('recount_finish_card', 'First say which shoe and size it is: scan the barcode on the box.');
+        if (!st.shoe.sku || !st.shoe.size) return refuse('recount_finish_card', 'Scan the barcode on the box first, so that we know the shoe. The pair is not counted until you scan its new sticker.');
         return addPair(code, st);
       }
       // The sticker decides - once the box is known, or the counter said there is no barcode.
       if (heldRef.current?.typed) {
         const t = heldRef.current.box || {};
-        if (!t.size) return refuse('recount_finish_card', 'Tap the size printed on the box label first. Then scan the sticker.');
+        if (!t.size) return refuse('recount_finish_card', 'Tap the size that is printed on the box label first. Then scan the sticker. The pair is not counted until you check the card.');
         return lookupSticker(code, { typed: { sku: t.sku, size: t.size, name: t.name, image: t.image } });
       }
       if (heldRef.current) return lookupSticker(code, { upc: heldRef.current.upc });
@@ -503,7 +503,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     // that is getting a new sticker.
     if (isUpcCode(code)) {
       if (st?.kind === 'new') return readBox(code, st);
-      if (heldRef.current) return refuse('recount_refused', 'You already scanned a box. Scan the sticker that is on it, or tap “Skip this box”.');
+      if (heldRef.current) return refuse('recount_refused', 'You already scanned a box. Scan the sticker that is on it. Or tap “Skip this box”, and that pair is not counted.');
       return holdBox(code);
     }
 
@@ -512,7 +512,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (isLocationCode(code)) return refuse('recount_refused', 'That code is not a box barcode and it is not a sticker, so nothing was counted. Scan the barcode on the box.');
     // Anything else is a STYLE CODE typed by hand.
     if (st?.kind === 'new') return typedSku(code, st);
-    if (heldRef.current) return refuse('recount_refused', 'You already scanned a box. Scan the sticker that is on it, or tap “Skip this box”.');
+    if (heldRef.current) return refuse('recount_refused', 'You already scanned a box. Scan the sticker that is on it. Or tap “Skip this box”, and that pair is not counted.');
     return typeStyleCode(code);
   }
 
@@ -538,8 +538,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     try { found = (await api.searchSku(sku)).product; } catch (e) { if (e.unauthorized) return onSignOut(); }
     setNoBoxNext(false);
     setHeldBox({ typed: true, upc: '', suffix: '', box: { sku: found?.sku || sku, name: found?.name || '', image: found?.image || '', size: '', sizes: (found?.sizes || []).slice().sort(compareSizes) } });
-    say('warn', found ? 'You typed a style code. Now tap the size that is printed on the box label. Then scan the sticker.'
-      : `We do not know the style code “${sku}”. Check the spelling. If it is right, tap the size that is printed on the box label, then scan the sticker.`);
+    say('warn', found ? 'You typed a style code. Tap the size that is printed on the box label. Then scan the sticker. The pair is not counted until you check the card.'
+      : `We do not know the style code “${sku}”. Check the spelling. If it is right, tap the size that is printed on the box label. Then scan the sticker. The pair is not counted until you check the card.`);
   }
 
   // The sticker. With the box known the server decides: a match is counted at once, a blank
@@ -553,28 +553,28 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       if (r.state === 'counted') {
         const who = pairSay(r.item);
         if (r.corrected) return counted(`This pair is counted: ${who}. Its sticker number was saved wrong in our system (${r.corrected.from}). The system corrected it to ${r.vin} by itself. You do not need to change the sticker.`);
-        if (r.boxSwap) return counted(`This pair is counted: ${who}. We already had it as a box-swap pair with no sticker. It now wears sticker ${r.vin}. It is still waiting for its box, so it is NOT for listing yet. Put the sticker on the LEFT shoe. Do not peel the backing.`);
-        return counted(`This pair is counted: ${who}.${r.note ? ` ${r.note}` : ''}${r.item?.noBox && !r.note ? ' It has no box, so take it to the No Box area.' : ''}${r.counted?.wasMissing ? ' It was marked Probably Sold, and it is back in stock now.' : ''}`);
+        if (r.boxSwap) return counted(`This pair is counted: ${who}. We already had it as a box-swap pair with no sticker. It is now recorded under sticker ${r.vin}. It is still waiting for its box, so it is NOT for listing yet. Put the sticker on the LEFT shoe. Do not peel the backing.`);
+        return counted(`This pair is counted: ${who}. It keeps its sticker.${r.note ? ` ${r.note}` : ''}${r.item?.noBox && !r.note ? ' It has no box, so take it to the No Box area.' : ''}${r.counted?.wasMissing ? ' It was marked Probably Sold, and it is back in stock now.' : ''}`);
       }
-      if (r.state === 'added') return counted(`This pair had no sticker, so it was added to our system and counted: ${pairSay(r.shoe)}. It now wears sticker ${r.vin}.${r.note ? ` ${r.note}` : ''}`);
+      if (r.state === 'added') return counted(`This pair had no sticker, so it was added to our system and counted: ${pairSay(r.shoe)}. It is now recorded under sticker ${r.vin}.${r.note ? ` ${r.note}` : ''}`);
       setStage(stageFromPending(r));
       const WAS = r.was === 'sold' ? 'sold' : 'shipped';
       if (r.state === 'mismatch') return say('err', 'Stop. The box and the sticker do not match. Look at the card and choose what to do.');
       if (r.state === 'check') { if (prefs.scanSound !== false) beepOk(); setFlash(null); return; }
       if (r.state === 'already') return say('warn', 'This sticker was already counted. Nothing was counted now. Look at the card.');
-      if (r.state === 'returned_ask') return say('warn', `Our record says this pair was ${WAS}, but it is in your hand. Look at the card and choose.`);
+      if (r.state === 'returned_ask') return say('warn', `Our record says this pair was ${WAS}, but it is in your hand. It is not counted yet. Look at the card and choose.`);
       if (r.state === 'sold_other') return say('err', `Stop. Our record says this sticker belongs to a pair that was ${WAS}, and the box in your hand is a different shoe. Look at the card and choose.`);
-      if (r.state === 'issue_ask') return say('warn', 'This pair is held for an issue. Look at the card and choose.');
-      if (r.state === 'swap_ask') return say('warn', 'Our record says this pair is waiting for a box swap. Look at the card and choose.');
-      if (r.state === 'gs_ask') return say('warn', 'The box is a kids’ (GS) shoe, and our record lists this pair as men’s. Look at the card and choose.');
-      if (r.state === 'conflict') return say('warn', 'This barcode is saved as different shoes in our system. Look at the card and choose.');
-      if (r.state === 'vinfix_ask') return say('warn', 'We may already have this pair under a sticker number that was saved wrong. Look at the card and choose.');
+      if (r.state === 'issue_ask') return say('warn', 'This pair is held for an issue. It is not counted yet. Look at the card and choose.');
+      if (r.state === 'swap_ask') return say('warn', 'Our record says this pair is waiting for a box swap. It is not counted yet. Look at the card and choose.');
+      if (r.state === 'gs_ask') return say('warn', 'The box is a kids’ (GS) shoe, and our record lists this pair as men’s. It is not counted yet. Look at the card and choose.');
+      if (r.state === 'conflict') return say('warn', 'This barcode is saved as different shoes in our system. The pair is not counted yet. Look at the card and choose.');
+      if (r.state === 'vinfix_ask') return say('warn', 'We may already have this pair under a sticker number that was saved wrong. The pair is not counted yet. Look at the card and choose.');
       const known = !!(r.box?.sku && r.box?.size);
       if (r.state === 'blank') return say('warn', r.again ? 'You added a pair with this same barcode a moment ago. Look at the card: is this a second pair?'
         : known ? 'You scanned a blank sticker. Look at the card: is this the pair in your hand?'
-          : 'You scanned a blank sticker, and we do not know which shoe it is on. Scan the barcode on the box, or type the style code.');
+          : 'You scanned a blank sticker, and we do not know which shoe it is on. The pair is not counted yet. Scan the barcode on the box, or type the style code.');
       // No pair wears it, and it is not a blank one: numbers are never reused.
-      say('warn', `${r.sticker === 'void' ? 'This sticker was cancelled.' : 'This sticker is NOT in our system.'} The pair needs a new sticker. ${known ? 'Put a new sticker from the roll on the box, then scan the new sticker.' : 'Scan the barcode on the box first. Then put a new sticker from the roll on the box and scan it.'}`);
+      say('warn', `${r.sticker === 'void' ? 'This sticker was cancelled.' : 'This sticker is NOT in our system.'} The pair is not counted yet. It needs a new sticker. ${known ? 'Put a new sticker from the roll on the box, then scan the new sticker.' : 'Scan the barcode on the box first. Then put a new sticker from the roll on the box and scan it.'}`);
     } catch (e) {
       // The box stays held unless the server took the scan: a refusal must not lose it.
       if (e.data?.needBox) setHeldBox(null);
@@ -661,9 +661,9 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     try {
       const r = await api.recountScan('add', { token: st.token, newVin, reason: st.reason, shoe: st.shoe });
       const who = pairSay(r.shoe);
-      if (r.boxSwap) return counted(`This pair is counted: ${who}. We already had it as a box-swap pair with no sticker. It now wears sticker ${r.vin}. It is still waiting for its box, so it is NOT for listing yet. Put the sticker on the LEFT shoe. Do not peel the backing.`);
+      if (r.boxSwap) return counted(`This pair is counted: ${who}. We already had it as a box-swap pair with no sticker. It is now recorded under sticker ${r.vin}. It is still waiting for its box, so it is NOT for listing yet. Put the sticker on the LEFT shoe. Do not peel the backing.`);
       counted(st.reason === 'old_stock'
-        ? `This pair had no sticker, so it was added to our system and counted: ${who}. It now wears sticker ${r.vin}.${r.note ? ` ${r.note}` : ''}`
+        ? `This pair had no sticker, so it was added to our system and counted: ${who}. It is now recorded under sticker ${r.vin}.${r.note ? ` ${r.note}` : ''}`
         : st.reason === 'sold_other'
           ? `This pair is counted under its new sticker ${r.vin}: ${who}. The old sticker ${st.oldVin} still belongs to the pair that was sold. Peel the old sticker off this box and throw it away.`
           : `This pair is counted under its new sticker ${r.vin}: ${who}.${r.retired ? ` The old sticker ${r.retired} was removed from our system. Throw the old sticker away.` : ''}`);
@@ -795,7 +795,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               )}
               {site && !stage && heldBox?.typed && (
                 <div className="rcn-held" role="status" data-testid="rcn-held-typed">
-                  <div className="rcn-held-head">{heldBox.box.size ? <>✓ You entered this shoe and size. Now scan the <b>sticker</b> that is on the pair.</> : <>You typed a style code. Tap the <b>size</b> that is printed on the box label.</>}</div>
+                  <div className="rcn-held-head">{heldBox.box.size ? <>✓ You entered this shoe and size. Now scan the <b>sticker</b> that is on the pair.</> : <>You typed a style code. Tap the <b>size</b> that is printed on the box label. The pair is not counted yet.</>}</div>
                   <Shoe shoe={heldBox.box} />
                   <SizePicker shoe={heldBox.box} suffix={heldBox.suffix || ''} onOpen={() => setScanSeq((n) => n + 1)}
                     onSuffix={(x) => setHeldBox({ ...heldBox, suffix: x, box: { ...heldBox.box, size: '' } })}
@@ -810,21 +810,21 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               {site && !stage && !heldBox && noBoxNext && (
                 <div className="rcn-held rcn-held--unknown" role="status" data-testid="rcn-nobox-next">
                   <div className="rcn-held-head">“No barcode” is ON. Now scan the <b>sticker</b> that is on the pair.</div>
-                  <p className="rcn-note">You will check this pair by eye. If you can read the style code on the label, type it first: that helps the system find a wrong sticker. This is for one pair only.</p>
-                  <button type="button" className="btn ghost sm" onClick={() => { setNoBoxNext(false); setScanSeq((x) => x + 1); }}>Go back. This box has a barcode.</button>
+                  <p className="rcn-note">You will check this pair by eye. It is not counted until you answer the card. If you can read the style code on the label, type it first: that helps the system find a wrong sticker. This switch is for one pair only.</p>
+                  <button type="button" className="btn ghost sm" onClick={() => { setNoBoxNext(false); setScanSeq((x) => x + 1); }}>Turn “No barcode” off. This box has a barcode.</button>
                 </div>
               )}
               {site && !stage && noBoxPair && (
                 <div className="rcn-held rcn-held--unknown" role="status" data-testid="rcn-nobox-pair">
                   <div className="rcn-held-head">“No box” is ON for this pair only.</div>
-                  <p className="rcn-note">1. Scan the barcode on the <b>tongue label</b> inside the shoe. If it is not clear or there is none, <b>type the style code</b> from the tongue label.<br />2. Scan the sticker. If the pair has no sticker, take a blank one from the roll.<br />3. Put the sticker on the <b>LEFT shoe</b>. <b>Do not peel the backing.</b></p>
+                  <p className="rcn-note">1. Scan the barcode on the <b>tongue label</b> inside the shoe. If it is not clear or there is none, <b>type the style code</b> from the tongue label.<br />2. Scan the sticker. If the pair has no sticker, take a blank one from the roll.<br />3. Put the sticker on the <b>LEFT shoe</b>. <b>Do not peel the backing.</b><br />The pair is counted after the sticker scan.</p>
                 </div>
               )}
-              {stage?.kind === 'check' && <div className="rcn-step rcn-step--on"><span className="rcn-step-n">3</span><span>Look at the pair in your hand, then <b>tap Same or Different</b> below.</span></div>}
-              {stage?.kind === 'mismatch' && <div className="rcn-step rcn-step--on"><span className="rcn-step-n">3</span><span>The box and the sticker <b>do not match</b>. Choose what to do below.</span></div>}
+              {stage?.kind === 'check' && <div className="rcn-step rcn-step--on"><span className="rcn-step-n">3</span><span>Look at the pair in your hand, then <b>tap Same or Different</b> below. The pair is not counted until you tap.</span></div>}
+              {stage?.kind === 'mismatch' && <div className="rcn-step rcn-step--on"><span className="rcn-step-n">3</span><span>The box and the sticker <b>do not match</b>. The pair is not counted until you choose what to do below.</span></div>}
               {stage?.kind === 'new' && stage.reason === 'old_stock' && !stage.shoe.sku && (
                 <div className="rcn-ask" role="alert">
-                  <span className="rcn-ask-head">This sticker is blank, and we do not know the box.</span>
+                  <span className="rcn-ask-head">This sticker is blank, and we do not know which shoe is in the box.</span>
                   <span>Scan the <b>barcode on the box</b> again, or tap <b>Type</b> and enter the style code.</span>
                   <span className="rcn-vin">{stage.newVin}</span>
                 </div>
@@ -890,7 +890,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <div className="rcn-pair-head">The sticker says</div>
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
                 {stage.item.noBox && <p className="rcn-note">Our record says this pair has <b>no box</b>. After it is counted, take it to the No Box area.</p>}
-                {stage.item.held && <p className="rcn-note">This pair is <b>held for an open issue</b>. If you count it, it stays on hold.</p>}
+                {stage.item.held && <p className="rcn-note">This pair is <b>held for an open issue</b>. If you count it, it stays on hold and it is not for listing yet.</p>}
                 {stage.why && <p className="rcn-note rcn-note--warn" data-testid="rcn-eye-why">{EYE_WHY[stage.why] || ''}</p>}
                 <p className="rcn-note"><b>Look at the pair in your hand.</b> Is it this shoe, and is it this size? Nothing is counted until you tap a button.</p>
                 <div className="rcn-actions rcn-answer">
@@ -927,7 +927,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                     onClick={() => { setStage({ kind: 'new', reason: 'wrong_sticker', token: stage.token, oldVin: stage.item.vin, shoe: { sku: stage.box.sku, size: stage.box.size || '', name: stage.box.name, image: stage.box.image, upc: stage.box.upc } }); setFlash(null); }}>
                     ✗ This sticker belongs to another pair.<small>The sticker was put on the wrong box. This pair gets a new sticker from the roll.</small></button>
                 </div>
-                {stage.item.held && <p className="rcn-note">This pair is <b>held for an open issue</b>, so its record cannot be changed here. Set the pair aside and tell Alex or Karon.</p>}
+                {stage.item.held && <p className="rcn-note">This pair is <b>held for an open issue</b>, so its record cannot be changed here. It is not counted. Set the pair aside and tell Alex or Karon.</p>}
               </section>
             )}
 
@@ -935,8 +935,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               <section className="card rcn-pair rcn-pair--warn" aria-label="Sold or shipped pair on the shelf" data-testid="rcn-returned">
                 <Bar tone="warn" sub="But the pair is in your hand.">Our record says this pair was {stage.was === 'sold' ? 'SOLD' : 'SHIPPED'}.</Bar>
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
-                {stage.checked !== 'box' && <p className="rcn-note rcn-note--warn">The barcode could not be checked. Look at the pair: is it this shoe and this size?</p>}
-                <p className="rcn-note"><b>Is this pair staying on the shelf?</b> A pair that was returned goes back into stock. An order that still has to ship is not counted.</p>
+                {stage.checked !== 'box' && <p className="rcn-note rcn-note--warn">The barcode could not be checked. Look at the pair: is it this shoe and this size? It is not counted until you tap a button.</p>}
+                <p className="rcn-note"><b>Is this pair staying on the shelf?</b> A pair that was returned is counted and keeps its sticker. An order that still has to ship is not counted.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   <button type="button" className="btn ok" disabled={busy} data-testid="rcn-returned-yes" onClick={answerReturned}>✓ Yes, the pair stays on the shelf. Count it.<small>Its status becomes Returned. It keeps the sticker that is on it. You do not need a new sticker.</small></button>
                   <button type="button" className="btn ghost" disabled={busy} data-testid="rcn-returned-no" onClick={answerReturnedNo}>✗ No, it is an order waiting to ship.<small>It is NOT counted. Take it off the shelf and give it to Alex or Karon.</small></button>
@@ -949,7 +949,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <Bar tone="warn" sub="Somebody reported a problem with this pair.">This pair is held for an issue.</Bar>
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
                 {stage.checked !== 'box' && <p className="rcn-note rcn-note--warn">{EYE_WHY[stage.why] || ''} Check the shoe and the size by eye too.</p>}
-                <p className="rcn-note"><b>First look at the pair: is the problem still there?</b> Your answer decides whether this pair can be listed for sale.</p>
+                <p className="rcn-note"><b>First look at the pair: is the problem still there?</b> The pair is not counted until you answer. Your answer decides whether this pair can be listed for sale.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   <button type="button" className="btn primary" disabled={busy} data-testid="rcn-issue-count" onClick={answerIssueStill}>The issue is still there. Count the pair.<small>The pair is counted. It stays on hold. It is NOT for listing yet.</small></button>
                   {stage.canRelease
@@ -966,8 +966,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <Bar tone="warn" sub="A box-swap pair came without its own box.">Our record says this pair is waiting for a box swap.</Bar>
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
                 {stage.checked === 'box'
-                  ? <p className="rcn-note"><b>The box you scanned matches this pair.</b> Is the pair inside this box now, and is this its own box? Your answer decides whether this pair can be listed for sale.</p>
-                  : <p className="rcn-note rcn-note--warn">{EYE_WHY[stage.why] || ''} Without a scanned barcode, a finished box swap cannot be confirmed here. To confirm it, tap Cancel and scan the barcode on its box first.</p>}
+                  ? <p className="rcn-note"><b>The box you scanned matches this pair.</b> Is the pair inside this box now, and is this its own box? The pair is not counted until you answer. Your answer decides whether this pair can be listed for sale.</p>
+                  : <p className="rcn-note rcn-note--warn">{EYE_WHY[stage.why] || ''} Without a scanned barcode, a finished box swap cannot be confirmed here. To confirm it, tap Cancel. The pair is then not counted. Scan the barcode on its box first, then the sticker.</p>}
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   {stage.checked === 'box' && <button type="button" className="btn ok" disabled={busy} data-testid="rcn-swap-done" onClick={answerSwapDone}>✓ Yes, the pair has its own box now. Count it.<small>The box swap is done. The pair will be submitted for listing.</small></button>}
                   <button type="button" className="btn primary" disabled={busy} data-testid="rcn-swap-wait" onClick={answerSwapWait}>No, it is still waiting for its box. Count it.<small>The pair is counted. It stays a box-swap pair. It is NOT for listing yet.</small></button>
@@ -983,7 +983,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   <div className="rcn-side" data-side="box"><div className="rcn-side-lbl">The BOX in your hand</div><Shoe shoe={stage.box} /></div>
                   <div className="rcn-side" data-side="sticker"><div className="rcn-side-lbl">The pair this STICKER belongs to ({stage.was})</div><Shoe shoe={stage.item} vin={stage.item.vin} /></div>
                 </div>
-                <p className="rcn-note"><b>Check the order status first.</b> Is the pair in your hand still an order that has to ship? Ask Alex or Karon if you do not know. Do not guess.</p>
+                <p className="rcn-note"><b>Check the order status first.</b> Is the pair in your hand still an order that has to ship? Ask Alex or Karon if you do not know. Do not guess. The pair is not counted until you choose.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   <button type="button" className="btn primary" disabled={busy} data-testid="rcn-soldother-order" onClick={answerSoldOrder}>This pair is still an order.<small>It is NOT counted. Do not add a sticker. Take it off the shelf and give it to Alex or Karon to be packed.</small></button>
                   <button type="button" className="btn danger" disabled={busy} data-testid="rcn-soldother-new"
@@ -1001,7 +1001,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   <div className="rcn-side" data-side="box"><div className="rcn-side-lbl">The BOX says (kids’)</div><Shoe shoe={{ ...stage.item, sku: stage.gs.sku, size: stage.gs.size, name: stage.gs.name || stage.item.name }} /></div>
                   <div className="rcn-side" data-side="sticker"><div className="rcn-side-lbl">Our RECORD says (men’s)</div><Shoe shoe={stage.item} vin={stage.item.vin} /></div>
                 </div>
-                <p className="rcn-note"><b>This pair was received under the men’s style code.</b> If you convert it, the system puts the kids’ style code and size from the box on our record. The sticker stays on the pair.</p>
+                <p className="rcn-note"><b>This pair was received under the men’s style code.</b> If you convert it, the system puts the kids’ style code and size from the box on our record. The sticker stays on the pair, and the pair is counted.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   <button type="button" className="btn ok" disabled={busy} data-testid="rcn-gs-convert" onClick={answerGsConvert}>✓ Convert our record to kids’ (GS). Count the pair.<small>Our record becomes {pairText(stage.gs.sku, stage.gs.size)}. The sticker stays on the pair.</small></button>
                   <button type="button" className="btn primary" disabled={busy} data-testid="rcn-gs-keep" onClick={answerGsKeep}>Keep our record as men’s. Count the pair.<small>Nothing is changed on our record.</small></button>
@@ -1013,7 +1013,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
             {stage?.kind === 'conflict' && (
               <section className="card rcn-pair rcn-pair--warn" aria-label="One barcode, two shoes" data-testid="rcn-conflict">
                 <Bar tone="warn" sub="Our own records disagree about this barcode.">This barcode is saved as {stage.variants.length} different shoes.</Bar>
-                <p className="rcn-note"><b>Read the label on the box</b>: the style code and the size. Then tap the button that says the same.</p>
+                <p className="rcn-note"><b>Read the label on the box</b>: the style code and the size. Then tap the button that says the same. The pair is then counted.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   {stage.variants.map((v, i) => (
                     <button type="button" key={`${v.sku}|${v.size}`} className="btn primary" disabled={busy} data-testid="rcn-conflict-pick" onClick={() => answerConflict(i)}>
@@ -1021,7 +1021,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   ))}
                   <button type="button" className="btn ghost" disabled={busy} onClick={dropStage}>✗ I am not sure. Do not count this pair.<small>Set the pair aside and ask Alex or Karon.</small></button>
                 </div>
-                <p className="rcn-note">Our record for this sticker says <b>{pairText(stage.item.sku, stage.item.size)}</b>. If the label says a different one, the system corrects our record. The sticker stays on the pair.</p>
+                <p className="rcn-note">Our record for this sticker says <b>{pairText(stage.item.sku, stage.item.size)}</b>. If the label says a different one, the system corrects our record, the sticker stays on the pair, and the pair is counted.</p>
               </section>
             )}
 
@@ -1029,7 +1029,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               <section className="card rcn-pair rcn-pair--warn" aria-label="Sticker number saved wrong" data-testid="rcn-vinfix">
                 <Bar tone="warn" sub="We hold this same shoe and size under a sticker number that was saved wrong.">We may already have this pair in our system.</Bar>
                 <Shoe shoe={stage.box} vin={stage.newVin} />
-                <p className="rcn-note"><b>Was this sticker already on the pair before today?</b> If yes, it is most likely the pair below, and the system corrects its sticker number to {stage.newVin}. If you just put this sticker on, the pair is added as a new pair.</p>
+                <p className="rcn-note"><b>Was this sticker already on the pair before today?</b> If yes, it is most likely the pair below, and the system corrects its sticker number to {stage.newVin}. The sticker stays on the pair, and the pair is counted. If you just put this sticker on, the pair is added with this sticker and counted.</p>
                 <div className="rcn-actions rcn-answer rcn-answer--col">
                   {stage.cands.map((c) => (
                     <button type="button" key={c.id} className="btn ok" disabled={busy} data-testid="rcn-vinfix-yes" onClick={() => answerVinfix(c.id)}>
@@ -1047,7 +1047,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <Bar tone="warn" sub="Nothing was counted now.">This sticker was ALREADY COUNTED.</Bar>
                 <Shoe shoe={stage.item} vin={stage.item.vin} />
                 {stage.box?.sku && (
-                  <p className="rcn-note rcn-note--warn" data-testid="rcn-already-box"><b>The box you scanned is a different shoe:</b> {stage.box.name || stage.box.sku}, {pairText(stage.box.sku, stage.box.size)}. If this is another pair that wears the same sticker number, tap the second button.</p>
+                  <p className="rcn-note rcn-note--warn" data-testid="rcn-already-box"><b>The box you scanned is a different shoe:</b> {stage.box.name || stage.box.sku}, {pairText(stage.box.sku, stage.box.size)}. If this is another pair that wears the same sticker number, tap the second button. That pair is not counted yet.</p>
                 )}
                 <p className="rcn-note">This sticker was counted {stage.counted?.at ? `at ${estTime(stage.counted.at)} EST` : 'earlier'}{stage.counted?.siteLabel ? ` at ${stage.counted.siteLabel}` : ''}{stage.counted?.by ? ` by ${stage.counted.by}` : ''}.</p>
                 <div className="rcn-actions">
@@ -1064,10 +1064,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                 <Shoe shoe={stage.shoe} vin={stage.reason === 'old_stock' ? stage.newVin : undefined} />
                 {stage.again && <p className="rcn-note rcn-note--warn" data-testid="rcn-again"><b>You added a pair with this same barcode a moment ago.</b> Is this a second pair, with its own box? If yes, tap the green button. If you scanned the same box again, tap Cancel.</p>}
                 {!stage.shoe.sku && stage.reason === 'old_stock' && (
-                  <p className="rcn-note"><b>Scan the barcode on the box</b> that you put this sticker on. If it will not scan, type the style code that is printed on the box label.</p>
+                  <p className="rcn-note"><b>Scan the barcode on the box</b> that you put this sticker on. If it will not scan, type the style code that is printed on the box label. The pair is not counted until you confirm it.</p>
                 )}
                 {!stage.shoe.sku && stage.reason !== 'old_stock' && (
-                  <p className="rcn-note"><b>Scan the barcode on the box</b>, so that we know which shoe this is. If it will not scan, type the style code that is printed on the box label.</p>
+                  <p className="rcn-note"><b>Scan the barcode on the box</b>, so that we know which shoe this is. If it will not scan, type the style code that is printed on the box label. The pair is not counted until you confirm it.</p>
                 )}
                 {stage.shoe.sku && (
                   <SizePicker shoe={stage.shoe} suffix={stage.suffix || ''} onOpen={() => setScanSeq((n) => n + 1)}
@@ -1082,7 +1082,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   </ol>
                 )}
                 {stage.reason === 'old_stock' && stage.shoe.sku && stage.shoe.size && (
-                  <p className="rcn-note" data-testid="rcn-old-confirm-note"><b>Look at the pair in your hand.</b> Is it this shoe, and is it this size? Nothing is added until you tap the green button. If the size is wrong, tap <b>Change size</b>. If the shoe is wrong, scan the right box or tap Cancel.</p>
+                  <p className="rcn-note" data-testid="rcn-old-confirm-note"><b>Look at the pair in your hand.</b> Is it this shoe, and is it this size? Nothing is added until you tap the green button. If the size is wrong, tap <b>Change size</b>. If the shoe is wrong, scan the right box or tap Cancel. After Cancel the pair is not counted.</p>
                 )}
                 <div className="rcn-actions rcn-answer">
                   {/* Old stock is added ONLY by this tap: the box scan and the size tap just fill the card. */}

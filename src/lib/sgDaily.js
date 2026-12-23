@@ -111,8 +111,10 @@ export function sgVerdict({ after, now, onShopify, othersBefore, othersAll, clos
   if (othersBefore > 0 && (!onShopify || now === 0) && after == null) {
     return { verdict: 'check', why: `${!onShopify ? 'This size is no longer on Shopify' : 'This size is at zero on Shopify'}, and ${pairs(othersBefore)} sold on other platforms before this order arrived. Check that a pair is still free.${many}` };
   }
-  if (othersAll > 0) return { verdict: 'shared', why: `${pairs(othersAll)} of this size sold on other platforms in the last ${LOOKBACK_DAYS} days. Shopify ${after != null ? `showed ${after} right after this order` : now != null ? `shows ${now} now` : 'has no count for it'}.${many}` };
-  return { verdict: 'ok', why: `No other platform sold this size in the last ${LOOKBACK_DAYS} days.${many}` };
+  // A size deleted from Shopify since: its count right after this order is still on record.
+  const gone = !onShopify && after != null ? ' This size has been removed from Shopify since, which is normal after it sells out.' : '';
+  if (othersAll > 0) return { verdict: 'shared', why: `${pairs(othersAll)} of this size sold on other platforms in the last ${LOOKBACK_DAYS} days. Shopify ${after != null ? `showed ${after} right after this order` : now != null ? `shows ${now} now` : 'has no count for it'}.${gone}${many}` };
+  return { verdict: 'ok', why: `No other platform sold this size in the last ${LOOKBACK_DAYS} days.${gone}${many}` };
 }
 
 /**
@@ -150,17 +152,18 @@ export function sgDailyRows({ sgOrders = [], others = [], stock = new Map(), log
       const s = stock.get(k) || null;
       const entries = s ? (s.skus || (s.sku ? [s.sku] : [])).flatMap((sku) => log.get(sku) || []) : [];
       const after = lowestAfter(entries, o.ordered_at, next ? next.t - 1 : Infinity);
-      const now = s && s.qty != null && Number.isFinite(Number(s.qty)) ? Number(s.qty) : null;
+      const now = s && !s.gone && s.qty != null && Number.isFinite(Number(s.qty)) ? Number(s.qty) : null;
+      const listed = !!s && !s.gone;                 // still a listing on Shopify (a deleted size keeps only its history)
       const sum = (a) => a.reduce((n, x) => n + x.qty, 0);
       const v = o.cancelled_at
         ? { verdict: 'ok', why: 'This order is cancelled on Shopify. Do not pack it.' }
-        : sgVerdict({ after, now, onShopify: !!s, othersBefore: sum(before), othersAll: sum(rivals), close, qty });
+        : sgVerdict({ after, now, onShopify: listed, othersBefore: sum(before), othersAll: sum(rivals), close, qty });
       const count = {};
       for (const x of rivals) count[x.platform] = (count[x.platform] || 0) + x.qty;
       const row = {
         order: o.name || '', number: (o.numbers || [])[0] || '', slip: (o.slip_numbers || [])[0] || '', at: o.ordered_at, cancelled: !!o.cancelled_at,
         name: l.name || l.title || '', style: l.style || '', size: l.size || '', qty,
-        after, now, onShopify: !!s, ours: ours.get(k) ?? null,
+        after, now, onShopify: listed, ours: ours.get(k) ?? null,
         others: sum(rivals), othersBefore: sum(before),
         othersText: Object.entries(count).sort((a, b) => b[1] - a[1]).map(([p, n]) => `${n} ${platformName(p)}`).join(', '),
         verdict: o.cancelled_at ? 'cancelled' : v.verdict, why: v.why,

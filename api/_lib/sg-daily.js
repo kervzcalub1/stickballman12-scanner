@@ -67,6 +67,14 @@ export async function buildSgDaily({ from, to, skip = null, io = { read: readSgD
     if (!cur) stock.set(k, { qty: v.qty, skus: v.sku ? [v.sku] : [] });
     else { cur.qty = cur.qty == null && v.qty == null ? null : (cur.qty || 0) + (v.qty || 0); if (v.sku && !cur.skus.includes(v.sku)) cur.skus.push(v.sku); }
   }
+  // A size that is no longer on Shopify (deleted after it sold out) has no count NOW, but its
+  // history is still in the log: `gone` says which of the log's SKUs were that shoe + size.
+  for (const g of d.gone || []) {
+    const k = shoeKey(g.style_key, g.size);
+    const cur = stock.get(k);
+    if (!cur) stock.set(k, { qty: null, skus: [g.sku], gone: true });
+    else if (!cur.skus.includes(g.sku)) cur.skus.push(g.sku);      // a deleted twin of a live listing: its last count still adds in
+  }
   // A size's history is ONE series: every listing of the size and every location, in time order,
   // each message replacing that listing + location's latest count; the total is their sum. (Two
   // live listings with a pair each: one going to zero leaves the size at one, not at zero.)

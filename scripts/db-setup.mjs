@@ -4684,6 +4684,13 @@ await sql(`
 await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_sku_at ON shopify_stock_log (sku, at)`);
 // The count is PER LOCATION (Shopify sends one message per location): the size's count is the sum of each location's latest.
 await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS location_id TEXT`);
+// Which shoe + size the count is for, written WITH the count (from our copy of the listing at
+// that moment): a size that sells out is often deleted from Shopify, and its listing row goes
+// with it — the log is then the only thing that still says which shoe that SKU was.
+// style_key = the style code without punctuation.
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS style_key TEXT`);
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS size TEXT`);
+await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_style ON shopify_stock_log (style_key) WHERE style_key IS NOT NULL`);
 
 // Costs from the stores' emails (docs/context/costs.md → "Fill from emails", 2026-11-25).
 // A run looks every parcel's tracking number up in the order mailbox, reads what each pair

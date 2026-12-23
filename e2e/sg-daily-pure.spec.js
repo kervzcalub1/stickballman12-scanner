@@ -158,3 +158,20 @@ test('two live listings of one size are one stock: one listing at zero does not 
   const short = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: read([...seen, { sku: 'two', location_id: 'L', available: -1, at: '2026-12-22T07:49:06Z' }]) } });
   expect(short.rows[0]).toMatchObject({ verdict: 'hold', after: -1 });
 });
+
+test('a size deleted from Shopify after it sold out is still judged from its recorded counts', async () => {
+  const A = sg('#A', { ordered_at: '2026-12-22T07:49:00Z' }); const G = other('alias', '#G', '2026-12-21T15:00:00Z');
+  const read = (last) => async () => ({ sg: [A], others: [A, G], ours: [], logSince: '2026-12-01T00:00:00Z', stock: [],        // no listing left
+    gone: [{ sku: 'dead', style_key: 'VN000E8VIZQ', size: '10.5' }],
+    log: [{ sku: 'dead', location_id: 'L', available: 1, at: '2026-12-21T16:00:00Z' }, { sku: 'dead', location_id: 'L', available: last, at: '2026-12-22T07:49:10Z' }] });
+  const build = (last) => buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: read(last) } });
+  // It went to −1 when the order came in, then the size was deleted: a HOLD, where there used to be only "check by hand".
+  expect((await build(-1)).rows[0]).toMatchObject({ verdict: 'hold', after: -1, now: null, onShopify: false });
+  // It went to 0: this order took the last pair. Not a check any more.
+  const last = (await build(0)).rows[0];
+  expect(last).toMatchObject({ verdict: 'shared', after: 0, onShopify: false });
+  expect(last.why).toContain('This size has been removed from Shopify since, which is normal after it sells out.');
+  // Deleted and nothing recorded for it: still a hand check.
+  const none = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: async () => ({ sg: [A], others: [A, G], ours: [], stock: [], gone: [], log: [], logSince: null }) } });
+  expect(none.rows[0]).toMatchObject({ verdict: 'check', after: null, onShopify: false });
+});

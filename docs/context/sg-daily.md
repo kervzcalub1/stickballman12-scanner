@@ -61,6 +61,14 @@ Read-only: nothing is changed on Shopify and nothing is sent to Stadium Goods.
 | **OK to pack.** | Nobody else sold the size in the look-back. |
 | Cancelled on Shopify. Do not pack. | `cancelled_at` is set. |
 
+**A size deleted from Shopify** (II often deletes a size once it sells out, and its listing row
+goes with it): every logged count also carries the shoe + size it was for (`style_key`, `size`,
+written with the count from our copy of the listing, else from that SKU's last logged row), so
+the size's history is still found (`readSgDaily` → `gone`) and the order is judged from its own
+count — a −1 is a Hold, a 0 means it took the last pair. "Shopify now" reads "Not on Shopify".
+Only a deleted size with NO recorded count is still a hand check. (This is what the
+`/sg-oversell-check` skill needs Intelligent Inventory's Linked / Unlinked page for.)
+
 **Pairs, not lines**: a line for 2 pairs counts 2 (`lines[].qty`, saved by the order index only
 when above 1, from 2026-12-24 on; older rows count 1). **An order is packed whole**: one shoe on
 hold holds every shoe on that order. Two live listings of one size are one stock (counts added).
@@ -87,6 +95,13 @@ Settings on the page (admins): chat id, hour (EST, default 7), switch — `app_s
 5 minutes; from the saved hour, one file per EST day (`sg_daily_day`, taken in one conditional
 write; given back only on a send Telegram refused). "Send the file now" does the same at once
 and also moves the window on. The same worker prunes the stock log daily.
+
+## Against the `/sg-oversell-check` skill
+Same rule (the count went below zero when the order came in), read from our own record instead
+of Shopify's admin pages in a browser. What the skill still has and this does not: orders from
+BEFORE the log started, and Intelligent Inventory's Linked / Unlinked as a second source (II has
+no interface our server reads). Owner 2026-12-24: run both for a few days and compare before the
+skill is dropped for daily use — the file has not produced a Hold on live data yet.
 
 ## Not built (asked of the owner, no answer yet)
 - **Held orders do not carry over** to the next file, and there is no "released / cancelled" mark.

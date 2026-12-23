@@ -19428,8 +19428,16 @@ export async function logShopifyStock(sku, inventoryItemId, available, { locatio
   // be read, or that is in the future, is replaced by now.
   const t = at ? new Date(at) : null;
   const when = t && !Number.isNaN(t.getTime()) && t.getTime() <= Date.now() + 60_000 ? t.toISOString() : new Date().toISOString();
-  await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, location_id, available, at)
-             VALUES (${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz)`;
+  // The shoe + size is written with the count (see db-setup): from our copy of the listing now,
+  // else from this SKU's last logged row (the listing may be gone by the time the −1 arrives).
+  await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, location_id, available, at, style_key, size)
+             SELECT ${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz, k.style_key, k.size
+               FROM (SELECT 1) one LEFT JOIN LATERAL (
+                 SELECT style_key, size FROM (
+                   (SELECT nullif(regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g'), '') AS style_key, size, 0 AS o FROM shopify_listing_variants WHERE sku = ${String(sku)} ORDER BY updated_at DESC LIMIT 1)
+                   UNION ALL
+                   (SELECT style_key, size, 1 FROM shopify_stock_log WHERE sku = ${String(sku)} AND style_key IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1)
+                 ) x WHERE style_key IS NOT NULL ORDER BY o LIMIT 1) k ON true`;
 }
 export async function pruneShopifyStockLog(days = 45) {
   // Old messages go — but never a listing + location's LATEST one: a count that has not changed
@@ -19451,7 +19459,7 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
        WHERE platform = 'sg' AND ordered_at >= $1::timestamptz AND ordered_at <= $2::timestamptz ORDER BY ordered_at`, [from, to]);
     const keyOf = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const styles = [...new Set(sg.flatMap((o) => (Array.isArray(o.lines) ? o.lines : []).map((l) => keyOf(l.style))).filter(Boolean))];
-    if (!styles.length) return { sg, others: [], stock: [], log: [], ours: [], logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
+    if (!styles.length) return { sg, others: [], stock: [], gone: [], log: [], ours: [], logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
     // EVERY order (Stadium Goods too: two of them can want the same last pair) that names one of
     // those shoes, from the look-back to the end of the window; the size is matched in JS.
     const others = await query(`
@@ -19462,7 +19470,12 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
     const stock = await query(`
       SELECT style, size, sku, qty, status FROM shopify_listing_variants
        WHERE regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g') = ANY($1::text[])`, [styles]);
-    const skus = [...new Set(stock.map((s) => s.sku).filter(Boolean))];
+    // Sizes DELETED from Shopify since (a sold-out size often is): the listing row is gone, but
+    // the log still says which shoe + size each of its SKUs was.
+    const gone = await query(`
+      SELECT DISTINCT sku, style_key, size FROM shopify_stock_log
+       WHERE style_key = ANY($1::text[]) AND sku <> ALL($2::text[])`, [styles, stock.map((s) => s.sku).filter(Boolean)]);
+    const skus = [...new Set([...stock, ...gone].map((s) => s.sku).filter(Boolean))];
     const log = skus.length ? await query(`
       SELECT sku, location_id, available, at FROM (
         -- Where each listing + location STOOD before the window (its latest count, however old:
@@ -19478,7 +19491,7 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
       SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, size, count(*)::int AS n FROM items
        WHERE sku IS NOT NULL AND status <> ALL($2::text[]) AND regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') = ANY($1::text[])
        GROUP BY 1, 2`, [styles, TERMINAL_STATUSES]);
-    return { sg, others, stock, log, ours, logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
+    return { sg, others, stock, gone, log, ours, logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
   });
 }
 

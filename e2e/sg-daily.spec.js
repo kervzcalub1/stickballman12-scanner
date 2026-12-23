@@ -7,6 +7,7 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import { routeShopifyWebhook } from '../api/shopify/webhook.js';
+import { logShopifyStock } from '../api/_lib/db.js';
 
 loadEnv();
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -66,6 +67,24 @@ test('the checklist: a hold, a check by hand and an OK, each with its reason and
   expect(body.logSince).toBeTruthy();
   // Not an admin: no settings in the answer.
   expect(body.canEdit).toBe(false); expect(body.settings).toBeUndefined();
+});
+
+test('a count is saved with its shoe and size, so a size deleted from Shopify afterwards is still judged', async ({ request }) => {
+  // Size 14: listed when the first count arrives, deleted from Shopify before the count that goes below zero.
+  const sku = `${SKU}-14`;
+  await q(`INSERT INTO shopify_listing_variants (variant_id, product_title, status, sku, size, qty, style) VALUES ($1, 'E2E SG Runner', 'ACTIVE', $2, '14', 1, $3)`, [id('v5'), sku, STYLE]);
+  await logShopifyStock(sku, 'e2e', 1, { locationId: 'L', at: '2026-11-09T12:00:00Z' });
+  await q(`DELETE FROM shopify_listing_variants WHERE variant_id = $1`, [id('v5')]);                // the size is deleted
+  await logShopifyStock(sku, 'e2e', -1, { locationId: 'L', at: '2026-11-10T11:00:20Z' });           // its shoe + size come from the earlier row
+  expect(await q(`SELECT style_key, size, available FROM shopify_stock_log WHERE sku = $1 ORDER BY at`, [sku]))
+    .toEqual([{ style_key: STYLE, size: '14', available: 1 }, { style_key: STYLE, size: '14', available: -1 }]);
+  await logShopifyStock(`${SKU}-nobody`, 'e2e', 3, {});                                              // a SKU we know nothing about is still kept
+  expect((await q(`SELECT style_key FROM shopify_stock_log WHERE sku = $1`, [`${SKU}-nobody`]))[0].style_key).toBeNull();
+  await order(10, 'sg', `#S10${stamp}`, '2026-11-10T11:00:00Z', '14');
+  const body = await (await request.get(`/api/sg-daily?${WINDOW}`, { headers: as('ph_team') })).json();
+  const row = body.rows.find((r) => r.order === `#S10${stamp}`);
+  expect(row).toMatchObject({ verdict: 'hold', after: -1, now: null, onShopify: false });
+  await q(`DELETE FROM shopify_order_index WHERE shopify_order_id = $1`, [id(10)]);
 });
 
 test('who may read it and what a bad time answers', async ({ request }) => {

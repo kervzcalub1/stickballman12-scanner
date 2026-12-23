@@ -8,6 +8,51 @@ weeks later, and nothing said so.
 Pages: `/restock` (admin + warehouse home, *Buying & In-Store*) and `/ph/restock` (PH,
 *Purchase Orders*). Read-only: it changes no stock, listing or order.
 
+## Low Stock gallery for suppliers (2026-12-24)
+Owner: "add it on the supplier … a gallery view: the thumbnail of the stock photo, the shoe
+name and SKU, because it is hard to find the shoe at a store with just the SKU … sort the low
+stock based on the most sellable … a filter for 90, 60, 30, 15 and 7 days; the default is 30."
+
+- **Pages**: supplier portal **Low Stock** (`/low-stock`, home card drawn only with the
+  privilege) and, for staff, the tab **Gallery (supplier view)** on `/restock` (`?tab=gallery`).
+  One component, `src/screens/RestockGallery.jsx` (`RestockGalleryBody`). URL state: `?days=`,
+  `?show=` (sold_out · low · sizes_out), `?q=`.
+- **Who**: a supplier holding the privilege **`see_restock`** ("Low Stock gallery", granted on
+  Check Access like `log_buys`; in `BUYER_PRIVILEGE_KEYS`) and every staff role. Without it:
+  no card, `/low-stock` lands on home, the API answers 403.
+- **What is on a card** — decided in ONE place, `galleryCards` (`src/lib/restockGallery.js`):
+  photo, name, style code, status (Sold out · Running low · Sizes sold out), the **sizes to look
+  for** (a size that is out, or has a Buy number), and its place in the order (`#1`). **No
+  stock, sales, cost or pairs-on-the-way number leaves the server** — the sales count orders
+  the cards and is then dropped. The list = the Restock jobs that are NOT covered (`good` AND
+  state in sold_out / low / sizes_out AND NOT `covered`): a shoe pairs already cover is not
+  something to go and buy.
+- **The photo** is the plain STOCK photo from our catalogue (`products.image_url` for the style
+  code, else a received pair's `items.image_url`; https only), and Shopify's picture — our
+  branded one, harder to match on a store shelf — only when the catalogue has none. A link that
+  no longer loads is drawn as "No photo". Tap a photo → larger, with the name and sizes.
+- **Most sold in N days**: the Restock list knows ONE window (Settings, 30 days). The other
+  windows come from `api/_lib/restock-windows.js`: one read of 90 days of orders
+  (`shopifySales({ days: 90, windows: [90, 60, 30, 15, 7], maxPages: 120 })`) counts every
+  style's units into the five windows, saved whole in **`restock_sold_windows`** (key = style
+  code without punctuation; `d7 … d90`) with the note `app_settings.restock_windows_note`
+  `{ at, whole: [...], orders, truncated }` in the same transaction. A shoe that goes by two
+  codes is the sum over both. Measured 2026-12-23: 16,418 orders, 64 s, all five windows whole.
+- **A window is offered only when its numbers are whole.** Orders are read newest first, so a
+  read Shopify cut short still holds every window that starts after the oldest day it reached
+  (`wholeWindows`); the others are greyed. The list's OWN window is always offered (its `sold`
+  is on the row), so the page works before the first read. Asking for a window that is not
+  saved (`?days=90` typed) falls back and says so.
+- **When it is read**: by the restock worker (production only), on a tick where the saved copy
+  is older than 6 hours (`RESTOCK_WINDOWS_EVERY_H`, 1–48); staff can press **Read the sales
+  again** (POST `/api/restock/gallery`, staff only, 3 a minute). The page follows it live
+  (`restock_sold_windows` is in `LIVE_TABLES`).
+- `shopifySales` gained three opt-in things for this and behaves as before without them:
+  `windows` (`win` per style, `win_from`), `maxPages`, and `oldest_day` in the answer.
+- Needs `db:setup` BEFORE the deploy (`restock_sold_windows`): without it the gallery read fails.
+- Tests: `e2e/restock-gallery-pure.spec.js` (rules, no DB — in `playwright.pure.config.js`),
+  `e2e/restock-gallery.spec.js` (pages, access, what a supplier's answer may contain).
+
 ## Fast sellers tab + the Excel report (2026-12-10)
 Owner: "I wanna also see the list of the fast selling sneakers … an Excel file, properly
 formatted, we'll be sending that report to Alex."

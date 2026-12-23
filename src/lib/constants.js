@@ -284,6 +284,8 @@ export const PRIVILEGES = [
   // Pre-sell Listings on the supplier side (presell-listings.md → "Supplier side"): the supplier
   // lists their own pairs on our Alias + StockX accounts. Only a real admin grants it.
   { key: 'presell_listings', label: 'Pre-sell Listings', hint: 'List their own pairs straight to our Alias + StockX accounts, and see their own pre-sell stock, listings and sales', buyer: true, adminLevel: true },
+  // The supplier's Low Stock gallery (restock.md): what sells well and is low or sold out, as photos.
+  { key: 'see_restock', label: 'Low Stock gallery', hint: 'See the shoes that sell well and are low or sold out, as a photo gallery with the sizes to look for — no stock, sales or cost numbers', buyer: true },
   // Store orders: mark an order bought from several stores audited (received vs declared vs card).
   { key: 'audit_po', label: 'Audit store orders', hint: 'Check a store order’s pairs, receipts and card charges, then mark it audited', notBuying: true },
   // ADMIN TOOLS on top of a job (2026-10-27): the role — and so the dashboard — stays theirs.

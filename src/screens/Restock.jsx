@@ -12,6 +12,7 @@ import { useLive } from '../hooks.js';
 import { PH_DATETIME, estToday } from '../lib/format.js';
 import { STATE_LABEL, WINDOW_CHOICES, restockPaste, buyListNote, styleKey, sizeKey, codesOf, fastSellerSheets } from '../lib/restock.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
+import { RestockGalleryBody } from './RestockGallery.jsx';
 
 const FILTERS = [['', 'All'], ['sold_out', 'Sold out'], ['low', 'Running low'], ['sizes_out', 'Sizes sold out']];
 const when = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
@@ -123,6 +124,8 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
   const c = data?.counts || {};
   // Settings is an admin's tab: anyone else who lands on ?tab=settings is on the Restock list.
   const onSettings = tab === 'settings' && !!data?.canEdit;
+  // The supplier's picture view of the same list (RestockGallery.jsx), for staff to see what they see.
+  const onGallery = tab === 'gallery';
   const run = data?.run;
   const running = !!run?.running || starting;
   // The window and numbers the list ON SCREEN was worked out with — not the settings as they
@@ -137,11 +140,12 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
     <div className="app">
       <TopBar title="Restock" onHome={onHome} onSignOut={onSignOut} />
       <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={!fast && !onSettings} className={`tab${!fast && !onSettings ? ' active' : ''}`} onClick={() => setTab('list')}>Restock list</button>
+        <button type="button" role="tab" aria-selected={!fast && !onSettings && !onGallery} className={`tab${!fast && !onSettings && !onGallery ? ' active' : ''}`} onClick={() => setTab('list')}>Restock list</button>
         <button type="button" role="tab" aria-selected={fast} className={`tab${fast ? ' active' : ''}`} onClick={() => setTab('fast')}>Fast sellers</button>
+        <button type="button" role="tab" aria-selected={onGallery} className={`tab${onGallery ? ' active' : ''}`} onClick={() => setTab('gallery')}>Gallery (supplier view)</button>
         {data?.canEdit && <button type="button" role="tab" aria-selected={onSettings} className={`tab${onSettings ? ' active' : ''}`} onClick={() => setTab('settings')}>Settings &amp; Telegram</button>}
       </div>
-      {onSettings
+      {onGallery ? <RestockGalleryBody /> : onSettings
         ? <RestockSettings onSignOut={onSignOut} onSaved={load} />
         : (
           <>

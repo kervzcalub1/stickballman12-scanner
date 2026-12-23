@@ -9,6 +9,9 @@
 // The layout is II's sample file ("data (39).csv", 2026-12-04), byte for byte in its header:
 //   Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,
 //   Acquisition Date,Acquisition Cost,Quantity,Description
+// plus, since 2026-12-22 (owner): Weight and Weight Unit before Description — the SAME fixed
+// values on every row (`II_WEIGHT`, `II_WEIGHT_UNIT`, as II's own product form shows them) — and
+// the Product Name written as name + (style code): "Air Jordan 3 Retro 'World's Best Dad' (IF4396-103)".
 //
 // NOT YET CONFIRMED WITH II (owner is asking them) — each is a setting or a single rule
 // here, so the answer changes one place:
@@ -23,9 +26,14 @@ import { sizeParts } from './codes.js';
 export const II_COLS = [
   ['name', 'Product Name'], ['productId', 'Product ID'], ['brand', 'Brand'], ['styleId', 'Style ID'],
   ['category', 'Category'], ['condition', 'Condition'], ['unitPrice', 'Unit Price'], ['size', 'Size'],
-  ['acquiredAt', 'Acquisition Date'], ['cost', 'Acquisition Cost'], ['quantity', 'Quantity'], ['description', 'Description'],
+  ['acquiredAt', 'Acquisition Date'], ['cost', 'Acquisition Cost'], ['quantity', 'Quantity'],
+  ['weight', 'Weight'], ['weightUnit', 'Weight Unit'], ['description', 'Description'],
 ];
 export const II_HEADER = II_COLS.map(([, label]) => label).join(',');
+
+// Fixed for every row (owner, 2026-12-22): what II's product form holds for a boxed pair.
+export const II_WEIGHT = '4lb';
+export const II_WEIGHT_UNIT = 'Lb';
 
 export const DEFAULT_MARKUP = 12;
 const hasGi = (v) => v != null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
@@ -289,6 +297,20 @@ export const lineProblems = (l) => [
   !(l.unitPrice > 0) && 'no price', l.costSource === 'none' && 'no cost',
 ].filter(Boolean);
 
+/**
+ * The Product Name as it goes in the FILE: the shoe's name + its style code in brackets
+ * ("Air Jordan 3 Retro 'World's Best Dad' (IF4396-103)") — owner, 2026-12-22. The style code is
+ * the row's Style ID (the first code of a two-code shoe). A name that already ends with that
+ * code in brackets is left as it is; with no name or no style code, the name alone.
+ * The screen keeps showing the plain name (`line.name`): it has the style code beside it.
+ */
+export function iiFileName(l) {
+  const name = String(l?.name || '').trim();
+  const code = String(l?.styleId || '').trim();
+  if (!name || !code) return name;
+  return name.toUpperCase().endsWith(`(${code.toUpperCase()})`) ? name : `${name} (${code})`;
+}
+
 const cell = (v) => {
   const s = v == null ? '' : String(v);
   // A cell that a spreadsheet would run as a formula is quoted with a leading apostrophe-free
@@ -298,7 +320,8 @@ const cell = (v) => {
 };
 /** The file: II's header, one line per row, UTF-8 with a BOM like II's own sample. */
 export function iiCsv(lines) {
-  const body = (lines || []).map((l) => II_COLS.map(([k]) => cell(l[k])).join(','));
+  const value = (l, k) => (k === 'name' ? iiFileName(l) : k === 'weight' ? II_WEIGHT : k === 'weightUnit' ? II_WEIGHT_UNIT : l[k]);
+  const body = (lines || []).map((l) => II_COLS.map(([k]) => cell(value(l, k))).join(','));
   return `﻿${[II_HEADER, ...body].join('\n')}\n`;
 }
 

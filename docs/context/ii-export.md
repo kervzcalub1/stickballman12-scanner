@@ -40,12 +40,15 @@ by pair. II takes a CSV in its own layout. II confirmed bulk upload works **in c
 
 ## The file (II's sample "data (39).csv")
 Heading, exactly:
-`Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Description`
+`Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description`
+
+(Weight, Weight Unit and the style code in the Product Name: owner, 2026-12-22.)
 UTF-8 with a BOM and `\n` line ends, as II's sample. Rules in `src/lib/iiExport.js` (pure):
 
 | Column | What goes in |
 |---|---|
-| Product Name | `items.name` |
+| Product Name | `items.name` + ` (Style ID)`: "Air Jordan 3 Retro 'World's Best Dad' (IF4396-103)" (`iiFileName`; the screen keeps the plain name; not added twice; no style code → the name alone) |
+| Weight / Weight Unit | fixed on every row: `4lb` / `Lb` (`II_WEIGHT`, `II_WEIGHT_UNIT`), as II's product form shows them |
 | Product ID / Description | empty |
 | Brand | read off the name (`iiBrand`): what it starts with after a `Wmns` / `GS` prefix, else the first brand named anywhere ("Supreme x Nike…" → Nike). Empty when the name does not say |
 | Style ID | the style code; a shoe carried under two (`A/B`, `A-/-B`) goes up under the **first** |

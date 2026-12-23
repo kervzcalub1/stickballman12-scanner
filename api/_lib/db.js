@@ -19417,6 +19417,11 @@ export async function saveRestockWindows(rows, note) {
   } finally { client.release(); }
 }
 
+// Off under the e2e server (E2E_NO_RATE_LIMIT), where a test changes the catalogue between two reads.
+const GALLERY_PHOTO_TTL = process.env.E2E_NO_RATE_LIMIT ? 0 : 600_000;
+let galleryPhotoCache = { key: '', at: 0, rows: [] };
+/** Tests only: forget the kept stock photos. */
+export const _forgetGalleryPhotos = () => { galleryPhotoCache = { key: '', at: 0, rows: [] }; };
 // The gallery's read: the jobs, the list's note, the sales by window and THEIR note — one snapshot.
 export async function readRestockGallery() {
   return restockRead(async (query) => {
@@ -19425,12 +19430,17 @@ export async function readRestockGallery() {
     // style code; a received pair's photo when the catalogue has none). Shopify's picture is
     // our branded one — harder to match against a shoe on a store shelf.
     const keys = [...new Set(jobs.flatMap((r) => String(r.codes || '').split('/').concat(String(r.style || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))).filter(Boolean))];
-    const photos = keys.length ? await query(`
+    // 200 ms over both tables on every read, for an answer that changes when a new shoe is
+    // received: kept for ten minutes per set of shoes (in this process; a miss is only slower).
+    const photoKey = keys.slice().sort().join('|');
+    const kept = galleryPhotoCache.key === photoKey && Date.now() - galleryPhotoCache.at < GALLERY_PHOTO_TTL ? galleryPhotoCache.rows : null;
+    const photos = kept || !keys.length ? kept || [] : await query(`
       SELECT DISTINCT ON (k) k, image_url FROM (
         SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, image_url, 0 AS src, updated_at AS at FROM products WHERE sku IS NOT NULL AND image_url ~* '^https://'
         UNION ALL
         SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g'), image_url, 1, created_at FROM items WHERE sku IS NOT NULL AND image_url ~* '^https://'
-      ) x WHERE k = ANY($1::text[]) ORDER BY k, src, at DESC NULLS LAST`, [keys]) : [];
+      ) x WHERE k = ANY($1::text[]) ORDER BY k, src, at DESC NULLS LAST`, [keys]);
+    if (!kept && keys.length) galleryPhotoCache = { key: photoKey, at: Date.now(), rows: photos };
     return {
     jobs, photos,
     snapshot: await readNote(query),

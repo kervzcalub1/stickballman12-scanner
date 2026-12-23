@@ -38,7 +38,7 @@ async function compute(io) {
     if (!sales || sales.error) return { error: sales?.error || 'Shopify sales could not be read.' };
     // The first day of each window, as the read itself counted them.
     const from = sales.win_from || {};
-    const whole = wholeWindows({ truncated: sales.truncated, complete: sales.complete, oldestDay: sales.oldest_day, from });
+    const whole = wholeWindows({ truncated: sales.truncated, complete: sales.complete, oldestDay: sales.oldest_day, from, unreadable: sales.unreadable === true });
     // Nothing whole = nothing to trust: the numbers saved before stay.
     if (!whole.length) return { error: 'Shopify’s answer for the sales could not be read to the end, so the sales by window were not saved. The last saved numbers were kept.' };
     const counts = windowCounts(sales.styles, GALLERY_WINDOWS);

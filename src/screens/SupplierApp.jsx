@@ -154,7 +154,7 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
             <button className="home-card" onClick={() => onPick('lowstock')}>
               <span className="home-card-icon"><NavIcon name="image" /></span>
               <span className="home-card-title">Low Stock</span>
-              <span className="home-card-sub">Photos of the shoes that sell well and are low or sold out in our store — the best sellers first.</span>
+              <span className="home-card-sub">See photos of our best-selling shoes that are low or sold out, so you know what to look for in a store.</span>
             </button>
           )}
           {/* Pre-sell Listings (presell-listings.md → "Supplier side"): list their own pairs on

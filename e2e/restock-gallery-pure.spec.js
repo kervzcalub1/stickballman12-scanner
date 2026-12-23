@@ -23,6 +23,8 @@ test('a sales read that was cut short keeps only the windows it holds in full', 
   // Unreadable to an unknown point: nothing is sure.
   expect(wholeWindows({ truncated: false, complete: false, oldestDay: '2026-12-01', from })).toEqual([]);
   expect(wholeWindows({ truncated: true, complete: false, oldestDay: null, from })).toEqual([]);
+  // An order or its lines missing somewhere in what was read can be inside any window: none is offered.
+  expect(wholeWindows({ truncated: true, complete: false, oldestDay: '2026-10-30', from, unreadable: true })).toEqual([]);
 });
 
 test('sales are counted per shoe key, and two spellings of one code are one shoe', () => {
@@ -52,7 +54,7 @@ test('cards: only uncovered low or sold-out good sellers, the most sold in the c
   expect(galleryCards(rows, counts, 7).map((c) => c.style)).toEqual(['AA1111-100', 'GG7777-700/HH8888-800', 'BB2222-200', 'CC3333-300']);   // 9, 7, 1, 0
   const two = by30[1];
   expect(two.sizes).toEqual(['9', '10']);                    // out, or a pair to buy; never the no-size bucket
-  expect(two.label).toBe('Running low');
+  expect(two.label).toBe('Low stock');
   // What a supplier may see: no stock, sales, cost or pairs-on-the-way number.
   for (const c of by30) expect(Object.keys(c).sort()).toEqual(['image', 'label', 'name', 'rank', 'sells', 'sizes', 'state', 'style']);
   expect(by30[3].sells).toBe(true); expect(galleryCards(rows, counts, 7)[3].sells).toBe(false);

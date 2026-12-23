@@ -57,6 +57,8 @@ export default async function handler(req, res) {
       ok: true, cards, days, asked, windows,
       counts: { all: cards.length, sold_out: n('sold_out'), low: n('low'), sizes_out: n('sizes_out') },
       at: snapshot?.at || null, salesAt: whole.includes(days) ? note?.at || null : snapshot?.at || null,
+      // true = the order on screen comes from the saved sales by window (read at `salesAt`), not from the list's own count.
+      salesSaved: whole.includes(days),
       canRefresh: !supplier,
     });
   } catch (e) {

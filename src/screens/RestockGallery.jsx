@@ -14,9 +14,9 @@ import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { PH_DATETIME } from '../lib/format.js';
-import { GALLERY_WINDOWS, GALLERY_DEFAULT, galleryDays, galleryMatch } from '../lib/restockGallery.js';
+import { GALLERY_WINDOWS, GALLERY_DEFAULT, GALLERY_LABEL, galleryDays, galleryMatch } from '../lib/restockGallery.js';
 
-const STATES = [['', 'All'], ['sold_out', 'Sold out'], ['low', 'Running low'], ['sizes_out', 'Sizes sold out']];
+const STATES = [['', 'All'], ['sold_out', GALLERY_LABEL.sold_out], ['low', GALLERY_LABEL.low], ['sizes_out', GALLERY_LABEL.sizes_out]];
 const when = (v) => { const d = new Date(v); return !v || Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
 
 export function RestockGalleryBody() {
@@ -68,12 +68,11 @@ export function RestockGalleryBody() {
     <>
       <div className="card lsg-head">
         <p className="muted sm lsg-rule">
-          These shoes sell well and are <b>sold out</b>, <b>running low</b> or <b>missing sizes</b> in our store.
-          The shoe that sold the most pairs in the last <b>{onScreen} days</b> is first. Tap a photo to see it larger.
+          We need these shoes: they sell well and are low or sold out in our store. The best seller is first. Tap a photo to make it larger.
         </p>
         <div className="lsg-row">
-          <span className="lsg-label" id="lsg-days">Most sold in the last</span>
-          <div className="seg" role="group" aria-labelledby="lsg-days">
+          <span className="lsg-label" id="lsg-days">Sort by sales in the last</span>
+          <div className="seg lsg-days" role="group" aria-labelledby="lsg-days">
             {GALLERY_WINDOWS.map((w) => {
               const ready = !data || windows.includes(w);
               return (
@@ -93,7 +92,7 @@ export function RestockGalleryBody() {
           </p>
         )}
         <div className="lsg-row">
-          <div className="seg" role="group" aria-label="Show">
+          <div className="seg lsg-states" role="group" aria-label="Filter the shoes by stock status">
             {STATES.map(([k, label]) => (
               <button key={k || 'all'} type="button" className={`seg-btn${state === k ? ' on' : ''}`} aria-pressed={state === k} onClick={() => setState(k)}>
                 {label}<span className="seg-n">{countOf(k)}</span>
@@ -105,17 +104,14 @@ export function RestockGalleryBody() {
           <input className="input lsg-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by the shoe’s name or style code" aria-label="Search by the shoe’s name or style code" />
           {q && <button type="button" className="btn" onClick={() => setQ('')}>Clear</button>}
         </div>
-        <div className="lsg-row lsg-foot">
-          <span className="muted sm" data-testid="lsg-updated">
-            {!data ? 'Loading…' : data.at ? `The list was updated ${when(data.at)}.` : 'The list has not been worked out yet.'}
-            {data?.salesAt && data.salesAt !== data.at ? ` The sales were read ${when(data.salesAt)}.` : ''}
-          </span>
-          {data?.canRefresh && (
+        {data?.canRefresh && (
+          <div className="lsg-row">
             <button type="button" className="btn" disabled={!!reading} onClick={readAgain} data-testid="lsg-refresh">
               {reading ? 'Reading the sales… about two minutes' : 'Read the sales again'}
             </button>
-          )}
-        </div>
+            <span className="muted sm">Only staff see this button.</span>
+          </div>
+        )}
       </div>
 
       {error && <p className="error">{error}</p>}
@@ -124,7 +120,7 @@ export function RestockGalleryBody() {
         <div className="card muted" data-testid="lsg-empty">
           {q ? `No low stock shoe matches “${q}”. Check the name or the style code and search again.`
             : state ? 'No shoe is in this group right now. Tap “All” to see the whole list.'
-              : !data.at ? 'The low stock list has not been worked out yet. Ask the team to open the Restock page and press Refresh.'
+              : !data.at ? (data.canRefresh ? 'The low stock list has not been worked out yet. Open the “Restock list” tab and press Refresh.' : 'The shoe list is not ready yet. Please message your Stickballman12 contact.')
                 : 'No good seller is low or sold out right now.'}
         </div>
       )}
@@ -146,13 +142,20 @@ export function RestockGalleryBody() {
                   <span className="lsg-name">{c.name || 'Name not on file'}</span>
                   <span className="lsg-sku" data-testid="lsg-sku">{c.style}</span>
                   {c.sizes.length > 0 && (
-                    <span className="lsg-sizes"><span className="muted">Sizes to look for:</span> {c.sizes.join(', ')}</span>
+                    <span className="lsg-sizes"><span className="muted">Sizes we need:</span> {c.sizes.join(', ')}</span>
                   )}
                 </div>
               </li>
             ))}
           </ul>
         </>
+      )}
+
+      {data && (
+        <p className="muted sm lsg-updated" data-testid="lsg-updated">
+          {data.at ? `The list was updated ${when(data.at)}.` : 'The list has not been worked out yet.'}
+          {data.salesSaved && data.salesAt ? ` The sales of the last ${onScreen} days were read ${when(data.salesAt)}.` : ''}
+        </p>
       )}
 
       {zoom && (
@@ -162,7 +165,7 @@ export function RestockGalleryBody() {
             <div className="lsg-zoom-text">
               <b>{zoom.name || 'Name not on file'}</b>
               <span className="lsg-sku">{zoom.style}</span>
-              {zoom.sizes.length > 0 && <span>Sizes to look for: {zoom.sizes.join(', ')}</span>}
+              {zoom.sizes.length > 0 && <span>Sizes we need: {zoom.sizes.join(', ')}</span>}
             </div>
             <button type="button" className="btn primary" onClick={() => setZoom(null)} autoFocus>Close</button>
           </div>

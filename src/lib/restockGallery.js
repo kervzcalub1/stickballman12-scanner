@@ -18,8 +18,10 @@ export const galleryDays = (v) => (GALLERY_WINDOWS.includes(Number(v)) ? Number(
  * the day it stopped ON may be half-read, so a window starting that day is not counted whole.
  * `from` = { 7: 'YYYY-MM-DD', … } — the first EST day of each window.
  */
-export function wholeWindows({ truncated, complete, oldestDay, from }) {
+export function wholeWindows({ truncated, complete, oldestDay, from, unreadable = false }) {
   const all = Object.keys(from || {}).map(Number).sort((a, b) => a - b);
+  // An order or its lines missing somewhere in what was read can be inside ANY window.
+  if (unreadable) return [];
   if (complete === true && !truncated) return all;
   if (!truncated || !oldestDay) return [];          // unreadable to an unknown point: none is sure
   return all.filter((w) => from[w] > oldestDay);
@@ -39,6 +41,8 @@ export function windowCounts(styles, windows = GALLERY_WINDOWS) {
 }
 
 const RANK = { sold_out: 0, low: 1, sizes_out: 2 };
+// The supplier's words for a status (the staff page keeps its own, STATE_LABEL).
+export const GALLERY_LABEL = { sold_out: 'Sold out', low: 'Low stock', sizes_out: 'Some sizes sold out' };
 /**
  * The cards, the most sold in `days` first. `rows` = the Restock jobs (jobRow shape);
  * `counts` = Map(key → { 7: n, … }) or null when that window has no saved numbers, in which
@@ -54,7 +58,7 @@ export function galleryCards(rows, counts, days, photos = null) {
     const sizes = (Array.isArray(r.sizes) ? r.sizes : []).filter((z) => z.size !== '' && (z.out || z.suggest > 0)).map((z) => String(z.size));
     // The plain stock photo when our catalogue has one (`photos`: key → url), else Shopify's.
     const stock = photos ? codes.map((c) => photos.get(c)).find(Boolean) : '';
-    return { style: r.style, name: r.name || '', image: stock || r.image || '', state: r.state, label: STATE_LABEL[r.state] || r.state, sizes, sold };
+    return { style: r.style, name: r.name || '', image: stock || r.image || '', state: r.state, label: GALLERY_LABEL[r.state] || STATE_LABEL[r.state] || r.state, sizes, sold };
   });
   cards.sort((a, b) => b.sold - a.sold || RANK[a.state] - RANK[b.state] || a.style.localeCompare(b.style));
   // The sales number orders the cards and stays on the server: the card shows its place only.

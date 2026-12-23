@@ -258,8 +258,9 @@ export async function shopifySales({ days = 7, windows = null, maxPages = MAX_PA
     // every order its line items (an order whose lines did not come back would count as an
     // order that sold nothing).
     if (!conn || !Array.isArray(conn.edges) || typeof conn.pageInfo?.hasNextPage !== 'boolean'
-      || conn.edges.some((e) => !e?.node || !Array.isArray(e.node.lineItems?.edges))) unreadable = true;
-    for (const { node } of conn?.edges || []) {
+      || conn.edges.some((e) => !e?.node || !Array.isArray(e.node.lineItems?.edges) || e.node.lineItems.edges.some((li) => !li?.node))) unreadable = true;
+    for (const edge of conn?.edges || []) {
+      const node = edge?.node;
       if (!node) continue;             // an edge with no order in it (the page is already marked unreadable)
       orders += 1;
       const channel = node.channelInformation?.channelDefinition?.channelName || node.app?.name || 'unknown';
@@ -273,7 +274,8 @@ export async function shopifySales({ days = 7, windows = null, maxPages = MAX_PA
       month.orders += 1;
       byMonth.set(mk, month);
       for (const li of node.lineItems?.edges || []) {
-        const item = li.node;
+        const item = li?.node;
+        if (!item) continue;           // a line with nothing in it (the page is already marked unreadable)
         const qty = Number(item.quantity) || 1;
         units += qty;
         // Read the money BEFORE the unmatched-style bail-out. A line whose title carries no
@@ -349,6 +351,8 @@ export async function shopifySales({ days = 7, windows = null, maxPages = MAX_PA
     win_from: Object.fromEntries(winFrom),
     // true only when every page of the window was read to its end.
     complete: !truncated && !unreadable,
+    // A page answered without its orders or their lines somewhere in what WAS read: no window is sure.
+    unreadable,
     styles: [...byStyle.values()].map((e) => ({
       ...e,
       avg_price: e.prices.length ? Math.round((e.prices.reduce((a, b) => a + b, 0) / e.prices.length) * 100) / 100 : null,

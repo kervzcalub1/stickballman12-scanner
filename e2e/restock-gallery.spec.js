@@ -123,7 +123,7 @@ test('(a) a supplier with the privilege: home card, cards in 30-day order, 7 day
   await expect(first).toContainText('E2EGAL Alpha Runner');
   await expect(first.locator('img')).toHaveAttribute('src', '/logo.png');
   await expect(first).toContainText('Sold out');
-  await expect(first).toContainText('Sizes to look for: 9, 10');       // out, or suggest > 0; size 11 is neither
+  await expect(first).toContainText('Sizes we need: 9, 10');       // out, or suggest > 0; size 11 is neither
   await expect(page.getByTestId('lsg-count')).toContainText('4 shoes');
   await expect(page.getByTestId('lsg-fallback')).toHaveCount(0);
   await expect(page.getByTestId('lsg-days-30')).toHaveAttribute('aria-pressed', 'true');
@@ -168,11 +168,11 @@ test('(a) search by name and by style code, the status filter, and the zoom', as
   await page.getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(page.getByTestId('lsg-card')).toHaveCount(4);
 
-  await page.getByRole('button', { name: /^Running low/ }).click();
+  await page.getByRole('button', { name: /^Low stock/ }).click();
   await expect.poll(() => order(page)).toEqual([G1, B]);
   await page.getByRole('button', { name: /^Sold out/ }).click();
   await expect.poll(() => order(page)).toEqual([A]);
-  await page.getByRole('button', { name: /^Sizes sold out/ }).click();
+  await page.getByRole('button', { name: /^Some sizes sold out/ }).click();
   await expect.poll(() => order(page)).toEqual([C]);
   await page.getByRole('button', { name: /^All/ }).click();
   await expect(page.getByTestId('lsg-card')).toHaveCount(4);
@@ -217,7 +217,7 @@ test('(c) the supplier’s answer holds exactly the allowed card keys and no num
     expect(c.sells).toBe(true);
   }
   expect(body.cards.map((c) => c.rank)).toEqual([1, 2, 3, 4]);
-  expect(Object.keys(body).sort()).toEqual(['asked', 'at', 'canRefresh', 'cards', 'counts', 'days', 'ok', 'salesAt', 'windows']);
+  expect(Object.keys(body).sort()).toEqual(['asked', 'at', 'canRefresh', 'cards', 'counts', 'days', 'ok', 'salesAt', 'salesSaved', 'windows']);
   expect(Object.keys(body.counts).sort()).toEqual(['all', 'low', 'sizes_out', 'sold_out']);
   expect(body.counts).toEqual({ all: 4, sold_out: 1, low: 2, sizes_out: 1 });
   const text = JSON.stringify(body);
@@ -291,7 +291,7 @@ test('(d) the list is empty or missing: the page says so, never an error', async
   expect(body.at).toBeNull();
   await asSupplier(page, people.on);
   await page.goto('/low-stock');
-  await expect(page.getByTestId('lsg-empty')).toContainText('has not been worked out yet');
+  await expect(page.getByTestId('lsg-empty')).toContainText('The shoe list is not ready yet. Please message your Stickballman12 contact.');
   await seed();
 });
 

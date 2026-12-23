@@ -32,6 +32,7 @@ import { PoBulkDimensions } from '../components/PoBulkDimensions.jsx';
 import { StoreOrderPanel } from '../components/StoreOrderPanel.jsx';
 import { isBoxesOrder, hasLeftSupplier, isSupplierRaised, declaresPerBox, hasOrderedList } from '../lib/postatus.js';
 import { hasPriv } from '../lib/constants.js';
+import { RestockGallery } from './RestockGallery.jsx';
 import { useLive, afterTyping } from '../hooks.js';
 
 const PO_STATUS = {
@@ -99,7 +100,7 @@ function ShipToCard({ shipTo }) {
 // field: a scanned line's size/qty inputs re-seed from the server value, so a re-read
 // landing mid-keystroke would put the old number back under the supplier's cursor.
 
-const SUP_PATHS = { orders: '/orders', payout: '/payout', buying: '/buying', buylog: '/buy-log', presell: '/presell-listings' };
+const SUP_PATHS = { orders: '/orders', payout: '/payout', buying: '/buying', buylog: '/buy-log', presell: '/presell-listings', lowstock: '/low-stock' };
 const supPathForPage = (p) => SUP_PATHS[p] || '/';
 const supPageForPath = (p) => {
   const path = String(p || '/').replace(/\/+$/, '') || '/';
@@ -145,6 +146,15 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
               <span className="home-card-icon"><NavIcon name="receipts" /></span>
               <span className="home-card-title">Buy Log</span>
               <span className="home-card-sub">Enter what you bought for us: SKU, pairs and cost — then link the order you ship it on.</span>
+            </button>
+          )}
+          {/* The Low Stock gallery (restock.md → "Low Stock gallery for suppliers"): the shoes we
+              need, as photos. Switched on per account (`see_restock`). */}
+          {hasPriv(user, 'see_restock') && (
+            <button className="home-card" onClick={() => onPick('lowstock')}>
+              <span className="home-card-icon"><NavIcon name="image" /></span>
+              <span className="home-card-title">Low Stock</span>
+              <span className="home-card-sub">Photos of the shoes that sell well and are low or sold out in our store — the best sellers first.</span>
             </button>
           )}
           {/* Pre-sell Listings (presell-listings.md → "Supplier side"): list their own pairs on
@@ -362,6 +372,12 @@ export function SupplierApp({ user, onSignOut }) {
   if (page === 'presell') {
     if (!hasPriv(user, 'presell_listings')) return <SupplierHome user={user} onPick={goPage} onSignOut={onSignOut} onHelp={() => setHelp(true)} />;
     return <PresellListings user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
+  }
+
+  // The Low Stock gallery (restock.md): what sells well and is low or sold out, as photos.
+  if (page === 'lowstock') {
+    if (!hasPriv(user, 'see_restock')) return <SupplierHome user={user} onPick={goPage} onSignOut={onSignOut} onHelp={() => setHelp(true)} />;
+    return <RestockGallery onHome={() => goPage(null)} onSignOut={onSignOut} />;
   }
 
   if (page === 'buylog') {

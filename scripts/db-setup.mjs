@@ -243,8 +243,8 @@ await sql(`ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('wa
 // The one privilege a supplier CAN hold is `request_buying` — the buyer's own gate, set
 // per account because most suppliers only ship boxes and never buy for the company.
 // `log_buys` (2026-11-26) is the second: the supplier's own Buy Log (docs/context/buy-log.md).
-await sql(`UPDATE users SET privileges = ARRAY(SELECT p FROM unnest(privileges) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings'))
-            WHERE role = 'supplier' AND EXISTS (SELECT 1 FROM unnest(privileges) p WHERE p NOT IN ('request_buying', 'log_buys', 'presell_listings'))`);
+await sql(`UPDATE users SET privileges = ARRAY(SELECT p FROM unnest(privileges) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings', 'see_restock'))
+            WHERE role = 'supplier' AND EXISTS (SELECT 1 FROM unnest(privileges) p WHERE p NOT IN ('request_buying', 'log_buys', 'presell_listings', 'see_restock'))`);
 await sql(`CREATE INDEX IF NOT EXISTS users_privileges_idx ON users USING GIN (privileges)`);
 
 // Password reset: a user asks for a reset from the sign-in screen (reset_requested_at
@@ -4789,6 +4789,20 @@ await sql(`ALTER TABLE restock_rows ADD COLUMN IF NOT EXISTS gen TEXT`);
 // Every code the shoe goes by, '/'-joined without punctuation (it is shown under ONE; an
 // order, a box barcode or the sales may name another) — what a search matches.
 await sql(`ALTER TABLE restock_rows ADD COLUMN IF NOT EXISTS codes TEXT`);
+// Low Stock gallery (2026-12-24): units sold per shoe in 7 / 15 / 30 / 60 / 90 days, every
+// channel — one row per style key (the code without punctuation), replaced whole by each read
+// (api/_lib/restock-windows.js). The note `restock_windows_note` (app_settings) says when it
+// was read and which windows it holds in full.
+await sql(`
+  CREATE TABLE IF NOT EXISTS restock_sold_windows (
+    key         TEXT PRIMARY KEY,
+    d7          INT NOT NULL DEFAULT 0,
+    d15         INT NOT NULL DEFAULT 0,
+    d30         INT NOT NULL DEFAULT 0,
+    d60         INT NOT NULL DEFAULT 0,
+    d90         INT NOT NULL DEFAULT 0,
+    computed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
 await sql(`
   CREATE TABLE IF NOT EXISTS restock_alerted (
     style            TEXT PRIMARY KEY,
@@ -4948,7 +4962,7 @@ const LIVE_TABLES = [
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',
-  'restock_rows',
+  'restock_rows', 'restock_sold_windows',
   // Count Existing Stock → Check against Shopify: results land one SKU at a time.
   'existing_shopify_checks', 'existing_check_runs',
 ];

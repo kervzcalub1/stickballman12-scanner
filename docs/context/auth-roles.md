@@ -117,7 +117,8 @@ becoming an admin — its role, and so its dashboard, stays its own:
 - **`presell_listings`** (2026-12-22) is granted the same way — a real admin only
   (`ADMIN_GRANTED_PRIVILEGES`) — but it is a SUPPLIER's privilege: it opens Pre-sell Listings on
   the supplier portal, on that supplier's own rows (`presell-listings.md` → "Supplier side").
-  A supplier can now hold three: `request_buying`, `log_buys`, `presell_listings`.
+  A supplier can now hold four: `request_buying`, `log_buys`, `presell_listings`, and
+  `see_restock` (2026-12-24: the Low Stock gallery, `docs/context/restock.md`; granted like `log_buys`).
 
 ## Sessions
 - HMAC bearer tokens (`SESSION_SECRET`, ≥16 chars, enforced), ~8h TTL.

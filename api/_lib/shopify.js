@@ -211,10 +211,20 @@ const estDaysAgo = (days) => {
  * and "how fast does this SKU move" read from the same aggregate, so a per-SKU question
  * costs nothing after the first fetch.
  */
-export async function shopifySales({ days = 7 } = {}) {
+export async function shopifySales({ days = 7, windows = null, maxPages = MAX_PAGES } = {}) {
   if (!shopifyConfigured()) return null;
   const d = Math.max(1, Math.min(MAX_WINDOW_DAYS, Number(days) || 7));
-  const cacheKey = `shop:sales:${d}`;
+  // `windows` (restock-windows.js): ALSO count each style's units inside shorter windows of the
+  // same read ([7, 15, 30, 60, 90] → `win: { 7: n, … }` on every style), so one pass over the
+  // orders answers "the most sold in 7 / 15 / 30 / 60 / 90 days". Orders come newest first, so
+  // a read that stops early (`truncated`) still holds every window that ends before the oldest
+  // day it read — `oldest_day` says which. `maxPages` lets that one long read go past the
+  // usual stop; nothing else passes it.
+  const wins = Array.isArray(windows) ? [...new Set(windows.map(Number).filter((w) => Number.isInteger(w) && w >= 1 && w <= d))] : [];
+  const winFrom = wins.map((w) => [w, estDaysAgo(w)]);
+  const pagesMax = Math.max(1, Math.min(200, Math.round(Number(maxPages)) || MAX_PAGES));
+  let oldestDay = null;
+  const cacheKey = wins.length ? `shop:sales:${d}:w${wins.join('.')}:p${pagesMax}` : `shop:sales:${d}`;
   const hit = cacheGet(cacheKey);
   if (hit !== null) return hit;
 
@@ -232,7 +242,7 @@ export async function shopifySales({ days = 7 } = {}) {
   // one (Restock) tells "that is every sale" from "that is where reading stopped".
   let unreadable = false;
 
-  for (let page = 0; page < MAX_PAGES; page += 1) {
+  for (let page = 0; page < pagesMax; page += 1) {
     const r = await gql(ORDERS_QUERY, { q: `created_at:>=${estDaysAgo(d)}`, after });
     if (!r.ok) {
       if (r.unauthorized) console.error('[shopify] access token rejected (401) and no new one could be minted — check SHOPIFY_CLIENT_ID / SHOPIFY_SECRET_KEY and that the app is installed.');
@@ -257,6 +267,7 @@ export async function shopifySales({ days = 7 } = {}) {
       // The month an order belongs to is its EST month, never the host's or UTC's — an
       // order placed 8pm EST on the 31st is that month's, and UTC would file it in the next.
       const day = estDate(node.createdAt);
+      if (!oldestDay || day < oldestDay) oldestDay = day;
       const mk = day.slice(0, 7);
       const month = byMonth.get(mk) || { month: mk, orders: 0, units: 0, revenue: 0, channels: {} };
       month.orders += 1;
@@ -282,6 +293,7 @@ export async function shopifySales({ days = 7 } = {}) {
         const k = key(style);
         const e = byStyle.get(k) || { style_id: style, name: item.title, sold: 0, revenue: 0, channels: {}, sizes: {}, prices: [], last_sold: null };
         e.sold += qty;
+        if (winFrom.length) { e.win = e.win || {}; for (const [w, from] of winFrom) if (day >= from) e.win[w] = (e.win[w] || 0) + qty; }
         e.channels[channel] = (e.channels[channel] || 0) + qty;
         if (item.variantTitle) e.sizes[item.variantTitle] = (e.sizes[item.variantTitle] || 0) + qty;
         if (Number.isFinite(price) && price > 0) e.prices.push(price);
@@ -294,7 +306,7 @@ export async function shopifySales({ days = 7 } = {}) {
     }
     if (!conn?.pageInfo?.hasNextPage) break;
     after = conn.pageInfo.endCursor;
-    if (page === MAX_PAGES - 1) truncated = true;
+    if (page === pagesMax - 1) truncated = true;
   }
 
   const money2 = (n) => Math.round(n * 100) / 100;
@@ -331,6 +343,10 @@ export async function shopifySales({ days = 7 } = {}) {
     months: monthRows,
     months_note: 'Calendar months inside the window. The oldest and newest are PART months — the window is a rolling number of days, so neither is a full month of trading.',
     truncated,
+    // The oldest EST day an order was read from (newest first): with `truncated`, the windows
+    // that start AFTER this day are still whole.
+    oldest_day: oldestDay,
+    win_from: Object.fromEntries(winFrom),
     // true only when every page of the window was read to its end.
     complete: !truncated && !unreadable,
     styles: [...byStyle.values()].map((e) => ({

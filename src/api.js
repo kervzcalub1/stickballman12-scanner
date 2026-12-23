@@ -251,6 +251,9 @@ export const api = {
   // Restock (docs/context/restock.md): the list is worked out on the server; the page reads it.
   restock: ({ q = '', state = '', covered = false, limit = 200, view = '' } = {}) => get(`/api/restock?q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}&limit=${limit}${covered ? '&covered=1' : ''}${view ? `&view=${view}` : ''}`),
   restockRun: () => post('/api/restock/run', {}),
+  // The Low Stock gallery (suppliers switched on for it + staff): photo cards, the most sold in `days` first.
+  restockGallery: (days = 30) => get(`/api/restock/gallery?days=${encodeURIComponent(days)}`),
+  restockGalleryRefresh: () => post('/api/restock/gallery', {}),
   restockSettings: () => get('/api/restock/settings'),
   restockSettingsSave: (body) => post('/api/restock/settings', body),
   iiExport: () => get('/api/ii-export'),

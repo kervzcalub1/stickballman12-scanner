@@ -1,0 +1,183 @@
+// Low Stock gallery — the Restock list as photo cards (docs/context/restock.md → "Low Stock
+// gallery for suppliers").
+//
+// A supplier looks for a shoe in a store by its PICTURE: a style code alone is hard to match on
+// a shelf. So the low and sold-out good sellers are drawn as cards — photo, name, style code,
+// status, the sizes to look for — the most sold first, in the window they choose (30 days
+// unless they pick another). Read-only: nothing here changes stock, a listing or an order.
+//
+// `RestockGalleryBody` is the list itself (the supplier's page and the Gallery tab of the
+// staff Restock page draw the same one); `RestockGallery` is the supplier's page around it.
+import React, { useEffect, useRef, useState } from 'react';
+import { api } from '../api.js';
+import { TopBar } from '../components/common.jsx';
+import { useQueryParam } from '../lib/urlstate.js';
+import { useLive } from '../hooks.js';
+import { PH_DATETIME } from '../lib/format.js';
+import { GALLERY_WINDOWS, GALLERY_DEFAULT, galleryDays, galleryMatch } from '../lib/restockGallery.js';
+
+const STATES = [['', 'All'], ['sold_out', 'Sold out'], ['low', 'Running low'], ['sizes_out', 'Sizes sold out']];
+const when = (v) => { const d = new Date(v); return !v || Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
+
+export function RestockGalleryBody() {
+  const [daysParam, setDaysParam] = useQueryParam('days', String(GALLERY_DEFAULT));
+  const [state, setState] = useQueryParam('show', '');
+  const [q, setQ] = useQueryParam('q', '');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [zoom, setZoom] = useState(null);
+  // A photo link that no longer loads is drawn as "No photo", not as a broken picture.
+  const [broken, setBroken] = useState({});
+  const [reading, setReading] = useState(false);
+  const days = galleryDays(daysParam);
+  const asked = useRef(0);
+
+  const load = async () => {
+    const mine = ++asked.current;
+    try {
+      const r = await api.restockGallery(days);
+      if (mine !== asked.current) return;
+      setData(r); setError('');
+      // A saved copy newer than the one we asked for is what "reading" was waiting on.
+      setReading((was) => (was && r.salesAt && r.salesAt !== was ? false : was));
+    } catch (e) { if (mine === asked.current) setError(e.message || 'Could not load the low stock list.'); }
+  };
+  useEffect(() => { load(); }, [days]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(['restock_rows', 'restock_sold_windows', 'app_settings'], load, { mount: false, minGap: 4000 });
+  useEffect(() => {
+    if (!zoom) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setZoom(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoom]);
+
+  const readAgain = async () => {
+    setReading(data?.salesAt || 'first');
+    try { await api.restockGalleryRefresh(); } catch (e) { setReading(false); setError(e.message || 'The sales could not be read again.'); }
+  };
+
+  const windows = data?.windows || [];
+  const shown = (data?.cards || []).filter((c) => (!state || c.state === state) && galleryMatch(c, q));
+  const n = data?.counts || {};
+  const countOf = (k) => (k ? n[k] || 0 : n.all || 0);
+  // The window on screen is the one the server answered with — it differs from the one asked
+  // for only when that one has no saved numbers yet.
+  const onScreen = data?.days ?? days;
+
+  return (
+    <>
+      <div className="card lsg-head">
+        <p className="muted sm lsg-rule">
+          These shoes sell well and are <b>sold out</b>, <b>running low</b> or <b>missing sizes</b> in our store.
+          The shoe that sold the most pairs in the last <b>{onScreen} days</b> is first. Tap a photo to see it larger.
+        </p>
+        <div className="lsg-row">
+          <span className="lsg-label" id="lsg-days">Most sold in the last</span>
+          <div className="seg" role="group" aria-labelledby="lsg-days">
+            {GALLERY_WINDOWS.map((w) => {
+              const ready = !data || windows.includes(w);
+              return (
+                <button key={w} type="button" className={`seg-btn${onScreen === w ? ' on' : ''}`} aria-pressed={onScreen === w} disabled={!ready}
+                  title={ready ? '' : `The sales of the last ${w} days are not saved yet.`}
+                  onClick={() => setDaysParam(String(w))} data-testid={`lsg-days-${w}`}>
+                  {w} days
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {data && data.days !== data.asked && (
+          <p className="muted sm lsg-note" data-testid="lsg-fallback">
+            The sales of the last {data.asked} days are not saved yet, so this list is sorted by the last {data.days} days.
+            {data.canRefresh ? ' Press “Read the sales again” to save them.' : ' They are read a few times a day.'}
+          </p>
+        )}
+        <div className="lsg-row">
+          <div className="seg" role="group" aria-label="Show">
+            {STATES.map(([k, label]) => (
+              <button key={k || 'all'} type="button" className={`seg-btn${state === k ? ' on' : ''}`} aria-pressed={state === k} onClick={() => setState(k)}>
+                {label}<span className="seg-n">{countOf(k)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="lsg-row">
+          <input className="input lsg-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by the shoe’s name or style code" aria-label="Search by the shoe’s name or style code" />
+          {q && <button type="button" className="btn" onClick={() => setQ('')}>Clear</button>}
+        </div>
+        <div className="lsg-row lsg-foot">
+          <span className="muted sm" data-testid="lsg-updated">
+            {!data ? 'Loading…' : data.at ? `The list was updated ${when(data.at)}.` : 'The list has not been worked out yet.'}
+            {data?.salesAt && data.salesAt !== data.at ? ` The sales were read ${when(data.salesAt)}.` : ''}
+          </span>
+          {data?.canRefresh && (
+            <button type="button" className="btn" disabled={!!reading} onClick={readAgain} data-testid="lsg-refresh">
+              {reading ? 'Reading the sales… about two minutes' : 'Read the sales again'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {error && <p className="error">{error}</p>}
+      {!data && !error && <p className="muted">Loading…</p>}
+      {data && !shown.length && (
+        <div className="card muted" data-testid="lsg-empty">
+          {q ? `No low stock shoe matches “${q}”. Check the name or the style code and search again.`
+            : state ? 'No shoe is in this group right now. Tap “All” to see the whole list.'
+              : !data.at ? 'The low stock list has not been worked out yet. Ask the team to open the Restock page and press Refresh.'
+                : 'No good seller is low or sold out right now.'}
+        </div>
+      )}
+      {data && shown.length > 0 && (
+        <>
+          <p className="muted sm lsg-count" data-testid="lsg-count">{shown.length === 1 ? '1 shoe' : `${shown.length} shoes`}{shown.length !== (n.all || 0) ? ` of ${n.all}` : ''}, the most sold in the last {onScreen} days first.</p>
+          <ul className="lsg-grid" data-testid="lsg-grid">
+            {shown.map((c) => (
+              <li key={c.style} className={`lsg-card lsg-${c.state}`} data-testid="lsg-card" data-style={c.style}>
+                <button type="button" className="lsg-photo" onClick={() => c.image && !broken[c.image] && setZoom(c)} disabled={!c.image || !!broken[c.image]}
+                  aria-label={c.image && !broken[c.image] ? `See the photo of ${c.name || c.style} larger` : `No photo for ${c.name || c.style}`}>
+                  {c.image && !broken[c.image]
+                    ? <img src={c.image} alt="" loading="lazy" onError={() => setBroken((b) => ({ ...b, [c.image]: true }))} />
+                    : <span className="lsg-nophoto">No photo</span>}
+                  <span className="lsg-rank">#{c.rank}</span>
+                </button>
+                <div className="lsg-body">
+                  <span className={`lsg-state lsg-state-${c.state}`}>{c.label}</span>
+                  <span className="lsg-name">{c.name || 'Name not on file'}</span>
+                  <span className="lsg-sku" data-testid="lsg-sku">{c.style}</span>
+                  {c.sizes.length > 0 && (
+                    <span className="lsg-sizes"><span className="muted">Sizes to look for:</span> {c.sizes.join(', ')}</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {zoom && (
+        <div className="lsg-zoom" role="dialog" aria-modal="true" aria-label={`Photo of ${zoom.name || zoom.style}`} onClick={() => setZoom(null)} data-testid="lsg-zoom">
+          <div className="lsg-zoom-box" onClick={(e) => e.stopPropagation()}>
+            <img src={zoom.image} alt={zoom.name || zoom.style} />
+            <div className="lsg-zoom-text">
+              <b>{zoom.name || 'Name not on file'}</b>
+              <span className="lsg-sku">{zoom.style}</span>
+              {zoom.sizes.length > 0 && <span>Sizes to look for: {zoom.sizes.join(', ')}</span>}
+            </div>
+            <button type="button" className="btn primary" onClick={() => setZoom(null)} autoFocus>Close</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The supplier's page. */
+export function RestockGallery({ onHome, onSignOut }) {
+  return (
+    <div className="app">
+      <TopBar title="Low Stock" onHome={onHome} onSignOut={onSignOut} />
+      <RestockGalleryBody />
+    </div>
+  );
+}

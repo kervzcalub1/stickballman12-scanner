@@ -53,6 +53,10 @@ export const PRIVILEGES = [
   // Staff have the page by role; this is the supplier's switch, and it lists on the company's
   // marketplace accounts — so only a real admin grants or removes it (ADMIN_GRANTED_PRIVILEGES).
   { key: 'presell_listings', label: 'Pre-sell Listings' },
+  // The supplier's Low Stock gallery (docs/context/restock.md → "Low Stock gallery for suppliers",
+  // 2026-12-24): the shoes that sell well and are low or sold out, as photo cards, so they know
+  // what to look for in a store. Staff have the Restock page by role; this is the supplier's switch.
+  { key: 'see_restock', label: 'Low Stock gallery' },
   // Store orders (docs/store-orders-plan.md §4.6): Kevin is ph_team and does this on top.
   // Not a buying-request duty — just the same "permission on top of a job" model.
   { key: 'audit_po', label: 'Audit store orders' },
@@ -72,7 +76,7 @@ export const ADMIN_LEVEL_PRIVILEGES = ['manage_access', 'connect_integrations'];
 export const ADMIN_GRANTED_PRIVILEGES = [...ADMIN_LEVEL_PRIVILEGES, 'presell_listings'];
 export const PRIVILEGE_KEYS = PRIVILEGES.map((p) => p.key);
 // What a supplier may hold — everything else is stripped (setUserPrivileges, db:setup).
-export const BUYER_PRIVILEGE_KEYS = ['request_buying', 'log_buys', 'presell_listings'];
+export const BUYER_PRIVILEGE_KEYS = ['request_buying', 'log_buys', 'presell_listings', 'see_restock'];
 
 /**
  * Does this account hold a privilege, RIGHT NOW?

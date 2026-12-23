@@ -9503,7 +9503,7 @@ export async function listUserPrivileges(uid) {
 export async function setUserPrivileges(uid, privileges) {
   const rows = await db()`
     UPDATE users SET privileges = CASE WHEN role = 'supplier'
-        THEN ARRAY(SELECT p FROM unnest(${privileges}::text[]) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings'))
+        THEN ARRAY(SELECT p FROM unnest(${privileges}::text[]) p WHERE p IN ('request_buying', 'log_buys', 'presell_listings', 'see_restock'))
         ELSE array_remove(${privileges}::text[], 'presell_listings') END   -- a supplier's switch: staff have the page by role
      WHERE id = ${uid}
      RETURNING id, username, name, role, privileges`;
@@ -19387,6 +19387,57 @@ export async function readRestockJobs() {
     jobs: await query(`SELECT * FROM restock_rows WHERE ${RESTOCK_JOB} AND NOT covered ORDER BY ${RESTOCK_ORDER}`),
     snapshot: await readNote(query),
   }));
+}
+
+// The gallery's sales by window (restock-windows.js): replaced WHOLE by every read, with the
+// note that says which windows it holds in full — one transaction, so a reader never sees the
+// rows of one read under the note of another.
+export async function saveRestockWindows(rows, note) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('restock_sold_windows_save'))`);
+    await client.query('DELETE FROM restock_sold_windows');
+    for (let i = 0; i < rows.length; i += 500) {
+      await client.query(`
+        INSERT INTO restock_sold_windows (key, d7, d15, d30, d60, d90, computed_at)
+        SELECT x.key, x."7", x."15", x."30", x."60", x."90", $2::timestamptz
+          FROM jsonb_to_recordset($1::jsonb) AS x(key text, "7" int, "15" int, "30" int, "60" int, "90" int)
+        ON CONFLICT (key) DO UPDATE SET d7 = EXCLUDED.d7, d15 = EXCLUDED.d15, d30 = EXCLUDED.d30, d60 = EXCLUDED.d60, d90 = EXCLUDED.d90, computed_at = EXCLUDED.computed_at`,
+      [JSON.stringify(rows.slice(i, i + 500)), note.at]);
+    }
+    await client.query(`
+      INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ('restock_windows_note', $1, 'restock', now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`, [JSON.stringify(note)]);
+    await client.query('COMMIT');
+    return { saved: true };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+// The gallery's read: the jobs, the list's note, the sales by window and THEIR note — one snapshot.
+export async function readRestockGallery() {
+  return restockRead(async (query) => {
+    const jobs = await query(`SELECT * FROM restock_rows WHERE ${RESTOCK_JOB} AND NOT covered ORDER BY ${RESTOCK_ORDER}`);
+    // The plain STOCK photo of each shoe, from our own catalogue (the newest on file for the
+    // style code; a received pair's photo when the catalogue has none). Shopify's picture is
+    // our branded one — harder to match against a shoe on a store shelf.
+    const keys = [...new Set(jobs.flatMap((r) => String(r.codes || '').split('/').concat(String(r.style || '').toUpperCase().replace(/[^A-Z0-9]/g, ''))).filter(Boolean))];
+    const photos = keys.length ? await query(`
+      SELECT DISTINCT ON (k) k, image_url FROM (
+        SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, image_url, 0 AS src, updated_at AS at FROM products WHERE sku IS NOT NULL AND image_url ~* '^https://'
+        UNION ALL
+        SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g'), image_url, 1, created_at FROM items WHERE sku IS NOT NULL AND image_url ~* '^https://'
+      ) x WHERE k = ANY($1::text[]) ORDER BY k, src, at DESC NULLS LAST`, [keys]) : [];
+    return {
+    jobs, photos,
+    snapshot: await readNote(query),
+    windows: await query('SELECT key, d7, d15, d30, d60, d90 FROM restock_sold_windows'),
+    windowsNote: (await query(`SELECT value FROM app_settings WHERE key = 'restock_windows_note'`))[0]?.value || null,
+    };
+  });
 }
 
 export async function listRestockAlerted() {

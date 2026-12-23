@@ -18,6 +18,7 @@ import {
   claimRestockLow, clearRestockLow, logRestockAlerts, listRestockAlertEvents,
 } from './db.js';
 import { shopifyConfigured, shopifySales } from './shopify.js';
+import { runRestockWindows, restockWindowsDue } from './restock-windows.js';
 import { lastShopifyCheck } from './listings-watch.js';
 import { sendToChat, sendToChatLazy, sendChatDocument, sendAndPin } from './telegram.js';
 import { buildRestock, netSupply, needsRestock, restockSettings, exactSettings, soldOutMessage, lowMessage, dailyMessage, styleKey, fastSellerSheets, reportCaption, reportMemo, cleanMemo, alertedToday, introMessage } from '../../src/lib/restock.js';
@@ -487,6 +488,8 @@ export function startRestockWorker() {
       if (r.ok) await restockAlertPass({ dailyHour: dailyListOn() ? dailyHour() : NEVER, lowAlerts: true }).catch((e) => console.error('[restock-worker] alerts:', e.message));
       // The evening report goes out only on a tick whose stock check just succeeded.
       if (r.ok) await restockReportPass({ hour: reportHour() }).catch((e) => console.error('[restock-worker] evening report:', e.message));
+      // The gallery's sales by window: a long read, so only when the saved copy is hours old.
+      if (await restockWindowsDue().catch(() => false)) { const w = await runRestockWindows(); if (w.error) console.error('[restock-worker] sales by window:', w.error); }
     } catch (e) { console.error('[restock-worker]', e.message); } finally { busy = false; }
   };
   setTimeout(tick, 120_000).unref?.();

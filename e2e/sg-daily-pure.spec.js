@@ -175,3 +175,14 @@ test('a size deleted from Shopify after it sold out is still judged from its rec
   const none = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: async () => ({ sg: [A], others: [A, G], ours: [], stock: [], gone: [], log: [], logSince: null }) } });
   expect(none.rows[0]).toMatchObject({ verdict: 'check', after: null, onShopify: false });
 });
+
+test('a listing code used for another shoe or size keeps its two histories apart', async () => {
+  const A = sg('#A', { ordered_at: '2026-12-22T07:49:00Z' });                                   // VN000E8VIZQ 10.5
+  const read = async () => ({ sg: [A], others: [A], ours: [], logSince: '2026-12-01T00:00:00Z',
+    stock: [{ style: 'VN000E8VIZQ', size: '10.5', sku: 'X', qty: 2, status: 'ACTIVE' }],
+    gone: [{ sku: 'X', style_key: 'OLDSHOE1', size: '9' }, { sku: 'X', style_key: 'VN000E8VIZQ', size: '10.5' }],
+    // X was another shoe's size 9 a month ago and went to −3 there; today it is the Vans 10.5, at 2 after the order.
+    log: [{ sku: 'X', location_id: 'L', available: -3, at: '2026-12-22T07:49:05Z', style_key: 'OLDSHOE1', size: '9' }, { sku: 'X', location_id: 'L', available: 2, at: '2026-12-22T07:49:10Z', style_key: 'VN000E8VIZQ', size: '10.5' }] });
+  const out = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read } });
+  expect(out.rows[0]).toMatchObject({ verdict: 'ok', after: 2, now: 2, onShopify: true });      // the −3 was the other shoe's
+});

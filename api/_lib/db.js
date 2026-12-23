@@ -19470,21 +19470,21 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
     const stock = await query(`
       SELECT style, size, sku, qty, status FROM shopify_listing_variants
        WHERE regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g') = ANY($1::text[])`, [styles]);
-    // Sizes DELETED from Shopify since (a sold-out size often is): the listing row is gone, but
-    // the log still says which shoe + size each of its SKUs was.
+    // Every SKU the log holds for these shoes, with the shoe + size it was recorded FOR. That is
+    // how a size DELETED from Shopify since (a sold-out size often is) is still found — its
+    // listing row is gone — and how a SKU later used for another shoe keeps its histories apart.
     const gone = await query(`
-      SELECT DISTINCT sku, style_key, size FROM shopify_stock_log
-       WHERE style_key = ANY($1::text[]) AND sku <> ALL($2::text[])`, [styles, stock.map((s) => s.sku).filter(Boolean)]);
+      SELECT DISTINCT sku, style_key, size FROM shopify_stock_log WHERE style_key = ANY($1::text[])`, [styles]);
     const skus = [...new Set([...stock, ...gone].map((s) => s.sku).filter(Boolean))];
     const log = skus.length ? await query(`
-      SELECT sku, location_id, available, at FROM (
+      SELECT sku, location_id, available, at, style_key, size FROM (
         -- Where each listing + location STOOD before the window (its latest count, however old:
         -- a count that has not changed for a week is still the count) …
-        (SELECT DISTINCT ON (sku, location_id) sku, location_id, available, at, id FROM shopify_stock_log
-          WHERE sku = ANY($1::text[]) AND at < $2::timestamptz - interval '5 minutes' ORDER BY sku, location_id, at DESC, id DESC)
+        (SELECT DISTINCT ON (sku, location_id, style_key, size) sku, location_id, available, at, id, style_key, size FROM shopify_stock_log
+          WHERE sku = ANY($1::text[]) AND at < $2::timestamptz - interval '5 minutes' ORDER BY sku, location_id, style_key, size, at DESC, id DESC)
         UNION ALL
         -- … then every message in the window.
-        SELECT sku, location_id, available, at, id FROM shopify_stock_log
+        SELECT sku, location_id, available, at, id, style_key, size FROM shopify_stock_log
          WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '5 minutes' AND at <= $3::timestamptz + interval '45 minutes'
       ) x ORDER BY at, id`, [skus, from, to]) : [];
     const ours = await query(`

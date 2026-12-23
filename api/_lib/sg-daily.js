@@ -81,7 +81,10 @@ export async function buildSgDaily({ from, to, skip = null, io = { read: readSgD
   const log = new Map();
   for (const [k, st] of stock) {
     if (!st.skus.length) continue;
-    const entries = d.log.filter((e) => st.skus.includes(e.sku)).map((e) => ({ at: e.at, available: e.available, location_id: `${e.sku}|${e.location_id ?? ''}` }))
+    // A count belongs to the shoe + size it was RECORDED for: a SKU used for another shoe or size
+    // later (or earlier) does not lend that one's counts. A row with no shoe on it (the SKU was
+    // unknown to us when it arrived) goes by its SKU alone.
+    const entries = d.log.filter((e) => st.skus.includes(e.sku) && (e.style_key == null || shoeKey(e.style_key, e.size) === k)).map((e) => ({ at: e.at, available: e.available, location_id: `${e.sku}|${e.location_id ?? ''}` }))
       .sort((a, b) => new Date(a.at) - new Date(b.at));
     const series = `size:${k}`;
     log.set(series, totalCounts(entries));

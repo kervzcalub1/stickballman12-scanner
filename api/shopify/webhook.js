@@ -59,7 +59,7 @@ export async function routeShopifyWebhook(topic, body, hook = HOOK) {
     const sku = await hook.shopifySkuForInventoryItem(itemId);
     if (sku) { hook.queuePush([sku]); toEbayQueue(hook, [{ kind: 'sku', key: sku }]); }
     // The count itself, kept (docs/context/sg-daily.md): what a size showed right after an order. Best effort.
-    if (sku && Number.isInteger(body?.available)) { try { Promise.resolve(hook.stockLog?.(sku, itemId, body.available)).catch((e) => console.error('[stock-log]', e.message)); } catch (e) { console.error('[stock-log]', e.message); } }
+    if (sku && Number.isInteger(body?.available)) { try { Promise.resolve(hook.stockLog?.(sku, itemId, body.available, { locationId: body.location_id, at: body.updated_at })).catch((e) => console.error('[stock-log]', e.message)); } catch (e) { console.error('[stock-log]', e.message); } }
     return { pushed: sku || null };
   }
   if (topic === 'products/create' || topic === 'products/update') {

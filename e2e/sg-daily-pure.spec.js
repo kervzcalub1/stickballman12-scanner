@@ -1,11 +1,12 @@
 // Stadium Goods daily check — the rules, with no browser and no database (docs/context/sg-daily.md).
 //   npx playwright test -c playwright.pure.config.js e2e/sg-daily-pure.spec.js
 import { test, expect } from '@playwright/test';
-import { sizeKey, shoeKey, lowestAfter, sgVerdict, sgDailyRows, sgDailySheets, sgDailySummary, verdictLabel, estInput, estInstant, defaultFrom } from '../src/lib/sgDaily.js';
+import { sizeKey, shoeKey, lowestAfter, sgVerdict, sgDailyRows, sgDailySheets, sgDailySummary, verdictLabel, estInput, estInstant, defaultFrom, totalCounts } from '../src/lib/sgDaily.js';
+import { sendSgDaily, OVERLAP_MS } from '../api/_lib/sg-daily.js';
 import { buildXlsxBook } from '../src/lib/xlsx.js';
 
 const T = '2026-12-22T07:49:00Z';                       // Dec 22, 2:49 AM EST
-const sg = (name, more = {}) => ({ name, numbers: ['CK5192995469'], slip_numbers: [], ordered_at: T, cancelled_at: null, lines: [{ style: 'VN000E8VIZQ', size: '10.5', name: 'Vans LX Old Skool 36' }], ...more });
+const sg = (name, more = {}) => ({ platform: 'sg', name, numbers: ['CK5192995469'], slip_numbers: [], ordered_at: T, cancelled_at: null, lines: [{ style: 'VN000E8VIZQ', size: '10.5', name: 'Vans LX Old Skool 36' }], ...more });
 const other = (platform, name, at, more = {}) => ({ platform, name, numbers: [], ordered_at: at, cancelled_at: null, lines: [{ style: 'VN000E8VIZQ', size: '10.5' }], ...more });
 const K = shoeKey('VN000E8VIZQ', '10.5');
 
@@ -35,6 +36,7 @@ test('"right after the order" is the lowest count from one minute before to thir
 test('the verdict: below zero is a hold; zero with rivals and no proof is a check; rivals with a pair shown is shared', () => {
   expect(sgVerdict({ after: -1, now: 3, onShopify: true, othersBefore: 15, othersAll: 15 }).verdict).toBe('hold');
   expect(sgVerdict({ after: null, now: -1, onShopify: true, othersBefore: 0, othersAll: 0 }).verdict).toBe('hold');
+  expect(sgVerdict({ after: 0, now: -1, onShopify: true, othersBefore: 0, othersAll: 0 }).verdict).toBe('ok');     // its own count says it had a pair
   expect(sgVerdict({ after: null, now: 0, onShopify: true, othersBefore: 2, othersAll: 2 }).verdict).toBe('check');
   expect(sgVerdict({ after: null, now: null, onShopify: false, othersBefore: 1, othersAll: 1 }).verdict).toBe('check');
   // Shopify showed 0 right after it: this order took the last pair. That is not a hold and not a check.
@@ -83,4 +85,62 @@ test('the workbook: four sheets, the checklist first, and it builds', () => {
   for (const r of [...sheets[2].rows.flat(), ...sheets[3].rows.map((x) => x[1])]) expect(String(r)).toMatch(/[.:]$|^\d/);   // sentences, or a time
   const file = buildXlsxBook(sheets);
   expect(file.length ?? file.byteLength).toBeGreaterThan(2000);
+});
+
+test('each order gets its OWN count: the order that took the last pair is not held for the next one’s minus one', () => {
+  const A = sg('#A', { ordered_at: '2026-12-22T07:49:00Z' }); const B = sg('#B', { ordered_at: '2026-12-22T07:55:00Z', numbers: ['CK2'] });
+  const log = new Map([['s', [{ at: '2026-12-22T07:49:10Z', available: 0 }, { at: '2026-12-22T07:55:10Z', available: -1 }]]]);
+  const out = sgDailyRows({ sgOrders: [A, B], others: [A, B], stock: new Map([[K, { qty: -1, skus: ['s'] }]]), log });
+  const row = (n) => out.rows.find((r) => r.order === n);
+  expect(row('#A')).toMatchObject({ verdict: 'ok', after: 0 });   // its time ends where #B begins; the size being at −1 NOW is #B's doing
+  expect(row('#B')).toMatchObject({ verdict: 'hold', after: -1 });
+  // With no count recorded at all, "below zero now" is all there is: both are held.
+  const blind = sgDailyRows({ sgOrders: [A, B], others: [A, B], stock: new Map([[K, { qty: -1, skus: ['s'] }]]), log: new Map() });
+  expect(blind.rows.map((r) => r.verdict)).toEqual(['hold', 'hold']);
+  expect(lowestAfter(log.get('s'), A.ordered_at, new Date(B.ordered_at).getTime() - 1)).toBe(0);
+});
+
+test('two orders for one size within the same minute and a count below zero: a count cannot say which, so both are checked by hand', () => {
+  const A = sg('#A', { ordered_at: '2026-12-22T07:49:00Z' }); const G = other('alias', '#G', '2026-12-22T07:49:30Z');
+  const out = sgDailyRows({ sgOrders: [A], others: [A, G], stock: new Map([[K, { qty: 0, skus: ['s'] }]]), log: new Map([['s', [{ at: '2026-12-22T07:49:40Z', available: -1 }]]]) });
+  expect(out.rows[0]).toMatchObject({ verdict: 'check', after: -1 });
+  expect(out.rows[0].why).toContain('another order for this size arrived within the same minute');
+});
+
+test('pairs are counted, not lines; and one shoe with no pair holds the whole order', () => {
+  const two = sg('#T', { lines: [{ style: 'VN000E8VIZQ', size: '10.5', name: 'Vans', qty: 2 }, { style: 'DD1391-100', size: '9', name: 'Dunk' }] });
+  const rival = other('alias', '#G', '2026-12-21T12:00:00Z', { lines: [{ style: 'VN000E8VIZQ', size: '10.5', qty: 3 }] });
+  const out = sgDailyRows({ sgOrders: [two], others: [two, rival], stock: new Map([[K, { qty: 5, skus: ['s'] }], [shoeKey('DD1391-100', '9'), { qty: 4, skus: ['d'] }]]), log: new Map([['s', [{ at: '2026-12-22T07:49:05Z', available: -1 }]]]) });
+  const vans = out.rows.find((r) => r.style === 'VN000E8VIZQ'); const dunk = out.rows.find((r) => r.style === 'DD1391-100');
+  expect(vans).toMatchObject({ verdict: 'hold', qty: 2, others: 3, othersText: '3 GOAT' });
+  expect(vans.why).toContain('This order is for 2 pairs of this size.');
+  expect(dunk.verdict).toBe('hold');
+  expect(dunk.why).toMatch(/^Another shoe on this order has no pair, so the whole order is on hold\./);
+  expect(out.counts.hold).toBe(2);
+  expect(sgDailySheets(out, { from: T, to: T, made: T })[0].rows.find((r) => r[4] === 'VN000E8VIZQ')[5]).toBe('10.5 (2 pairs)');
+});
+
+test('a size’s count is the sum of every location’s latest count', () => {
+  expect(totalCounts([{ at: 'a', available: 3, location_id: 1 }, { at: 'b', available: 2, location_id: 2 }, { at: 'c', available: -1, location_id: 1 }, { at: 'd', available: 0, location_id: 2 }]))
+    .toEqual([{ at: 'a', available: 3 }, { at: 'b', available: 5 }, { at: 'c', available: 1 }, { at: 'd', available: -1 }]);
+  expect(totalCounts([{ at: 'a', available: 1, location_id: null }, { at: 'b', available: -1, location_id: null }]).map((x) => x.available)).toEqual([1, -1]);
+});
+
+test('the daily file reads a little before where the last one ended, and never lists an order twice or loses a late one', async () => {
+  const now = new Date('2026-12-23T12:00:00Z');
+  const last = { to: '2026-12-22T12:00:00Z', seen: [{ name: '#OLD', at: '2026-12-22T11:30:00Z' }] };
+  const reads = []; let remembered = null; let sentTo = null;
+  const io = {
+    settings: async () => ({ on: true, chatId: '-100123456', hour: 7 }), last: async () => last,
+    read: async (q) => { reads.push(q); return { sg: [sg('#OLD', { ordered_at: '2026-12-22T11:30:00Z' }), sg('#LATE', { ordered_at: '2026-12-22T11:58:00Z' }), sg('#NEW', { ordered_at: '2026-12-23T11:00:00Z' })], others: [], stock: [], log: [], ours: [], logSince: null }; },
+    send: async (chat, doc) => { sentTo = [chat, doc.filename, doc.lines[1]]; }, remember: async (v) => { remembered = v; },
+  };
+  const r = await sendSgDaily({ now, io });
+  expect(new Date(reads[0].from).getTime()).toBe(new Date(last.to).getTime() - OVERLAP_MS);     // reads again from two hours before
+  expect(r).toMatchObject({ sent: true, counts: { all: 2 } });                                      // #LATE (heard of after the last file) and #NEW; #OLD was listed already
+  expect(sentTo).toEqual(['-100123456', 'Stadium-Goods-check-2026-12-23-0700-EST.xlsx', 'Orders that came in from 12/22, 7:00 AM EST to 12/23, 7:00 AM EST.']);
+  expect(remembered).toMatchObject({ from: last.to, to: now.toISOString() });
+  expect(remembered.seen.map((x) => x.name)).toEqual(['#NEW']);                                     // only what the next file could read again
+  // No chat saved: nothing is read, built or sent.
+  expect(await sendSgDaily({ now, io: { ...io, settings: async () => ({ on: false, chatId: '', hour: 7 }), read: async () => { throw new Error('must not read'); } } })).toMatchObject({ sent: false });
 });

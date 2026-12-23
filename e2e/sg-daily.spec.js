@@ -107,7 +107,7 @@ test('a stock count from Shopify’s webhook is kept, and only a whole number wi
   await routeShopifyWebhook('inventory_levels/update', { inventory_item_id: 222, available: 5 }, hook);      // no size of ours
   // A failing log never fails the webhook.
   const r = await routeShopifyWebhook('inventory_levels/update', { inventory_item_id: 111, available: 1 }, { ...hook, stockLog: async () => { throw new Error('db down'); } });
-  expect(kept).toEqual([[SKU, 111, -2]]);
+  expect(kept).toEqual([[SKU, 111, -2, { locationId: undefined, at: undefined }]]);
   expect(r).toEqual({ pushed: SKU });
 });
 

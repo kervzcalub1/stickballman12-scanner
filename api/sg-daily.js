@@ -29,7 +29,9 @@ export default async function handler(req, res) {
     if (new Date(to) - new Date(from) > MAX_DAYS * 86_400_000) return send(res, 400, { ok: false, error: `Pick a time of ${MAX_DAYS} days or less.` });
     const data = await buildSgDaily({ from, to });
     const canEdit = isPrivileged(user.role);
-    return send(res, 200, { ok: true, ...data, last, canEdit, ...(canEdit ? { settings: await readSgSettings() } : {}) });
+    const { listed, ...out } = data;
+    const lastOut = last ? { from: last.from, to: last.to, at: last.at, by: last.by, counts: last.counts } : null;
+    return send(res, 200, { ok: true, ...out, last: lastOut, canEdit, ...(canEdit ? { settings: await readSgSettings() } : {}) });
   } catch (e) {
     console.error('[sg-daily]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load the Stadium Goods check.' });

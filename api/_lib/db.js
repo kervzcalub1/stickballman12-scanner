@@ -19421,9 +19421,15 @@ export async function saveRestockWindows(rows, note) {
 const GALLERY_PHOTO_TTL = process.env.E2E_NO_RATE_LIMIT ? 0 : 600_000;
 // ── Stadium Goods daily check (docs/context/sg-daily.md) ──
 /** One stock count Shopify reported for a size (inventory_levels/update), kept as it arrived. */
-export async function logShopifyStock(sku, inventoryItemId, available) {
+export async function logShopifyStock(sku, inventoryItemId, available, { locationId = null, at = null } = {}) {
   if (!sku || !Number.isInteger(available)) return;
-  await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, available) VALUES (${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${available})`;
+  // `at` = when SHOPIFY changed the count (the message's own time), not when it reached us: a
+  // late or out-of-order delivery must not move a count onto another order. A time that cannot
+  // be read, or that is in the future, is replaced by now.
+  const t = at ? new Date(at) : null;
+  const when = t && !Number.isNaN(t.getTime()) && t.getTime() <= Date.now() + 60_000 ? t.toISOString() : new Date().toISOString();
+  await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, location_id, available, at)
+             VALUES (${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz)`;
 }
 export async function pruneShopifyStockLog(days = 45) {
   await pool().query(`DELETE FROM shopify_stock_log WHERE at < now() - make_interval(days => $1)`, [days]);
@@ -19442,19 +19448,20 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
     const keyOf = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const styles = [...new Set(sg.flatMap((o) => (Array.isArray(o.lines) ? o.lines : []).map((l) => keyOf(l.style))).filter(Boolean))];
     if (!styles.length) return { sg, others: [], stock: [], log: [], ours: [], logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
-    // Other platforms: only the orders that name one of those shoes (the size is matched in JS).
+    // EVERY order (Stadium Goods too: two of them can want the same last pair) that names one of
+    // those shoes, from the look-back to the end of the window; the size is matched in JS.
     const others = await query(`
       SELECT o.platform, o.name, o.numbers, o.ordered_at, o.cancelled_at, o.lines FROM shopify_order_index o
-       WHERE o.platform <> 'sg' AND o.ordered_at >= $1::timestamptz - make_interval(days => $2)
+       WHERE o.ordered_at >= $1::timestamptz - make_interval(days => $2) AND o.ordered_at <= $4::timestamptz
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.lines) l WHERE regexp_replace(upper(coalesce(l->>'style', '')), '[^A-Z0-9]', '', 'g') = ANY($3::text[]))
-       ORDER BY o.ordered_at`, [from, lookbackDays, styles]);
+       ORDER BY o.ordered_at`, [from, lookbackDays, styles, to]);
     const stock = await query(`
       SELECT style, size, sku, qty, status FROM shopify_listing_variants
        WHERE regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g') = ANY($1::text[])`, [styles]);
     const skus = [...new Set(stock.map((s) => s.sku).filter(Boolean))];
     const log = skus.length ? await query(`
-      SELECT sku, available, at FROM shopify_stock_log
-       WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '5 minutes' AND at <= $3::timestamptz + interval '45 minutes' ORDER BY at`, [skus, from, to]) : [];
+      SELECT sku, location_id, available, at FROM shopify_stock_log
+       WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '2 days' AND at <= $3::timestamptz + interval '45 minutes' ORDER BY at, id`, [skus, from, to]) : [];
     const ours = await query(`
       SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, size, count(*)::int AS n FROM items
        WHERE sku IS NOT NULL AND status <> ALL($2::text[]) AND regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') = ANY($1::text[])

@@ -24,7 +24,10 @@ Read-only: nothing is changed on Shopify and nothing is sent to Stadium Goods.
 - **`shopify_listing_variants`**: our copy of Shopify's stock per size (`qty`, can be negative).
 - **`shopify_stock_log`** (NEW): every count Shopify reports for a size
   (`inventory_levels/update` → `api/shopify/webhook.js` → `logShopifyStock`), as it arrives:
-  `sku` (the variant's SKU), `available`, `at`. Shopify keeps this history only in its admin
+  `sku` (the variant's SKU), `location_id`, `available`, `at` (= the message's own `updated_at`,
+  Shopify's time, not ours — a late delivery must not move a count onto another order). The count
+  is PER LOCATION: a size's count over time is the sum of each location's latest (`totalCounts`).
+  Shopify keeps this history only in its admin
   pages; our own copy is what lets the server say what a size showed RIGHT AFTER an order.
   Recorded from the deploy onward — an order from before has no number. Kept 45 days.
 - **`items`**: pairs our records hold for the shoe + size (not sold / shipped). A guide only:
@@ -36,21 +39,28 @@ Read-only: nothing is changed on Shopify and nothing is sent to Stadium Goods.
 ## Two windows (they are different things)
 1. **Which Stadium Goods orders are in the file**: `from` → `to`. The daily file runs from where
    the LAST file ended (`app_settings.sg_daily_last.to`) to the moment it is made, so no order
-   is skipped or listed twice whatever time the pulling stopped. With no earlier file: from
+   is skipped or listed twice whatever time the pulling stopped. It READS from 2 hours before
+   that (`OVERLAP_MS`) and leaves out the orders the last file listed (`sg_daily_last.seen`):
+   our order copy runs up to 5 minutes behind Shopify, and an order heard of after a file was
+   made would otherwise fall between two files. With no earlier file: from
    3:00 PM EST the day before (`defaultFrom`). The page takes any From / To (EST wall-clock
    values, `estInstant` / `estInput`; at most 14 days).
 2. **How far back other platforms are looked at**: 7 days before each Stadium Goods order
-   (`LOOKBACK_DAYS`), up to the moment the file is made. Cancelled orders are left out.
+   (`LOOKBACK_DAYS`), up to the end of the window (`to`). Cancelled orders are left out.
    (Proposed by the earlier session, never confirmed by the owner — one constant.)
 
 ## The verdict (`sgVerdict`) — one per Stadium Goods order line
 | Verdict | When |
 |---|---|
-| **Hold. Do not pack.** | Shopify's count for the size went **below zero right after the order** (lowest logged count from 1 minute before to 30 minutes after it — `lowestAfter`; II puts stock back within minutes, so "now" alone hides it), or is below zero now. |
-| **Check by hand before packing.** | No logged count around the order, the size is at zero or gone from Shopify now, AND another platform sold it BEFORE this order arrived. Nothing proves a pair. |
+| **Hold. Do not pack.** | Shopify's count for the size went **below zero right after the order** (lowest logged count from 1 minute before to 30 minutes after it, **or until the next order for the same size** — `lowestAfter`; II puts stock back within minutes, so "now" alone hides it). With NO count recorded for the order: the size is below zero now. An order whose own count was zero or more is never held for a later order's shortage. |
+| **Check by hand before packing.** | The count went below zero while ANOTHER order for the size arrived within the same minute (`CLOSE_MS`: one of them has no pair, a count cannot say which). Or: no logged count, the size is at zero or gone from Shopify now, AND another platform sold it BEFORE this order arrived. |
 | **OK to pack. Other platforms sold this size too.** | Other platforms sold it in the look-back and nothing above applies (a logged 0 right after = this order took the last pair). |
 | **OK to pack.** | Nobody else sold the size in the look-back. |
 | Cancelled on Shopify. Do not pack. | `cancelled_at` is set. |
+
+**Pairs, not lines**: a line for 2 pairs counts 2 (`lines[].qty`, saved by the order index only
+when above 1, from 2026-12-24 on; older rows count 1). **An order is packed whole**: one shoe on
+hold holds every shoe on that order. Two live listings of one size are one stock (counts added).
 
 A "Hold" is certain. An "OK" means nothing we can see says otherwise — the file cannot know
 whether a GOAT / StockX order was already packed or whether the pair is on the shelf.
@@ -60,7 +70,8 @@ logged 0 right after the order reads "OK … shared".
 
 ## The file (`sgDailySheets` → `buildXlsxBook`)
 `Stadium-Goods-check-YYYY-MM-DD-HHmm-EST.xlsx`, four sheets: **Stadium Goods orders** (verdict
-coloured, holds first: order + marketplace number, slip number, shoe, style code, size, arrived,
+coloured, holds first, in the report layout of `src/lib/xlsx.js` — a title with the window and the
+summary, borders, a wrapped header, a red / amber tint across hold / check rows, landscape print: order + marketplace number, slip number, shoe, style code, size, arrived,
 same shoe + size on other platforms, Shopify right after the order, Shopify now, pairs on our
 records, why) · **Other platform orders** (each matching order, before / after) · **What each
 verdict means** (and what to do) · **About** (the window, the counts, what each column is, what

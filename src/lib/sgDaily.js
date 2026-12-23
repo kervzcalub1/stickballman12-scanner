@@ -18,6 +18,8 @@ export const LOOKBACK_DAYS = 7;
 // always arrive in order, and II puts stock back within minutes).
 export const AFTER_MS = 30 * 60_000;
 export const BEFORE_MS = 60_000;
+// Two orders for one size closer together than this cannot be told apart by a stock count.
+export const CLOSE_MS = 60_000;
 export const PLATFORM_NAME = { sg: 'Stadium Goods', alias: 'GOAT', stockx: 'StockX', temu: 'Temu', kc: 'Kicks Crew', ebay: 'eBay', shein: 'SHEIN', tiktok: 'TikTok', poizon: 'POIZON' };
 export const platformName = (p) => PLATFORM_NAME[p] || String(p || 'Other');
 
@@ -68,15 +70,17 @@ const pairs = (n) => `${n} pair${n === 1 ? '' : 's'}`;
 /**
  * The lowest count Shopify reported for a size right after an order came in, or null when our
  * server heard no stock change for it in that time (nothing recorded yet, or the size was
- * deleted). `log` = [{ at, available }] for that size, any order.
+ * deleted). `log` = [{ at, available }] for that size, any order. `until` (ms) ends the time
+ * early: the next order for the same size has its own count, and must not lend it to this one.
  */
-export function lowestAfter(log, orderedAt) {
+export function lowestAfter(log, orderedAt, until = Infinity) {
   const t = new Date(orderedAt).getTime();
   if (!Number.isFinite(t)) return null;
+  const end = Math.min(t + AFTER_MS, until);
   let low = null;
   for (const e of log || []) {
     const at = new Date(e.at).getTime();
-    if (!(at >= t - BEFORE_MS && at <= t + AFTER_MS)) continue;
+    if (!(at >= t - BEFORE_MS && at <= end)) continue;
     const n = Number(e.available);
     if (Number.isFinite(n) && (low == null || n < low)) low = n;
   }
@@ -86,38 +90,47 @@ export function lowestAfter(log, orderedAt) {
 /**
  * One verdict for one Stadium Goods order line.
  *   hold   — Shopify's count for the size went below zero when the order came in (the same rule
- *            the hand check uses), or is below zero now: there is no pair for this order.
- *   check  — nothing proves it either way, and it looks doubtful: the size is at zero or gone
- *            from Shopify now, and another platform sold it BEFORE this order arrived.
+ *            the hand check uses); or, with no count recorded for this order, it is below zero now.
+ *   check  — nothing proves it either way, and it looks doubtful: the count went below zero
+ *            while ANOTHER order for the size arrived within the same minute (one of them has
+ *            no pair, and a count cannot say which); or the size is at zero or gone from
+ *            Shopify now and another platform sold it BEFORE this order arrived.
  *   shared — other platforms sold this size in the look-back, and Shopify still shows a pair.
  *   ok     — nobody else sold this size in the look-back.
+ * `close` = other orders for the size within a minute of this one; `qty` = pairs on this line.
  */
-export function sgVerdict({ after, now, onShopify, othersBefore, othersAll }) {
-  if (after != null && after < 0) return { verdict: 'hold', why: `Shopify’s count for this size went to ${after} when this order came in, so there is no pair for it.` };
-  if (now != null && now < 0) return { verdict: 'hold', why: `Shopify’s count for this size is ${now} now, so more pairs are sold than we have.` };
-  if (othersBefore > 0 && (!onShopify || now === 0) && after == null) {
-    return { verdict: 'check', why: `${!onShopify ? 'This size is no longer on Shopify' : 'This size is at zero on Shopify'}, and ${pairs(othersBefore)} sold on other platforms before this order arrived. Check that a pair is still free.` };
+export function sgVerdict({ after, now, onShopify, othersBefore, othersAll, close = 0, qty = 1 }) {
+  const many = qty > 1 ? ` This order is for ${qty} pairs of this size.` : '';
+  if (after != null && after < 0 && close > 0) {
+    return { verdict: 'check', why: `Shopify’s count for this size went to ${after}, and ${close === 1 ? 'another order' : `${close} other orders`} for this size arrived within the same minute. At least one of these orders has no pair. Check which one before packing.${many}` };
   }
-  if (othersAll > 0) return { verdict: 'shared', why: `${pairs(othersAll)} of this size sold on other platforms in the last ${LOOKBACK_DAYS} days. Shopify ${after != null ? `showed ${after} right after this order` : now != null ? `shows ${now} now` : 'has no count for it'}.` };
-  return { verdict: 'ok', why: `No other platform sold this size in the last ${LOOKBACK_DAYS} days.` };
+  if (after != null && after < 0) return { verdict: 'hold', why: `Shopify’s count for this size went to ${after} when this order came in, so there is no pair for it.${many}` };
+  // Below zero NOW holds an order only when we have no count of its own: an order whose own
+  // count was zero or more had its pair, and a later order is the one that went short.
+  if (after == null && now != null && now < 0) return { verdict: 'hold', why: `Shopify’s count for this size is ${now} now, so more pairs are sold than we have.${many}` };
+  if (othersBefore > 0 && (!onShopify || now === 0) && after == null) {
+    return { verdict: 'check', why: `${!onShopify ? 'This size is no longer on Shopify' : 'This size is at zero on Shopify'}, and ${pairs(othersBefore)} sold on other platforms before this order arrived. Check that a pair is still free.${many}` };
+  }
+  if (othersAll > 0) return { verdict: 'shared', why: `${pairs(othersAll)} of this size sold on other platforms in the last ${LOOKBACK_DAYS} days. Shopify ${after != null ? `showed ${after} right after this order` : now != null ? `shows ${now} now` : 'has no count for it'}.${many}` };
+  return { verdict: 'ok', why: `No other platform sold this size in the last ${LOOKBACK_DAYS} days.${many}` };
 }
 
 /**
- * The checklist. `sgOrders` = the Stadium Goods orders of the window; `others` = every order of
- * another platform from the look-back up to now ({ platform, name, numbers, ordered_at,
- * cancelled_at, lines }); `stock` = Map(shoeKey → { qty, sku }) from our copy of Shopify;
- * `log` = Map(sku → [{ at, available }]); `ours` = Map(shoeKey → pairs on our records).
- * → { rows, matches, counts }.
+ * The checklist. `sgOrders` = the Stadium Goods orders of the window; `others` = EVERY order
+ * (any platform, Stadium Goods too) from the look-back to the end of the window ({ platform,
+ * name, numbers, ordered_at, cancelled_at, lines }); `stock` = Map(shoeKey → { qty, skus })
+ * from our copy of Shopify; `log` = Map(sku → [{ at, available }]) — the size's TOTAL count
+ * over time; `ours` = Map(shoeKey → pairs on our records). → { rows, matches, counts }.
  */
 export function sgDailyRows({ sgOrders = [], others = [], stock = new Map(), log = new Map(), ours = new Map(), lookbackDays = LOOKBACK_DAYS } = {}) {
   const byShoe = new Map();
   for (const o of others) {
-    if (o.cancelled_at || o.platform === SG_PLATFORM) continue;
+    if (o.cancelled_at) continue;
     for (const l of o.lines || []) {
-      const k = shoeKey(l.style, l.size);
       if (!styleKey(l.style)) continue;
+      const k = shoeKey(l.style, l.size);
       if (!byShoe.has(k)) byShoe.set(k, []);
-      byShoe.get(k).push({ platform: o.platform, name: o.name || '', numbers: o.numbers || [], at: o.ordered_at });
+      byShoe.get(k).push({ platform: o.platform, name: o.name || '', numbers: o.numbers || [], at: o.ordered_at, t: new Date(o.ordered_at).getTime(), qty: Number(l.qty) > 1 ? Number(l.qty) : 1 });
     }
   }
   const rows = []; const matches = [];
@@ -126,32 +139,58 @@ export function sgDailyRows({ sgOrders = [], others = [], stock = new Map(), log
     const from = t - lookbackDays * 86_400_000;
     for (const l of o.lines || []) {
       const k = shoeKey(l.style, l.size);
-      const rivals = (styleKey(l.style) ? byShoe.get(k) || [] : []).filter((x) => new Date(x.at).getTime() >= from)
-        .sort((a, b) => new Date(a.at) - new Date(b.at));
-      const before = rivals.filter((x) => new Date(x.at).getTime() <= t);
+      const qty = Number(l.qty) > 1 ? Number(l.qty) : 1;
+      // Everyone else's orders for this shoe + size (this order itself left out).
+      const same = (styleKey(l.style) ? byShoe.get(k) || [] : []).filter((x) => !(x.name === (o.name || '') && x.t === t) && x.t >= from).sort((a, b) => a.t - b.t);
+      const rivals = same.filter((x) => x.platform !== SG_PLATFORM);
+      const before = rivals.filter((x) => x.t <= t);
+      const close = same.filter((x) => Math.abs(x.t - t) <= CLOSE_MS).length;
+      // This order's count ends where the next order for the size begins.
+      const next = same.find((x) => x.t > t + CLOSE_MS);
       const s = stock.get(k) || null;
-      const after = s ? lowestAfter(log.get(s.sku), o.ordered_at) : null;
-      const now = s && Number.isFinite(Number(s.qty)) && s.qty != null ? Number(s.qty) : null;
+      const entries = s ? (s.skus || (s.sku ? [s.sku] : [])).flatMap((sku) => log.get(sku) || []) : [];
+      const after = lowestAfter(entries, o.ordered_at, next ? next.t - 1 : Infinity);
+      const now = s && s.qty != null && Number.isFinite(Number(s.qty)) ? Number(s.qty) : null;
+      const sum = (a) => a.reduce((n, x) => n + x.qty, 0);
       const v = o.cancelled_at
         ? { verdict: 'ok', why: 'This order is cancelled on Shopify. Do not pack it.' }
-        : sgVerdict({ after, now, onShopify: !!s, othersBefore: before.length, othersAll: rivals.length });
+        : sgVerdict({ after, now, onShopify: !!s, othersBefore: sum(before), othersAll: sum(rivals), close, qty });
       const count = {};
-      for (const x of rivals) count[x.platform] = (count[x.platform] || 0) + 1;
+      for (const x of rivals) count[x.platform] = (count[x.platform] || 0) + x.qty;
       const row = {
         order: o.name || '', number: (o.numbers || [])[0] || '', slip: (o.slip_numbers || [])[0] || '', at: o.ordered_at, cancelled: !!o.cancelled_at,
-        name: l.name || l.title || '', style: l.style || '', size: l.size || '',
+        name: l.name || l.title || '', style: l.style || '', size: l.size || '', qty,
         after, now, onShopify: !!s, ours: ours.get(k) ?? null,
-        others: rivals.length, othersBefore: before.length,
+        others: sum(rivals), othersBefore: sum(before),
         othersText: Object.entries(count).sort((a, b) => b[1] - a[1]).map(([p, n]) => `${n} ${platformName(p)}`).join(', '),
         verdict: o.cancelled_at ? 'cancelled' : v.verdict, why: v.why,
       };
       rows.push(row);
-      for (const x of rivals) matches.push({ sgOrder: row.order, name: row.name, style: row.style, size: row.size, platform: x.platform, order: x.name, number: x.numbers[0] || '', at: x.at, before: new Date(x.at).getTime() <= t });
+      for (const x of rivals) matches.push({ sgOrder: row.order, name: row.name, style: row.style, size: row.size, platform: x.platform, order: x.name, number: x.numbers[0] || '', at: x.at, before: x.t <= t });
     }
+  }
+  // An order is packed whole: one shoe with no pair holds every shoe on that order.
+  const held = new Set(rows.filter((r) => r.verdict === 'hold').map((r) => r.order));
+  for (const r of rows) {
+    if (r.verdict !== 'hold' && r.verdict !== 'cancelled' && held.has(r.order)) { r.verdict = 'hold'; r.why = `Another shoe on this order has no pair, so the whole order is on hold. For this shoe: ${r.why}`; }
   }
   rows.sort((a, b) => (RANK[a.verdict] ?? 4) - (RANK[b.verdict] ?? 4) || new Date(a.at) - new Date(b.at));
   const n = (v) => rows.filter((r) => r.verdict === v).length;
   return { rows, matches, counts: { all: rows.length, hold: n('hold'), check: n('check'), shared: n('shared'), ok: n('ok'), cancelled: n('cancelled') } };
+}
+
+/**
+ * A size's TOTAL count over time, from the per-location counts Shopify sends: at each message,
+ * the sum of every location's latest count. `entries` = [{ at, available, location_id }] in
+ * time order. One location = the counts as they came.
+ */
+export function totalCounts(entries) {
+  const lastAt = new Map(); const out = [];
+  for (const e of entries || []) {
+    lastAt.set(e.location_id == null ? '' : String(e.location_id), Number(e.available) || 0);
+    out.push({ at: e.at, available: [...lastAt.values()].reduce((a, b) => a + b, 0) });
+  }
+  return out;
 }
 
 export const verdictLabel = (r) => (r.verdict === 'cancelled' ? 'Cancelled on Shopify. Do not pack.' : VERDICT[r.verdict] || r.verdict);
@@ -161,7 +200,7 @@ const toneOf = (r) => (r.verdict === 'cancelled' ? 'muted' : VERDICT_TONE[r.verd
 export function sgDailySheets({ rows, matches, counts }, { from, to, made, logSince = null, lookbackDays = LOOKBACK_DAYS } = {}) {
   const orderCell = (r) => `${r.order}${r.number ? ` (${r.number})` : ''}`;
   const check = rows.map((r) => Object.assign([
-    verdictLabel(r), orderCell(r), r.slip, String(r.name || '').replace(/\s+/g, ' ').trim(), r.style, r.size, est(r.at),
+    verdictLabel(r), orderCell(r), r.slip, String(r.name || '').replace(/\s+/g, ' ').trim(), r.style, r.qty > 1 ? `${r.size} (${r.qty} pairs)` : r.size, est(r.at),
     r.othersText || 'None', r.after, r.now == null ? (r.onShopify ? null : 'Not on Shopify') : r.now, r.ours, r.why,
   ], { tone: toneOf(r) }));
   const guide = [
@@ -175,24 +214,29 @@ export function sgDailySheets({ rows, matches, counts }, { from, to, made, logSi
     ['Made', est(made)],
     ['Stadium Goods orders from', est(from)],
     ['Until', est(to)],
-    ['Other platforms looked at', `Every GOAT, StockX and other order for the same shoe and size from ${lookbackDays} days before each Stadium Goods order until this file was made. Cancelled orders are left out.`],
+    ['Other platforms looked at', `Every GOAT, StockX and other order for the same shoe and size from ${lookbackDays} days before each Stadium Goods order until the end of this file’s time. Cancelled orders are left out.`],
     ['Orders in this file', `${counts.all}: ${counts.hold} to hold, ${counts.check} to check by hand, ${counts.shared} shared with other platforms, ${counts.ok} with no other sale${counts.cancelled ? `, ${counts.cancelled} cancelled` : ''}.`],
-    ['Shopify right after the order', logSince ? `The lowest count Shopify reported for the size from one minute before the order to 30 minutes after it. Our server has recorded these counts since ${est(logSince)}; an order from before that has no number here.` : 'Our server has not recorded any stock count yet, so this column is empty.'],
+    ['Shopify right after the order', logSince ? `The lowest count Shopify reported for the size from one minute before the order to 30 minutes after it, or until the next order for the same size. Our server has recorded these counts since ${est(logSince)}; an order from before that has no number here.` : 'Our server has not recorded any stock count yet, so this column is empty.'],
     ['Shopify now', 'The count for the size in our copy of Shopify when this file was made. Intelligent Inventory can put stock back within minutes, so a number above zero does not prove the order had a pair.'],
     ['Pairs on our records', 'Pairs of this shoe and size that our system holds and has not marked sold or shipped. GOAT and StockX orders are never marked packed in Shopify, so this is a guide, not a count of free pairs.'],
     ['What this file cannot know', 'Whether a GOAT or StockX order was already packed, and whether the pair is on the shelf. A “Hold” is certain. An “OK” means nothing we can see says otherwise.'],
   ];
   return [
-    { sheetName: 'Stadium Goods orders', header: 'fill',
-      columns: [{ label: 'Verdict', tone: (x) => x.tone, maxWidth: 44 }, { label: 'Stadium Goods order', maxWidth: 30 }, { label: 'Slip number', maxWidth: 16 }, { label: 'Shoe', maxWidth: 46 }, { label: 'Style code', maxWidth: 16 }, { label: 'Size', maxWidth: 8 },
-        { label: 'Arrived on Shopify', maxWidth: 24 }, { label: 'Same shoe and size on other platforms', maxWidth: 34 }, { label: 'Shopify right after the order', type: 'int' }, { label: 'Shopify now' }, { label: 'Pairs on our records', type: 'int' }, { label: 'Why', maxWidth: 80, wrap: true }],
+    { sheetName: 'Stadium Goods orders', header: 'fill', layout: 'report',
+      title: 'Stadium Goods check',
+      subtitle: [`Stadium Goods orders that came in from ${est(from)} to ${est(to)}.`, sgDailySummary(counts), 'A row in red is a hold: do not pack that order. A row in amber must be checked by hand before it is packed.'],
+      rowTone: (x) => (x.tone === 'bad' || x.tone === 'warn' ? x.tone : null),
+      columns: [{ label: 'Verdict', tone: (x) => x.tone, maxWidth: 26 }, { label: 'Stadium Goods order', maxWidth: 28 }, { label: 'Slip number', maxWidth: 16 }, { label: 'Shoe', maxWidth: 40, wrap: true }, { label: 'Style code', maxWidth: 16 }, { label: 'Size', maxWidth: 8 },
+        { label: 'Arrived on Shopify', maxWidth: 20 }, { label: 'Same shoe and size on other platforms', maxWidth: 22, wrap: true }, { label: 'Shopify right after the order', type: 'int', maxWidth: 12 }, { label: 'Shopify now', maxWidth: 12 }, { label: 'Pairs on our records', type: 'int', maxWidth: 12 }, { label: 'Why', maxWidth: 64, wrap: true }],
       rows: check },
-    { sheetName: 'Other platform orders', header: 'fill',
+    { sheetName: 'Other platform orders', header: 'fill', layout: 'report',
+      title: 'Orders from other platforms for the same shoe and size',
+      subtitle: ['Each line is one GOAT, StockX or other order that shares a shoe and size with the Stadium Goods order named in the first column.'],
       columns: [{ label: 'Stadium Goods order', maxWidth: 18 }, { label: 'Shoe', maxWidth: 46 }, { label: 'Style code', maxWidth: 16 }, { label: 'Size', maxWidth: 8 }, { label: 'Platform', maxWidth: 14 }, { label: 'Order', maxWidth: 22 }, { label: 'Platform’s number', maxWidth: 24 }, { label: 'Ordered', maxWidth: 24 }, { label: 'Before or after the Stadium Goods order', maxWidth: 34 }],
       rows: matches.map((m) => [m.sgOrder, String(m.name || '').replace(/\s+/g, ' ').trim(), m.style, m.size, platformName(m.platform), m.order, m.number, est(m.at), m.before ? 'Before it' : 'After it']) },
-    { sheetName: 'What each verdict means', header: 'fill',
+    { sheetName: 'What each verdict means', header: 'fill', layout: 'report',
       columns: [{ label: 'Verdict', tone: (x) => x.tone, maxWidth: 44 }, { label: 'What it means', maxWidth: 70, wrap: true }, { label: 'What to do', maxWidth: 60, wrap: true }], rows: guide },
-    { sheetName: 'About', header: 'fill', columns: [{ label: 'About this file', maxWidth: 32 }, { label: '', maxWidth: 110, wrap: true }], rows: about },
+    { sheetName: 'About', header: 'fill', layout: 'report', columns: [{ label: 'About this file', maxWidth: 32 }, { label: '', maxWidth: 110, wrap: true }], rows: about },
   ];
 }
 

@@ -96,7 +96,8 @@ export function orderIndexRow(node) {
       .replace(/\s*\(([^()]*)\)\s*$/, (m, inner) => (numberKey(inner).includes(sk) ? '' : m))
       .replace(/\s*[-–]\s*([A-Z0-9-]+)\s*$/i, (m, code) => (numberKey(code) === sk ? '' : m))
       .trim();
-    return { style: style || null, size: l.variantTitle || null, name: nameOnly || title || null, title: title || null };
+    // `qty` only when the line is for more than one pair (sg-daily.md counts pairs, not lines).
+    return { style: style || null, size: l.variantTitle || null, name: nameOnly || title || null, title: title || null, ...(Number(l.quantity) > 1 ? { qty: Number(l.quantity) } : {}) };
   });
   return {
     shopify_order_id: String(node.id || '').split('/').pop(),

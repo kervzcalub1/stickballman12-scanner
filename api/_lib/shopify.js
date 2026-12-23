@@ -1143,7 +1143,7 @@ const ORDERS_INDEX = `query OrdersIndex($q: String!, $after: String) {
       app { name }
       channelInformation { channelDefinition { channelName } }
       customAttributes { key value }
-      lineItems(first: 5) { edges { node { title variantTitle sku customAttributes { key value } } } }
+      lineItems(first: 5) { edges { node { title quantity variantTitle sku customAttributes { key value } } } }
       fulfillments(first: 5) { trackingInfo { number company } }
     } }
   }
@@ -1168,7 +1168,7 @@ const ORDERS_INDEX_BY_IDS = `query OrdersIndexByIds($ids: [ID!]!) {
     app { name }
     channelInformation { channelDefinition { channelName } }
     customAttributes { key value }
-    lineItems(first: 5) { edges { node { title variantTitle sku customAttributes { key value } } } }
+    lineItems(first: 5) { edges { node { title quantity variantTitle sku customAttributes { key value } } } }
     fulfillments(first: 5) { trackingInfo { number company } }
   } }
 }`;

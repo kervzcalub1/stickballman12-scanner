@@ -10,7 +10,7 @@
 // where the last one ended, so no order is skipped or listed twice.
 import { getSetting, getSettingRow, setSetting, setSettingIf, readSgDaily, pruneShopifyStockLog } from './db.js';
 import { sendChatDocument } from './telegram.js';
-import { sgDailyRows, sgDailySheets, sgDailySummary, shoeKey, defaultFrom, estInput, LOOKBACK_DAYS } from '../../src/lib/sgDaily.js';
+import { sgDailyRows, sgDailySheets, sgDailySummary, shoeKey, defaultFrom, estInput, totalCounts, LOOKBACK_DAYS } from '../../src/lib/sgDaily.js';
 import { buildXlsxBook, XLSX_MIME } from '../../src/lib/xlsx.js';
 import { estToday, PH_DATETIME } from '../../src/lib/format.js';
 
@@ -18,6 +18,8 @@ export const SETTINGS_KEY = 'sg_daily';
 export const LAST_KEY = 'sg_daily_last';
 const DAY_KEY = 'sg_daily_day';
 const DEFAULTS = { on: false, chatId: '', hour: 7 };
+// How far before the last file's end the next one reads again (see sendSgDaily).
+export const OVERLAP_MS = 2 * 3600_000;
 
 export async function readSgSettings() {
   let s = {};
@@ -47,21 +49,32 @@ export async function readSgLast() {
   try { const l = JSON.parse((await getSetting(LAST_KEY)) || 'null'); return l && l.to ? l : null; } catch { return null; }
 }
 
-/** The checklist for a window. `from` / `to` are instants (ISO). */
-export async function buildSgDaily({ from, to, io = { read: readSgDaily } }) {
+/**
+ * The checklist for a window. `from` / `to` are instants (ISO). `skip` = Stadium Goods order
+ * names an earlier file already listed (the daily file reads a little before where the last
+ * one ended, so an order our copy heard of late is not lost — and is not listed twice).
+ */
+export async function buildSgDaily({ from, to, skip = null, io = { read: readSgDaily } }) {
   const d = await io.read({ from, to, lookbackDays: LOOKBACK_DAYS });
-  // One count per shoe + size: an active listing before an archived one, then the larger count.
+  // One count per shoe + size. Two live listings of one size (it happens) are ONE stock to us:
+  // their counts are added and both their histories are read. Archived listings only count when
+  // nothing is live.
   const stock = new Map();
-  for (const v of [...d.stock].sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1) || (b.qty ?? -1e9) - (a.qty ?? -1e9))) {
+  const live = d.stock.filter((v) => v.status === 'ACTIVE');
+  for (const v of (live.length ? d.stock.filter((x) => x.status === 'ACTIVE' || !live.some((a) => shoeKey(a.style, a.size) === shoeKey(x.style, x.size))) : d.stock)) {
     const k = shoeKey(v.style, v.size);
-    if (!stock.has(k)) stock.set(k, { qty: v.qty, sku: v.sku });
+    const cur = stock.get(k);
+    if (!cur) stock.set(k, { qty: v.qty, skus: v.sku ? [v.sku] : [] });
+    else { cur.qty = cur.qty == null && v.qty == null ? null : (cur.qty || 0) + (v.qty || 0); if (v.sku && !cur.skus.includes(v.sku)) cur.skus.push(v.sku); }
   }
-  const log = new Map();
-  for (const e of d.log) { if (!log.has(e.sku)) log.set(e.sku, []); log.get(e.sku).push({ at: e.at, available: e.available }); }
+  const bySku = new Map();
+  for (const e of d.log) { if (!bySku.has(e.sku)) bySku.set(e.sku, []); bySku.get(e.sku).push(e); }
+  const log = new Map([...bySku].map(([sku, entries]) => [sku, totalCounts(entries)]));
   const ours = new Map();
   for (const r of d.ours) { const k = shoeKey(r.k, r.size); ours.set(k, (ours.get(k) || 0) + r.n); }
-  const out = sgDailyRows({ sgOrders: d.sg, others: d.others, stock, log, ours });
-  return { ...out, from, to, logSince: d.logSince || null };
+  const sgOrders = skip ? d.sg.filter((o) => !skip.has(o.name)) : d.sg;
+  const out = sgDailyRows({ sgOrders, others: d.others, stock, log, ours });
+  return { ...out, from, to, logSince: d.logSince || null, listed: sgOrders.map((o) => ({ name: o.name, at: o.ordered_at })) };
 }
 
 export const sgFileName = (to) => `Stadium-Goods-check-${estInput(to).replace('T', '-').replace(':', '')}-EST.xlsx`;
@@ -75,18 +88,28 @@ export async function sendSgDaily({ now = new Date(), by = 'auto', io = {} } = {
   const settings = await (io.settings || readSgSettings)();
   if (!settings.chatId) return { sent: false, why: 'No Telegram chat is saved for the Stadium Goods file.' };
   const last = await (io.last || readSgLast)();
-  const from = last?.to || defaultFrom(now);
   const to = now.toISOString();
-  const data = await buildSgDaily({ from, to, io: io.read ? { read: io.read } : undefined });
+  // Where the last file ended — read again from OVERLAP before that, less the orders it listed:
+  // our copy of the orders runs up to five minutes behind Shopify, and an order that reached it
+  // after the last file was made would otherwise fall between two files.
+  const start = last?.to || defaultFrom(now);
+  const from = last?.to ? new Date(new Date(last.to).getTime() - OVERLAP_MS).toISOString() : start;
+  const skip = new Set((last?.seen || []).map((x) => x.name));
+  const data = await buildSgDaily({ from, to, skip, io: io.read ? { read: io.read } : undefined });
+  data.from = start;                                   // what the file says it covers
   const lines = [
     { b: 'Stadium Goods check' },
-    `Orders that came in from ${when(from)} to ${when(to)}.`,
+    `Orders that came in from ${when(start)} to ${when(to)}.`,
     sgDailySummary(data.counts),
     ...(data.counts.hold ? ['Take the HOLD orders out of the batch before the labels go to the warehouse.'] : []),
   ];
   await (io.send || sendChatDocument)(settings.chatId, { lines, filename: sgFileName(to), content: sgWorkbook(data, to), type: XLSX_MIME });
-  await (io.remember || ((v) => setSetting(LAST_KEY, JSON.stringify(v), by)))({ from, to, at: to, by, counts: data.counts });
-  return { sent: true, counts: data.counts, from, to };
+  // Remembered for the next file: every order listed in this one or the last that is young
+  // enough to be read again.
+  const young = (x) => new Date(x.at).getTime() >= now.getTime() - OVERLAP_MS;
+  const seen = [...(last?.seen || []).filter(young), ...data.listed.filter(young)];
+  await (io.remember || ((v) => setSetting(LAST_KEY, JSON.stringify(v), by)))({ from: start, to, at: to, by, counts: data.counts, seen });
+  return { sent: true, counts: data.counts, from: start, to };
 }
 
 // ── The worker ──

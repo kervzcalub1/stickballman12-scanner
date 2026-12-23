@@ -4682,6 +4682,8 @@ await sql(`
     at                TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
 await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_sku_at ON shopify_stock_log (sku, at)`);
+// The count is PER LOCATION (Shopify sends one message per location): the size's count is the sum of each location's latest.
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS location_id TEXT`);
 
 // Costs from the stores' emails (docs/context/costs.md → "Fill from emails", 2026-11-25).
 // A run looks every parcel's tracking number up in the order mailbox, reads what each pair

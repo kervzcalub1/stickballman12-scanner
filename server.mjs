@@ -209,6 +209,12 @@ import('./api/_lib/waitlist-worker.js')
   .then((m) => m.startWaitlistWorker())
   .catch((e) => console.error('[waitlist-worker] failed to start:', e.message));
 
+// Stadium Goods daily check — the Excel file of Stadium Goods orders that share a shoe + size
+// with other platforms (docs/context/sg-daily.md). Production only by default.
+import('./api/_lib/sg-daily.js')
+  .then((m) => m.startSgDailyWorker())
+  .catch((e) => console.error('[sg-daily-worker] failed to start:', e.message));
+
 // Restock — which good sellers are low or sold out, and the Telegram group that is told
 // (docs/context/restock.md). Production only by default.
 import('./api/_lib/restock.js')

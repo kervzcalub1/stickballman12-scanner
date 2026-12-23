@@ -38,6 +38,7 @@ import { PlatformProfit } from './PlatformProfit.jsx';
 import { OnlineOrders } from './OnlineOrders.jsx';
 import { Undelivered } from './Undelivered.jsx';
 import { SoldPairs } from './SoldPairs.jsx';
+import { SgDaily } from './SgDaily.jsx';
 import { Restock } from './Restock.jsx';
 import { LostPackages } from './LostPackages.jsx';
 import { Expected } from './Expected.jsx';
@@ -112,6 +113,7 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     if (page === 'online') return <OnlineOrders user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'expected') return <Expected onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'restock') return <Restock onHome={() => goPage(null)} onSignOut={onSignOut} buyingPath={phPathForPage('buycarts')} />;
+    if (page === 'sgcheck') return <SgDaily onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'soldpairs') return <SoldPairs inventoryBase={phPathForPage('inventory')} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'undelivered') return <Undelivered onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'lostpackages') return <LostPackages onHome={() => goPage(null)} onSignOut={onSignOut} />;

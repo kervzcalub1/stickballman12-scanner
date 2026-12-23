@@ -4668,6 +4668,21 @@ await sql(`CREATE INDEX IF NOT EXISTS shopify_order_index_slips ON shopify_order
 await sql(`CREATE INDEX IF NOT EXISTS shopify_order_index_slip_todo ON shopify_order_index (ordered_at DESC)
              WHERE slip_url IS NOT NULL AND slip_read_at IS NULL`);
 
+// Stadium Goods daily check (docs/context/sg-daily.md, 2026-12-24): every stock count Shopify
+// reports for a size (inventory_levels/update), as it arrives. Shopify keeps this history only
+// in its admin pages; with our own copy the server can say what a size showed RIGHT AFTER an
+// order came in — the rule that tells an oversold Stadium Goods order. `sku` = the variant's
+// SKU (shopify_listing_variants.sku). Kept 45 days.
+await sql(`
+  CREATE TABLE IF NOT EXISTS shopify_stock_log (
+    id                BIGSERIAL PRIMARY KEY,
+    sku               TEXT NOT NULL,
+    inventory_item_id TEXT,
+    available         INT NOT NULL,
+    at                TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_sku_at ON shopify_stock_log (sku, at)`);
+
 // Costs from the stores' emails (docs/context/costs.md → "Fill from emails", 2026-11-25).
 // A run looks every parcel's tracking number up in the order mailbox, reads what each pair
 // was PAID, and waits as a preview until someone applies it. `cost_email_lookups` remembers

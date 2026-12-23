@@ -19419,6 +19419,50 @@ export async function saveRestockWindows(rows, note) {
 
 // Off under the e2e server (E2E_NO_RATE_LIMIT), where a test changes the catalogue between two reads.
 const GALLERY_PHOTO_TTL = process.env.E2E_NO_RATE_LIMIT ? 0 : 600_000;
+// ── Stadium Goods daily check (docs/context/sg-daily.md) ──
+/** One stock count Shopify reported for a size (inventory_levels/update), kept as it arrived. */
+export async function logShopifyStock(sku, inventoryItemId, available) {
+  if (!sku || !Number.isInteger(available)) return;
+  await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, available) VALUES (${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${available})`;
+}
+export async function pruneShopifyStockLog(days = 45) {
+  await pool().query(`DELETE FROM shopify_stock_log WHERE at < now() - make_interval(days => $1)`, [days]);
+}
+/**
+ * Everything the checklist is made from, in ONE snapshot: the Stadium Goods orders that came
+ * in from `from` to `to`, every other platform's order since `lookbackDays` before `from`,
+ * our copy of Shopify's stock for those shoes, the counts Shopify reported around those
+ * orders, and the pairs our own records hold.
+ */
+export async function readSgDaily({ from, to, lookbackDays = 7 }) {
+  return restockRead(async (query) => {
+    const sg = await query(`
+      SELECT name, numbers, slip_numbers, ordered_at, cancelled_at, lines FROM shopify_order_index
+       WHERE platform = 'sg' AND ordered_at >= $1::timestamptz AND ordered_at <= $2::timestamptz ORDER BY ordered_at`, [from, to]);
+    const keyOf = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const styles = [...new Set(sg.flatMap((o) => (Array.isArray(o.lines) ? o.lines : []).map((l) => keyOf(l.style))).filter(Boolean))];
+    if (!styles.length) return { sg, others: [], stock: [], log: [], ours: [], logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
+    // Other platforms: only the orders that name one of those shoes (the size is matched in JS).
+    const others = await query(`
+      SELECT o.platform, o.name, o.numbers, o.ordered_at, o.cancelled_at, o.lines FROM shopify_order_index o
+       WHERE o.platform <> 'sg' AND o.ordered_at >= $1::timestamptz - make_interval(days => $2)
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.lines) l WHERE regexp_replace(upper(coalesce(l->>'style', '')), '[^A-Z0-9]', '', 'g') = ANY($3::text[]))
+       ORDER BY o.ordered_at`, [from, lookbackDays, styles]);
+    const stock = await query(`
+      SELECT style, size, sku, qty, status FROM shopify_listing_variants
+       WHERE regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g') = ANY($1::text[])`, [styles]);
+    const skus = [...new Set(stock.map((s) => s.sku).filter(Boolean))];
+    const log = skus.length ? await query(`
+      SELECT sku, available, at FROM shopify_stock_log
+       WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '5 minutes' AND at <= $3::timestamptz + interval '45 minutes' ORDER BY at`, [skus, from, to]) : [];
+    const ours = await query(`
+      SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, size, count(*)::int AS n FROM items
+       WHERE sku IS NOT NULL AND status <> ALL($2::text[]) AND regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') = ANY($1::text[])
+       GROUP BY 1, 2`, [styles, TERMINAL_STATUSES]);
+    return { sg, others, stock, log, ours, logSince: (await query('SELECT min(at) AS at FROM shopify_stock_log'))[0]?.at || null };
+  });
+}
+
 let galleryPhotoCache = { key: '', at: 0, rows: [] };
 /** Tests only: forget the kept stock photos. */
 export const _forgetGalleryPhotos = () => { galleryPhotoCache = { key: '', at: 0, rows: [] }; };

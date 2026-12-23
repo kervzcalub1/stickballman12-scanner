@@ -1,0 +1,86 @@
+// Stadium Goods daily check — the rules, with no browser and no database (docs/context/sg-daily.md).
+//   npx playwright test -c playwright.pure.config.js e2e/sg-daily-pure.spec.js
+import { test, expect } from '@playwright/test';
+import { sizeKey, shoeKey, lowestAfter, sgVerdict, sgDailyRows, sgDailySheets, sgDailySummary, verdictLabel, estInput, estInstant, defaultFrom } from '../src/lib/sgDaily.js';
+import { buildXlsxBook } from '../src/lib/xlsx.js';
+
+const T = '2026-12-22T07:49:00Z';                       // Dec 22, 2:49 AM EST
+const sg = (name, more = {}) => ({ name, numbers: ['CK5192995469'], slip_numbers: [], ordered_at: T, cancelled_at: null, lines: [{ style: 'VN000E8VIZQ', size: '10.5', name: 'Vans LX Old Skool 36' }], ...more });
+const other = (platform, name, at, more = {}) => ({ platform, name, numbers: [], ordered_at: at, cancelled_at: null, lines: [{ style: 'VN000E8VIZQ', size: '10.5' }], ...more });
+const K = shoeKey('VN000E8VIZQ', '10.5');
+
+test('a size is matched however it is written, and a style code with or without its dash', () => {
+  expect(sizeKey(' us 10.5 ')).toBe('10.5'); expect(sizeKey('8.5w')).toBe('8.5W'); expect(sizeKey('10.0')).toBe('10'); expect(sizeKey('10.5')).toBe('10.5');
+  expect(shoeKey('IF4396-103', '9')).toBe(shoeKey('if4396 103', 'US 9'));
+});
+
+test('EST wall-clock values and instants convert both ways, winter and summer', () => {
+  expect(estInstant('2026-12-23T15:00')).toBe('2026-12-23T20:00:00.000Z');       // EST = UTC−5
+  expect(estInstant('2026-07-01T15:00')).toBe('2026-07-01T19:00:00.000Z');       // EDT = UTC−4
+  expect(estInput('2026-12-23T20:00:00Z')).toBe('2026-12-23T15:00');
+  expect(estInput('2026-12-24T03:30:00Z')).toBe('2026-12-23T22:30');             // still the 23rd in EST
+  for (const bad of ['', '2026-12-23', 'x', '2026-12-23T25:00', null]) expect(estInstant(bad)).toBeNull();
+  // With no earlier file, the first one starts at 3:00 PM EST the day before — also just after midnight UTC.
+  expect(defaultFrom(new Date('2026-12-24T02:00:00Z'))).toBe('2026-12-22T20:00:00.000Z');   // 9 PM EST on the 23rd → the 22nd, 3 PM
+  expect(defaultFrom(new Date('2026-12-24T13:00:00Z'))).toBe('2026-12-23T20:00:00.000Z');
+});
+
+test('"right after the order" is the lowest count from one minute before to thirty minutes after', () => {
+  const log = [{ at: '2026-12-22T07:40:00Z', available: 3 }, { at: '2026-12-22T07:48:30Z', available: 0 }, { at: '2026-12-22T07:50:00Z', available: -1 }, { at: '2026-12-22T07:55:00Z', available: 2 }, { at: '2026-12-22T08:30:00Z', available: -9 }];
+  expect(lowestAfter(log, T)).toBe(-1);                 // II put 2 back five minutes later: the −1 still counts; the −9 is too late
+  expect(lowestAfter([{ at: '2026-12-22T07:40:00Z', available: -4 }], T)).toBeNull();
+  expect(lowestAfter([], T)).toBeNull(); expect(lowestAfter(undefined, T)).toBeNull(); expect(lowestAfter(log, 'x')).toBeNull();
+});
+
+test('the verdict: below zero is a hold; zero with rivals and no proof is a check; rivals with a pair shown is shared', () => {
+  expect(sgVerdict({ after: -1, now: 3, onShopify: true, othersBefore: 15, othersAll: 15 }).verdict).toBe('hold');
+  expect(sgVerdict({ after: null, now: -1, onShopify: true, othersBefore: 0, othersAll: 0 }).verdict).toBe('hold');
+  expect(sgVerdict({ after: null, now: 0, onShopify: true, othersBefore: 2, othersAll: 2 }).verdict).toBe('check');
+  expect(sgVerdict({ after: null, now: null, onShopify: false, othersBefore: 1, othersAll: 1 }).verdict).toBe('check');
+  // Shopify showed 0 right after it: this order took the last pair. That is not a hold and not a check.
+  expect(sgVerdict({ after: 0, now: 0, onShopify: true, othersBefore: 14, othersAll: 14 }).verdict).toBe('shared');
+  // Rivals only AFTER this order, size at zero: this one had its pair.
+  expect(sgVerdict({ after: null, now: 0, onShopify: true, othersBefore: 0, othersAll: 3 }).verdict).toBe('shared');
+  expect(sgVerdict({ after: null, now: 4, onShopify: true, othersBefore: 2, othersAll: 2 }).verdict).toBe('shared');
+  expect(sgVerdict({ after: null, now: 0, onShopify: true, othersBefore: 0, othersAll: 0 }).verdict).toBe('ok');
+  for (const v of [{ after: -1, now: 1, onShopify: true, othersBefore: 1, othersAll: 1 }, { after: null, now: 0, onShopify: true, othersBefore: 1, othersAll: 1 }, { after: null, now: 2, onShopify: true, othersBefore: 0, othersAll: 0 }]) {
+    expect(sgVerdict(v).why).toMatch(/^[A-Z].*\.$/);    // a complete sentence
+  }
+});
+
+test('the Vans case: 15 pairs sold on GOAT and StockX, then a late Stadium Goods order', () => {
+  const others = [...Array.from({ length: 14 }, (_, i) => other('alias', `#4060${i}`, `2026-12-${18 + (i % 3)}T15:00:00Z`)), other('stockx', '06-V77UTYBE15', '2026-12-21T19:02:00Z'),
+    other('alias', '#49999', '2026-12-21T12:00:00Z', { cancelled_at: '2026-12-21T13:00:00Z' }),                       // cancelled: not counted
+    other('alias', '#48888', '2026-12-01T12:00:00Z'),                                                                   // older than the look-back
+    other('alias', '#47777', '2026-12-21T12:00:00Z', { lines: [{ style: 'VN000E8VIZQ', size: '11' }] })];              // another size
+  const out = sgDailyRows({
+    sgOrders: [sg('#40774'), sg('#39977', { numbers: ['SH1'], lines: [{ style: 'VN000E8VIZQ', size: '11', name: 'Vans' }], ordered_at: '2026-12-20T10:00:00Z' }), sg('#40001', { cancelled_at: T })],
+    others, stock: new Map([[K, { qty: -1, sku: '10135312' }], [shoeKey('VN000E8VIZQ', '11'), { qty: 4, sku: '10135313' }]]),
+    log: new Map([['10135312', [{ at: '2026-12-22T07:49:20Z', available: -1 }]]]), ours: new Map([[K, 14]]),
+  });
+  expect(out.counts).toEqual({ all: 3, hold: 1, check: 0, shared: 1, ok: 0, cancelled: 1 });
+  const hold = out.rows[0];                                // holds come first
+  expect(hold).toMatchObject({ order: '#40774', number: 'CK5192995469', verdict: 'hold', after: -1, now: -1, ours: 14, others: 15, othersBefore: 15, othersText: '14 GOAT, 1 StockX' });
+  expect(verdictLabel(hold)).toBe('Hold. Do not pack.');
+  // Size 11: one GOAT order, a day AFTER the Stadium Goods one, and Shopify still shows 4 — shared, with nothing before it.
+  expect(out.rows.find((r) => r.order === '#39977')).toMatchObject({ verdict: 'shared', others: 1, othersBefore: 0, now: 4 });
+  expect(verdictLabel(out.rows.find((r) => r.order === '#40001'))).toBe('Cancelled on Shopify. Do not pack.');
+  expect(out.matches.filter((m) => m.sgOrder === '#40774')).toHaveLength(15);
+  expect(out.matches.filter((m) => m.sgOrder === '#40774').every((m) => m.before)).toBe(true);
+  expect(out.matches.find((m) => m.sgOrder === '#39977').before).toBe(false);
+  expect(sgDailySummary(out.counts)).toBe('3 Stadium Goods orders: 1 to HOLD (do not pack), 1 shared with other platforms, 1 cancelled.');
+  expect(sgDailySummary({ all: 0 })).toBe('No Stadium Goods order came in during this time.');
+});
+
+test('the workbook: four sheets, the checklist first, and it builds', () => {
+  const data = sgDailyRows({ sgOrders: [sg('#40774')], others: [other('alias', '#40600', '2026-12-21T15:00:00Z')], stock: new Map([[K, { qty: -1, sku: 's' }]]) });
+  const sheets = sgDailySheets(data, { from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', made: '2026-12-22T12:00:00Z', logSince: null });
+  expect(sheets.map((s) => s.sheetName)).toEqual(['Stadium Goods orders', 'Other platform orders', 'What each verdict means', 'About']);
+  expect(sheets[0].columns.map((c) => c.label)).toEqual(['Verdict', 'Stadium Goods order', 'Slip number', 'Shoe', 'Style code', 'Size', 'Arrived on Shopify', 'Same shoe and size on other platforms', 'Shopify right after the order', 'Shopify now', 'Pairs on our records', 'Why']);
+  expect(sheets[0].rows[0].slice(0, 2)).toEqual(['Hold. Do not pack.', '#40774 (CK5192995469)']);
+  expect(sheets[0].rows[0][6]).toBe('12/22, 2:49 AM EST');
+  expect(sheets[1].rows[0].slice(4, 6)).toEqual(['GOAT', '#40600']);
+  for (const r of [...sheets[2].rows.flat(), ...sheets[3].rows.map((x) => x[1])]) expect(String(r)).toMatch(/[.:]$|^\d/);   // sentences, or a time
+  const file = buildXlsxBook(sheets);
+  expect(file.length ?? file.byteLength).toBeGreaterThan(2000);
+});

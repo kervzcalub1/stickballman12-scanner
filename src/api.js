@@ -251,6 +251,9 @@ export const api = {
   // Restock (docs/context/restock.md): the list is worked out on the server; the page reads it.
   restock: ({ q = '', state = '', covered = false, limit = 200, view = '' } = {}) => get(`/api/restock?q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}&limit=${limit}${covered ? '&covered=1' : ''}${view ? `&view=${view}` : ''}`),
   restockRun: () => post('/api/restock/run', {}),
+  // Stadium Goods daily check (docs/context/sg-daily.md): from / to are EST wall-clock values ("2026-12-23T15:00"), blank = since the last file.
+  sgDaily: ({ from = '', to = '' } = {}) => get(`/api/sg-daily?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  sgDailySettings: (body) => post('/api/sg-daily/settings', body),
   // The Low Stock gallery (suppliers switched on for it + staff): photo cards, the most sold in `days` first.
   restockGallery: (days = 30) => get(`/api/restock/gallery?days=${encodeURIComponent(days)}`),
   restockGalleryRefresh: () => post('/api/restock/gallery', {}),

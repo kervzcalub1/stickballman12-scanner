@@ -4668,6 +4668,30 @@ await sql(`CREATE INDEX IF NOT EXISTS shopify_order_index_slips ON shopify_order
 await sql(`CREATE INDEX IF NOT EXISTS shopify_order_index_slip_todo ON shopify_order_index (ordered_at DESC)
              WHERE slip_url IS NOT NULL AND slip_read_at IS NULL`);
 
+// Stadium Goods daily check (docs/context/sg-daily.md, 2026-12-24): every stock count Shopify
+// reports for a size (inventory_levels/update), as it arrives. Shopify keeps this history only
+// in its admin pages; with our own copy the server can say what a size showed RIGHT AFTER an
+// order came in — the rule that tells an oversold Stadium Goods order. `sku` = the variant's
+// SKU (shopify_listing_variants.sku). Kept 45 days.
+await sql(`
+  CREATE TABLE IF NOT EXISTS shopify_stock_log (
+    id                BIGSERIAL PRIMARY KEY,
+    sku               TEXT NOT NULL,
+    inventory_item_id TEXT,
+    available         INT NOT NULL,
+    at                TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_sku_at ON shopify_stock_log (sku, at)`);
+// The count is PER LOCATION (Shopify sends one message per location): the size's count is the sum of each location's latest.
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS location_id TEXT`);
+// Which shoe + size the count is for, written WITH the count (from our copy of the listing at
+// that moment): a size that sells out is often deleted from Shopify, and its listing row goes
+// with it — the log is then the only thing that still says which shoe that SKU was.
+// style_key = the style code without punctuation.
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS style_key TEXT`);
+await sql(`ALTER TABLE shopify_stock_log ADD COLUMN IF NOT EXISTS size TEXT`);
+await sql(`CREATE INDEX IF NOT EXISTS shopify_stock_log_style ON shopify_stock_log (style_key) WHERE style_key IS NOT NULL`);
+
 // Costs from the stores' emails (docs/context/costs.md → "Fill from emails", 2026-11-25).
 // A run looks every parcel's tracking number up in the order mailbox, reads what each pair
 // was PAID, and waits as a preview until someone applies it. `cost_email_lookups` remembers

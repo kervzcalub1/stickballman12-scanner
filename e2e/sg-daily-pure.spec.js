@@ -2,7 +2,7 @@
 //   npx playwright test -c playwright.pure.config.js e2e/sg-daily-pure.spec.js
 import { test, expect } from '@playwright/test';
 import { sizeKey, shoeKey, lowestAfter, sgVerdict, sgDailyRows, sgDailySheets, sgDailySummary, verdictLabel, estInput, estInstant, defaultFrom, totalCounts } from '../src/lib/sgDaily.js';
-import { sendSgDaily, OVERLAP_MS } from '../api/_lib/sg-daily.js';
+import { sendSgDaily, buildSgDaily, OVERLAP_MS } from '../api/_lib/sg-daily.js';
 import { buildXlsxBook } from '../src/lib/xlsx.js';
 
 const T = '2026-12-22T07:49:00Z';                       // Dec 22, 2:49 AM EST
@@ -143,4 +143,18 @@ test('the daily file reads a little before where the last one ended, and never l
   expect(remembered.seen.map((x) => x.name)).toEqual(['#NEW']);                                     // only what the next file could read again
   // No chat saved: nothing is read, built or sent.
   expect(await sendSgDaily({ now, io: { ...io, settings: async () => ({ on: false, chatId: '', hour: 7 }), read: async () => { throw new Error('must not read'); } } })).toMatchObject({ sent: false });
+});
+
+test('two live listings of one size are one stock: one listing at zero does not hold an order while the other has a pair', async () => {
+  const A = sg('#A', { ordered_at: '2026-12-22T07:49:00Z' });
+  const read = (log) => async () => ({ sg: [A], others: [A], ours: [], logSince: '2026-12-01T00:00:00Z',
+    stock: [{ style: 'VN000E8VIZQ', size: '10.5', sku: 'one', qty: 0, status: 'ACTIVE' }, { style: 'VN000E8VIZQ', size: '10.5', sku: 'two', qty: 1, status: 'ACTIVE' }, { style: 'VN000E8VIZQ', size: '10.5', sku: 'old', qty: -5, status: 'ARCHIVED' }],
+    log });
+  // Before the order each listing held a pair; the order took the pair of listing "one".
+  const seen = [{ sku: 'one', location_id: 'L', available: 1, at: '2026-12-21T07:00:00Z' }, { sku: 'two', location_id: 'L', available: 1, at: '2026-12-21T07:00:01Z' }, { sku: 'one', location_id: 'L', available: 0, at: '2026-12-22T07:49:05Z' }];
+  const ok = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: read(seen) } });
+  expect(ok.rows[0]).toMatchObject({ verdict: 'ok', after: 1, now: 1 });          // the size went 2 → 1; the archived listing is not counted
+  // Both listings emptied and one went below zero: the size is at −1.
+  const short = await buildSgDaily({ from: '2026-12-21T20:00:00Z', to: '2026-12-22T12:00:00Z', io: { read: read([...seen, { sku: 'two', location_id: 'L', available: -1, at: '2026-12-22T07:49:06Z' }]) } });
+  expect(short.rows[0]).toMatchObject({ verdict: 'hold', after: -1 });
 });

@@ -67,9 +67,18 @@ export async function buildSgDaily({ from, to, skip = null, io = { read: readSgD
     if (!cur) stock.set(k, { qty: v.qty, skus: v.sku ? [v.sku] : [] });
     else { cur.qty = cur.qty == null && v.qty == null ? null : (cur.qty || 0) + (v.qty || 0); if (v.sku && !cur.skus.includes(v.sku)) cur.skus.push(v.sku); }
   }
-  const bySku = new Map();
-  for (const e of d.log) { if (!bySku.has(e.sku)) bySku.set(e.sku, []); bySku.get(e.sku).push(e); }
-  const log = new Map([...bySku].map(([sku, entries]) => [sku, totalCounts(entries)]));
+  // A size's history is ONE series: every listing of the size and every location, in time order,
+  // each message replacing that listing + location's latest count; the total is their sum. (Two
+  // live listings with a pair each: one going to zero leaves the size at one, not at zero.)
+  const log = new Map();
+  for (const [k, st] of stock) {
+    if (!st.skus.length) continue;
+    const entries = d.log.filter((e) => st.skus.includes(e.sku)).map((e) => ({ at: e.at, available: e.available, location_id: `${e.sku}|${e.location_id ?? ''}` }))
+      .sort((a, b) => new Date(a.at) - new Date(b.at));
+    const series = `size:${k}`;
+    log.set(series, totalCounts(entries));
+    st.skus = [series];
+  }
   const ours = new Map();
   for (const r of d.ours) { const k = shoeKey(r.k, r.size); ours.set(k, (ours.get(k) || 0) + r.n); }
   const sgOrders = skip ? d.sg.filter((o) => !skip.has(o.name)) : d.sg;

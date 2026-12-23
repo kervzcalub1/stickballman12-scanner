@@ -19435,7 +19435,12 @@ export async function logShopifyStock(sku, inventoryItemId, available, { locatio
   const k = String(sku);
   const [cur] = await db()`SELECT nullif(regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g'), '') AS style_key, size, updated_at
                              FROM shopify_listing_variants WHERE sku = ${k} ORDER BY updated_at DESC LIMIT 1`;
-  const [prev] = await db()`SELECT style_key, size FROM shopify_stock_log WHERE sku = ${k} AND style_key IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1`;
+  // What this SKU was recorded as AT THE MESSAGE'S OWN TIME (the newest row not after it); with
+  // none that old, its newest row. So a late message is matched to the shoe of its time whatever
+  // order the messages arrive in.
+  const [asOf] = await db()`SELECT style_key, size FROM shopify_stock_log WHERE sku = ${k} AND style_key IS NOT NULL AND at <= ${when}::timestamptz ORDER BY at DESC, id DESC LIMIT 1`;
+  const [newest] = asOf ? [asOf] : await db()`SELECT style_key, size FROM shopify_stock_log WHERE sku = ${k} AND style_key IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1`;
+  const prev = newest || null;
   const moved = cur?.style_key && prev && (prev.style_key !== cur.style_key || String(prev.size ?? '') !== String(cur.size ?? ''));
   const late = moved && cur.updated_at && new Date(when) < new Date(cur.updated_at);
   const id = cur?.style_key && !late ? cur : prev || null;

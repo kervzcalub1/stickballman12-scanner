@@ -83,6 +83,9 @@ test('a count is saved with its shoe and size, so a size deleted from Shopify af
   await logShopifyStock(sku, 'e2e', -2, { locationId: 'L', at: '2026-11-10T23:00:00Z' });
   await logShopifyStock(sku, 'e2e', 4, { locationId: 'L', at: '2026-11-11T01:00:00Z' });
   expect((await q(`SELECT size, available FROM shopify_stock_log WHERE sku = $1 ORDER BY at`, [sku])).slice(2)).toEqual([{ size: '14', available: -2 }, { size: '15', available: 4 }]);
+  // …and in the other arrival order: another message of the OLD size turns up after the new size's first one.
+  await logShopifyStock(sku, 'e2e', -3, { locationId: 'L', at: '2026-11-10T23:30:00Z' });
+  expect((await q(`SELECT size FROM shopify_stock_log WHERE sku = $1 AND available = -3`, [sku]))[0].size).toBe('14');
   await logShopifyStock(`${SKU}-nobody`, 'e2e', 3, {});                                              // a SKU we know nothing about is still kept
   expect((await q(`SELECT style_key FROM shopify_stock_log WHERE sku = $1`, [`${SKU}-nobody`]))[0].style_key).toBeNull();
   await order(10, 'sg', `#S10${stamp}`, '2026-11-10T11:00:00Z', '14');

@@ -19432,7 +19432,11 @@ export async function logShopifyStock(sku, inventoryItemId, available, { locatio
              VALUES (${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz)`;
 }
 export async function pruneShopifyStockLog(days = 45) {
-  await pool().query(`DELETE FROM shopify_stock_log WHERE at < now() - make_interval(days => $1)`, [days]);
+  // Old messages go — but never a listing + location's LATEST one: a count that has not changed
+  // for months is still where that listing stands (readSgDaily starts from it).
+  await pool().query(`
+    DELETE FROM shopify_stock_log l WHERE l.at < now() - make_interval(days => $1)
+       AND EXISTS (SELECT 1 FROM shopify_stock_log n WHERE n.sku = l.sku AND n.location_id IS NOT DISTINCT FROM l.location_id AND (n.at, n.id) > (l.at, l.id))`, [days]);
 }
 /**
  * Everything the checklist is made from, in ONE snapshot: the Stadium Goods orders that came
@@ -19460,8 +19464,16 @@ export async function readSgDaily({ from, to, lookbackDays = 7 }) {
        WHERE regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g') = ANY($1::text[])`, [styles]);
     const skus = [...new Set(stock.map((s) => s.sku).filter(Boolean))];
     const log = skus.length ? await query(`
-      SELECT sku, location_id, available, at FROM shopify_stock_log
-       WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '2 days' AND at <= $3::timestamptz + interval '45 minutes' ORDER BY at, id`, [skus, from, to]) : [];
+      SELECT sku, location_id, available, at FROM (
+        -- Where each listing + location STOOD before the window (its latest count, however old:
+        -- a count that has not changed for a week is still the count) …
+        (SELECT DISTINCT ON (sku, location_id) sku, location_id, available, at, id FROM shopify_stock_log
+          WHERE sku = ANY($1::text[]) AND at < $2::timestamptz - interval '5 minutes' ORDER BY sku, location_id, at DESC, id DESC)
+        UNION ALL
+        -- … then every message in the window.
+        SELECT sku, location_id, available, at, id FROM shopify_stock_log
+         WHERE sku = ANY($1::text[]) AND at >= $2::timestamptz - interval '5 minutes' AND at <= $3::timestamptz + interval '45 minutes'
+      ) x ORDER BY at, id`, [skus, from, to]) : [];
     const ours = await query(`
       SELECT regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') AS k, size, count(*)::int AS n FROM items
        WHERE sku IS NOT NULL AND status <> ALL($2::text[]) AND regexp_replace(upper(sku), '[^A-Z0-9]', '', 'g') = ANY($1::text[])

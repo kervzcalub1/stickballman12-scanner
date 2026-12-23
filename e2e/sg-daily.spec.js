@@ -34,6 +34,10 @@ test.beforeAll(async () => {
   await order(7, 'sg', `#S7${stamp}`, '2026-11-10T09:00:00Z', '12');                                       // nobody else sold a 12
   await order(8, 'sg', `#S8${stamp}`, '2026-11-12T09:00:00Z', '10.5');                                     // outside the window
   await q(`INSERT INTO shopify_stock_log (sku, inventory_item_id, available, at) VALUES ($1, 'e2e', -1, '2026-11-10T07:49:30Z'), ($1, 'e2e', 2, '2026-11-10T07:55:00Z')`, [SKU]);
+  // A second live listing of the size 9, whose last count (1) is a MONTH old and still stands; the first listing went to −1 after order #S5… at another time, so the size 9 stays a check, not a hold.
+  await q(`INSERT INTO shopify_listing_variants (variant_id, product_title, status, sku, size, qty, style) VALUES ($1, 'E2E SG Runner', 'ACTIVE', $2, '13', 0, $3), ($4, 'E2E SG Runner', 'ACTIVE', $5, '13', 1, $3)`, [id('v3'), `${SKU}-13a`, STYLE, id('v4'), `${SKU}-13b`]);
+  await order(9, 'sg', `#S9${stamp}`, '2026-11-10T10:00:00Z', '13');
+  await q(`INSERT INTO shopify_stock_log (sku, inventory_item_id, location_id, available, at) VALUES ($1, 'e2e', 'L', 1, '2026-10-05T10:00:00Z'), ($1, 'e2e', 'L', 0, '2026-10-06T10:00:00Z'), ($2, 'e2e', 'L', 2, '2026-10-07T10:00:00Z'), ($1, 'e2e', 'L', -1, '2026-11-10T10:00:20Z')`, [`${SKU}-13a`, `${SKU}-13b`]);
 });
 test.afterAll(async () => {
   await q(`DELETE FROM shopify_order_index WHERE shopify_order_id LIKE $1`, [`e2e-sg-${stamp}-%`]);
@@ -51,7 +55,9 @@ test('the checklist: a hold, a check by hand and an OK, each with its reason and
   const body = await r.json();
   expect(body.from).toBe('2026-11-09T20:00:00.000Z'); expect(body.to).toBe('2026-11-10T13:00:00.000Z');
   const rows = mine(body.rows);
-  expect(rows.map((x) => [x.order, x.verdict])).toEqual([[`#S4${stamp}`, 'hold'], [`#S5${stamp}`, 'check'], [`#S7${stamp}`, 'ok']]);   // the order of Nov 12 is not in it
+  expect(rows.map((x) => [x.order, x.verdict])).toEqual([[`#S4${stamp}`, 'hold'], [`#S5${stamp}`, 'check'], [`#S7${stamp}`, 'ok'], [`#S9${stamp}`, 'ok']]);   // the order of Nov 12 is not in it
+  // Size 13: listing a went to −1, but listing b has stood at 2 since October — the size is at 1, so no hold.
+  expect(rows[3]).toMatchObject({ after: 1, now: 1 });
   expect(rows[0]).toMatchObject({ number: `CK${stamp}4`, size: '10.5', after: -1, now: 2, others: 2, othersBefore: 2, othersText: '1 GOAT, 1 StockX', onShopify: true });   // the cancelled GOAT order is not counted
   expect(rows[0].why).toContain('went to -1 when this order came in');
   expect(rows[1]).toMatchObject({ after: null, now: 0, others: 1, othersBefore: 1 });

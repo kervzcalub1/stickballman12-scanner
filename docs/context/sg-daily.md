@@ -29,7 +29,10 @@ Read-only: nothing is changed on Shopify and nothing is sent to Stadium Goods.
   is PER LOCATION: a size's count over time is the sum of each location's latest (`totalCounts`).
   Shopify keeps this history only in its admin
   pages; our own copy is what lets the server say what a size showed RIGHT AFTER an order.
-  Recorded from the deploy onward — an order from before has no number. Kept 45 days.
+  Recorded from the deploy onward — an order from before has no number. Kept 45 days,
+  except each listing + location's LATEST count, which is kept however old: the size's history
+  starts from where every listing stood before the window (two live listings of one size are
+  summed into one series, `buildSgDaily`).
 - **`items`**: pairs our records hold for the shoe + size (not sold / shipped). A guide only:
   GOAT and StockX orders are never marked packed in Shopify, so it is not "pairs free".
 

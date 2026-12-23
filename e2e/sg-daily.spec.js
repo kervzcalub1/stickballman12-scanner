@@ -78,6 +78,11 @@ test('a count is saved with its shoe and size, so a size deleted from Shopify af
   await logShopifyStock(sku, 'e2e', -1, { locationId: 'L', at: '2026-11-10T11:00:20Z' });           // its shoe + size come from the earlier row
   expect(await q(`SELECT style_key, size, available FROM shopify_stock_log WHERE sku = $1 ORDER BY at`, [sku]))
     .toEqual([{ style_key: STYLE, size: '14', available: 1 }, { style_key: STYLE, size: '14', available: -1 }]);
+  // The SKU is then used for ANOTHER size. A late message from before that change is still the old size's count; a new one is the new size's.
+  await q(`INSERT INTO shopify_listing_variants (variant_id, product_title, status, sku, size, qty, style, updated_at) VALUES ($1, 'E2E SG Runner', 'ACTIVE', $2, '15', 4, $3, '2026-11-11T00:00:00Z')`, [id('v6'), sku, STYLE]);
+  await logShopifyStock(sku, 'e2e', -2, { locationId: 'L', at: '2026-11-10T23:00:00Z' });
+  await logShopifyStock(sku, 'e2e', 4, { locationId: 'L', at: '2026-11-11T01:00:00Z' });
+  expect((await q(`SELECT size, available FROM shopify_stock_log WHERE sku = $1 ORDER BY at`, [sku])).slice(2)).toEqual([{ size: '14', available: -2 }, { size: '15', available: 4 }]);
   await logShopifyStock(`${SKU}-nobody`, 'e2e', 3, {});                                              // a SKU we know nothing about is still kept
   expect((await q(`SELECT style_key FROM shopify_stock_log WHERE sku = $1`, [`${SKU}-nobody`]))[0].style_key).toBeNull();
   await order(10, 'sg', `#S10${stamp}`, '2026-11-10T11:00:00Z', '14');

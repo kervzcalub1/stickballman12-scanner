@@ -19428,16 +19428,19 @@ export async function logShopifyStock(sku, inventoryItemId, available, { locatio
   // be read, or that is in the future, is replaced by now.
   const t = at ? new Date(at) : null;
   const when = t && !Number.isNaN(t.getTime()) && t.getTime() <= Date.now() + 60_000 ? t.toISOString() : new Date().toISOString();
-  // The shoe + size is written with the count (see db-setup): from our copy of the listing now,
-  // else from this SKU's last logged row (the listing may be gone by the time the −1 arrives).
+  // The shoe + size is written with the count (see db-setup): from our copy of the listing, else
+  // from this SKU's last logged row (the listing may be gone by the time the −1 arrives).
+  // A SKU that was MOVED to another shoe or size: a message from before the listing changed is
+  // the OLD shoe's count (it arrived late), so it takes the last logged shoe, not the new one.
+  const k = String(sku);
+  const [cur] = await db()`SELECT nullif(regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g'), '') AS style_key, size, updated_at
+                             FROM shopify_listing_variants WHERE sku = ${k} ORDER BY updated_at DESC LIMIT 1`;
+  const [prev] = await db()`SELECT style_key, size FROM shopify_stock_log WHERE sku = ${k} AND style_key IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1`;
+  const moved = cur?.style_key && prev && (prev.style_key !== cur.style_key || String(prev.size ?? '') !== String(cur.size ?? ''));
+  const late = moved && cur.updated_at && new Date(when) < new Date(cur.updated_at);
+  const id = cur?.style_key && !late ? cur : prev || null;
   await db()`INSERT INTO shopify_stock_log (sku, inventory_item_id, location_id, available, at, style_key, size)
-             SELECT ${String(sku)}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz, k.style_key, k.size
-               FROM (SELECT 1) one LEFT JOIN LATERAL (
-                 SELECT style_key, size FROM (
-                   (SELECT nullif(regexp_replace(upper(coalesce(style, '')), '[^A-Z0-9]', '', 'g'), '') AS style_key, size, 0 AS o FROM shopify_listing_variants WHERE sku = ${String(sku)} ORDER BY updated_at DESC LIMIT 1)
-                   UNION ALL
-                   (SELECT style_key, size, 1 FROM shopify_stock_log WHERE sku = ${String(sku)} AND style_key IS NOT NULL ORDER BY at DESC, id DESC LIMIT 1)
-                 ) x WHERE style_key IS NOT NULL ORDER BY o LIMIT 1) k ON true`;
+             VALUES (${k}, ${inventoryItemId == null ? null : String(inventoryItemId)}, ${locationId == null ? null : String(locationId)}, ${available}, ${when}::timestamptz, ${id?.style_key || null}, ${id?.size ?? null})`;
 }
 export async function pruneShopifyStockLog(days = 45) {
   // Old messages go — but never a listing + location's LATEST one: a count that has not changed

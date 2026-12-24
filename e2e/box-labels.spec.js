@@ -323,7 +323,7 @@ test.describe('Box Labels · workflow 1 — no box, no VIN', () => {
     await page.getByRole('button', { name: /Give it a VIN/i }).click();
 
     // Confirming is deliberate — it's the one action here that writes inventory.
-    await expect(page.locator('.modal')).toContainText(/isn’t in the system yet/i);
+    await expect(page.locator('.modal')).toContainText(/is not in the system yet/i);
     await page.getByRole('button', { name: /Confirm — create the VIN/i }).click();
 
     await expectPrintDialog(page, 'Print box labels');

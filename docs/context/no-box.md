@@ -278,3 +278,16 @@ Server guards, so a stale list or a second request cannot change the wrong pair
   for another shoe asks to be confirmed (`force`); "Other status…" sends `ifStatus: 'no_box'`.
 - Box Labels (`/box-labels`) asks the same UPC confirmation.
 - NOT changed, the owner's call: which statuses "Other status…" should offer.
+
+### Box Labels — page-guide QA (2026-12-25)
+- **A failed look-up of OUR stock stops the scan.** `api.itemsFind` used to be swallowed
+  (`.catch(() => null)`), so an outage fell through to the catalogue and showed the shoe as
+  "not in inventory" with "Give it a VIN" enabled. Now nothing is shown and the red line says
+  not to give the pair a new number until the check works.
+- **A 1ID no pair wears** says what the sticker is (`stickerScanMessage` for roll stock) and
+  leaves a `scan_failures` row (screen `box-labels`).
+- The scan field stays open while a look-up runs (scans queue, `chain`).
+- **Sold / Shipped pair:** printing a label asks to confirm first; nothing is changed.
+- The just-created note no longer points at the retired Shelve / Put-away page: the pair is
+  In Stock with no location, and Move Shoe gives it one.
+- The UPC dialog has its own error (`upcError`); it no longer leaves a red line on the page.

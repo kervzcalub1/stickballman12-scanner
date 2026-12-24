@@ -37,6 +37,8 @@ import { estDate, estToday, estCivilFromYmd } from '../lib/format.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { owedAcross, closedEarly } from '../lib/presellDetails.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { INBOUND_HELP, inboundHelpKey, inboundTour } from '../lib/help/inbound.js';
 
 // "box" pluralises to "boxes", not "boxs" — the one irregular this screen needs.
 const plural = (n, s) => `${n} ${n === 1 ? s : (/(?:s|x|z|ch|sh)$/.test(s) ? `${s}es` : `${s}s`)}`;
@@ -101,7 +103,9 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
   const [supplier, setSupplier] = useQueryParam('supplier');
   const [from, setFrom] = useQueryParam('from');
   const [to, setTo] = useQueryParam('to');
-  const [due, setDue] = useQueryParam('due');
+  const [dueRaw, setDue] = useQueryParam('due');
+  // Like ?status=: a value that is not a known bucket is no filter (it used to crash the list).
+  const due = Object.hasOwn(ARRIVAL_BUCKETS, dueRaw) ? dueRaw : '';
   const [open, setOpen] = useState(() => new Set());
   const [openDone, setOpenDone] = useState(() => new Set());
 
@@ -109,10 +113,17 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
   // rather than per row — and never `new Date().toISOString()`, which is UTC and rolls
   // over five hours early.
   const today = estToday();
+  // A page left open over midnight EST must move to the new day: look once a minute.
+  const [, setDayTick] = useState(today);
+  useEffect(() => {
+    const t = setInterval(() => setDayTick((d) => (d === estToday() ? d : estToday())), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const [liveError, setLiveError] = useState('');   // the feed could not be re-read; what is shown may be old
 
   async function load() {
     setError('');
-    try { const r = await api.inbound(); setRows(r.boxes || []); setPresell(r.presell || []); }
+    try { const r = await api.inbound(); setRows(r.boxes || []); setPresell(r.presell || []); setLiveError(''); }
     catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -123,8 +134,9 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
     .then((r) => {
       const n = r.boxes || []; setRows((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n));
       const p = r.presell || []; setPresell((cur) => (JSON.stringify(cur) === JSON.stringify(p) ? cur : p));
+      setLiveError('');
     })
-    .catch((err) => { if (err.unauthorized) onSignOut(); }), { mount: false, minGap: 5000 });
+    .catch((err) => { if (err.unauthorized) return onSignOut(); setLiveError(err.message || 'No answer from the server.'); }), { mount: false, minGap: 5000 });
 
   // Filters apply to SHIPMENTS, and the counts are computed from the same filtered
   // set — a strip that kept counting the whole warehouse while the list below showed
@@ -137,6 +149,7 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
   const scoped = (rows || []).filter(matches);
   const suppliers = [...new Set((rows || []).map((r) => r.supplier_name).filter(Boolean))].sort();
   const narrowed = Boolean(supplier || from || to);
+  const datesBackwards = Boolean(from && to && from > to);
 
   const counts = countStates(scoped);
   const plan = arrivalPlan(scoped, today);
@@ -180,10 +193,12 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
       <div className="card inb-hero">
         <div className="step-head">
           <h3 className="rows-title">Expected today</h3>
-          <button className="btn ghost sm" onClick={load} disabled={!rows}><Icon name="refresh" /> Refresh</button>
+          <button className="btn ghost sm" onClick={load} data-testid="inbound-refresh"><Icon name="refresh" /> Refresh</button>
         </div>
 
         {!rows && !error && <p className="muted">Loading…</p>}
+        {!rows && error && <p className="error" data-testid="inbound-load-error">The inbound feed could not be loaded ({error}). Press “Refresh” to try again.</p>}
+        {rows && liveError && <p className="notice" data-testid="inbound-stale">The feed could not be read again just now ({liveError}), so what you see may be a few minutes old. Press “Refresh” to try again.</p>}
 
         {rows && (
           <>
@@ -281,13 +296,16 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
             <span className="muted sm">to</span>
             <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
           </label>
-          {(narrowed || due || filter) && (
+          {(narrowed || due || filter || showDone) && (
             <button type="button" className="btn ghost sm"
-              onClick={() => { setSupplier(''); setFrom(''); setTo(''); setDue(''); setFilter(''); }}>
+              onClick={() => { setSupplier(''); setFrom(''); setTo(''); setDue(''); setFilter(''); setShowDone(false); }}>
               Clear filters
             </button>
           )}
         </div>
+        {datesBackwards && (
+          <p className="error" data-testid="inbound-dates-backwards">“Raised from” is later than “to”, so no shipment can match. Change one of the two dates.</p>
+        )}
         {narrowed && rows && (
           <p className="muted sm inbound-scope">
             Showing <b>{shipments.length}</b> of {groupShipments(rows).length} shipments
@@ -297,7 +315,7 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
         )}
       </div>
 
-      {error && <div className="error mt">{error}</div>}
+      {error && rows && <div className="error mt">{error}</div>}
 
       {rows && (
         <div className="card">
@@ -314,10 +332,12 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
             )}
           </div>
           {!visible.length ? (
-            <p className="muted">
-              {due ? `Nothing is due ${ARRIVAL_BUCKETS[due].label.toLowerCase()}.`
-                : filter ? 'Nothing in that state.'
-                  : 'Everything open has landed. Toggle above to see it.'}
+            <p className="muted" data-testid="inbound-empty">
+              {!rows.length ? 'Nothing is inbound. Every order is reconciled or closed.'
+                : !shipments.length ? 'No shipment matches the supplier and the dates picked above. Press “Clear filters” to see every shipment.'
+                  : due ? `No shipment has a box under “${ARRIVAL_BUCKETS[due].label}”${narrowed ? ' in this view' : ''}.`
+                    : filter ? `No shipment has a box that is “${INBOUND_STATES[filter].label}”${narrowed ? ' in this view' : ''}.`
+                      : 'Every box of every open shipment has landed. Tick “Show fully delivered” to see those shipments.'}
             </p>
           ) : visible.map((s) => {
             const isOpen = open.has(s.poId);
@@ -431,6 +451,11 @@ export function Inbound({ onHome, onSignOut, onOpenPo }) {
           })}
         </div>
       )}
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Inbound" help={INBOUND_HELP} tour={inboundTour}
+        helpKey={inboundHelpKey({ hasRows: !!rows, error: !!error, rows: rows ? rows.length : 0, datesBackwards, narrowed,
+          shipments: shipments.length, due: !!due, filter: !!filter, open: visible.some((x) => open.has(x.poId)),
+          stale: !!liveError, overdue: plan.overdue.boxes > 0, attention: attention > 0 })} />
     </div>
   );
 }

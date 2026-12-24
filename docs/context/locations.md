@@ -400,3 +400,13 @@ idempotent. On deploy run `db:setup` **then** `db:seed-manheim`. Shelves of othe
 locations are added via the Locations page (single / bulk), under a saved location. See `deploy.md`.
 
 Tests: `e2e/locate-shoe-locations.spec.js`.
+
+## Page-guide QA (2026-12-25)
+Found in the scenario review before the "?" guide (`page-guide.md`), fixed with it:
+- **Only the newest search writes** (`searchSeq`), as the open list already did. A search in
+  progress says "Searching for …", and that the pairs below are from the search before.
+- **A scanned sticker that finds no pair** says what the sticker is (`stickerScanMessage` for
+  roll stock) and leaves a `scan_failures` row (screen `locate-shoe`).
+- **A list or the counts that cannot be read** say so with "Try again" (`listError`,
+  `countsError`); a `?at=` that is not a saved location no longer shows "Loading…" for ever.
+- The empty-list sentence follows the text the list was narrowed by, not what is being typed.

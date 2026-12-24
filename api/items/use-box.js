@@ -9,7 +9,7 @@
 //
 // GET /api/items/use-box?sku=&size=  -> { ok, boxes } — what's on the shelf that fits.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { getItemByVin, findAvailableBoxes, useBoxOnItem, dbConfigured } from '../_lib/db.js';
+import { getItemByVin, findAvailableBoxes, useBoxOnItem, dbConfigured, inboundHoldsByVin, inboundHoldMessage } from '../_lib/db.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -46,6 +46,9 @@ export default async function handler(req, res) {
   try {
     const pair = await getItemByVin(vin);
     if (!pair) return send(res, 404, { ok: false, error: `No item found for ${vin}.` });
+    // Held by an open inbound issue: only its case moves it (inbound-issues.md).
+    const holds = await inboundHoldsByVin([pair.item.vin]);
+    if (Object.keys(holds).length) return send(res, 409, { ok: false, error: inboundHoldMessage(holds) });
     let id = boxId;
     if (!id) {
       const box = await getItemByVin(boxVin);

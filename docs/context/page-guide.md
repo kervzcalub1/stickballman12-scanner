@@ -83,3 +83,14 @@ describe something that STAYS on the screen, or the guide closes by itself.
 The scenario review before each guide is where the bugs came out — see `inventory.md` and
 `receiving.md` ("Page-guide QA"). Keep doing it page by page; do not write a guide for a page
 that has not been through it.
+
+## Locate Shoe and the No Box pages (2026-12-25)
+| Page | File | Keys |
+|---|---|---|
+| Locate Shoe | `src/lib/help/locateShoe.js` | camera · searching · search_error · sticker_none · none · capped · results_many · results_one · list_error · list_loading · list_empty · list_narrowed · unknown_open · unmatched_open · list · counts_error · start |
+| No Box (the two cards) | `src/lib/help/noBox.js` (`NO_BOX_HUB_HELP`) | ready |
+| Box swap | `src/lib/help/boxSwap.js` | camera · load_error · loading · problem (a yellow answer that stays) · target · empty · narrowed · narrowed_none · ready |
+| Print box labels ("No Box — Not Ready") | `src/lib/help/noBox.js` (`NO_BOX_HELP`) | error · load_error · loading · empty_dates · empty · view_only · hidden · ready |
+
+Tests: `e2e/page-guide-nobox.spec.js`. What the QA found is in `locations.md` and `no-box.md`
+("Page-guide QA"). The hub mounts its own `PageGuide`; each sub-page mounts its own.

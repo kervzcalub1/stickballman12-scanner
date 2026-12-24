@@ -10,6 +10,7 @@
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { TERMINAL_STATUSES } from './statuses.js';
+import { statusLabel } from '../../src/statuses.js';
 import { ROLL_VIN_RE, VIN_RE } from './vins.js';
 // The LOOSE search normaliser (strips every non-alphanumeric), shared with the PO
 // search so both find one parcel the same way. Deliberately imported under another
@@ -2561,25 +2562,41 @@ export async function swapBoxPair({ itemId = null, upc = null, sku = null, size 
                          AND btrim(size) = ${String(size ?? '').trim()}
                          ORDER BY created_at, id LIMIT 1`)[0] || null;
   }
-  if (!target) return { error: 'No pair waiting for a box swap matches that — it may already be done.', code: 404 };
+  // A retry after a lost answer: that pair already wears that sticker, so the first request
+  // went through. Answer as that one did and change nothing.
+  const repeatOf = async () => {
+    const worn = String(vin || '').trim().toUpperCase();
+    if (itemId == null || !worn) return null;
+    const item = (await sql`SELECT * FROM items WHERE id = ${Number(itemId)} AND status <> 'box_swap' AND upper(vin) = ${worn}`)[0];
+    if (!item) return null;
+    const ev = (await sql`SELECT details FROM item_events WHERE item_id = ${item.id} AND type = 'box_swapped' ORDER BY id DESC LIMIT 1`)[0];
+    return { item, from: ev?.details?.from_vin || item.vin, repeat: true };
+  };
+  if (!target) return (await repeatOf()) || { error: 'No pair waiting for a box swap matches that — it may already be done.', code: 404 };
+  // A refused sticker: `reason` is what goes on the scan_failures row. The retry check comes
+  // first, for two sends of one swap that overlap.
+  const refuse = async (reason, error, code) => (await repeatOf()) || { error, code, reason };
 
   const from = target.vin;
   let next = from;
   if (vin) {
     next = String(vin).trim().toUpperCase();
-    if (!VIN_RE.test(next)) return { error: `${vin} isn’t a VIN sticker — scan the SBM-… sticker you’re putting on the pair.`, code: 400 };
+    if (!VIN_RE.test(next)) return refuse('not_a_vin', `${vin} isn’t a VIN sticker — scan the SBM-… sticker you’re putting on the pair.`, 400);
     if (next !== from) {
       const taken = (await sql`SELECT vin, sku, size, status FROM items WHERE upper(vin) = ${next}`)[0];
-      if (taken) return { error: `${next} is already on another pair (${taken.sku || '?'} size ${taken.size || '?'}) — use a fresh sticker.`, code: 409 };
+      if (taken) return refuse('assigned', `${next} is already on another pair (${taken.sku || '?'} size ${taken.size || '?'}) — use a fresh sticker.`, 409);
       if (ROLL_VIN_RE.test(next)) {
         const stock = (await sql`SELECT status FROM vin_stock WHERE vin = ${next}`)[0];
         if (stock && stock.status !== 'available')
-          return { error: `${next} is ${stock.status === 'void' ? 'a voided sticker' : 'already used'} — use a fresh one.`, code: 409 };
+          return refuse(stock.status === 'void' ? 'void' : 'assigned', `${next} is ${stock.status === 'void' ? 'a voided sticker' : 'already used'} — use a fresh one.`, 409);
       }
     }
   }
   // Compare-and-set on the status: two people swapping the same pair can't both win.
-  const rows = await sql`
+  // The pair, its roll sticker, any inbound issue filed under the old number and the history line
+  // are ONE transaction: a failure part-way leaves the pair exactly as it was (still box_swap).
+  const rows = await sql.interactive(async (run) => {
+  const rows = await run(sql`
     UPDATE items SET vin = ${next}, with_box = true, status = 'needs_shelf',
            -- A pre-sell pair received bare stops being bare only when a real sticker was
            -- scanned onto it here. The "print its VIN" way proves nothing yet (the print
@@ -2588,21 +2605,24 @@ export async function swapBoxPair({ itemId = null, upc = null, sku = null, size 
            no_sticker = CASE WHEN ${next !== from} THEN false ELSE no_sticker END,
            updated_at = now()
      WHERE id = ${target.id} AND status = 'box_swap'
-    RETURNING *`;
-  if (!rows[0]) return { error: 'Someone else just swapped that pair — scan the next one.', code: 409 };
+    RETURNING *`);
+  if (!rows[0]) return rows;
   if (next !== from) {
     if (ROLL_VIN_RE.test(next))
-      await sql`UPDATE vin_stock SET status = 'assigned', assigned_item_id = ${target.id}, assigned_at = now()
-                 WHERE vin = ${next} AND status = 'available'`;
+      await run(sql`UPDATE vin_stock SET status = 'assigned', assigned_item_id = ${target.id}, assigned_at = now()
+                 WHERE vin = ${next} AND status = 'available'`);
     // Anything filed under the system number follows the pair to its real one.
-    await sql`UPDATE inbound_issues SET vin = ${next} WHERE item_id = ${target.id}`;
+    await run(sql`UPDATE inbound_issues SET vin = ${next} WHERE item_id = ${target.id}`);
   }
-  await sql`
+  await run(sql`
     INSERT INTO item_events (item_id, type, details, created_by)
     VALUES (${target.id}, 'box_swapped', ${JSON.stringify({
       from_vin: from, vin: next, status: 'needs_shelf',
       note: next !== from ? `Box swap: sticker ${next} put on (was system VIN ${from})` : `Box swap: boxed, VIN ${from} printed`,
-    })}::jsonb, ${by || null})`;
+    })}::jsonb, ${by || null})`);
+  return rows;
+  });
+  if (!rows[0]) return (await repeatOf()) || { error: 'Someone else just swapped that pair — scan the next one.', code: 409 };
   return { item: rows[0], from };
 }
 
@@ -3593,6 +3613,21 @@ export async function updateRescaleRequestListing(id, listing, by, baseListedAt 
 export async function setItemUpc(itemId, upc) {
   const sql = db();
   await sql`UPDATE items SET upc = ${upc}, updated_at = now() WHERE id = ${itemId}`;
+}
+
+// Is this UPC already on file for another shoe or size? A UPC is per size, so a hit usually
+// means the wrong box was scanned. Returns that unit { sku, size, name } or null. Leading
+// zeros are ignored (UPC-A vs EAN-13 of one barcode), as items_upc_trim_idx does.
+export async function findUpcOtherShoe(item, upc) {
+  const key = String(item.sku || '').toUpperCase().replace(/[\s-]/g, '');
+  const size = String(item.size || '').trim().toUpperCase();
+  const rows = await db()`
+    SELECT sku, size, name FROM items
+     WHERE upc IS NOT NULL AND ltrim(upc, '0') = ltrim(${upc}::text, '0') AND id <> ${item.id}
+       AND (upper(replace(replace(coalesce(sku, ''), '-', ''), ' ', '')) <> ${key}
+            OR upper(btrim(coalesce(size, ''))) <> ${size})
+     ORDER BY id DESC LIMIT 1`;
+  return rows[0] || null;
 }
 
 // The units that were scanned in the same wrong way as this one: same style code, same
@@ -4599,13 +4634,22 @@ export async function listDeletedItems({ q = null, from = null, to = null, limit
   `;
 }
 
+// Only a pair still in the No Box queue: a stale list must not bring back one that was
+// sold, shipped or changed since. -> { ok } | { error }
 export async function markBoxFound(itemId, createdBy) {
   const sql = db();
-  await sql.transaction([
-    sql`UPDATE items SET with_box = true, status = 'needs_shelf', updated_at = now() WHERE id = ${itemId}`,
-    sql`INSERT INTO item_events (item_id, type, details, created_by)
-        VALUES (${itemId}, 'status_change', ${JSON.stringify({ status: 'needs_shelf', note: 'Box found — now With Box' })}::jsonb, ${createdBy || null})`,
-  ]);
+  return await sql.interactive(async (run) => {
+    const done = await run(sql`UPDATE items SET with_box = true, status = 'needs_shelf', updated_at = now()
+                                WHERE id = ${itemId} AND status = 'no_box' RETURNING id`);
+    if (!done.length) {
+      const [now] = await run(sql`SELECT status FROM items WHERE id = ${itemId}`);
+      if (!now) return { error: 'That pair is not in the system any more, so nothing was changed. Refresh the list.' };
+      return { error: `This pair is not in the No Box queue any more (it is ${statusLabel(now.status)} now), so nothing was changed. Refresh the list.` };
+    }
+    await run(sql`INSERT INTO item_events (item_id, type, details, created_by)
+        VALUES (${itemId}, 'status_change', ${JSON.stringify({ status: 'needs_shelf', note: 'Box found — now With Box' })}::jsonb, ${createdBy || null})`);
+    return { ok: true };
+  });
 }
 
 // Empty boxes ON THE SHELF that fit a given shoe, newest last so the oldest carton gets
@@ -4658,39 +4702,43 @@ export async function boxStockOnHand({ sku = null, size = null } = {}) {
 //
 // BOTH rows carry the link, and the box's status becomes terminal — otherwise one carton
 // could be handed to two different shoes, which is the same class of bug as selling one
-// pair twice. Done in a single transaction for that reason: a pair marked boxed with the
-// carton still on the shelf is worse than neither.
+// pair twice. One transaction with both rows locked and every check made under the lock:
+// two requests for one box queue up, and the second one finds it used.
 export async function useBoxOnItem({ boxId, itemId, createdBy }) {
   const sql = db();
-  const box = (await sql`
-    SELECT i.*, b.kind FROM items i JOIN batches b ON b.id = i.batch_id WHERE i.id = ${boxId}
-  `)[0];
-  if (!box) return { error: 'That box was not found.' };
-  if (box.kind !== 'boxes') return { error: `${box.vin} is a pair, not an empty box.` };
-  if (box.used_on_item_id) return { error: `${box.vin} has already been used on another pair.` };
-  if (!['needs_shelf', 'in_stock'].includes(box.status))
-    return { error: `${box.vin} is ${box.status} — only a box on the shelf can be used.` };
+  return await sql.interactive(async (run) => {
+    // Locked in id order, so two requests can never wait on each other.
+    const rows = await run(sql`
+      SELECT i.*, b.kind FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+       WHERE i.id = ANY(${[boxId, itemId]}) ORDER BY i.id FOR UPDATE OF i`);
+    const box = rows.find((r) => Number(r.id) === Number(boxId));
+    if (!box) return { error: 'That box was not found. Pick a box from stock.' };
+    if (box.kind !== 'boxes') return { error: `${box.vin} is a pair, not an empty box. Scan the sticker on an empty box.` };
+    if (box.used_on_item_id) return { error: `${box.vin} has already been used on another pair. Pick another box.` };
+    if (!['needs_shelf', 'in_stock'].includes(box.status))
+      return { error: `${box.vin} is ${statusLabel(box.status)}, and only a box in stock can be used. Pick another box.` };
 
-  const pair = (await sql`SELECT * FROM items WHERE id = ${itemId}`)[0];
-  if (!pair) return { error: 'That pair was not found.' };
+    const pair = rows.find((r) => Number(r.id) === Number(itemId));
+    if (!pair) return { error: 'That pair was not found. Refresh the list.' };
+    if (pair.status !== 'no_box')
+      return { error: `This pair is not waiting for a box any more (it is ${statusLabel(pair.status)} now), so no box was used. Refresh the list.` };
 
-  await sql.transaction([
-    sql`UPDATE items SET with_box = true, status = 'needs_shelf', updated_at = now() WHERE id = ${itemId}`,
-    sql`INSERT INTO item_events (item_id, type, details, created_by)
+    await run(sql`UPDATE items SET with_box = true, status = 'needs_shelf', updated_at = now() WHERE id = ${itemId}`);
+    await run(sql`INSERT INTO item_events (item_id, type, details, created_by)
         VALUES (${itemId}, 'status_change',
                 ${JSON.stringify({ status: 'needs_shelf', note: `Boxed from stock — empty box ${box.vin}${box.dimensions ? ` (${box.dimensions})` : ''}` })}::jsonb,
-                ${createdBy || null})`,
+                ${createdBy || null})`);
     // The box is spent. 'used' is terminal (api/_lib/statuses.js), so it can never be
     // shelved or handed out again.
-    sql`UPDATE items SET status = 'used', used_on_item_id = ${itemId}, used_at = now(),
+    await run(sql`UPDATE items SET status = 'used', used_on_item_id = ${itemId}, used_at = now(),
           location_id = NULL, location_code = NULL, updated_at = now()
-        WHERE id = ${boxId}`,
-    sql`INSERT INTO item_events (item_id, type, details, created_by)
+        WHERE id = ${boxId}`);
+    await run(sql`INSERT INTO item_events (item_id, type, details, created_by)
         VALUES (${boxId}, 'status_change',
                 ${JSON.stringify({ status: 'used', note: `Used on ${pair.vin}${pair.name ? ` — ${pair.name}` : ''}${pair.size ? ` size ${pair.size}` : ''}` })}::jsonb,
-                ${createdBy || null})`,
-  ]);
-  return { ok: true, boxVin: box.vin, pairVin: pair.vin };
+                ${createdBy || null})`);
+    return { ok: true, boxVin: box.vin, pairVin: pair.vin };
+  });
 }
 
 /* ---------------------- Pre-sell (sold before it landed) ---------------- */
@@ -5449,7 +5497,9 @@ export async function rescaleItem({ itemId, status, note = null, reason = null, 
 
 // Append an event to an item's history; on a status change, also update the
 // item. Marking 'sold' clears the sync flags (II → stores cascade) and logs it.
-export async function addItemEvent({ itemId, type, details, createdBy }) {
+// `ifStatus` (a list of keys, optional): write only while the pair still has one of them,
+// checked under the row lock. -> { stale: <status now> } when it does not.
+export async function addItemEvent({ itemId, type, details, createdBy, ifStatus = null }) {
   const sql = db();
   const queries = [sql`
     INSERT INTO item_events (item_id, type, details, created_by)
@@ -5471,7 +5521,13 @@ export async function addItemEvent({ itemId, type, details, createdBy }) {
       queries.push(sql`UPDATE items SET status = ${details.status}, updated_at = now() WHERE id = ${itemId}`);
     }
   }
-  await sql.transaction(queries);
+  if (!ifStatus) { await sql.transaction(queries); return {}; }
+  return await sql.interactive(async (run) => {
+    const [row] = await run(sql`SELECT status FROM items WHERE id = ${itemId} FOR UPDATE`);
+    if (!ifStatus.includes(row?.status)) return { stale: row?.status || 'deleted' };
+    for (const q of queries) await run(q);
+    return {};
+  });
 }
 
 /* -------------------- Purchase Orders (supplier scan-out) --------------------

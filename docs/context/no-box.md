@@ -249,3 +249,32 @@ size; `pickSize` sets `upc` from it; a scanned UPC stays with the size it came b
 with; a typed/confirmed one is remembered under its size. Two tests pin it.
 
 No schema change. Covered by `e2e/box-labels.spec.js`.
+
+## Page-guide QA (2026-12-25)
+Server guards, so a stale list or a second request cannot change the wrong pair
+(`e2e/no-box-guards.spec.js`). Every refusal is a 409 with a sentence saying what to do.
+
+- **Use a box** (`useBoxOnItem`): one transaction with the box row and the pair row locked;
+  the box must be an unused `boxes` unit in stock and the pair still `no_box`. A pair held by
+  an open inbound issue is refused. One carton can never go onto two pairs.
+- **Box found** (`markBoxFound`): only a pair still `no_box`.
+- **Box swap**: a refused sticker writes a `scan_failures` row (screen `box-swap`: `not_a_vin`,
+  `assigned`, `void`, `duplicate`). A retry (`itemId` + `vin`, pair already wears that
+  sticker and has left `box_swap`) answers 200 with `repeat: true` and changes nothing.
+- **Save a UPC** (`/api/items/set-upc`): a UPC on file for another SKU or size answers
+  `code: 'upc_other_shoe'` with `other: { sku, size, name }`; `force: true` saves it.
+  Recount and Rescale write UPCs by their own paths and are not asked.
+- **Status change** (`/api/items/event`): optional `ifStatus`; if the pair has moved on,
+  `code: 'status_changed'` and nothing is written (`needs_shelf` and `in_stock` count as one).
+
+### Screens (same QA, 2026-12-25)
+- **Box swap:** the scan field stays open while a swap is saved (scans queue, `chain`); a swap
+  with no answer re-reads the list and says how to tell whether it was saved; "No sticker?
+  Print its VIN" asks to confirm; a list that cannot be read has "Try again"; "No box coming"
+  sends `ifStatus: 'box_swap'`.
+- **Print box labels:** "Received" is the EST day (`estDate`), no longer a UTC slice; `?all=1`
+  shows every date, and a yellow line says how many pairs of the queue are on other dates
+  (Home's `no_box` count); a failed "Use one" is said inside the dialog; a UPC that is on file
+  for another shoe asks to be confirmed (`force`); "Other status…" sends `ifStatus: 'no_box'`.
+- Box Labels (`/box-labels`) asks the same UPC confirmation.
+- NOT changed, the owner's call: which statuses "Other status…" should offer.

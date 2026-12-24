@@ -14,6 +14,10 @@ import { TopBar, StatusPill, ShoeThumb, PhotoLightbox, IntakeChip } from '../com
 import { Icon } from '../components/NavIcons.jsx';
 import { itemSiteKey, itemSiteLabel, locationUnknown, siteColour, UNKNOWN_LOCATION } from '../lib/inboundSites.js';
 import { useQueryParam } from '../lib/urlstate.js';
+import { isVinCode, isRollVin } from '../lib/codes.js';
+import { stickerScanMessage } from '../lib/stickerState.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { LOCATE_HELP, locateHelpKey, locateTour } from '../lib/help/locateShoe.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const PAGE = 100;
@@ -32,7 +36,12 @@ export function LocateShoe({ onHome, onSignOut }) {
   const [filter, setFilter] = useState('');
   const [narrowed, setNarrowed] = useState('');   // the text the open list was last narrowed by
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState('');          // a search that failed
+  const [searching, setSearching] = useState(false);
+  const [stickerNote, setStickerNote] = useState(''); // a scanned sticker with no pair: what the sticker is
+  const [countsError, setCountsError] = useState('');
+  const [listError, setListError] = useState('');
+  const searchSeq = useRef(0);   // only the LATEST search may write
   const [showCam, setShowCam] = useState(false);
   const [lightbox, setLightbox] = useState(null);
   const [open, setOpen] = useState(() => new Set());
@@ -46,12 +55,12 @@ export function LocateShoe({ onHome, onSignOut }) {
     : (counts?.sites || []).find((x) => x.key === k)?.label || siteList.find((x) => x.key === k)?.label || k);
 
   async function loadCounts() {
-    try { const d = await api.locationList({ counts: 1 }); setCounts(d); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    try { const d = await api.locationList({ counts: 1 }); setCounts(d); setCountsError(''); }
+    catch (e) { if (e.unauthorized) return onSignOut(); setCountsError(e.message || 'No answer from the server.'); }
   }
   async function loadList(key = atRef.current, { more = false } = {}) {
     if (!key) { setList(null); return; }
-    setBusy(true); setError('');
+    setBusy(true); setListError('');
     const seq = ++listSeq.current;
     try {
       const offset = more ? (list?.items.length || 0) : 0;
@@ -59,20 +68,44 @@ export function LocateShoe({ onHome, onSignOut }) {
       if (seq !== listSeq.current || atRef.current !== key) return;   // a newer request, or another location, since
       setNarrowed(filterRef.current.trim());
       setList((cur) => (more && cur ? { items: [...cur.items, ...d.items], total: d.total } : { items: d.items, total: d.total }));
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      if (seq === listSeq.current && atRef.current === key) setListError(e.message || 'No answer from the server.');
+    }
     finally { if (seq === listSeq.current) setBusy(false); }
   }
   async function runSearch(term) {
     const t = String(term || '').trim();
     setQ(t); setInput(t);
-    if (!t) { setResults(null); return; }
-    setBusy(true); setError('');
-    try { const d = await api.itemsQuery({ q: t }); setResults(d.rows || []); setCapped(d.capped ? Number(d.limit) || (d.rows || []).length : 0); setOpen(new Set()); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
-    finally { setBusy(false); }
+    const seq = ++searchSeq.current;
+    setError(''); setStickerNote('');
+    if (!t) { setResults(null); setSearching(false); return; }
+    setSearching(true);
+    try {
+      const d = await api.itemsQuery({ q: t });
+      if (seq !== searchSeq.current) return;   // a newer search was started since
+      const found = d.rows || [];
+      setResults(found); setCapped(d.capped ? Number(d.limit) || found.length : 0); setOpen(new Set());
+      // A scanned sticker that finds no pair: say what the sticker is, and keep a record
+      // (a failed scan must say what to do, and leave a row - docs/context/scan-failures.md).
+      if (!found.length && isVinCode(t.toUpperCase())) {
+        const code = t.toUpperCase();
+        let note = `No pair wears the sticker ${code}. If the sticker is on a pair in your hand, set the pair aside and tell a lead.`;
+        let why = 'not_found';
+        if (isRollVin(code)) {
+          try { const info = await api.checkVin(code); note = stickerScanMessage(code, info, note); why = info?.state || info?.status || 'not_found'; } catch { /* keep the plain sentence */ }
+        }
+        if (seq === searchSeq.current) setStickerNote(note);
+        api.scanFailure({ code, reason: 'not_found', detail: `${note} (${why})`, screen: 'locate-shoe' });
+      }
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      if (seq === searchSeq.current) { setResults(null); setError(`The search for “${t}” did not work (${e.message || 'no answer from the server'}). Press Locate to try again.`); }
+    }
+    finally { if (seq === searchSeq.current) setSearching(false); }
   }
   useEffect(() => { loadCounts(); if (q.trim()) runSearch(q); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setFilter(''); filterRef.current = ''; setNarrowed(''); setList(null); if (at) loadList(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFilter(''); filterRef.current = ''; setNarrowed(''); setList(null); setListError(''); if (at) loadList(at); }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
   // Live: the counts follow at once. An OPEN list is re-read only while it is on its first page
   // and not narrowed - a refresh under someone reading page 3 of a narrowed list would lose their place.
   const listRef = useRef(list); listRef.current = list;
@@ -112,7 +145,7 @@ export function LocateShoe({ onHome, onSignOut }) {
       <TopBar title="Locate Shoe" onHome={onHome} onSignOut={onSignOut} />
 
       <div className="card">
-        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); runSearch(input); }}>
+        <form className="searchrow" data-guide="locate-search" onSubmit={(e) => { e.preventDefault(); runSearch(input); }}>
           <input autoCapitalize="characters" autoCorrect="off" aria-label="Find a shoe" data-testid="locate-input"
             placeholder="Find a shoe" value={input} onChange={(e) => setInput(e.target.value)} />
           <button className="btn primary">Locate</button>
@@ -124,12 +157,15 @@ export function LocateShoe({ onHome, onSignOut }) {
             <CameraScanner mode="vin" onDetected={(c) => { setShowCam(false); runSearch(c); }} onClose={() => setShowCam(false)} />
           </Suspense>
         )}
-        {error && <div className="error mt">{error}</div>}
-        {results === null && <p className="muted sm mt">Scan a sticker, or type a style code or part of the name, to see where each pair is.</p>}
+        {error && <div className="error mt" data-testid="locate-error">{error}</div>}
+        {searching && <p className="muted sm mt" data-testid="locate-searching">Searching for “{q}”…{results !== null ? ' The pairs below are from the search before.' : ''}</p>}
+        {results === null && !searching && <p className="muted sm mt">Scan a sticker, or type a style code or part of the name, to see where each pair is.</p>}
 
         {results !== null && (
           <div className="mt loc-results" data-testid="locate-results">
-            {!results.length ? <p className="muted">No pair matches “{q}”.</p> : (
+            {!results.length ? (stickerNote
+              ? <div className="notice" data-testid="locate-sticker-note">{stickerNote}</div>
+              : <p className="muted" data-testid="locate-none">No pair matches “{q}”. Check the spelling, or type the style code.</p>) : (
               <>
                 {capped
                   ? <div className="notice" data-testid="locate-capped">Showing the first <b>{capped.toLocaleString()}</b> pairs. More match “{q}”: type more of the name, or the style code, to see them all.</div>
@@ -183,13 +219,19 @@ export function LocateShoe({ onHome, onSignOut }) {
       {results === null && !at && (
         <div className="card" data-testid="locate-tiles">
           <h3 className="rows-title">Where the pairs are</h3>
+          {countsError && !counts && (
+            <p className="error" data-testid="locate-counts-error">
+              The number of pairs at each location could not be loaded ({countsError}). You can still open a location or search.{' '}
+              <button type="button" className="btn ghost sm" onClick={loadCounts}>Try again</button>
+            </p>
+          )}
           <div className="loc-tiles">
             {tiles.map((t) => (
               <div className="loc-tile ls-tile" key={t.key} style={chip(t.key)} data-kind="site" data-site={t.key}>
                 <button type="button" className="loc-tile-body" onClick={() => setAt(t.key)}>
                   <span className="loc-tile-icon ls-pin"><Icon name="pin" /></span>
                   <span className="loc-tile-name">{t.label}</span>
-                  <span className="loc-tile-sub" data-testid="loc-tile-count">{t.total == null ? '…' : `${t.total.toLocaleString()} pair${t.total === 1 ? '' : 's'}`}</span>
+                  <span className="loc-tile-sub" data-testid="loc-tile-count">{t.total == null ? (countsError ? '—' : '…') : `${t.total.toLocaleString()} pair${t.total === 1 ? '' : 's'}`}</span>
                 </button>
               </div>
             ))}
@@ -197,7 +239,7 @@ export function LocateShoe({ onHome, onSignOut }) {
               <button type="button" className="loc-tile-body" onClick={() => setAt(UNKNOWN)}>
                 <span className="loc-tile-icon">?</span>
                 <span className="loc-tile-name">{UNKNOWN_LOCATION}</span>
-                <span className="loc-tile-sub" data-testid="loc-tile-count">{unknownN == null ? '…' : `${unknownN.toLocaleString()} pair${unknownN === 1 ? '' : 's'}`}</span>
+                <span className="loc-tile-sub" data-testid="loc-tile-count">{unknownN == null ? (countsError ? '—' : '…') : `${unknownN.toLocaleString()} pair${unknownN === 1 ? '' : 's'}`}</span>
                 <span className="loc-tile-sub">no location on record yet</span>
               </button>
             </div>
@@ -220,15 +262,22 @@ export function LocateShoe({ onHome, onSignOut }) {
           <div className="ls-head">
             <button type="button" className="btn ghost sm" onClick={() => setAt('')}>← All locations</button>
             <span className={`loc-chip ${at === UNKNOWN || at === UNMATCHED ? 'loc-chip--unknown' : 'loc-chip--site'}`} style={chip(at)}>{at !== UNKNOWN && at !== UNMATCHED && <Icon name="pin" />} {nameOf(at)}</span>
-            <b data-testid="locate-total">{list ? `${list.total.toLocaleString()} pair${list.total === 1 ? '' : 's'}` : '…'}</b>
+            <b data-testid="locate-total">{list ? `${list.total.toLocaleString()} pair${list.total === 1 ? '' : 's'}` : listError ? '' : '…'}</b>
             {list && narrowed && <span className="muted sm" data-testid="locate-narrowed">matching “{narrowed}”{(() => { const all = at === UNKNOWN ? unknownN : at === UNMATCHED ? unmatchedN : (counts?.sites || []).find((x) => x.key === at)?.total; return all != null ? ` · of ${all.toLocaleString()} here` : ''; })()}</span>}
           </div>
-          <form className="searchrow mt" onSubmit={(e) => { e.preventDefault(); loadList(at); }}>
+          <form className="searchrow mt" data-guide="locate-narrow" onSubmit={(e) => { e.preventDefault(); loadList(at); }}>
             <input aria-label="Narrow this list" placeholder="Narrow by sticker, style code or name" value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="locate-filter" />
             {/* Never disabled: a disabled submit button stops Enter from submitting, and a scan gun ends on Enter. */}
             <button className="btn ghost">Narrow</button>
           </form>
-          {!list ? <p className="muted mt">Loading…</p> : !list.items.length ? <p className="muted mt">No pairs here{filter.trim() ? ' match that' : ''}.</p> : (
+          {listError && (
+            <p className="error mt" data-testid="locate-list-error">
+              {list ? 'The list could not be read again' : 'The pairs at this location could not be loaded'} ({listError}).{' '}
+              <button type="button" className="btn ghost sm" onClick={() => loadList(at)}>Try again</button>{' '}
+              <button type="button" className="btn ghost sm" onClick={() => setAt('')}>← All locations</button>
+            </p>
+          )}
+          {!list ? (listError ? null : <p className="muted mt">Loading…</p>) : !list.items.length ? <p className="muted mt" data-testid="locate-list-empty">{narrowed ? `No pair here matches “${narrowed}”.` : 'No pairs are at this location.'}</p> : (
             <div className="loc-shelf-items ls-items mt">
               {list.items.map((it) => (
                 <div className="loc-item" key={it.vin}>
@@ -255,6 +304,11 @@ export function LocateShoe({ onHome, onSignOut }) {
       )}
 
       {lightbox && <PhotoLightbox photos={lightbox} onClose={() => setLightbox(null)} />}
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Locate Shoe" help={LOCATE_HELP} tour={locateTour} closeSignal={lightbox ? 1 : 0}
+        helpKey={locateHelpKey({ camera: showCam, searching, error: !!error, hasResults: results !== null, found: results ? results.length : 0,
+          shoes: groups.length, capped: !!capped, stickerNote: !!stickerNote, at, hasList: !!list, listError: !!listError,
+          listCount: list ? list.items.length : 0, narrowed: !!narrowed, countsError: !!countsError && !counts })} />
     </div>
   );
 }

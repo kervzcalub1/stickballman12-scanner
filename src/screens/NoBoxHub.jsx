@@ -12,6 +12,8 @@ import { NavIcon } from '../components/NavIcons.jsx';
 import { useLive } from '../hooks.js';
 import { NoBoxReport } from './NoBoxReport.jsx';
 import { BoxSwap } from './BoxSwap.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { NO_BOX_HUB_HELP, noBoxHubTour } from '../lib/help/noBox.js';
 
 const SUBS = ['box-swap', 'print-box-labels'];
 const subFromPath = () => {
@@ -56,7 +58,7 @@ export function NoBoxHub({ user, onHome, onSignOut }) {
       <TopBar title="No Box" onHome={onHome} onSignOut={onSignOut} />
       <div className="home-grid home-tools">
         {cards.map((c) => (
-          <button type="button" className="home-card" key={c.key} onClick={() => open(c.key)}>
+          <button type="button" className="home-card" key={c.key} data-guide={`nobox-${c.key}`} onClick={() => open(c.key)}>
             <span className="home-card-icon"><NavIcon name={c.icon} /></span>
             <span className="home-card-text">
               <span className="home-card-title">{c.title}</span>
@@ -66,6 +68,7 @@ export function NoBoxHub({ user, onHome, onSignOut }) {
           </button>
         ))}
       </div>
+      <PageGuide name="No Box" help={NO_BOX_HUB_HELP} tour={noBoxHubTour} helpKey="ready" />
     </div>
   );
 }

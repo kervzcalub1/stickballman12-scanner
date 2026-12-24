@@ -228,7 +228,7 @@ export const api = {
   // Product search + sheet
   searchUpc: (upc) => post('/api/upc-search', { upc }),
   upcForSize: (sku, size) => get(`/api/upc-for-size?sku=${encodeURIComponent(sku)}&size=${encodeURIComponent(size)}`),
-  setItemUpc: (vin, upc) => post('/api/items/set-upc', { vin, upc }),
+  setItemUpc: (vin, upc, force = false) => post('/api/items/set-upc', { vin, upc, ...(force ? { force: true } : {}) }),
   // Correct a style code the catalogue got wrong off the box UPC (inventory.md).
   skuSiblings: (vin) => get(`/api/items/set-sku?vin=${encodeURIComponent(vin)}`),
   setItemSku: (body) => post('/api/items/set-sku', body),
@@ -421,6 +421,8 @@ export const api = {
   locationDeleteGroup: (payload) => post('/api/locations/delete-group', payload),
   itemHistory: (vins) => get(`/api/items/history?vins=${encodeURIComponent((vins || []).join(','))}`),
   itemEvent: (vin, type, details) => post('/api/items/event', { vin, type, details }),
+  // The same, refused (409 `status_changed`) when the pair is no longer in the status the screen showed.
+  itemEventIf: (vin, type, details, ifStatus) => post('/api/items/event', { vin, type, details, ifStatus }),
   rescaleItem: (vin, status, note, reason) => post('/api/items/rescale', { vin, status, note, reason }),
   // The Rescale wizard's Finish: a slice of the scanned list in one request → { done, failed }.
   rescaleBulk: (units, reason) => post('/api/items/rescale-bulk', { units, reason }),

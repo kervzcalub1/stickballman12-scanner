@@ -1,8 +1,10 @@
-// POST /api/items/set-upc { vin, upc } -> { ok, item, events }
+// POST /api/items/set-upc { vin, upc, force? } -> { ok, item, events }
+//   409 { code: 'upc_other_shoe', other: { sku, size, name } } when that UPC is on file for a
+//   different shoe or size; send again with force: true to save it anyway.
 // Save a found/entered UPC onto a unit (used by the No Box box-label flow so the
 // pair's box label scans normally). Warehouse/admin only.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { getItemByVin, setItemUpc, dbConfigured } from '../_lib/db.js';
+import { getItemByVin, setItemUpc, findUpcOtherShoe, dbConfigured } from '../_lib/db.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -23,6 +25,12 @@ export default async function handler(req, res) {
   try {
     const found = await getItemByVin(vin);
     if (!found) return send(res, 404, { ok: false, error: `No item found for ${vin}.` });
+    if (body.force !== true) {
+      const other = await findUpcOtherShoe(found.item, upc);
+      if (other) return send(res, 409, { ok: false, code: 'upc_other_shoe',
+        other: { sku: other.sku, size: other.size, name: other.name },
+        error: `That UPC is already on file for ${other.name || other.sku || 'another shoe'} size ${other.size || '(none)'}. Check the box. If the UPC is right, save it again to confirm.` });
+    }
     await setItemUpc(found.item.id, upc);
     const updated = await getItemByVin(vin);
     return send(res, 200, { ok: true, ...updated });

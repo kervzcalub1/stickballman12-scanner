@@ -1,8 +1,11 @@
-// POST /api/items/event  { vin, type, details }  ->  { ok, item, events }
+// POST /api/items/event  { vin, type, details, ifStatus? }  ->  { ok, item, events }
+//   ifStatus (status_change only, optional): the status the screen showed. If the pair has
+//   moved on since, 409 { code: 'status_changed' } and nothing is written.
 // Adds a history event to an item (status change, note, or issue).
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { getItemByVin, addItemEvent, dbConfigured, inboundHoldsByVin, inboundHoldMessage } from '../_lib/db.js';
 import { isTerminalStatus, normalizeStatus } from '../_lib/statuses.js';
+import { statusLabel } from '../../src/statuses.js';
 
 const TYPES = ['status_change', 'note', 'issue', 'moved'];
 
@@ -31,9 +34,22 @@ export default async function handler(req, res) {
   if (details.text) details.text = String(details.text).slice(0, 1000);
   if (details.note) details.note = String(details.note).slice(0, 1000);
 
+  // Both held-stock keys read "In Stock", so they are one status here.
+  const ifStatus = type === 'status_change' ? normalizeStatus(body.ifStatus) : null;
+  const expected = !ifStatus ? null : ['needs_shelf', 'in_stock'].includes(ifStatus) ? ['needs_shelf', 'in_stock'] : [ifStatus];
+  const changed = (now) => send(res, 409, { ok: false, code: 'status_changed',
+    error: `This pair is ${statusLabel(now)} now, not ${statusLabel(ifStatus)}, so nothing was changed. Refresh the list.` });
+
   try {
     const found = await getItemByVin(vin);
     if (!found) return send(res, 404, { ok: false, error: `No item found for ${vin}.` });
+    // Said before the other refusals: they are about a pair the screen is not looking at.
+    // (A held pair still gets the message that names its case.)
+    if (expected && !expected.includes(found.item.status)) {
+      const holds = await inboundHoldsByVin([found.item.vin]);
+      if (Object.keys(holds).length) return send(res, 409, { ok: false, error: inboundHoldMessage(holds) });
+      return changed(found.item.status);
+    }
     // An empty shoe box that went onto a pair is spent: it never comes back as stock (it would
     // hand one carton to two pairs). The shelf rule used to stop this by accident; it is said
     // outright now that In Stock needs no shelf.
@@ -52,7 +68,8 @@ export default async function handler(req, res) {
       const holds = await inboundHoldsByVin([found.item.vin]);
       if (Object.keys(holds).length) return send(res, 409, { ok: false, error: inboundHoldMessage(holds) });
     }
-    await addItemEvent({ itemId: found.item.id, type, details, createdBy: user.name || user.username || '' });
+    const r = await addItemEvent({ itemId: found.item.id, type, details, createdBy: user.name || user.username || '', ifStatus: expected });
+    if (r.stale) return changed(r.stale);
 
     const updated = await getItemByVin(vin);
     return send(res, 200, { ok: true, ...updated });

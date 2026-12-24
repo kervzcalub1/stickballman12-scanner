@@ -15,6 +15,8 @@ import { isVinCode, upcDigits, sizeLabel, compareSizes } from '../lib/codes.js';
 import { estDate } from '../lib/format.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { loadPrefs } from '../prefs.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { BOX_SWAP_HELP, boxSwapHelpKey, boxSwapTour } from '../lib/help/boxSwap.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const skuKey = (s) => String(s || '').toUpperCase().replace(/[\s-]/g, '');
@@ -38,6 +40,8 @@ export function BoxSwap({ user, onBack, onSignOut }) {
   const isMobile = useMediaQuery('(max-width: 768px)');
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');   // the waiting list could not be read
+  const [guideShut, setGuideShut] = useState(0);
   const [input, setInput] = useState('');
   const [filter, setFilter] = useState('');      // a typed SKU narrows the list
   const [target, setTarget] = useState(null);    // the group whose next pair gets the sticker
@@ -48,8 +52,8 @@ export function BoxSwap({ user, onBack, onSignOut }) {
   const inputRef = useRef(null);
 
   async function load() {
-    try { const { rows: r } = await api.boxSwapList(); setRows(r || []); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    try { const { rows: r } = await api.boxSwapList(); setRows(r || []); setLoadError(''); }
+    catch (e) { if (e.unauthorized) return onSignOut(); setLoadError(e.message || 'No answer from the server.'); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['items'], async () => {
@@ -63,6 +67,8 @@ export function BoxSwap({ user, onBack, onSignOut }) {
   const liveTarget = target ? groups.find((g) => g.key === target.key) || null : null;
   useEffect(() => { if (target && rows && !liveTarget) setTarget(null); }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const targetRef = useRef(null);   // the picked shoe as a queued scan must see it (state is one render behind)
+  targetRef.current = liveTarget;
   // A tone with every answer (muted by the 🔊 toggle) — staff watch the box, not the screen.
   const say = (kind, text) => {
     setFlash({ kind, text });
@@ -70,11 +76,18 @@ export function BoxSwap({ user, onBack, onSignOut }) {
   };
   const refocus = () => { if (!isMobile) setTimeout(() => inputRef.current?.focus(), 0); };
 
-  // ONE field, routed by what was scanned — the same rule as intake.
-  async function routeScan(raw) {
+  // A gun does not wait for the server: the field stays open while a swap is being saved and the
+  // next scans line up behind it, in order (the same rule as Scan Out and Move Shoe).
+  const chain = useRef(Promise.resolve());
+  const routeScan = (raw) => {
     const code = String(raw || '').trim();
     setInput(''); setError('');
     if (!code) return;
+    chain.current = chain.current.then(() => handleScan(code)).catch(() => {});
+  };
+  // ONE field, routed by what was scanned — the same rule as intake.
+  async function handleScan(code) {
+    const liveTarget = targetRef.current;
     if (isVinCode(code)) {
       if (!liveTarget) {
         say('err', `Scan the shoe first (its box UPC, or tap it below) — then ${code.toUpperCase()}.`);
@@ -91,14 +104,14 @@ export function BoxSwap({ user, onBack, onSignOut }) {
         api.scanFailure({ code, reason: 'box_swap_no_match', screen: 'box-swap' });
         return refocus();
       }
-      setTarget(hit); setFilter('');
+      setTarget(hit); targetRef.current = hit; setFilter('');
       say('ok', `${hit.name || hit.sku} · size ${hit.size} — now scan the VIN sticker going on it.`);
       return refocus();
     }
     // Anything else is a SKU (or part of one): narrow the list, and pick it when it's one size.
     setFilter(code);
     const hits = groups.filter((g) => skuKey(g.sku).includes(skuKey(code)));
-    if (hits.length === 1) { setTarget(hits[0]); say('ok', `${hits[0].name || hits[0].sku} · size ${hits[0].size} — now scan the VIN sticker.`); }
+    if (hits.length === 1) { setTarget(hits[0]); targetRef.current = hits[0]; say('ok', `${hits[0].name || hits[0].sku} · size ${hits[0].size} — now scan the VIN sticker.`); }
     else if (!hits.length) say('err', `Nothing waiting for a box swap matches ${code}.`);
     else setFlash(null);
     refocus();
@@ -110,6 +123,7 @@ export function BoxSwap({ user, onBack, onSignOut }) {
       const unit = g.units[0];   // oldest first — pairs of one size are interchangeable
       const { item, from } = await api.boxSwap({ itemId: unit.id, vin: vin || undefined });
       setRows((rs) => (rs || []).filter((r) => r.id !== unit.id));
+      targetRef.current = g.units.length > 1 ? { ...g, units: g.units.slice(1) } : null;   // for a scan already waiting in line
       if (vin) say('ok', `✓ ${g.name || g.sku} · size ${g.size} → ${item.vin} · boxed, now In Stock.${g.units.length > 1 ? ` ${g.units.length - 1} more of this size waiting.` : ''}`);
       else {
         say('ok', `✓ ${g.name || g.sku} · size ${g.size} boxed under ${from} — print its VIN label and stick it on.`);
@@ -118,7 +132,12 @@ export function BoxSwap({ user, onBack, onSignOut }) {
       if (g.units.length <= 1) setTarget(null);
     } catch (e) {
       if (e.unauthorized) return onSignOut();
-      say('err', e.message);
+      // No answer at all (e.status is set only when the server answered): the swap may have been
+      // saved. Re-read the list and say so; do not tell the person to use the sticker again.
+      if (!e.status) {
+        await load();
+        say('err', `No answer came back for ${g.name || g.sku} size ${g.size}. Look at the number waiting for this size below: if it went down by one, the swap was saved${vin ? ` and ${String(vin).toUpperCase()} is on that pair` : ''}. If it did not, do the swap again.`);
+      } else say('err', e.message);
     } finally { setBusy(false); refocus(); }
   }
 
@@ -127,7 +146,7 @@ export function BoxSwap({ user, onBack, onSignOut }) {
     if (!window.confirm(`No box is coming for ${g.name || g.sku} size ${g.size}? One pair moves to the No Box queue (Print box labels), and its VIN label prints so the shoe has its sticker.`)) return;
     setBusy(true);
     try {
-      await api.itemEvent(unit.vin, 'status_change', { status: 'no_box', from: 'box_swap', note: 'No box coming — moved from Box swap' });
+      await api.itemEventIf(unit.vin, 'status_change', { status: 'no_box', from: 'box_swap', note: 'No box coming — moved from Box swap' }, 'box_swap');
       setRows((rs) => (rs || []).filter((r) => r.id !== unit.id));
       // A no-box pair always carries its VIN sticker — this one never got one at inbound.
       say('ok', `${g.name || g.sku} · size ${g.size} moved to No Box — print its VIN label and stick it on the shoe.`);
@@ -163,7 +182,9 @@ export function BoxSwap({ user, onBack, onSignOut }) {
               <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setLabels({ mode: 'upc', items: boxLabelItems(liveTarget) })}>
                 <Icon name="print" /> Box label
               </button>
-              <button type="button" className="btn sm ghost" disabled={busy} onClick={() => swap(liveTarget, null)}
+              <button type="button" className="btn sm ghost" disabled={busy} onClick={() => {
+                if (window.confirm(`Box ${liveTarget.name || liveTarget.sku} size ${liveTarget.size} now, with no roll sticker? One pair is marked boxed and In Stock under its own system number, and that number prints as a label for you to stick on the shoe.`)) swap(liveTarget, null);
+              }}
                 title="No roll sticker to hand — keep the pair's own VIN and print it">
                 <Icon name="print" /> No sticker? Print its VIN
               </button>
@@ -176,8 +197,8 @@ export function BoxSwap({ user, onBack, onSignOut }) {
           <input ref={inputRef} autoFocus={!isMobile} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
             aria-label="Scan the shoe's UPC, a SKU, or the VIN sticker"
             placeholder={liveTarget ? 'Now scan the VIN sticker (SBM-…)' : 'Scan the box UPC — or type a SKU'}
-            value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
-          <button className="btn primary" disabled={busy}>{liveTarget ? 'Put on' : 'Find'}</button>
+            value={input} onChange={(e) => setInput(e.target.value)} data-testid="boxswap-input" />
+          <button className="btn primary">{liveTarget ? 'Put on' : 'Find'}</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)}>
             <Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}
           </button>
@@ -195,10 +216,15 @@ export function BoxSwap({ user, onBack, onSignOut }) {
           <h3 className="bc-h">Waiting for a box <span className="muted sm">{total} pair{total === 1 ? '' : 's'}{filter ? ` · matching ${filter}` : ''}</span></h3>
           {filter && <button type="button" className="btn sm ghost" onClick={() => setFilter('')}>Show all</button>}
         </div>
-        {!rows ? <p className="muted">Loading…</p>
+        {!rows && loadError ? (
+          <p className="error" data-testid="boxswap-load-error">
+            The list of pairs waiting for a box could not be loaded ({loadError}).{' '}
+            <button type="button" className="btn ghost sm" onClick={load}>Try again</button>
+          </p>
+        ) : !rows ? <p className="muted">Loading…</p>
           : !shown.length ? <p className="ok">{filter ? `Nothing waiting matches ${filter}.` : 'All clear — nothing waiting for a box swap.'}</p>
           : (
-            <ul className="boxswap-list">
+            <ul className="boxswap-list" data-guide="boxswap-list">
               {shown.map((g) => (
                 <li key={g.key} className={liveTarget?.key === g.key ? 'on' : ''}>
                   <button type="button" className="boxswap-pick" onClick={() => { setTarget(g); setFlash(null); refocus(); }}
@@ -222,6 +248,11 @@ export function BoxSwap({ user, onBack, onSignOut }) {
           )}
       </div>
       {labels && <LabelSheet items={labels.items} mode={labels.mode} onClose={() => setLabels(null)} />}
+      {/* The "?" guide (docs/context/page-guide.md). A scan made while it is open is not taken. */}
+      <PageGuide name="Box swap" help={BOX_SWAP_HELP} tour={boxSwapTour} closeSignal={guideShut + (labels ? 1000 : 0)}
+        helpKey={boxSwapHelpKey({ camera: showCam, hasRows: !!rows, loadError: !!loadError, total, shown: shown.length, filter: !!filter,
+          target: !!liveTarget, problem: flash?.kind === 'err' })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); say('err', 'The guide was open, so that scan was not taken. Scan it again.'); } }} />
     </div>
   );
 }

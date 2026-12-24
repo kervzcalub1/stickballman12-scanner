@@ -22,7 +22,8 @@ export default async function handler(req, res) {
     if (!found) return send(res, 404, { ok: false, error: `No item found for ${vin}.` });
     const holds = await inboundHoldsByVin([found.item.vin]);
     if (Object.keys(holds).length) return send(res, 409, { ok: false, error: inboundHoldMessage(holds) });
-    await markBoxFound(found.item.id, user.name || user.username || '');
+    const r = await markBoxFound(found.item.id, user.name || user.username || '');
+    if (r.error) return send(res, 409, { ok: false, error: r.error });
     const updated = await getItemByVin(vin);
     return send(res, 200, { ok: true, ...updated });
   } catch (e) {

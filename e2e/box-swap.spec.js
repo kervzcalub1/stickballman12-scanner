@@ -64,6 +64,7 @@ test.afterAll(async () => {
     await q('DELETE FROM po_boxes WHERE po_id = $1', [poId]);
     await q('DELETE FROM purchase_orders WHERE id = $1', [poId]);
   }
+  await q(`DELETE FROM scan_failures WHERE screen = 'box-swap' AND code = ANY($1)`, [stickers]);
   await q('DELETE FROM vin_stock WHERE run_id = $1', [RUN]);
   await pool.end();
 });
@@ -203,6 +204,7 @@ test('no sticker to hand: keep the pair’s own VIN and print it; "No box coming
   await page.goto('/no-box/box-swap');
   await page.locator('.boxswap-list li', { hasText: SKU }).filter({ hasText: 'US 10' }).locator('.boxswap-pick').click();
   const before = (await q(`SELECT vin FROM items WHERE sku = $1 AND size = '10'`, [SKU]))[0].vin;
+  page.on('dialog', (d) => d.accept());   // both ways out of this screen ask first
   await page.getByRole('button', { name: /No sticker\? Print its VIN/ }).click();
   await expect(page.locator('.scan-flash')).toContainText(`boxed under ${before}`);
   await expect(page.getByText('Print VIN labels')).toBeVisible();      // the label dialog
@@ -210,7 +212,6 @@ test('no sticker to hand: keep the pair’s own VIN and print it; "No box coming
   expect(after).toEqual({ vin: before, status: 'needs_shelf' });
   await page.keyboard.press('Escape');
 
-  page.on('dialog', (d) => d.accept());
   await page.goto('/no-box/box-swap');
   await page.locator('.boxswap-list li', { hasText: SKU }).filter({ hasText: 'US 9' }).locator('.boxswap-pick').click();
   await page.getByRole('button', { name: 'No box coming' }).click();

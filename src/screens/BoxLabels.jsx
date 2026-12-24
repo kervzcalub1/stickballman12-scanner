@@ -249,7 +249,16 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
         setLabels({ items: [t], mode: 'upc' }); // text-only fallback label
       } else {
         // On a real unit the UPC is worth keeping — next reprint won't ask again.
-        if (t.vin) await api.setItemUpc(t.vin, digits);
+        if (t.vin) {
+          try { await api.setItemUpc(t.vin, digits); }
+          catch (err) {
+            // The server found this UPC on file for another shoe or size: ask, then save it knowingly.
+            if (err.data?.code !== 'upc_other_shoe') throw err;
+            const o = err.data.other || {};
+            if (!window.confirm(`That UPC is already on file for ${o.name || o.sku || 'another shoe'} size ${o.size || '?'}. Check the box. Is ${digits} really the UPC of this pair? Press OK to save it, or Cancel to type it again.`)) return;
+            await api.setItemUpc(t.vin, digits, true);
+          }
+        }
         const updated = { ...t, upc: digits };
         setFound((f) => (f?.kind === 'item'
           ? { ...f, item: { ...f.item, upc: digits } }

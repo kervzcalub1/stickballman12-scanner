@@ -389,6 +389,14 @@ would then depend on row order. It is counted instead: `pre_sell` is all-units-t
 is deliberately listed nowhere, so four greyed badges say nothing), the same call
 `IntakeChip` makes for in-store and existing stock.
 
+**Inventory's Status filter (2026-12-24, owner).** A held pre-sell pair is stored
+`in_stock`, so **In Stock** used to list it beside the pairs we can sell (one Space Jam row:
+25 pairs, 18 of them somebody's order). `queryItems` now treats two filter values specially:
+`status=in_stock` adds `NOT i.pre_sell`, and `status=pre_sell` — **not a stored status**, the
+dropdown's *Pre-sell (held for an order)* choice — is the held keys `AND i.pre_sell`. Every
+other value (and *All*) is untouched, so a search with no status still shows both, with the
+chip. `pre_sold` (covered by an order) was always its own status.
+
 ## Tests
 
 `e2e/presell.spec.js` — 13 tests. The original seven: the flag lands on every unit;

@@ -104,6 +104,8 @@ its history over one character.
 - No schema change.
 
 ## SKU-merge
+- **Status filter: In Stock leaves out held pre-sell pairs; *Pre-sell (held for an order)* is its
+  own choice** (`status=pre_sell`, not a stored status — `pre-sell.md`).
 - Rows are **merged by SKU + status** (regardless of size) via `groupPhRows`
   (shared with the PH report). Each row shows the size breakdown as **qty chips**
   (`SizesQty`) + a total.

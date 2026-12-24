@@ -403,3 +403,25 @@ test('a shipment whose every pair is sold is done: off the home count, under Don
   await expect(page.getByText(b.batch_code, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/view=done/);
 });
+
+// Inventory's Status filter. A held pre-sell pair is stored `in_stock`, so "In Stock" used
+// to list it beside the pairs we can sell (owner, 2026-12-24: 18 of 25 on one row were
+// somebody's order). In Stock now leaves them out and "Pre-sell" is its own choice.
+test('Inventory: In Stock leaves held pre-sell pairs out; Pre-sell lists only them', async ({ request }) => {
+  const sku = nextSku();
+  await receive(request, { preSell: true, preSellScope: 'all', sku, sizes: [{ size: '9', n: 3 }] });
+  await receive(request, { preSell: false, sku, sizes: [{ size: '9', n: 2 }] });
+  const list = async (status) => {
+    const r = await request.get(`/api/items/query?q=${sku}${status ? `&status=${status}` : ''}`, { headers: wh() });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    return (await r.json()).rows;
+  };
+  const all = await list('');
+  expect(all).toHaveLength(5);
+  const inStock = await list('in_stock');
+  expect(inStock).toHaveLength(2);
+  expect(inStock.every((r) => !r.pre_sell)).toBe(true);
+  const held = await list('pre_sell');
+  expect(held).toHaveLength(3);
+  expect(held.every((r) => r.pre_sell)).toBe(true);
+});

@@ -2247,7 +2247,12 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
   // "In Stock" is every pair we hold: the stored keys `in_stock` and `needs_shelf` read the same
   // since shelving was retired (they become one key at the status migration).
   // (`needs_shelf` asked for by name - the old Shelve page's own list - is matched exactly.)
-  const statuses = status === 'in_stock' ? ['in_stock', 'needs_shelf'] : status ? [status] : null;
+  // `pre_sell` is not a stored status: it is a held pair still spoken for by a pre-sale
+  // (`items.pre_sell`). Asked for by name it is its own list, and "In Stock" leaves those
+  // pairs out - they are on the shelf, but not ours to sell (owner, 2026-12-24).
+  const held = status === 'in_stock' || status === 'pre_sell';
+  const statuses = held ? ['in_stock', 'needs_shelf'] : status ? [status] : null;
+  const preSell = held ? status === 'pre_sell' : null;
   // `site`: a saved location key, or '__unknown' = held with no location on record.
   const siteUnknown = site === '__unknown';
   const siteKey = site && !siteUnknown ? site : null;
@@ -2282,6 +2287,7 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
       AND (${to}::date   IS NULL OR coalesce(b.date_received, (i.created_at AT TIME ZONE 'America/New_York')::date) <= ${to}::date)
       AND (${supplier}::text IS NULL OR b.supplier_name = ${supplier})
       AND (${statuses}::text[] IS NULL OR i.status = ANY(${statuses}::text[]))
+      AND (${preSell}::boolean IS NULL OR i.pre_sell = ${preSell}::boolean)
       AND (${kind}::text     IS NULL OR b.kind = ${kind})
       AND (${siteKey}::text  IS NULL OR coalesce(nullif(i.recount_site, ''), nullif(i.inbound_site, '')) = ${siteKey})
       AND (NOT ${siteUnknown}::boolean OR (i.status NOT IN ('sold','shipped','missing','used')

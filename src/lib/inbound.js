@@ -101,6 +101,9 @@ export function groupShipments(rows, now = Date.now()) {
       // order: before that, "expected 169, outstanding 169" is just the order.
       outstanding: s.received > 0 ? s.expected - s.received : null,
       delivered: s.boxes.filter((b) => b.state === 'delivered').length,
+      // The same boxes on both sides of "3/5 boxes": every box listed under the shipment,
+      // replacement boxes included (the server's box_count leaves those out, so 6/5 was possible).
+      boxCount: s.boxes.length,
       boxes: s.boxes.slice().sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)),
     };
   }).sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)

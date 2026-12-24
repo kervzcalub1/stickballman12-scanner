@@ -19,7 +19,11 @@ import { TopBar, Modal, LabelSheet, StatusPill, CopyText } from '../components/c
 import { Icon } from '../components/NavIcons.jsx';
 import { useMediaQuery, useInboundSites } from '../hooks.js';
 import { inboundSiteLabel, itemSiteLabel } from '../lib/inboundSites.js';
-import { isUpcCode, isVinCode, upcDigits, compareSizes, sizeLabel } from '../lib/codes.js';
+import { isUpcCode, isVinCode, isRollVin, upcDigits, compareSizes, sizeLabel } from '../lib/codes.js';
+import { stickerScanMessage } from '../lib/stickerState.js';
+import { statusLabel } from '../statuses.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { BOX_LABELS_HELP, boxLabelsHelpKey, boxLabelsTour } from '../lib/help/boxLabels.js';
 import UpcCheck from '../components/UpcCheck.jsx';
 import { AliasCodeCheck, aliasOnlyCode } from '../components/AliasCodeCheck.jsx';
 
@@ -35,6 +39,8 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
   const [showUnits, setShowUnits] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [guideShut, setGuideShut] = useState(0);
+  const [upcError, setUpcError] = useState('');   // the UPC dialog's own message: never left on the page behind it
   const [showCam, setShowCam] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [labels, setLabels] = useState(null); // { items, mode } for the LabelSheet
@@ -92,21 +98,52 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
   // kind the catalogue tends not to know — old stock, in-store buys, hand-entered
   // SKUs. A local hit also lists the real units, so staff jump to an existing VIN
   // instead of minting a duplicate.
-  async function routeScan(raw) {
+  // A gun does not wait for the lookup: the field stays open and scans are looked up one after
+  // another, in order (the same rule as Scan Out and Box swap). The last one is what stays on screen.
+  const chain = useRef(Promise.resolve());
+  const routeScan = (raw) => {
     const code = String(raw || '').trim();
     if (!code) return;
     setInput(''); setError('');
+    chain.current = chain.current.then(() => lookUp(code)).catch(() => {});
+  };
+  async function lookUp(code) {
     setBusy(true);
     try {
       if (isVinCode(code)) {
-        const { item } = await api.itemLookup(code.toUpperCase());
+        const vin = code.toUpperCase();
+        let item;
+        try { ({ item } = await api.itemLookup(vin)); }
+        catch (err) {
+          if (err.unauthorized) return onSignOut();
+          // A sticker no pair wears: say what the sticker is and what to do, and keep a record
+          // (a failed scan must say what to do, and leave a row - docs/context/scan-failures.md).
+          if (err.status !== 404) throw err;
+          let msg = `No pair wears the sticker ${vin}. If the pair in your hand is not in the system, scan its old box UPC or type its SKU to give it a number.`;
+          if (isRollVin(vin)) {
+            try { const info = await api.checkVin(vin); msg = stickerScanMessage(vin, info, msg); } catch { /* keep the plain sentence */ }
+          }
+          api.scanFailure({ code: vin, reason: 'not_found', detail: msg, screen: 'box-labels' });
+          setFound(null); setError(msg); pulse('err', 'No pair wears that sticker.');
+          return;
+        }
         setFound({ kind: 'item', item });
         pulse('vin', `${item.name || item.sku || item.vin}${item.size ? ` · US ${sizeLabel(item.size, item.gender, item.name)}` : ''}`);
         return;
       }
 
       const upc = isUpcCode(code);
-      const local = await api.itemsFind(code).catch(() => null);
+      // OUR stock first. If that look-up FAILS, stop: falling through to the catalogue would show
+      // the shoe as "not in inventory" and invite a second number for a pair that already has one.
+      let local;
+      try { local = await api.itemsFind(code); }
+      catch (err) {
+        if (err.unauthorized) return onSignOut();
+        setFound(null);
+        setError(`Your inventory could not be checked for ${code} (${err.message || 'no answer from the server'}), so nothing is shown. Scan it again in a moment. Do not give the pair a new number until this check works.`);
+        pulse('err', 'Inventory could not be checked.');
+        return;
+      }
       if (local?.product) {
         const p = local.product;
         // A UPC names ONE size. The card used to carry "the first UPC any unit had",
@@ -223,10 +260,15 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
   // person: StockX carries one per size, and on the first check it matched the number
   // already on our own pair. The prompt still opens, pre-filled and saying where the
   // number came from, so the one tap that prints is also the one look that checks it.
+  // A pair that is Sold or Shipped is on record as gone. A label for it is sometimes right (a
+  // return in your hand), so it is asked, not refused.
+  const goneOk = (t) => !(t?.vin && (t.status === 'sold' || t.status === 'shipped'))
+    || window.confirm(`${t.vin} is marked ${statusLabel(t.status)}, so on our record it is not in the building. Print a label for it anyway? Printing does not change its status.`);
   async function printBox(target) {
+    if (!goneOk(target)) return;
     if (upcDigits(target.upc)) { setLabels({ items: [target], mode: 'upc' }); return; }
     setUpcPrompt({ ...target, lookingUp: !!(target.sku && target.size), fromCatalogue: null });
-    setUpcInput(''); setNoUpcFound(false); setError('');
+    setUpcInput(''); setNoUpcFound(false); setError(''); setUpcError('');
     if (!target.sku || !target.size) return;
     try {
       const r = await api.upcForSize(target.sku, target.size);
@@ -241,9 +283,9 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
     const t = upcPrompt;
     const digits = upcDigits(upcInput);
     if (!noUpcFound && ![8, 12, 13].includes(digits.length)) {
-      setError('Enter a valid 8-, 12-, or 13-digit UPC — or tick “No UPC found”.'); return;
+      setUpcError('Enter a valid UPC of 8, 12 or 13 digits, or tick “No UPC found”.'); return;
     }
-    setBusy(true); setError('');
+    setBusy(true); setUpcError('');
     try {
       if (noUpcFound) {
         setLabels({ items: [t], mode: 'upc' }); // text-only fallback label
@@ -268,7 +310,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
       setUpcPrompt(null);
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      setError(err.message);
+      setUpcError(err.message || 'The UPC could not be saved. Try again.');
     } finally { setBusy(false); }
   }
 
@@ -327,9 +369,9 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
 
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); routeScan(input); }}>
           <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
-            placeholder="Scan a VIN or box UPC — or type a SKU"
-            value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
-          <button className="btn primary" disabled={busy || !input.trim()}>{busy ? '…' : 'Find'}</button>
+            placeholder="Scan a VIN or box UPC — or type a SKU" data-testid="boxlbl-input"
+            value={input} onChange={(e) => setInput(e.target.value)} />
+          <button className="btn primary" disabled={!input.trim()}>{busy ? '…' : 'Find'}</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera">
             <Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}
           </button>
@@ -346,7 +388,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
 
       {/* Already a real unit — scanned VIN, or one we just minted. */}
       {it && (
-        <div className="card">
+        <div className="card" data-guide="boxlbl-pair">
           <div className="dcard-top">
             <CopyText text={it.vin} className="vin">{it.vin}</CopyText>
             {it.status && <StatusPill status={it.status} />}
@@ -364,15 +406,16 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
           </div>
           {found.justCreated && (
             <p className="ok sm mt">
-              VIN created. Print <b>both</b> labels — the box label goes on the replacement box, the VIN sticker
-              on the shoe. It’s now waiting in <b>Shelve / Put-away</b>.
+              The pair now has its own number and is <b>In Stock</b>. Print <b>both</b> labels: the box label goes on the
+              replacement box, the VIN sticker on the shoe. It has <b>no location yet</b>: scan it on <b>Move Shoe</b> when
+              you put it away.
             </p>
           )}
           <div className="nobox-actions mt">
             <button className="btn primary" disabled={busy} onClick={() => printBox(it)}>
               <Icon name="print" /> Print box label
             </button>
-            <button className="btn ghost" disabled={busy} onClick={() => setLabels({ items: [it], mode: 'vin' })}>
+            <button className="btn ghost" disabled={busy} onClick={() => { if (goneOk(it)) setLabels({ items: [it], mode: 'vin' }); }}>
               <Icon name="print" /> {found.justCreated ? 'Print VIN label' : 'Reprint VIN label'}
             </button>
             <button className="btn ghost" onClick={reset}>Next shoe</button>
@@ -382,7 +425,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
 
       {/* A catalogue hit with no unit behind it — label only, or mint a VIN too. */}
       {p && (
-        <div className="card">
+        <div className="card" data-guide="boxlbl-shoe">
           <div className="dcard-top">
             <CopyText text={p.name} className="dcard-name">{p.name}</CopyText>
             <span className="muted sm">{p.from === 'inventory' ? 'From your inventory' : 'From the catalogue'}</span>
@@ -480,7 +523,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
 
       {showConfirm && p && (
         <Modal type="warn" title={`Count ${p.name} · US ${sizeLabel(p.size, p.gender, p.name)} into inventory?`}
-          message={'This creates ONE new unit with its own VIN, recorded as existing stock already listed on II and the stores — the PH team never sees it. Only do this if the pair isn’t in the system yet: if it already has a VIN sticker, scan that instead.'
+          message={'This creates ONE new pair with its own VIN. It is recorded as existing stock: the system treats it as already listed, so the PH team never sees it and nobody is asked to list it. Only do this if the pair is not in the system yet. If it already has a VIN sticker, scan that instead.'
             + (p.units?.length ? ` Heads up: ${p.units.length} pair${p.units.length === 1 ? '' : 's'} with this code ${p.units.length === 1 ? 'is' : 'are'} already in inventory — creating another will double-count it.` : '')}
           onClose={() => setShowConfirm(false)}>
           <button className="btn primary" disabled={busy} onClick={createUnit}>Confirm — create the VIN</button>
@@ -509,7 +552,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
               <input type="checkbox" checked={noUpcFound} disabled={busy} onChange={(e) => setNoUpcFound(e.target.checked)} />
               No UPC found — print a label without a barcode
             </label>
-            {error && <div className="error sm mt">{error}</div>}
+            {upcError && <div className="error sm mt">{upcError}</div>}
             <div className="modal-actions">
               <button className="btn ghost" disabled={busy} onClick={() => setUpcPrompt(null)}>Cancel</button>
               <button className="btn primary" disabled={busy || (!noUpcFound && !upcDigits(upcInput))} onClick={confirmUpc}>
@@ -523,6 +566,13 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
       <UpcCheck candidate={upcCheck} busy={upcCheckBusy} onYes={confirmUpcCheck} onNo={() => setUpcCheck(null)} />
 
       {labels && <LabelSheet items={labels.items} mode={labels.mode} onClose={() => setLabels(null)} />}
+      {/* The "?" guide (docs/context/page-guide.md). The dialogs explain themselves: no key.
+          A scan made while the guide is open is not taken, and the page says so. */}
+      <PageGuide name="Box Labels" help={BOX_LABELS_HELP} tour={boxLabelsTour}
+        closeSignal={guideShut + (labels ? 1000 : 0) + (upcPrompt ? 2000 : 0) + (showConfirm ? 4000 : 0) + (upcCheck ? 8000 : 0)}
+        helpKey={boxLabelsHelpKey({ camera: showCam, error: !!error, kind: found?.kind || null, status: it?.status, justCreated: !!found?.justCreated,
+          needCheck, needSize: !!needSize, from: p?.from, units: p?.units?.length || 0 })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); pulse('err', 'The guide was open, so that scan was not taken. Scan it again.'); } }} />
     </div>
   );
 }

@@ -95,6 +95,15 @@ that has not been through it.
 Tests: `e2e/page-guide-nobox.spec.js`. What the QA found is in `locations.md` and `no-box.md`
 ("Page-guide QA"). The hub mounts its own `PageGuide`; each sub-page mounts its own.
 
+## Box Labels and Inbound (2026-12-25)
+| Page | File | Keys |
+|---|---|---|
+| Box Labels | `src/lib/help/boxLabels.js` | camera · error · pair_gone · pair_new · pair · shoe_check · shoe_size · shoe_inventory · shoe_catalogue · start |
+| Inbound | `src/lib/help/inbound.js` | load_error · loading · nothing · dates_backwards · no_match · due_on · state_on · shipment_open · stale · overdue · attention · ready |
+
+Tests: `e2e/page-guide-labels-inbound.spec.js` (it also checks that the Inbound guide quotes
+every label in `INBOUND_STATES` and `ARRIVAL_BUCKETS`, so a renamed label fails the test).
+
 ## 1ID Stickers, My Scans, Expected This Week (2026-12-25)
 | Page | File | Keys |
 |---|---|---|

@@ -1305,7 +1305,12 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
           <label>Status
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">All</option>
-              {STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+              {/* "Pre-sell" is not a stored status: a held pair still spoken for by a pre-sale.
+                  In Stock leaves those out, so they get their own choice (pre-sell.md). */}
+              {STATUSES.flatMap((s) => [
+                <option key={s.key} value={s.key}>{s.label}</option>,
+                s.key === 'in_stock' && <option key="pre_sell" value="pre_sell">Pre-sell (held for an order)</option>,
+              ])}
             </select>
           </label>
           <label>Location

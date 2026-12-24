@@ -2181,3 +2181,13 @@ uploads. They see our uploads as "Our team".
   that fails is named and the rest still save). The list shows every receipt with uploader + EST date/time, headed
   "Drop-off receipts (n)". The chip logic is unchanged: any one receipt clears "No drop-off receipt" — it's proof that
   something was handed over, not a per-box count. A supplier uploading three files sends three `po.dropoff_receipt` alerts.
+
+### Inbound page — page-guide QA (2026-12-25)
+- `?due=` is validated like `?status=` (an unknown value crashed the list).
+- "Refresh" is never disabled; a failed first load says so in the hero card; a failed live
+  re-read shows a yellow "may be a few minutes old" line.
+- "3/5 boxes" uses the listed boxes on both sides (`groupShipments` sets `boxCount` from its
+  own rows; the server's `box_count` leaves replacement boxes out, so 6/5 was possible).
+- The empty list says the real reason (nothing inbound · no shipment matches the filters ·
+  nothing under that tile / state · everything landed). From later than To is said in words.
+- "Clear filters" also clears "Show fully delivered". The EST day is re-read each minute.

@@ -120,6 +120,12 @@ test('the cart clears between boxes of a multi-box batch — no bleed, no stale 
   await scan(page, SKU_A);
   await expect(page.locator(`.recv-item[data-sku="${SKU_A}"]`)).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('button', { name: /Undo last scan/ })).toBeVisible();
+  // Leaving a box with scanned pairs asks first (page-guide QA, 2026-12-25): it used to throw
+  // them away without a word. Cancel keeps the cart; OK clears it.
+  page.once('dialog', (d) => { expect(d.message()).toContain('not saved yet'); d.dismiss(); });
+  await page.getByRole('button', { name: /← Boxes/ }).click();
+  await expect(page.locator('.recv-item').first()).toBeVisible();   // still in the box, nothing lost
+  page.once('dialog', (d) => d.accept());
   await page.getByRole('button', { name: /← Boxes/ }).click();
 
   // Box 2 starts empty — the previous box's cart and its Undo must not follow.

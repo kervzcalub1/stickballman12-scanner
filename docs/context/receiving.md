@@ -93,7 +93,15 @@ and `purchase-orders.md` → "Scan-first, any order".
    boxes keep their number) + `boxCommit`. **`commitBoxItems` claims the box with an
    atomic compare-and-swap** (`UPDATE … WHERE status <> 'received' RETURNING id`)
    **before** inserting items, so two concurrent commits can't both insert →
-   duplicates (TOCTOU); the loser 409s ("already submitted"). **Finish batch** closes it (or it
+   duplicates (TOCTOU); the loser 409s ("already submitted"). **The whole save is one
+   transaction** (`sql.interactive`, 2026-12-25): claim, items, intake events and
+   auto-complete — a failed save leaves the box **pending** and the retry works. The batch
+   row is locked first, so boxes of one batch save one at a time and two last boxes at once
+   still complete it. (Unit issues, shipment issues and cases are written after it.)
+   **An empty PO box** (`items: []`) is accepted only when the box holds no pairs and is a
+   label that declared pairs (`getBoxDeclaredUnits`: `po_box_id`, else tracking); it lands
+   `received` with 0 items and its label reads short. Any other box with no items is
+   refused — including whole-order and store orders, whose labels declare nothing. **Finish batch** closes it (or it
    auto-completes when received == expected); leaving via Home keeps it open to
    resume from the Batches page. Single-box (=1) keeps the original one-shot
    `batchCommit`; "Add box" from the Batches page still drives box-mode
@@ -844,3 +852,25 @@ went in as a separate batch with no order — the order read 3 pairs short.
   next order's box would have gone into the first order's batch. The Batch page itself offers
   no *Add items* / *+ Add box* on a finished batch, only Reopen.
 E2E: `e2e/receiving-finished-batch.spec.js`.
+
+## Page-guide QA (2026-12-25) — screen-side fixes, and the "?" guide
+Found by the scenario review + Codex QA that precede a page's "?" guide (`page-guide.md`). The
+server-side two (empty PO box, atomic box submit) are described above/below by their own section.
+- **Three 1ID refusals now leave a `scan_failures` row**: the shoe just scanned already has its
+  1ID (`sticker_pair_full`), nothing to put it on (`sticker_no_pair`), already on a pair in this
+  cart (`duplicate`). They showed a message but left no record.
+- **Leaving a box asks first.** "← Boxes", step chip 1 and the device Back key called
+  `backToBoxList()`, which clears the box's cart — every scanned pair gone without a word. Now
+  `backToBoxList({ ask: true })` confirms when pairs are in the cart.
+- **A size the PO label declared is never removed from the cart.** Review's "−" at 0, "Remove
+  size" (`dropSizeRow`) and "Delete shoe" (`removeItem`) keep declared sizes at qty 0 — short, not
+  gone — so the Review summary and the claim-photo rule still see the shortage. Sizes nobody
+  expected are removed as before.
+- `applyPo` resets `noTracking` (the tick is hidden on a PO receive, so one made before the order
+  was picked could not be undone and waived the label photo).
+- `startRescaleFinish` refuses while an unknown 1ID is still waiting for its box (`wornVin`).
+- The Recent list prints an EST day (`estDate`), not a UTC slice of `created_at`.
+- **Open risk, NOT fixed:** a single-box commit whose answer is lost on the network can be saved
+  twice on retry — `api/batches/commit.js` has no idempotency key (needs a schema change).
+- The guide: `src/lib/help/receiving.js`; `<PageGuide>` near the end of the `Receiving` render.
+  **A new banner, step, card or refusal that stays on screen needs a key or a tour step there.**

@@ -20909,6 +20909,13 @@ export async function undoScanOut({ id, who, admin = false }) {
     if (it.status !== 'shipped') return deny('That pair is not marked shipped any more, so there is nothing to take back.');
     const { rows: [newer] } = await client.query(`SELECT 1 FROM scan_outs WHERE item_id = $1 AND id > $2 AND undone_at IS NULL LIMIT 1`, [sc.item_id, sc.id]);
     if (newer) return deny('This pair was scanned out again after that scan. Take the newer scan back first.');
+    // The pair must have STAYED shipped since this scan. Its newest status change has to be this
+    // scan's own; if somebody changed the status after it (and it reads Shipped again by another
+    // road), putting back the status and listing marks from before the scan would be wrong.
+    const { rows: [lastChange] } = await client.query(
+      `SELECT details FROM item_events WHERE item_id = $1 AND type = 'status_change' ORDER BY id DESC LIMIT 1`, [sc.item_id]);
+    if (!(lastChange?.details?.scanOut === true && lastChange.details.status === 'shipped'))
+      return deny('The status of this pair was changed again after that scan, so the scan is not taken back. Set the right status on Inventory (Edit status).');
     // The listing flags come back only inside the undo window: nothing can have changed a
     // shipped pair's listings in half an hour. An admin taking back an OLD scan gets the status
     // back and the flags left clear - what the stores hold by then is unknown, so PH re-lists.
@@ -21061,6 +21068,10 @@ export async function undoMoveShoe({ id, labels = {}, who, admin = false }) {
     const { rows: [newer] } = await client.query(`SELECT 1 FROM shoe_moves WHERE item_id = $1 AND id > $2 AND undone_at IS NULL LIMIT 1`, [mv.item_id, mv.id]);
     if (newer) return deny('This pair was moved again after that scan. Take the newer move back first.');
     if (siteOfRow(it) !== mv.to_site) return deny('This pair is not at that location any more (it was counted or moved since), so there is nothing to take back.');
+    // Counted after the move (even at the same location): the count is the newer word on where
+    // the pair is, and taking the move back would write the older location over it.
+    const { rows: [counted] } = await client.query(`SELECT 1 FROM items WHERE id = $1 AND recounted_at > $2`, [mv.item_id, mv.created_at]);
+    if (counted) return deny('This pair was counted after that move, so the move is not taken back. It stays at the location the count gave it.');
     if (['sold', 'shipped', 'missing', 'used'].includes(it.status)) return deny(`This pair is ${it.status === 'missing' ? 'Probably Sold' : it.status} now, so its move is not taken back.`);
     // Rows written before shelving was retired may have taken the pair off a shelf: that shelf
     // (and In Stock) comes back with the move, if the shelf still exists and nothing re-shelved it.

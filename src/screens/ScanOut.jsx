@@ -21,6 +21,8 @@ import { beepOk, beepErr } from '../lib/beep.js';
 import { estTime, PH_DATETIME } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { isAdminRole } from '../lib/constants.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SCAN_OUT_HELP, scanOutHelpKey, scanOutTour } from '../lib/help/scanOut.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const when = (v) => (v ? `${PH_DATETIME.format(new Date(v))} EST` : '');
@@ -34,6 +36,8 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');   // today's list could not be read
+  const [guideShut, setGuideShut] = useState(0);
   const [flash, setFlash] = useState(null);
   const [showCam, setShowCam] = useState(false);
   const [prefs, setPrefs] = useState(loadPrefs);
@@ -46,8 +50,8 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const toggleSound = () => setPrefs((p) => { const n = { ...p, scanSound: !p.scanSound }; savePrefs(n); return n; });
 
   async function load() {
-    try { const d = await api.scanOutToday(admin && everyoneRef.current); setToday(d); setError(''); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    try { const d = await api.scanOutToday(admin && everyoneRef.current); setToday(d); setLoadError(''); }
+    catch (e) { if (e.unauthorized) return leave(); setLoadError(e.message || 'No answer from the server.'); }
   }
   useEffect(() => { load(); }, [everyone]); // eslint-disable-line react-hooks/exhaustive-deps
   // Other scanners' counts and Shopify's order total follow live (docs/context/live-updates.md).
@@ -77,13 +81,26 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
     return () => { if (navBack) navBack.current = null; };
   }, [navBack, showCam]);
 
-  async function scan(code) {
+  // A gun does not wait for the server. The scan field stays open while a scan is being saved,
+  // and the next scans line up behind it, in order — none is typed into a closed field and lost.
+  const chain = useRef(Promise.resolve());
+  const signedOut = useRef(false);            // a 401 ends the line: nothing queued after it is sent
+  const [queued, setQueued] = useState(0);    // scans and take-backs waiting or being saved
+  const enqueue = (work) => {
+    setQueued((n) => n + 1);
+    chain.current = chain.current.then(() => (signedOut.current ? null : work())).catch(() => {}).finally(() => setQueued((n) => Math.max(0, n - 1)));
+  };
+  const leave = () => { signedOut.current = true; onSignOut(); };
+  function scan(code) {
     const c = String(code).trim().toUpperCase();
     if (!c) return;
     const now = Date.now();
     if (recentRef.current[c] && now - recentRef.current[c] < 1200) return;   // the gun read it twice
     recentRef.current[c] = now;
     setInput(''); setError('');
+    enqueue(() => saveScan(c));
+  }
+  async function saveScan(c) {
     if (!isVinCode(c)) return fail(c, `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
     setBusy(true);
     try {
@@ -91,7 +108,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       pulse('ok', `Out · ${shoeWords(r.item)}`);
       await load();
     } catch (e) {
-      if (e.unauthorized) return onSignOut();
+      if (e.unauthorized) return leave();
       const d = e.data || {};
       if (d.already) {
         const a = d.already;
@@ -107,18 +124,36 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
         }
         return fail(c, reason, sticker ? sticker.key : 'not_found', sticker);
       }
+      // No answer at all (e.status is set only when the server answered): the scan may have been
+      // saved. Do not say it was not — re-read the list and send the person to it.
+      if (!e.status) {
+        await load();
+        return fail(c, `No answer came back for ${c}. Look at today’s list: if the pair is in it, the scan was saved. If it is not, scan the pair again.`, 'error');
+      }
       return fail(c, e.message || 'The scan could not be saved. Scan the pair once more; if it fails again, set it aside and tell a lead.', d.refused ? 'refused' : 'error');
     } finally { setBusy(false); }
   }
 
-  async function undo(row) {
+  // A take-back waits its turn behind the scans already made, so it can never race one of them.
+  const undo = (row) => enqueue(() => takeBack(row));
+  async function takeBack(row) {
     setBusy(true); setError('');
     try {
       const r = await api.scanOutUndo(row.id);
       delete recentRef.current[row.vin];
       pulse('err', `Taken back · ${row.vin} is ${statusLabel(r.restored)} again.`);
       await load();
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    } catch (e) {
+      if (e.unauthorized) return leave();
+      // Said aloud and kept on the screen. An answer from the server (e.status) is a refusal: nothing
+      // was changed, and its sentence says why. NO answer means the result is not known — the
+      // take-back may have gone through — so the person is sent to the list, which is re-read below.
+      const m = e.status
+        ? `${row.vin} was NOT taken back. ${e.message || 'The server refused it.'}`
+        : `No answer came back for the take-back of ${row.vin}. Look at its line in the list: if it says “taken back”, the take-back worked. If it does not, tap Undo again.`;
+      setError(m); pulse('err', m);
+      await load();
+    }
     finally { setBusy(false); }
   }
 
@@ -133,7 +168,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
     <div className="app">
       <TopBar title="Scan Out" onHome={onHome} onSignOut={onSignOut}
         right={(
-          <button className="btn ghost sm" onClick={toggleSound} aria-pressed={prefs.scanSound}
+          <button className="btn ghost sm" data-guide="sound" onClick={toggleSound} aria-pressed={prefs.scanSound}
             title={prefs.scanSound ? 'Scan sounds on — tap to mute' : 'Scan sounds off — tap to unmute'}>
             {prefs.scanSound ? '🔊' : '🔇'}
           </button>
@@ -165,8 +200,8 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
 
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
           <input ref={inputRef} autoFocus autoCapitalize="characters" autoCorrect="off" aria-label="Scan a sticker"
-            placeholder="Scan the sticker (SBM-…)" value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
-          <button className="btn primary" disabled={busy}>Scan out</button>
+            placeholder="Scan the sticker (SBM-…)" value={input} onChange={(e) => setInput(e.target.value)} data-testid="so-input" />
+          <button className="btn primary">Scan out</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}</button>
         </form>
         {showCam && (
@@ -181,7 +216,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       <div className="batch-bar">
         <button className="btn ghost" onClick={onHome}>← Home</button>
         <div className="batch-totals"><b>{today ? today.myToday : 0}</b> scanned out by you today</div>
-        <button className="btn ghost" disabled={busy || !lastMine} onClick={() => undo(lastMine)} data-testid="so-undo-last"
+        <button className="btn ghost" disabled={busy || queued > 0 || !lastMine} onClick={() => undo(lastMine)} data-testid="so-undo-last"
           title={lastMine ? `Take back ${lastMine.vin}` : `Nothing to take back (your own scans, for ${today?.undoMinutes || 30} minutes)`}>↶ Undo last</button>
       </div>
 
@@ -207,20 +242,31 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
           <b>{everyone ? 'Scanned out today, everyone' : 'Scanned out today, by you'}</b>
           {admin && <button className="btn ghost sm" onClick={() => setEveryone((v) => !v)}>{everyone ? 'Only mine' : 'Everyone'}</button>}
         </div>
-        {!today ? <p className="muted sm">Loading…</p>
+        {!today && loadError ? (
+          <p className="error" data-testid="so-load-error">
+            Today’s list could not be loaded ({loadError}). You can keep scanning: every scan is still saved.{' '}
+            <button type="button" className="btn ghost sm" onClick={load}>Try again</button>
+          </p>
+        ) : !today ? <p className="muted sm">Loading…</p>
           : !rows.length ? <p className="muted sm">Nothing scanned out yet today.</p>
             : rows.map((r) => (
               <div className={`so-row${r.undone_at ? ' so-row--undone' : ''}`} key={r.id}>
                 <span className="vin">{r.vin}</span>
                 <span className="so-row-shoe">{r.name || r.sku || '—'}{r.size ? ` · US ${r.size}` : ''}{r.sku && r.name ? <span className="muted sm"> · {r.sku}</span> : null}</span>
                 <span className="muted sm">{estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.undone_at ? ' · taken back' : ''}</span>
-                {canUndo(r) ? <button className="btn ghost sm" disabled={busy} onClick={() => undo(r)}>Undo</button> : <span />}
+                {canUndo(r) ? <button className="btn ghost sm" disabled={busy || queued > 0} onClick={() => undo(r)}>Undo</button> : <span />}
               </div>
             ))}
         {today && today.people.length > 1 && (
           <p className="muted sm mt">By person today: {today.people.map((p) => `${p.who} ${p.pairs}`).join(' · ')}</p>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: a scan made while
+          the guide is open is not taken, and the page says so. */}
+      <PageGuide name="Scan Out" help={SCAN_OUT_HELP} tour={scanOutTour} closeSignal={guideShut}
+        helpKey={scanOutHelpKey({ camera: showCam, error: !!error, hasToday: !!today, loadError: !!loadError, fails: fails.length,
+          everyone: admin && everyone, rows: rows.length, canUndoLast: !!lastMine })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); pulse('err', 'The guide was open, so that scan was not taken. Scan the pair again.'); } }} />
     </div>
   );
 }

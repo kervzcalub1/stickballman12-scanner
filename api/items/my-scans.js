@@ -12,6 +12,9 @@
 import { send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
 import { dbConfigured, listStockScans, listStockCounts, listStockScanUsers, listReceivedItems, listScanPeople } from '../_lib/db.js';
 
+// The most Received rows, and the most Stock Check rows, one answer carries.
+const ROW_CAP = 5000;
+
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 export default async function handler(req, res) {
@@ -47,17 +50,25 @@ export default async function handler(req, res) {
       if (who === me && user.name) set.add(user.name);
       names = [...set];
     }
-    const [received, scans, counts] = await Promise.all([
-      listReceivedItems({ names, from, to, phSafe: ph }),
-      listStockScans({ username: who, from, to }),
+    // One row more than the page shows is asked for, so "there are more" is known, not guessed.
+    const [receivedAll, scansAll, counts] = await Promise.all([
+      listReceivedItems({ names, from, to, phSafe: ph, limit: ROW_CAP + 1 }),
+      listStockScans({ username: who, from, to, limit: ROW_CAP + 1 }),
       listStockCounts({ username: who, from, to }),
     ]);
+    const capped = { received: receivedAll.length > ROW_CAP, scans: scansAll.length > ROW_CAP };
+    const received = receivedAll.slice(0, ROW_CAP);
+    // The Stock Check tab is NOT narrowed for a PH viewer, on purpose (owner, 2026-11-04 / 11-11,
+    // held by e2e/stock-check.spec.js "PH opens Scan History on everyone and sees the warehouse's
+    // Stock Check scans"): it is the log of what the warehouse checked against Shopify, which is
+    // PH's own business, and a scan there lists nothing for PH to list or price.
+    const scans = scansAll.slice(0, ROW_CAP);
     // The pick list: every approved staff account, plus anyone who scanned on Stock Check
     // without one (the env admin), one row per username.
     const byName = new Map(people.map((p) => [p.username, { username: p.username, user_name: p.name }]));
     for (const u of scanUsers || []) if (!byName.has(u.username)) byName.set(u.username, { username: u.username, user_name: u.user_name });
     const users = [...byName.values()];
-    return send(res, 200, { ok: true, received, scans, counts, users, who: who || 'all' });
+    return send(res, 200, { ok: true, received, scans, counts, users, who: who || 'all', capped, rowCap: ROW_CAP });
   } catch (e) {
     console.error('[items/my-scans]', e.message);
     return send(res, 500, { ok: false, error: 'Could not read the scans.' });

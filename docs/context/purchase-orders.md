@@ -2181,3 +2181,10 @@ uploads. They see our uploads as "Our team".
   that fails is named and the rest still save). The list shows every receipt with uploader + EST date/time, headed
   "Drop-off receipts (n)". The chip logic is unchanged: any one receipt clears "No drop-off receipt" — it's proof that
   something was handed over, not a per-box count. A supplier uploading three files sends three `po.dropoff_receipt` alerts.
+
+### Expected This Week — page-guide QA (2026-12-25)
+- An **Overdue** tile (only when > 0): overdue boxes were in the tables but in neither "Today"
+  nor "This whole week", so the top of the page understated what to chase. The note under the
+  tiles says Overdue and Delayed are not counted in the first two.
+- A failed first load has "Try again"; a failed live re-read keeps what is shown and says it may
+  be a few minutes old (it was an unhandled rejection). The EST day is re-read each minute.

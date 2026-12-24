@@ -188,3 +188,14 @@ slot, so the sticker had nowhere to land and the pair saved under a number nobod
 stuck on it. Now its pairs wait for stickers like a scanned pair, and a 1ID scanned
 *into* the picker is refused with "complete this shoe first". On a PO, a typed SKU
 opens this picker (`purchase-orders.md` → "Scan-first, any order").
+
+## Page-guide QA (2026-12-25)
+- **Run numbers are given out under a lock** (`mintVinStock`: `pg_advisory_xact_lock` + one
+  transaction). Two people minting together used to share a `run_id`, so Reprint printed both lots.
+- **A whole number only** (client and `api/vins/mint.js`); 2.5 used to be accepted.
+- **Void takes an unused sticker only** (`status = 'available'`), asks to confirm first, and the
+  notice says which numbers were left as they are (on a pair, already voided, or not ours).
+- **A failed load** no longer shows 0 / 0 / 0 and "Nothing minted yet": the page says the counts
+  could not be loaded, and "Mint & print" waits until they have.
+- **A mint with no answer** re-reads the runs and says not to mint again but to Reprint the new run.
+- "Printed" says EST.

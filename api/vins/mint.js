@@ -17,7 +17,7 @@ export default async function handler(req, res) {
 
   const body = await getJsonBody(req);
   const count = Number(body.count) || 0;
-  if (count < 1 || count > 2000) return send(res, 400, { ok: false, error: 'Choose between 1 and 2000 stickers.' });
+  if (!Number.isInteger(count) || count < 1 || count > 2000) return send(res, 400, { ok: false, error: 'Choose a whole number of stickers, from 1 to 2000.' });
 
   try {
     const by = user.name || user.username || '';

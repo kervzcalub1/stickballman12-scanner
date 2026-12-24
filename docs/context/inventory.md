@@ -519,3 +519,8 @@ Found by the scenario review + Codex QA that precede a page's "?" guide (`page-g
   (this was the "flaky" `inventory-rapid-scan` test).
 - The guide: `src/lib/help/inventory.js`, the `guide` element in `Inventory.jsx` (rendered in the
   list and in the one-pair view), `data-guide="inv-search"` on the search form.
+
+### My Scans — page-guide QA (2026-12-25)
+A failed load says so with "Try again" (it said "Loading…" for ever). When Received or Stock
+Check reaches the server's 5,000-row limit a yellow line says the tab, its totals and the
+CSV/PDF leave the older lines out.

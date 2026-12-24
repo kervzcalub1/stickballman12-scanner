@@ -6,13 +6,16 @@
 // or everyone (owner, 2026-11-11); suppliers never reach it. Warehouse opens on their own,
 // admin and PH on everyone (PH receives nothing itself; it reads this at /ph/my-scans,
 // without the PH-excluded kinds). Read-only: every row was recorded by the server.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, DateRangeBar } from '../components/common.jsx';
 import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryDateRange, useQueryParam } from '../lib/urlstate.js';
 import { rangeOf, estDate, estTime } from '../lib/format.js';
 import { scanRows, countRows, countTotals, receivedRows, receivedTotals } from '../lib/scanReport.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { MY_SCANS_HELP, myScansHelpKey, myScansTour } from '../lib/help/myScans.js';
+
 
 export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
   useInboundSites();   // the saved location names, for the Received tab
@@ -32,13 +35,27 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [loadError, setLoadError] = useState('');   // the history could not be read
   const [from, to] = rangeOf(dr.mode, dr.anchor);
 
+  // Only the NEWEST request may write, and it always asks for what is picked NOW. A live re-read
+  // started for "Mine" could otherwise land after the switch to "Everyone" and put the old
+  // person's lines under the new choice (seen as a test that failed one run in three).
+  const want = useRef({ from, to, who }); want.current = { from, to, who };
+  const loadSeq = useRef(0);
   async function load() {
-    try { setData(await api.myScans({ from, to, user: who })); setError(''); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    const seq = ++loadSeq.current;
+    const w = want.current;
+    try {
+      const d = await api.myScans({ from: w.from, to: w.to, user: w.who });
+      if (seq !== loadSeq.current) return;
+      setData(d); setError(''); setLoadError('');
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      if (seq === loadSeq.current) setLoadError(e.message || 'No answer from the server.');
+    }
   }
-  useEffect(() => { setData(null); load(); }, [from, to, who]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setData(null); setLoadError(''); load(); }, [from, to, who]); // eslint-disable-line react-hooks/exhaustive-deps
   // LIVE (live-updates.md): a scan made on another phone shows here without a refresh.
   useLive(['items', 'stock_check_scans', 'stock_counts'], load, { mount: false, paused: data == null });
 
@@ -50,6 +67,9 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
   const cr = countRows(counts);
   const sr = scanRows(scans);
   const t = countTotals(cr);
+  // The server says when a tab holds more lines than it sent (it asks for one extra to know).
+  const ROW_CAP = data?.rowCap || 5000;
+  const capped = tab === 'received' ? !!data?.capped?.received : tab === 'scans' ? !!data?.capped?.scans : false;
   const whoLabel = data?.who === 'all' ? 'Everyone' : (data?.users || []).find((u) => u.username === data?.who)?.user_name || data?.who || user?.name || '';
 
   async function download(fmt) {
@@ -109,8 +129,19 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
           </div>
         </div>
         {error && <div className="error mt">{error}</div>}
+        {loadError && (
+          <p className="error mt" data-testid="myscans-load-error">
+            {data ? 'The history could not be read again' : 'The history could not be loaded'} ({loadError}).{' '}
+            <button type="button" className="btn ghost sm" onClick={load}>Try again</button>
+          </p>
+        )}
+        {data && capped && (
+          <div className="notice mt" data-testid="myscans-capped">
+            Only the newest <b>{ROW_CAP.toLocaleString()}</b> lines of this tab are shown, so the numbers, the CSV and the PDF leave the older ones out. Pick a shorter period or one person to see them all.
+          </div>
+        )}
 
-        {data == null ? <p className="muted">Loading…</p> : tab === 'received' ? (
+        {data == null ? (loadError ? null : <p className="muted">Loading…</p>) : tab === 'received' ? (
           rr.length === 0 ? (
             <div className="card empty-state">Nothing received in this period. Pairs {data.who === 'all' ? 'anyone scans' : data.who === user?.username ? 'you scan' : 'they scan'} in on <b>Receiving</b> show up here.</div>
           ) : (
@@ -177,6 +208,10 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
           )
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name={everyoneFirst ? 'Scan History' : 'My Scans'} help={MY_SCANS_HELP} tour={myScansTour}
+        helpKey={myScansHelpKey({ hasData: !!data, loadError: !!loadError, error: !!error, capped, tab,
+          rows: tab === 'received' ? rr.length : tab === 'counts' ? cr.length : sr.length, everyone: data?.who === 'all' })} />
     </div>
   );
 }

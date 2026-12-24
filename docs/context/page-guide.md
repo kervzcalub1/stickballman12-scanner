@@ -94,3 +94,13 @@ that has not been through it.
 
 Tests: `e2e/page-guide-nobox.spec.js`. What the QA found is in `locations.md` and `no-box.md`
 ("Page-guide QA"). The hub mounts its own `PageGuide`; each sub-page mounts its own.
+
+## 1ID Stickers, My Scans, Expected This Week (2026-12-25)
+| Page | File | Keys |
+|---|---|---|
+| 1ID Stickers | `src/lib/help/vinStock.js` | loading · load_error · error · stranded · low · empty · ready |
+| My Scans / Scan History | `src/lib/help/myScans.js` | load_error · loading · error (a file not made) · capped · received(_empty) · scans(_empty) · counts(_empty) |
+| Expected This Week | `src/lib/help/expected.js` | load_error · loading · nothing · row_open · stale · overdue · delayed · ready |
+
+Tests: `e2e/page-guide-stickers-scans-expected.spec.js` (it also checks that the Expected guide
+quotes every label in `EXPECTED_COLUMNS`).

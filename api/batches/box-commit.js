@@ -1,5 +1,7 @@
 // POST /api/batches/box-commit
 //   { batchId, boxId, items:[…], unitIssues:[…] } -> { ok, count, vins, autoCompleted }
+// `items: []` is accepted only for a box that is a PO label which declared pairs (it
+// arrived empty: recorded as received with nothing, so the label reads short).
 // Commits one box of an open multi-box batch: inserts its items (linked to the
 // box), records per-unit defect issues, marks the box received, and auto-completes
 // the batch when received == expected. (V6 Feature 7)
@@ -10,7 +12,7 @@ import { MAX_ISSUES_PER_SAVE } from '../../src/lib/inboundIssues.js';
 import {
   getBatchWithBoxes, commitBoxItems, insertIssueEvents, insertIssues,
   reconcileOutcomeForIntake, dbConfigured, SHIPMENT_KINDS, logTrackingDuplicate,
-  saveReceivingEvidence,
+  saveReceivingEvidence, getBoxDeclaredUnits,
 } from '../_lib/db.js';
 import { cleanEvidence } from '../../src/lib/receivingEvidence.js';
 import { normalizeItems, parseUnitIssues, enrichGlobalIndicators, toCost } from '../_lib/intake.js';
@@ -18,6 +20,7 @@ import { duplicateVin } from '../_lib/vins.js';
 import { cleanInboundSite } from '../_lib/inbound-sites.js';
 
 const MAX_ITEMS = 2000;
+const NO_ITEMS = 'Add at least one item before submitting the box.';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -34,7 +37,7 @@ export default async function handler(req, res) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (!Number.isInteger(batchId) || !Number.isInteger(boxId))
     return send(res, 400, { ok: false, error: 'A valid batchId and boxId are required.' });
-  if (!rawItems.length) return send(res, 400, { ok: false, error: 'Add at least one item before submitting the box.' });
+  if (!Array.isArray(body.items)) return send(res, 400, { ok: false, error: NO_ITEMS });
   if (rawItems.length > MAX_ITEMS) return send(res, 400, { ok: false, error: `Too many items (max ${MAX_ITEMS}).` });
 
   const createdBy = user.name || user.username || '';
@@ -55,6 +58,11 @@ export default async function handler(req, res) {
     // Said before any VIN is minted; commitBoxItems holds the same rule atomically.
     if (found.batch.status !== 'open')
       return send(res, 409, { ok: false, code: 'batch_finished', error: 'This batch is already finished — reopen it to add a box.' });
+    // An EMPTY box is a real outcome only where something was due in it: a PO label that
+    // declared pairs, on a box holding none (a reopened box with pairs is not empty).
+    if (!rawItems.length && !(found.batch.po_id && Number(box.item_count) === 0
+      && await getBoxDeclaredUnits(Number(found.batch.po_id), boxId) > 0))
+      return send(res, 400, { ok: false, error: NO_ITEMS });
 
     const defaultCost = toCost(found.batch.default_cost);
     // The batch decides how MUCH, not the box — but "this shipment is a pre-sell one"
@@ -70,22 +78,31 @@ export default async function handler(req, res) {
       inboundSite: (await cleanInboundSite(body.inboundSite)) || found.batch.inbound_site || null,
     });
 
+    // THE BOX AND ITS PAIRS ARE SAVED FROM HERE ON. What follows records the PROBLEMS reported
+    // with it. If one of these writes failed, the request used to answer 500 - and the retry was
+    // refused "already submitted", so the problems were lost with nobody told (Codex QA,
+    // 2026-12-25). Each part is now tried on its own, and the answer says, in words, when
+    // something was not recorded: the pairs are safe, and the person reports the problem again.
+    const notSaved = [];
+    const part = async (what, work, fallback) => {
+      try { return await work(); } catch (e) { console.error(`[box-commit] ${what}:`, e.message); notSaved.push(what); return fallback; }
+    };
     // Per-unit defect issues → item_events(type='issue') for the matching VINs.
     if (unitIssues.length) {
       const idByVin = new Map(created.map((r) => [r.vin, r.id]));
       const entries = unitIssues.filter((u) => idByVin.has(u.vin))
         .map((u) => ({ itemId: idByVin.get(u.vin), type: u.type, note: u.note, photos: u.photos, notSellable: u.notSellable }));
-      if (entries.length) await insertIssueEvents(entries, createdBy);
+      if (entries.length) await part('the problems on single pairs', () => insertIssueEvents(entries, createdBy));
     }
     // Batch-level shipment issues (no-box auto-list + manual) — recorded on the batch.
     const issues = (Array.isArray(body.issues) ? body.issues : []).slice(0, MAX_ISSUES_PER_SAVE);
     // The claim photos taken at the bench ride on THIS box (receiving-evidence.md). Best effort.
     const evidence = cleanEvidence(body.evidence);
     if (evidence) await saveReceivingEvidence({ batchId, boxId, evidence, by: createdBy }).catch((e) => console.error('[box-commit] evidence', e.message));
-    const recordedIssues = issues.length ? await insertIssues(batchId, issues, createdBy) : [];
+    const recordedIssues = issues.length ? await part('the shipment issues', () => insertIssues(batchId, issues, createdBy), []) : [];
     // Each real problem → a case the PH team owns, flagged pairs held (inbound-issues.md).
     const cases = found.batch.kind === 'receiving'
-      ? await openCasesForIntake({ batchId, boxId, recorded: recordedIssues, unitIssues, created, issuesIn: issues, user })
+      ? await part('the cases for the PH team', () => openCasesForIntake({ batchId, boxId, recorded: recordedIssues, unitIssues, created, issuesIn: issues, user }), [])
       : [];
 
     // Last box in → the batch just auto-completed, so the PO can be settled: clean closes
@@ -106,7 +123,7 @@ export default async function handler(req, res) {
       : null;
     alertDuplicateTracking(dup, user);
 
-    send(res, 200, { ok: true, count: created.length, vins, autoCompleted, reconcile, inboundIssues: cases.map((c) => c.id), duplicateTracking: dup ? { id: Number(dup.id), prior: dup.prior_batch_code } : null });
+    send(res, 200, { ok: true, count: created.length, vins, autoCompleted, reconcile, inboundIssues: cases.map((c) => c.id), issuesNotSaved: notSaved, duplicateTracking: dup ? { id: Number(dup.id), prior: dup.prior_batch_code } : null });
     enrichGlobalIndicators(created, items).catch((e) => console.warn('[box-commit] GI enrichment failed:', e.message));
     return;
   } catch (e) {

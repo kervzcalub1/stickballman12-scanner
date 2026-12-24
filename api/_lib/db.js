@@ -103,6 +103,25 @@ sqlTag.transaction = async (queries) => {
   }
 };
 
+// A transaction whose later statements depend on earlier rows (claim a row, THEN write):
+// `work(run)` runs each query it is handed on the one client — `await run(sql`…`)`. A
+// throw rolls all of it back. Nothing inside may await a query directly: that would run on
+// another pool connection, outside the transaction.
+sqlTag.interactive = async (work) => {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const out = await work(async (q) => (await client.query(q.text, q.values)).rows);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally {
+    client.release();
+  }
+};
+
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not configured.');
   return sqlTag;
@@ -1174,8 +1193,17 @@ export async function dropEmptyBatch(batchId) {
 }
 
 export async function insertItems(batchId, items, createdBy, dateReceived = null) {
+  const results = await db().transaction(itemInsertQueries(batchId, items, createdBy, dateReceived));
+  const created = results.map((r) => r[0]);
+  await afterItemsInserted(batchId, items, created);
+  return created;
+}
+
+// One unexecuted INSERT per item, so a caller can run them inside its own transaction
+// (commitBoxItems) as well as on their own (insertItems).
+function itemInsertQueries(batchId, items, createdBy, dateReceived) {
   const sql = db();
-  const queries = items.map((it) => sql`
+  return items.map((it) => sql`
     INSERT INTO items
       (vin, batch_id, box_id, name, sku, size, dimensions, upc, image_url, cost, shelf_price, source, status, with_box, goat_only, pre_sell, no_sticker, gender, colorway, notes, created_by,
        original_sku, original_size, inbound_site, scanned_at)
@@ -1192,8 +1220,11 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
        ${it.originalSku || null}, ${it.originalSize || null}, ${it.inboundSite || null}, ${it.scannedAt || null}::timestamptz)
     RETURNING id, vin
   `);
-  const results = await sql.transaction(queries);
-  const created = results.map((r) => r[0]);
+}
+
+// What follows the items once they are COMMITTED. Both are best-effort: neither may fail
+// or roll back a receive.
+async function afterItemsInserted(batchId, items, created) {
   // Pre-printed 1ID stickers: record which shoe each one landed on. Best-effort and
   // deliberately AFTER the insert — `items.vin` is UNIQUE NOT NULL, so that insert is
   // what actually makes a double-assign impossible; vin_stock is the bookkeeping that
@@ -1212,7 +1243,6 @@ export async function insertItems(batchId, items, createdBy, dateReceived = null
   import('./presell-arrival.js')
     .then((m) => m.onItemsReceived(batchId, items))
     .catch((e) => console.error('[insertItems] presell arrival:', e.message));
-  return created;
 }
 
 // Store the Alias-resolved indicator on freshly received items, and seed the
@@ -1418,6 +1448,11 @@ export async function insertIssueEvents(entries, createdBy) {
 
 export async function insertIntakeEvents(itemIds, createdBy, kind = 'receiving') {
   if (!itemIds.length) return;
+  await db().transaction(intakeEventQueries(itemIds, createdBy, kind));
+}
+
+function intakeEventQueries(itemIds, createdBy, kind) {
+  if (!itemIds.length) return [];
   const sql = db();
   // 'existing' stock was never received — it was already on the shelves and already
   // listed. Give it its own event so the history doesn't claim a delivery that never
@@ -1447,7 +1482,7 @@ export async function insertIntakeEvents(itemIds, createdBy, kind = 'receiving')
       WHERE id = ANY(${itemIds})
     `);
   }
-  await sql.transaction(queries);
+  return queries;
 }
 
 // Returns the rows written (id + what was recorded), so the caller can open an inbound
@@ -2077,52 +2112,73 @@ export async function listOpenBatches() {
   `;
 }
 
-// Commit one box's items: insert them (with box_id + intake events), mark the
-// box received, then auto-complete the batch when received == expected.
+// Commit one box's items: claim the box, insert them (with box_id + intake events), mark
+// it received, then auto-complete the batch when received == expected — ALL in one
+// transaction, so a save that fails leaves the box pending and the retry works.
+// `items` may be empty (a PO label that arrived with nothing in it — box-commit decides).
 // Returns { vins, created, autoCompleted }.
 export async function commitBoxItems({ batchId, boxId, items, createdBy, dateReceived, inboundSite = null }) {
-  // Atomically CLAIM the box (compare-and-swap) BEFORE inserting items. Two
-  // concurrent commits for the same box would otherwise both pass the handler's
-  // status pre-check and both insert → duplicate items (TOCTOU). Only the request
-  // that flips status pending→received proceeds; the loser gets 0 rows and aborts.
-  const claim = await db()`
-    UPDATE batch_boxes
-       SET status = 'received',
-           -- A REOPENED box (reopenBatchBox) keeps who first received it and when; the
-           -- pairs added on the second pass carry their own created_by / intake event.
-           received_by = coalesce(received_by, ${createdBy || null}),
-           received_at = coalesce(received_at, now())
-    WHERE id = ${boxId} AND batch_id = ${batchId} AND status <> 'received'
-      -- The batch must still be OPEN when the box is claimed: finished by another phone
-      -- between add-box and this commit, the pairs used to go into a finished batch.
-      -- Not a lock: a Finish that commits between this claim and the inserts below still
-      -- gets the pairs (a window of milliseconds; closing it needs the claim and the
-      -- inserts in one transaction with FOR SHARE on the batch row).
-      AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ${batchId} AND b.status = 'open')
-    RETURNING id
-  `;
-  if (!claim.length) {
-    const [st] = await db()`SELECT b.status AS batch_status, bx.status AS box_status FROM batches b
-                             LEFT JOIN batch_boxes bx ON bx.id = ${boxId} AND bx.batch_id = b.id WHERE b.id = ${batchId}`;
-    const finished = st && st.batch_status !== 'open' && st.box_status !== 'received';
-    const e = new Error(finished ? 'This batch is already finished — reopen it to add a box.' : 'This box was already submitted.');
-    e.conflict = true; if (finished) e.code = 'batch_finished';
-    throw e;
-  }
+  const sql = db();
   const withBox = items.map((it) => ({ ...it, boxId, inboundSite }));
-  const created = await insertItems(batchId, withBox, createdBy, dateReceived);
-  await insertIntakeEvents(created.map((r) => r.id), createdBy, 'receiving');
-  // Auto-complete: every box received AND we've reached the expected count.
-  const rows = await db()`
-    SELECT b.expected_boxes,
-           (SELECT count(*)::int FROM batch_boxes bx WHERE bx.batch_id = b.id) AS total_boxes,
-           (SELECT count(*)::int FROM batch_boxes bx WHERE bx.batch_id = b.id AND bx.status = 'received') AS received_boxes
-    FROM batches b WHERE b.id = ${batchId}
-  `;
-  const r = rows[0] || {};
-  const autoCompleted = r.expected_boxes != null && r.received_boxes >= r.expected_boxes && r.received_boxes === r.total_boxes;
-  if (autoCompleted) await db()`UPDATE batches SET status = 'committed', committed_at = now() WHERE id = ${batchId} AND status = 'open'`;
+  const { created, autoCompleted } = await sql.interactive(async (run) => {
+    // The batch row is locked first, so box commits of one batch take turns: without it,
+    // two last boxes saving at once would each count the other as still pending and
+    // neither would complete the batch. It also holds off a Finish from another phone
+    // until these pairs are in.
+    await run(sql`SELECT id FROM batches WHERE id = ${batchId} FOR NO KEY UPDATE`);
+    // CLAIM the box (compare-and-swap) BEFORE inserting items. Two concurrent commits
+    // for the same box would otherwise both pass the handler's status pre-check and both
+    // insert → duplicate items (TOCTOU). Only the request that flips status
+    // pending→received proceeds; the loser gets 0 rows and aborts.
+    const claim = await run(sql`
+      UPDATE batch_boxes
+         SET status = 'received',
+             -- A REOPENED box (reopenBatchBox) keeps who first received it and when; the
+             -- pairs added on the second pass carry their own created_by / intake event.
+             received_by = coalesce(received_by, ${createdBy || null}),
+             received_at = coalesce(received_at, now())
+      WHERE id = ${boxId} AND batch_id = ${batchId} AND status <> 'received'
+        -- The batch must still be OPEN when the box is claimed: finished by another phone
+        -- between add-box and this commit, the pairs used to go into a finished batch.
+        AND EXISTS (SELECT 1 FROM batches b WHERE b.id = ${batchId} AND b.status = 'open')
+      RETURNING id
+    `);
+    if (!claim.length) {
+      const [st] = await run(sql`SELECT b.status AS batch_status, bx.status AS box_status FROM batches b
+                                  LEFT JOIN batch_boxes bx ON bx.id = ${boxId} AND bx.batch_id = b.id WHERE b.id = ${batchId}`);
+      const finished = st && st.batch_status !== 'open' && st.box_status !== 'received';
+      const e = new Error(finished ? 'This batch is already finished — reopen it to add a box.' : 'This box was already submitted.');
+      e.conflict = true; if (finished) e.code = 'batch_finished';
+      throw e;
+    }
+    const inserted = [];
+    for (const q of itemInsertQueries(batchId, withBox, createdBy, dateReceived)) inserted.push((await run(q))[0]);
+    for (const q of intakeEventQueries(inserted.map((r) => r.id), createdBy, 'receiving')) await run(q);
+    // Auto-complete: every box received AND we've reached the expected count.
+    const [r = {}] = await run(sql`
+      SELECT b.expected_boxes,
+             (SELECT count(*)::int FROM batch_boxes bx WHERE bx.batch_id = b.id) AS total_boxes,
+             (SELECT count(*)::int FROM batch_boxes bx WHERE bx.batch_id = b.id AND bx.status = 'received') AS received_boxes
+      FROM batches b WHERE b.id = ${batchId}
+    `);
+    const done = r.expected_boxes != null && r.received_boxes >= r.expected_boxes && r.received_boxes === r.total_boxes;
+    if (done) await run(sql`UPDATE batches SET status = 'committed', committed_at = now() WHERE id = ${batchId} AND status = 'open'`);
+    return { created: inserted, autoCompleted: done };
+  });
+  await afterItemsInserted(batchId, withBox, created);
   return { created, vins: created.map((c) => c.vin), autoCompleted };
+}
+
+// How many pairs the PO label this received box IS declared: batch_boxes.po_box_id, else
+// its tracking number (the shared matcher, getPoReceivedBoxes). 0 = tied to no label, or
+// to a label with no list of its own (whole-order and store orders).
+export async function getBoxDeclaredUnits(poId, boxId) {
+  const box = (await getPoReceivedBoxes(poId)).find((b) => Number(b.id) === Number(boxId));
+  if (!box?.po_label_id) return 0;
+  const [r] = await db()`
+    SELECT coalesce(sum(qty_expected), 0)::int AS n FROM po_lines
+     WHERE po_id = ${poId} AND po_box_id = ${box.po_label_id}`;
+  return r.n;
 }
 
 // Manually finish or reopen a batch (staff override of auto-complete).
@@ -2148,8 +2204,12 @@ export async function reopenBatchBox(batchId, boxId) {
   if (!box) return { error: 'Box not found in this batch.' };
   if (box.status !== 'received') return { error: `Box ${box.box_number} is already open — tap Add items on its row.` };
   const reopenedBatch = box.batch_status !== 'open';
-  const queries = [sql`UPDATE batch_boxes SET status = 'pending' WHERE id = ${boxId} AND batch_id = ${batchId}`];
+  // LOCK ORDER: the batch row first, then its box - the same order commitBoxItems takes them in.
+  // Box-then-batch here could deadlock against a box of this batch being saved at the same
+  // moment (Codex QA, 2026-12-25).
+  const queries = [sql`SELECT id FROM batches WHERE id = ${batchId} FOR NO KEY UPDATE`];
   if (reopenedBatch) queries.push(sql`UPDATE batches SET status = 'open', committed_at = NULL WHERE id = ${batchId}`);
+  queries.push(sql`UPDATE batch_boxes SET status = 'pending' WHERE id = ${boxId} AND batch_id = ${batchId}`);
   await sql.transaction(queries);
   const boxes = await listBatchBoxes(batchId);
   return { reopenedBatch, box: boxes.find((x) => Number(x.id) === Number(boxId)) || null, boxes };

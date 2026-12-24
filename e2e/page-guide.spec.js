@@ -4,6 +4,8 @@
 import { test, expect } from '@playwright/test';
 import { loginAs } from './helpers/auth.js';
 import { NEW_INV_HELP, newInvHelpKey, newInvTour } from '../src/lib/help/newInventory.js';
+import { INVENTORY_HELP, inventoryHelpKey, inventoryTour } from '../src/lib/help/inventory.js';
+import { RECEIVING_HELP, receivingHelpKey, receivingTour } from '../src/lib/help/receiving.js';
 
 const base = { total: 10, tabs: ['pending'], inTabs: 6, afterFilters: 6, shown: 6, canEdit: true };
 
@@ -93,4 +95,183 @@ test('the "?" on New Inventory follows the screen: ready → filtered → no lin
   // A search that matches nothing.
   await page.goto('/ph/new-inventory?st=pending,in_progress,done&q=zzz-no-such-shoe-zzz');
   await expect(fab).toHaveAttribute('data-help', 'empty_search');
+});
+
+// ---- Inventory ----------------------------------------------------------------------------
+const inv = { mode: 'list', canEdit: true, hasData: true, count: 12 };
+
+test('inventory guide: the situation on screen decides the text', () => {
+  expect(inventoryHelpKey(inv)).toBe('ready');
+  expect(inventoryHelpKey({ ...inv, hasData: false })).toBe('loading');
+  expect(inventoryHelpKey({ ...inv, error: true })).toBe('error');
+  expect(inventoryHelpKey({ ...inv, camera: true, rapid: true })).toBe('camera');
+  expect(inventoryHelpKey({ ...inv, rapid: true, ticked: 2 })).toBe('rapid');
+  expect(inventoryHelpKey({ ...inv, staged: true, ticked: 2 })).toBe('staged');   // an unsaved choice wins over ticks
+  expect(inventoryHelpKey({ ...inv, ticked: 2, capped: true })).toBe('selection');
+  expect(inventoryHelpKey({ ...inv, count: 0 })).toBe('empty');
+  expect(inventoryHelpKey({ ...inv, capped: true })).toBe('capped');
+  expect(inventoryHelpKey({ ...inv, openLines: 1 })).toBe('open_line');
+  expect(inventoryHelpKey({ ...inv, canEdit: false, openLines: 1 })).toBe('view_only');
+  // one pair open
+  const d = { mode: 'detail', canEdit: true, hasDetail: true, status: 'in_stock' };
+  expect(inventoryHelpKey(d)).toBe('detail');
+  expect(inventoryHelpKey({ ...d, hasDetail: false })).toBe('detail_loading');
+  expect(inventoryHelpKey({ ...d, hasDetail: false, error: true })).toBe('detail_missing');
+  expect(inventoryHelpKey({ ...d, stagedDetail: true, error: true })).toBe('detail_staged');
+  expect(inventoryHelpKey({ ...d, status: 'shipped' })).toBe('detail_closed');
+  expect(inventoryHelpKey({ ...d, canEdit: false })).toBe('detail_view_only');
+  // a scanned 1ID that opens no pair: the sticker's own state
+  const st = (o) => inventoryHelpKey({ mode: 'detail', canEdit: true, sticker: o });
+  expect(st({ loading: true })).toBe('detail_loading');
+  expect(st({ error: true })).toBe('error');
+  expect(st({ state: 'available' })).toBe('sticker_free');
+  expect(st({ state: 'assigned', item: true })).toBe('sticker_used');
+  expect(st({ state: 'assigned', item: false })).toBe('sticker_gone');
+  expect(st({ state: 'void' })).toBe('sticker_void');
+  expect(st({ state: 'unknown' })).toBe('sticker_unknown');
+});
+
+test('inventory guide: every text is complete, every step names what it lights up', () => {
+  const sentence = (t) => /[.?!”]$/.test(t);
+  for (const [k, h] of Object.entries(INVENTORY_HELP)) {
+    expect(['ok', 'warn', 'stop'], k).toContain(h.tone);
+    expect(h.title && h.why && h.steps.length > 0, k).toBeTruthy();
+    for (const t of [h.title, h.why, ...h.steps, ...(h.tip ? [h.tip] : [])]) expect(sentence(t), `${k}: ${t}`).toBeTruthy();
+    const steps = inventoryTour(k);
+    expect(new Set(steps.map((x) => x.sel)).size, k).toBe(steps.length);
+    for (const x of steps) {
+      expect(typeof x.sel === 'string' && x.sel.length > 0 && x.hl && x.title && x.points.length > 0, `${k}: ${x.sel}`).toBeTruthy();
+      for (const t of [x.title, ...x.points]) expect(sentence(t), `${k}: ${t}`).toBeTruthy();
+    }
+  }
+  expect(inventoryTour('detail').map((x) => x.hl)).toEqual(['The pair', 'Set status / tag', 'Remove, or Not sellable']); // a pair open: no list steps
+  expect(inventoryTour('ready')[0].hl).toBe('The search box');
+});
+
+test('the "?" on Inventory follows the screen: list → ticked → Rapid scan → an unknown sticker', async ({ page }) => {
+  page.on('pageerror', (err) => { throw err; });
+  await loginAs(page, 'warehouse');
+  await page.goto('/inventory?period=all');
+  const fab = page.getByTestId('page-guide');
+  await expect(fab).toBeVisible();
+  await expect(page.locator('.inv-trow, .inv-empty').first()).toBeVisible();
+  const first = await fab.getAttribute('data-help');
+  test.skip(!['ready', 'capped'].includes(first), `the local data opens on "${first}"`);
+
+  await fab.click();
+  await expect(page.getByTestId('page-guide-spot')).toBeVisible();
+  // A scan gun types into the page: with the guide open the scan is not taken, and the page says so.
+  await page.keyboard.type('SBM-R-000001');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('page-guide-tour')).toHaveCount(0);
+  await expect(page.locator('.notice').filter({ hasText: 'that scan was not taken' })).toBeVisible();
+  await expect(page.locator('[data-guide="inv-search"] input')).toHaveValue('');
+
+  await page.locator('.inv-trow input[type="checkbox"]').first().check();
+  await expect(fab).toHaveAttribute('data-help', 'selection');
+  await page.locator('.inv-trow input[type="checkbox"]').first().uncheck();
+
+  await page.getByRole('button', { name: /Rapid scan/ }).click();
+  await expect(fab).toHaveAttribute('data-help', 'rapid');
+  await page.getByRole('button', { name: /Rapid scan/ }).click();
+
+  // A 1ID that is ours in shape but was never printed: the sticker card, and its own text.
+  await page.goto('/inventory?vin=SBM-R-999999');
+  await expect(page.locator('.sticker-result')).toBeVisible();
+  await expect(fab).toHaveAttribute('data-help', /sticker_(unknown|free|void|gone|used)/);
+});
+
+// ---- Receiving (also In-Store Buying and Rescale Stock: one component) ------------------------
+test('receiving guide: the situation on screen decides the text', () => {
+  const k = (o) => receivingHelpKey({ tab: 'intake', step: 1, withBox: true, ...o });
+  expect(k({ tab: 'recent', step: 3 })).toBe('recent');
+  // step 1, in priority order
+  expect(k({})).toBe('shipment_start');
+  expect(k({ instore: true })).toBe('instore_trip');
+  expect(k({ rescale: true })).toBe('rescale_details');
+  expect(k({ boxMode: true })).toBe('box_add');
+  expect(k({ boxMode: true, boxTarget: true })).toBe('box_continue');
+  expect(k({ multiBox: true })).toBe('multibox_new');
+  expect(k({ multiBox: true, po: true })).toBe('po_linked');
+  expect(k({ multiBox: true, po: true, received: 1, slots: 3, activeBatch: true })).toBe('multibox_some');
+  expect(k({ multiBox: true, received: 3, slots: 3, activeBatch: true })).toBe('multibox_all_received');
+  expect(k({ dupTracking: true })).toBe('dup_tracking');
+  expect(k({ multiBox: true, slotWarning: true, received: 1 })).toBe('box_slot_warning');
+  expect(k({ poSuggest: true, dupTracking: true })).toBe('po_suggested');
+  expect(k({ dupWaiting: true, dupTracking: true })).toBe('dup_waiting_box');
+  expect(k({ boxMode: true, numberTaken: true })).toBe('box_number_taken');
+  expect(k({ finished: true, numberTaken: true })).toBe('batch_finished');
+  // step 2: something to fix wins over the ordinary list
+  const s2 = (o) => k({ step: 2, ...o });
+  expect(s2({})).toBe('items_empty');
+  expect(s2({ items: 2 })).toBe('items_ready');
+  expect(s2({ items: 2, withBox: false })).toBe('items_no_box_mode');
+  expect(s2({ items: 2, preSell: true, withBox: false })).toBe('items_presell');
+  expect(s2({ boxHasPairs: true, preSell: true })).toBe('box_has_pairs');
+  expect(s2({ poNoList: true })).toBe('po_no_list');
+  expect(s2({ sheet: true, counted: 0, expected: 6 })).toBe('po_sheet_empty');
+  expect(s2({ sheet: true, counted: 2, expected: 6 })).toBe('po_sheet_counting');
+  expect(s2({ sheet: true, counted: 6, expected: 6 })).toBe('po_sheet_done');
+  expect(s2({ sheet: true, boxesOrder: true, counted: 0, expected: 6 })).toBe('box_order_counting');
+  expect(s2({ sheet: true, optional: true })).toBe('presell_optional_sticker');
+  expect(s2({ awaiting: true, optional: true })).toBe('sticker_waiting');
+  expect(s2({ needsSize: true, awaiting: true })).toBe('line_needs_size');
+  expect(s2({ notFound: true, needsSize: true })).toBe('line_not_found');
+  expect(s2({ pickStyle: true, notFound: true })).toBe('line_pick_style');
+  expect(s2({ codeCheck: true, pickStyle: true })).toBe('line_code_check');
+  expect(s2({ rawOffer: true, codeCheck: true })).toBe('sticker_mode_off');
+  expect(s2({ missed: 1, rawOffer: true })).toBe('missed_stickers');
+  // step 2, Rescale
+  const r2 = (o) => k({ step: 2, rescale: true, ...o });
+  expect(r2({})).toBe('rescale_start');
+  expect(r2({ rescanned: 3 })).toBe('rescale_list');
+  expect(r2({ rescanned: 3, rowProblem: true })).toBe('rescale_row_problem');
+  expect(r2({ refused: true, rowProblem: true })).toBe('rescale_refused');
+  expect(r2({ mismatch: true, refused: true })).toBe('rescale_mismatch');
+  expect(r2({ wornVin: true, mismatch: true })).toBe('rescale_unknown_vin');
+  expect(r2({ heldBox: true, wornVin: true })).toBe('rescale_box_held');
+  // steps 3 and 4
+  expect(k({ step: 3 })).toBe('review');
+  expect(k({ step: 3, preSell: true })).toBe('review_presell');
+  expect(k({ step: 3, offLabel: true, preSell: true })).toBe('review_box_off_label');
+  expect(k({ step: 3, unresolved: 1, offLabel: true })).toBe('review_blocked');
+  expect(k({ step: 4 })).toBe('issues_ready');
+  expect(k({ step: 4, boxIssue: true })).toBe('issues_box_swap');
+  expect(k({ step: 4, pairsMissing: true, boxIssue: true })).toBe('issues_pick_pair');
+  expect(k({ step: 4, claimLeft: true, pairsMissing: true })).toBe('issues_claim_photos');
+  expect(k({ step: 4, pairsGone: true, claimLeft: true })).toBe('issues_gone_pair');
+});
+
+test('receiving guide: every text is complete, every step names what it lights up', () => {
+  const sentence = (t) => /[.?!”]$/.test(t);
+  for (const [key, h] of Object.entries(RECEIVING_HELP)) {
+    expect(['ok', 'warn', 'stop'], key).toContain(h.tone);
+    expect(h.title && h.why && h.steps.length > 0, key).toBeTruthy();
+    for (const t of [h.title, h.why, ...h.steps, ...(h.tip ? [h.tip] : [])]) expect(sentence(t), `${key}: ${t}`).toBeTruthy();
+    const steps = receivingTour(key);
+    expect(steps.length, key).toBeGreaterThan(0);
+    expect(new Set(steps.map((x) => x.sel)).size, key).toBe(steps.length);
+    for (const x of steps) {
+      expect(typeof x.sel === 'string' && x.sel.length > 0 && x.hl && x.title && x.points.length > 0, `${key}: ${x.sel}`).toBeTruthy();
+      for (const t of [x.title, ...x.points]) expect(sentence(t), `${key}: ${t}`).toBeTruthy();
+    }
+  }
+  expect(receivingTour('nope')).toEqual(receivingTour('shipment_start'));
+  expect(receivingTour('missed_stickers')[0].hl).toBe('Stickers that were NOT put on');
+});
+
+test('the "?" on Receiving follows the screen: shipment details → Recent → back', async ({ page }) => {
+  page.on('pageerror', (err) => { throw err; });
+  await loginAs(page, 'warehouse');
+  await page.goto('/receiving');
+  const fab = page.getByTestId('page-guide');
+  await expect(fab).toHaveAttribute('data-help', 'shipment_start');
+  await fab.click();
+  await expect(page.getByTestId('page-guide-spot')).toBeVisible();
+  await expect(page.getByTestId('page-guide-tour')).toContainText('Receiving · 1 of');
+  await page.getByTestId('page-guide-close').click();
+  await page.getByRole('button', { name: 'Recent', exact: true }).click();
+  await expect(fab).toHaveAttribute('data-help', 'recent');
+  await page.locator('.auth-tabs .tab').first().click();
+  await expect(fab).toHaveAttribute('data-help', 'shipment_start');
 });

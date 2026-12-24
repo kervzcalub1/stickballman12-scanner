@@ -6,6 +6,8 @@ import { useAutoAnimate } from '@formkit/auto-animate/react';
 import { api } from '../api.js';
 import { useQueryParam, readParam, writeParam } from '../lib/urlstate.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { INVENTORY_HELP, inventoryHelpKey, inventoryTour } from '../lib/help/inventory.js';
 import { STATUSES, statusLabel, statusPick } from '../statuses.js';
 import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance, FormModal } from '../components/common.jsx';
 import { PreSellChip } from '../components/PreSellChip.jsx';
@@ -348,7 +350,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       if (err.unauthorized) return onSignOut();
       // A pre-printed 1ID that no pair wears isn't an error — it's the sticker question,
       // and the same four states the detail view answers with (StickerResult).
-      if (isRollVin(vin)) {
+      // ONLY when the lookup said "no such pair" (404). A lookup that FAILED (500, offline) says
+      // nothing about the sticker, and must not be answered with "Sticker not used yet" (Codex QA).
+      if (isRollVin(vin) && err.status === 404) {
         try {
           const r = await api.checkVin(vin);
           if (prefs.scanSound) beepOk();
@@ -404,8 +408,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     if (f.intake) params.kind = f.intake;
     if (f.site) params.site = f.site;
     lastParams.current = params;
+    const seq = ++loadSeq.current;
     try {
       const res = await api.itemsQuery(params);
+      if (seq !== loadSeq.current) return;
       setData(res);
       // Every UPC searched here is written back to the stock it belongs to. Plenty
       // of our pairs have no UPC at all — old stock, in-store buys, and everything
@@ -414,8 +420,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       // a hit too, not just an empty result: the same size received in two boxes
       // can have the code on one and nothing on the other.
       if (isUpcCode(String(f.q || '').trim())) await fillUpcGap(String(f.q).trim(), params);
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
-    finally { setLoading(false); }
+    } catch (err) { if (err.unauthorized) return onSignOut(); if (seq === loadSeq.current) setError(err.message); }
+    finally { if (seq === loadSeq.current) setLoading(false); }
   }
   // Best-effort, and deliberately quiet when it finds nothing: this runs off an
   // ordinary search, so a code the catalogue can't place must not look like a
@@ -463,6 +469,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   // staged status drafts are all keyed by VIN and survive it. Held while this person has
   // anything in flight or a modal open over the list, so nothing moves under a decision.
   const lastParams = useRef(null);
+  // The newest list request wins. A slow answer to an OLDER view (dates changed twice in a
+  // row) used to land last and replace the list while the controls showed the newer view (Codex QA).
+  const loadSeq = useRef(0);
+  const detailSeq = useRef(0);
   const listBusy = loading || bulkOpen || bulkBusy || !!removing || !!shelveFor || !!upcCheck
     || !!savingStatusVin || Object.keys(statusDrafts).length > 0 || !!labels;
   useLive(['items', 'batches', 'product_photos'], async () => {
@@ -580,12 +590,15 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     setMode('detail'); setDetail(null); setDetailPhotos(null); setError(''); setShowCam(false); setSticker(null);
     writeParam('vin', v);
     setDetailStatusDraft(null); setCustomTag(''); setStatusNote(''); // reset staged status for the new item
-    try { const d = await api.itemLookup(v); setDetail(d); loadDetailPhotos(d.item?.sku); }
+    const seq = ++detailSeq.current; // two scans in a row: only the newest answer is shown
+    try { const d = await api.itemLookup(v); if (seq !== detailSeq.current) return; setDetail(d); loadDetailPhotos(d.item?.sku); }
     catch (err) {
       if (err.unauthorized) return onSignOut();
+      if (seq !== detailSeq.current) return;
       // No pair wears this number. If it's a pre-printed 1ID sticker that is the
       // expected answer, not an error — say which state it's in instead.
-      if (isRollVin(v)) return lookupSticker(v.toUpperCase());
+      // Only a 404: a lookup that failed is an error, not a statement about the sticker.
+      if (isRollVin(v) && err.status === 404) return lookupSticker(v.toUpperCase());
       setError(err.message);
     }
   }
@@ -863,6 +876,23 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     }
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // THE "?" GUIDE (page-guide.md): what this screen shows now -> one key (src/lib/help/inventory.js).
+  // A scan gun types into the page, so a scan made while the guide is open closes the guide and
+  // is reported - it is never swallowed and never lands in a field the person cannot see.
+  const [guideShut, setGuideShut] = useState(0);
+  const guideDialogs = [labels, removing, unsell, shelveFor, bulkOpen, showPrefs, skuEdit, sizeEdit, upcCheck, lightbox].filter(Boolean).length;
+  const guide = (
+    <PageGuide name="Inventory" help={INVENTORY_HELP} tour={inventoryTour} closeSignal={guideShut + guideDialogs}
+      onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setNotice('The guide was open, so that scan was not taken. Scan it again.'); } }}
+      helpKey={inventoryHelpKey({
+        mode, loading, error: !!error, canEdit: canEditStock,
+        hasData: !!data, count: data?.rows?.length || 0, capped: !!data?.capped, rapid, camera: showCam,
+        ticked: sel.size, staged: Object.keys(statusDrafts).length > 0, openLines: expanded.size,
+        sticker: sticker ? { loading: !!sticker.loading, error: !!sticker.error, state: sticker.state, item: !!sticker.item } : null,
+        hasDetail: !!detail, status: detail?.item?.status, stagedDetail: !!detail && !!draftStatus && draftStatus !== statusPick(detail.item.status),
+      })} />
+  );
+
   /* ----- detail view ----- */
   if (mode === 'detail') {
     const it = detail?.item;
@@ -1081,6 +1111,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
         {shelveModal}
         <PhotoLightbox photos={lightbox} onClose={() => setLightbox(null)} />
         {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={setRawVins} onClose={() => setShowPrefs(false)} />}
+        {guide}
       </div>
     );
   }
@@ -1249,10 +1280,13 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
 
       <div className="card">
         {/* One box: scan a VIN (gun or camera) to open it, or type to search. */}
-        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <form className="searchrow" data-guide="inv-search" onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <input ref={searchRef} placeholder="Scan a sticker — or search by keywords: name, SKU, UPC, batch, tracking #…" value={q}
             onChange={(e) => setQ(e.target.value)} autoCapitalize="characters" />
-          <button className="btn primary" disabled={loading}>Go</button>
+          {/* NEVER disabled: a form whose submit button is disabled ignores Enter, and a scan gun
+              ends every scan with Enter - so a scan made while the list was still loading was
+              dropped in silence (found by the page-guide QA, 2026-12-25). */}
+          <button className="btn primary">Go</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Scan with camera'}</button>
           {/* The mode toggle sits ON the scan row because that is the thing it changes:
               what the next scan does. `aria-pressed` rather than a checkbox — it is a
@@ -1463,6 +1497,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
         </div>
       )}
 
+      {guide}
       {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
       {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
       {unsellModal}

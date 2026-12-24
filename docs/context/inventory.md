@@ -505,3 +505,17 @@ then cover only those rows. E2E: `e2e/inventory-alltime-batch-search.spec.js`.
 Sold Pairs links each SKU here (`sold-pairs.md`). `?size=` is read once after the search
 answers: every row that has that size is opened narrowed to it (the same thing as tapping its
 size chip). It is not a search term. Test: `e2e/inventory-size-chip.spec.js`.
+
+## Page-guide QA (2026-12-25) — fixes, and the "?" guide
+Found by the scenario review + Codex QA that precede a page's "?" guide (`page-guide.md`):
+- **A failed lookup is not a sticker answer.** `openDetail` and Rapid scan's `addScan` fell back
+  to the sticker check on ANY lookup error, so a 500 / offline read as *"Sticker not used yet"*.
+  Now only on a 404 (`err.status`, set in `src/api.js`).
+- **The newest request wins.** `load()` and `openDetail()` carry a sequence number (`loadSeq`,
+  `detailSeq`); a slow answer to an older view no longer replaces the list while the controls show
+  the newer one.
+- **Go is never disabled.** A form whose submit button is disabled ignores Enter, and a scan gun
+  ends every scan with Enter — a scan made while the list was loading was dropped in silence
+  (this was the "flaky" `inventory-rapid-scan` test).
+- The guide: `src/lib/help/inventory.js`, the `guide` element in `Inventory.jsx` (rendered in the
+  list and in the one-pair view), `data-guide="inv-search"` on the search form.

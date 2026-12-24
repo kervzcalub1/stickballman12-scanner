@@ -52,6 +52,9 @@ viewer may not have — say what to do when it is not there.
 | Recount (own copy) | `src/lib/recountHelp.js` | see `recount.md` |
 | PH New Inventory | `src/lib/help/newInventory.js` | loading · error · editing · empty_range · no_tab · empty_tab · empty_filters · empty_search · pulled · cut · filtered · view_only · waitlist_tab · rescale_tab · done_tab · in_progress_tab · ready |
 
+| Inventory (list + one pair) | `src/lib/help/inventory.js` | list: loading · error · camera · rapid · staged · selection · empty · capped · view_only · open_line · ready — pair: detail_loading · detail_missing · sticker_free / used / gone / void / unknown · detail_staged · detail_closed · detail_view_only · detail |
+| Receiving (+ In-Store Buying, Rescale Stock: one component) | `src/lib/help/receiving.js` | ~50 keys by step: `recent` · step 1 (shipment_start, po_linked, multibox_*, box_add / box_continue, dup_*, batch_finished…) · step 2 (items_*, line_*, sticker_*, missed_stickers, po_sheet_*, box_order_counting, rescale_*) · step 3 (review*) · step 4 (issues_*) |
+
 New Inventory notes: with the red "Take these off the platforms" box on screen the key is
 `pulled`, and the tour continues with the steps of the situation UNDER the box
 (`newInvTour(key, under)`). The normal Edit action span carries `data-guide="line-actions"`
@@ -59,3 +62,19 @@ and the empty-state paragraph `data-testid="ph-empty"` — tour hooks; keep them
 
 **A new card, banner, tab or empty state on a guided page needs a key (or a tour step) there**,
 or the "?" falls back to the ordinary text.
+
+## Scanning pages (Inventory, Receiving)
+A scan gun is a keyboard. Both pages pass `onScanWhileOpen`: while the guide is open every typed
+key is swallowed, and on Enter the guide closes and the page says *"The guide was open, so that
+scan was not taken. Scan it again."* (a notice on Inventory, a scan flash on Receiving).
+
+## A dialog has no key
+The "?" button (z-index 61) sits under the pages' dialogs (z-index 100), so it cannot be pressed
+while one is open, and an open guide is closed when one opens (`closeSignal`). The dialog's own
+text is the guide there. The same goes for flashes that vanish in under two seconds: a key must
+describe something that STAYS on the screen, or the guide closes by itself.
+
+## What the per-page QA found (2026-12-25)
+The scenario review before each guide is where the bugs came out — see `inventory.md` and
+`receiving.md` ("Page-guide QA"). Keep doing it page by page; do not write a guide for a page
+that has not been through it.

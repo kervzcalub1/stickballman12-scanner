@@ -30,7 +30,9 @@ import { opensCase, needsPairs, findUnitByCode, issueHoldingVin } from '../lib/i
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
-import { estToday } from '../lib/format.js';
+import { estToday, estDate } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { RECEIVING_HELP, receivingHelpKey, receivingTour } from '../lib/help/receiving.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { batchPayoutSummary } from '../lib/payout.js';
 import { BatchPayoutCard, LivePayoutChip, useTodayQuotes, liveGrade } from '../components/PayoutAtReceiving.jsx';
@@ -391,6 +393,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       supplier: data.po.supplier_name || h.supplier,
       batchTag: data.po.tag_code || h.batchTag,
       tracking: '',
+      // The tick is hidden on a PO receive, so one made BEFORE the order was picked could not be
+      // undone - and it waived the label photo and showed every box as "No tracking number".
+      noTracking: false,
       expectedBoxes: String(Math.max(1, boxes.length)),
       // An order whose manifest is already in the app answers the question itself —
       // the checklist on the next step IS the manifest. Still changeable: a PO can be
@@ -1018,7 +1023,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         sizes: it.sizes.flatMap((s) => {
           if (s.key !== sizeKey) return [s];
           const q = Math.max(0, (Number(s.qty) || 1) - 1);
-          return q === 0 ? [] : [{ ...s, qty: q, vins: (s.vins || []).slice(0, q) }];
+          // A size the PO label declared is never removed by counting down: at 0 it is SHORT,
+          // and the Review summary and the claim-photo rule must go on seeing it.
+          if (q === 0) return Number(s.expectedQty) > 0 ? [{ ...s, qty: 0, vins: [] }] : [];
+          return [{ ...s, qty: q, vins: (s.vins || []).slice(0, q) }];
         }),
       })));
     }
@@ -1047,7 +1055,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   const removeSizeRow = (itemKey, sizeKey) => { lastPairRef.current = null; actionSeqRef.current += 1; return dropSizeRow(itemKey, sizeKey); };
   const dropSizeRow = (itemKey, sizeKey) => setItems((arr) => arr.flatMap((it) => {
     if (it.key !== itemKey) return [it];
-    const sizes = it.sizes.filter((s) => s.key !== sizeKey);
+    // A size the PO label DECLARED is not removed, on any step: it goes to 0, which is "short".
+    // Review's × used to drop the row, and with it the shortage the Review summary and the
+    // claim-photo rule are built from (the sheet's own × keeps it too - `notHere`).
+    const sizes = it.sizes.flatMap((s) => (s.key !== sizeKey ? [s] : Number(s.expectedQty) > 0 ? [{ ...s, qty: 0, vins: [] }] : []));
     return sizes.length ? [{ ...it, sizes }] : []; // drop the line if no sizes remain
   }));
   const toggleSize = (k) => setOpenSizes((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
@@ -1264,7 +1275,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       if (printLabels) { setPrintLabels(null); return true; }
       if (tab === 'recent') { setTab('intake'); return true; }
       // Multi-box: from a box's scan steps, Back returns to the box list.
-      if (isMultiBoxNew && activeSlot != null) { backToBoxList(); return true; }
+      if (isMultiBoxNew && activeSlot != null) { backToBoxList({ ask: true }); return true; }
       if (step > 1) { setStep((s) => s - 1); return true; }
       return false;
     };
@@ -1686,6 +1697,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // kept in a list on the step until dismissed — a silent drop is what puts every later
   // sticker one shoe out of step.
   const [missedStickers, setMissedStickers] = useState([]);
+  const [guideShut, setGuideShut] = useState(0); // the "?" guide: bumped to close it (a scan came in)
   const noteMiss = (vin, why) => setMissedStickers((m) => [...m.filter((x) => x.vin !== vin), { vin, why }].slice(-20));
   const missed = (vin, why) => { setFlash({ type: 'dup', text: `1ID ${vin} ${why}` }); scanFeedback('dup'); noteMiss(vin, why); };
   // Ask the server about a 1ID that is ALREADY on its pair; take it back off if refused.
@@ -1760,6 +1772,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     }
     if (slot?.full) {
       missed(vin, 'was NOT put on — the shoe just scanned already has its 1ID. Scan the next shoe first');
+      api.scanFailure({ code: vin, reason: 'sticker_pair_full', detail: 'the shoe just scanned already has its 1ID', screen: 'receiving' });
       return;
     }
     if (!slot) {
@@ -1770,10 +1783,15 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         : `Scan the shoe first, then its 1ID — ${vin} has nothing to go on` });
       scanFeedback('dup');
       noteMiss(vin, 'had no pair to go on — scan the shoe first, then its 1ID');
+      api.scanFailure({ code: vin, reason: 'sticker_no_pair', detail: 'no shoe scanned to put it on', screen: 'receiving' });
       return;
     }
     const target = slot.item;
-    if (inCart(vin)) { missed(vin, 'is already on a pair in this batch'); return; }
+    if (inCart(vin)) {
+      missed(vin, 'is already on a pair in this batch');
+      api.scanFailure({ code: vin, reason: 'duplicate', detail: 'already on a pair in this cart', screen: 'receiving' });
+      return;
+    }
     const where = `${target.name || target.sku || 'pair'}${slot.size.size ? ` · size ${slot.size.size}` : ''}`;
 
     if (!preShip) {
@@ -2333,6 +2351,8 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
           ...s,
           needsSize: false,
           upc: s.upc || row.upc || '',
+          // What the PO label declared survives the merge, whichever of the two rows held it.
+          expectedQty: s.expectedQty ?? row.expectedQty,
           qty: (Number(s.qty) || 0) + (Number(row.qty) || 0),
           vins: [...(s.vins || []), ...(row.vins || [])],
         }];
@@ -2363,7 +2383,13 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     for (const s of it?.sizes || []) if (s.upc) codeDecisionsRef.current.delete(s.upc);
     for (const u of it?.codeCheckUpcs || []) codeDecisionsRef.current.delete(u);
     lastPairRef.current = null;
-    setItems((arr) => arr.filter((i) => i.key !== key));
+    // Same rule as dropSizeRow: what the PO label declared stays on the sheet at 0 (short);
+    // only the sizes nobody expected go. A shoe with no declared size is removed whole.
+    setItems((arr) => arr.flatMap((i) => {
+      if (i.key !== key) return [i];
+      const kept = i.sizes.filter((z) => Number(z.expectedQty) > 0).map((z) => ({ ...z, qty: 0, vins: [] }));
+      return kept.length ? [{ ...i, sizes: kept }] : [];
+    }));
   };
   // How many pairs of this size — on the Items step too, not just Review. A scan that
   // came back without a size (or a shoe with no barcode) is one pair; two more of the
@@ -2819,6 +2845,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
     if (!items.length && !rescanned.length) { setError('Scan at least one item or VIN.'); return; }
     if (unresolvedCount) { setError(unresolvedMsg); focusFirstUnresolved(); return; }
     if (heldBox) { setError(`A box barcode is still waiting for its 1ID (${heldWords(heldBox)}). Scan the 1ID, or press “This pair has no 1ID” or “Skip this box”.`); return; }
+    // The mirror of the held box: a 1ID we do not know, waiting for its box barcode. Finishing
+    // now left that pair out in silence, and the number stayed armed for the next scan.
+    if (wornVin) { setError(`1ID ${wornVin} is not in the system and is still waiting for its box. Scan the barcode on its box, or press “Skip this 1ID”.`); return; }
     const unfixed = rescanned.filter(needsBoxFix).length;
     if (unfixed) { setError(`${unfixed} pair${unfixed === 1 ? ' does' : 's do'} not match ${unfixed === 1 ? 'its' : 'their'} box (marked in red). On each one press “Scan again” or “Box is right, fix the record”.`); return; }
     const noStatus = rescanned.filter((r) => !effRescaleStatus(r)).length;
@@ -3000,7 +3029,11 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   }
   // Leave the current box's scan and go back to the box list on step 1 (discards
   // the in-progress, uncommitted draft for that box).
-  function backToBoxList() {
+  // (`ask`: every way a PERSON leaves the box - the footer button, the step chip, the device
+  // Back key. It used to throw every scanned pair of the box away without a word.)
+  function backToBoxList({ ask = false } = {}) {
+    const n = itemsRef.current.reduce((t, it) => t + it.sizes.reduce((a, r) => a + (Number(r.qty) || 0), 0), 0);
+    if (ask && n > 0 && !window.confirm(`Go back to the box list? The ${n} pair${n === 1 ? '' : 's'} you scanned for this box ${n === 1 ? 'is' : 'are'} not saved yet and will be cleared. Press Cancel to stay and submit the box first.`)) return false;
     setActiveSlot(null); setStep(1);
     setItems([]); setIssues([]); setKeyNotes(''); setUnitIssues({}); setDraft(null); setBoxIssue({ type: 'box_no_lid', note: '', photos: [] }); setClaimPhotos({}); setNoSlip(false);
     resetScanState();
@@ -3214,10 +3247,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
           setBoxSlots((slots) => slots.map((s, idx) => (idx === activeSlot
             ? { ...s, status: 'received', boxNumber: box.box_number, itemCount: res.count || 0 } : s)));
           setActiveSlot(null); setStep(1);
-          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, inBatchList: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
+          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, inBatchList: true, autoCompleted: res.autoCompleted, issuesNotSaved: res.issuesNotSaved || [], reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
         } else {
           setStep(1);
-          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, autoCompleted: res.autoCompleted, reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
+          setResult({ batchCode, newCount: res.count || 0, rescaledCount: 0, vins: res.vins || [], printItems, noStickerCount, boxCommit: true, autoCompleted: res.autoCompleted, issuesNotSaved: res.issuesNotSaved || [], reconcile: res.reconcile, online: onlineAtCommit, inboundIssues: res.inboundIssues || [] });
         }
         return;
       }
@@ -3318,7 +3351,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
             {(isRescale ? [[1, 'Details'], [2, 'Items']]
               : [[1, isInstore ? 'Store' : isMultiBoxNew ? 'Boxes' : 'Shipment'], [2, 'Items'], [3, 'Review'], [4, 'Issues']]).map(([n, label]) => (
               <button key={n} type="button" className={`wstep ${step === n ? 'active' : ''} ${step > n ? 'done' : ''}`}
-                onClick={() => { if (n < step) { if (n === 1 && isMultiBoxNew && activeSlot != null) backToBoxList(); else setStep(n); } }}>
+                onClick={() => { if (n < step) { if (n === 1 && isMultiBoxNew && activeSlot != null) backToBoxList({ ask: true }); else setStep(n); } }}>
                 <span className="wstep-num">{step > n ? '✓' : n}</span><span className="wstep-label">{label}</span>
               </button>
             ))}
@@ -4143,7 +4176,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
 
               {error && <div className="error mt">{error}</div>}
               <div className="batch-bar">
-                <button className="btn ghost" onClick={() => (isMultiBoxNew && activeSlot != null ? backToBoxList() : setStep(1))}>← {isMultiBoxNew && activeSlot != null ? 'Boxes' : 'Back'}</button>
+                <button className="btn ghost" onClick={() => (isMultiBoxNew && activeSlot != null ? backToBoxList({ ask: true }) : setStep(1))}>← {isMultiBoxNew && activeSlot != null ? 'Boxes' : 'Back'}</button>
                 <div className="batch-totals"><b>{totalItems}</b> new{isRescale ? <> · <b>{rescaledCount}</b> rescanned</> : <> units · <b>${totalCost.toFixed(2)}</b></>}</div>
                 {isRescale
                   ? <button className="btn primary" onClick={startRescaleFinish} disabled={committing}>Finish rescale</button>
@@ -4711,6 +4744,15 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
           {result.online && <OnlineMismatchAlert check={result.online} />}
           {/* The problems just recorded are now cases PH owns — say so, so nobody waits
               for the owner's next visit (inbound-issues.md). */}
+          {/* The box IS saved, but a problem reported with it was not recorded (the server says
+              which part). Said in words, with what to do - it used to be an error and a dead end. */}
+          {result.issuesNotSaved?.length > 0 && (
+            <div className="error mt" role="alert" data-testid="issues-not-saved">
+              The box and its pairs are saved. But {result.issuesNotSaved.join(' and ')} could NOT be recorded.
+              Report the problem again on Inbound Issues so the PH team gets it. Give the batch and the box number
+              {result.issuesNotSaved.some((w) => /pair/.test(w)) ? ', and the 1ID of each pair that has a problem.' : '.'}
+            </div>
+          )}
           {result.inboundIssues?.length > 0 && (
             <div className="inbound-issue-sent" role="status">
               ⚠ {result.inboundIssues.length === 1 ? 'One problem was' : `${result.inboundIssues.length} problems were`} sent to the PH team
@@ -4869,6 +4911,34 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
         </div>
       )}
 
+      {/* THE "?" GUIDE (page-guide.md): what this screen shows now -> one key
+          (src/lib/help/receiving.js). A dialog opening closes it; a scan made while it is open
+          closes it and is reported - never swallowed, never typed into a field nobody can see. */}
+      <PageGuide name={isRescale ? 'Rescale Stock' : isInstore ? 'In-Store Buying' : 'Receiving'} help={RECEIVING_HELP} tour={receivingTour} fallback="shipment_start"
+        closeSignal={guideShut + [result, printLabels, showConfirm, showAdd, pendingSwitch, clearAsk, issueEditorVin, mensFor, photoSku, scanTracking, showPoPicker, showAddSupplier, showAddSite, boxSizeFix, boxSkuFix, boxRemove, showPrefs, mCam, issueCam, scanCam, photoCam].filter(Boolean).length}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setFlash({ type: 'dup', text: 'The guide was open, so that scan was not taken. Scan it again.' }); scanFeedback('dup'); } }}
+        helpKey={receivingHelpKey({
+          tab, step, rescale: isRescale, instore: isInstore, boxMode: isBoxMode, boxTarget: !!boxTarget, multiBox: isMultiBoxNew,
+          finished: !!finishedBatch && !noShipment,
+          numberTaken: isBoxMode && !boxTarget && boxAtNumber?.status === 'received',
+          dupWaiting: !isMultiBoxNew && dupBatch?.waitingBox != null,
+          poSuggest: !!poSuggest,
+          slotWarning: isMultiBoxNew && boxSlots.some((sl, i) => sl.status !== 'received' && !!slotWarning(i)),
+          dupTracking: !isMultiBoxNew && !!dupBatch,
+          activeBatch: !!activeBatch, received: receivedSlots, slots: boxSlots.length, po: !!receivingPo,
+          heldBox: !!heldBox, wornVin: !!wornVin, mismatch: rescanned.some(needsBoxFix), refused: flash?.type === 'refused',
+          rowProblem: rescanned.some((r) => r.error || !effRescaleStatus(r)), rescanned: rescanned.length, items: items.length,
+          missed: missedStickers.length, rawOffer: rawOffer && !rawVins,
+          codeCheck: items.some(needsCodeCheck), pickStyle: items.some(needsSku),
+          notFound: items.some((it) => !it.pending && !String(it.name || '').trim()),
+          needsSize: items.some((it) => !it.pending && it.sizes.some((z) => !String(z.size || '').trim())),
+          awaiting: !!awaitingSticker, optional: !!optionalSticker,
+          sheet: isPoReceive && (isBoxMode || activeSlot != null) && poBoxHasChecklist, boxesOrder: isBoxesPo,
+          counted: totalItems, expected: manifestExpected, poNoList: isPoReceive && !poBoxHasChecklist,
+          boxHasPairs: !!boxTarget && (boxExisting?.length || 0) > 0, preSell: !!preSellSome, withBox: isRescale || (scanBoxMode && !scanSwap),
+          unresolved: unresolvedCount, offLabel: !!((poCheck && !poCheck.totals?.clean) || (onlineCheck && !onlineCheck.totals?.clean)),
+          pairsGone: !!pairsGone, claimLeft: claimLeft.length > 0, pairsMissing: !!pairsMissing, boxIssue: !!boxIssueMissing,
+        })} />
       {showPrefs && <PreferencesModal prefs={prefs} onCameraZoom={setCameraZoom} onRawVins={(on) => { setRawVins(on); if (on) setItems((arr) => arr.map((it) => ({ ...it, sizes: it.sizes.map((sz) => ({ ...sz, vins: keepRoll(sz.vins) })) }))); }} onSoftKeypad={setSoftKeypad} onClose={() => setShowPrefs(false)} />}
     </div>
   );
@@ -5299,7 +5369,7 @@ function BatchList({ kind, onOpenItem, onSignOut }) {
                   <div className="batch-head-main">
                     <div className="batch-head-top">
                       <span className="batch-code">{b.batch_code}</span>
-                      <span className="batch-date muted sm">{(b.date_received || b.created_at || '').slice(0, 10)}</span>
+                      <span className="batch-date muted sm">{b.date_received ? String(b.date_received).slice(0, 10) : (b.created_at ? estDate(b.created_at) : '')}</span>
                     </div>
                     <div className="batch-head-sub">
                       <span>{b.supplier_name || '—'}</span>

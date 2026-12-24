@@ -14,7 +14,7 @@ import {
 } from '../_lib/util.js';
 import { alertPoDiscrepancy, alertDuplicateTracking } from '../_lib/alerts.js';
 import {
-  createBatch, dropEmptyBatch, insertItems, insertIntakeEvents, insertIssues, insertIssueEvents,
+  createBatch, getBatchByCommitKey, dropEmptyBatch, insertItems, insertIntakeEvents, insertIssues, insertIssueEvents,
   addSupplier, getPo, markPoReceiving, reconcileOutcomeForIntake, dbConfigured,
   getLocationByCode, shelveItems, PH_EXCLUDED_KINDS, claimForTracking, logTrackingDuplicate, saveReceivingEvidence,
 } from '../_lib/db.js';
@@ -35,6 +35,32 @@ const normSku = (s) => {
   return c ? c.replace(/\s+/g, '-') : null;
 };
 
+// The one-time code the screen sends with a save (src/lib/commitKey.js). Anything else is ignored.
+const cleanCommitKey = (v) => (typeof v === 'string' && /^[A-Za-z0-9-]{16,64}$/.test(v) ? v : null);
+
+// The answer to a save that was already recorded under this code. Same shape as a first save,
+// plus `repeat: true`. Three ways it is NOT a plain repeat, each said in words:
+//  - the first save is still writing its pairs (no pairs on the batch yet);
+//  - the code belongs to somebody else's save;
+//  - the list changed after the first save (a different number of pairs).
+function sendRepeat(res, prior, { createdBy, count }) {
+  const vins = prior.vins || [];
+  if ((prior.created_by || '') !== (createdBy || ''))
+    return send(res, 409, { ok: false, code: 'save_key_taken', error: 'This save could not be matched to your account. Refresh the page and submit again.' });
+  if (!vins.length)
+    return send(res, 409, { ok: false, code: 'save_in_progress', error: 'This save is still being recorded. Wait a few seconds, then press Submit again. Nothing will be saved twice.' });
+  if (vins.length !== count)
+    return send(res, 409, {
+      ok: false, code: 'already_saved', batchCode: prior.batch_code, count: vins.length,
+      error: `This shipment was already saved as ${prior.batch_code} with ${vins.length} pair${vins.length === 1 ? '' : 's'}, before you changed the list. Nothing was saved again. Open ${prior.batch_code} to see which pairs are in it, remove those pairs from this list, then submit the pairs that are left.`,
+    });
+  return send(res, 200, {
+    ok: true, repeat: true, duplicateTracking: null,
+    batchCode: prior.batch_code, count: vins.length, vins,
+    reconcile: null, shelved: null, inboundIssues: [],
+  });
+}
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });
@@ -46,6 +72,7 @@ export default async function handler(req, res) {
 
   const body = await getJsonBody(req);
   const header = body.batch || {};
+  const commitKey = cleanCommitKey(body.commitKey);
   const rawItems = Array.isArray(body.items) ? body.items : [];
   // 'instore' = pairs bought at a retail store: no shipment (like rescale), but
   // it keeps `origin` (store name) and, unlike rescale, lands as fresh received
@@ -216,10 +243,27 @@ export default async function handler(req, res) {
     preSell,
     preSellScope,
     inboundSite,
+    commitKey,
   };
 
   try {
-    const batch = await createBatch(bh, createdBy);
+    // Save once: this exact save was already recorded (the first answer never reached the
+    // screen, so the person pressed Submit again). Answer with that batch; make nothing new.
+    if (commitKey) {
+      const prior = await getBatchByCommitKey(commitKey);
+      if (prior) return sendRepeat(res, prior, { createdBy, count: items.length });
+    }
+    let batch;
+    try {
+      batch = await createBatch(bh, createdBy);
+    } catch (e) {
+      // Two copies of the same save arrived together and the other one got there first.
+      if (commitKey && e.code === '23505' && String(e.constraint || '').includes('commit_key')) {
+        const prior = await getBatchByCommitKey(commitKey);
+        if (prior) return sendRepeat(res, prior, { createdBy, count: items.length });
+      }
+      throw e;
+    }
     // The pairs go in as ONE transaction, so a failure here saves none of them — and the
     // batch row above would be left behind with nothing in it. That is where every "Empty"
     // batch came from (2026-11-21: two for one Shoe Palace tracking number, each a retry of

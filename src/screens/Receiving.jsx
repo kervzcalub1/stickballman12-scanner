@@ -2,6 +2,7 @@
 // resolve in the background so scanning never blocks), add shipment issues,
 // then commit once → DB (one VIN per item). Also drives Rescale intake (mode).
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { commitKeyHolder } from '../lib/commitKey.js';
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { statusLabel } from '../statuses.js';
@@ -354,6 +355,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   const [poSuggest, setPoSuggest] = useState(null);     // { code, tracking, data } — a typed/scanned tracking matched an open PO
   const poSuggestDismiss = useRef(new Set());           // trackings the user chose to receive plainly
   const emptyBoxAck = useRef(false);                    // "yes, this PO box really is empty" — see goStep3
+  const saveKey = useRef(commitKeyHolder());            // one-time save code — src/lib/commitKey.js
   // Clearing a manifest row that holds SCANNED pairs — asked, not done. The tick sits a
   // thumb's width from the stepper on a phone, and un-ticking used to zero the row
   // silently, throwing away pairs somebody had physically scanned.
@@ -3294,7 +3296,10 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
           issues: isRescale ? [] : issuePayload(),
           evidence: evidencePayload(),
         };
-        batchRes = await api.batchCommit(payload);
+        // Save once: the same code goes with a retry of this exact save, so a lost answer
+        // cannot make a second batch (src/lib/commitKey.js).
+        batchRes = await api.batchCommit({ ...payload, commitKey: saveKey.current.take(payload) });
+        saveKey.current.done();
       }
 
       setShowConfirm(false);

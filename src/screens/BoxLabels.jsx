@@ -12,6 +12,7 @@
 // (staff read it off the tongue label inside the shoe) with a skip that falls back
 // to a text-only label.
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { commitKeyHolder } from '../lib/commitKey.js';
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { TopBar, Modal, LabelSheet, StatusPill, CopyText } from '../components/common.jsx';
@@ -48,6 +49,7 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
   const [prefs, setPrefs] = useState(loadPrefs);
   const setCameraZoom = (z) => setPrefs((p) => { const n = { ...p, cameraZoom: z }; savePrefs(n); return n; });
   const inputRef = useRef(null);
+  const saveKey = useRef(commitKeyHolder());            // one-time save code — src/lib/commitKey.js
   const flashTimer = useRef(null);
   const isMobile = useMediaQuery('(max-width: 768px)');
 
@@ -274,11 +276,14 @@ export function BoxLabels({ navBack, onHome, onSignOut }) {
         image: p.image, colorway: p.colorway, gender: p.gender || null,
         withBox: true, source: 'manual',
       };
-      const res = await api.batchCommit({
+      const payload = {
         kind: 'existing', noShelf: true,
         batch: { origin: 'Box label — no box' },
         items: [item],
-      });
+      };
+      // Save once: a retry of this exact pair carries the same code (src/lib/commitKey.js).
+      const res = await api.batchCommit({ ...payload, commitKey: saveKey.current.take(payload) });
+      saveKey.current.done();
       const vin = res.vins[0];
       setFound({ kind: 'item', justCreated: true, item: { ...item, vin, status: 'needs_shelf' } });
       pulse('vin', `${vin} created — print both labels.`);

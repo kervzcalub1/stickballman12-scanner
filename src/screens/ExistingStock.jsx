@@ -16,6 +16,7 @@
 //    as already-synced.
 // They have no VIN labels yet, so a commit ends by opening the label print dialog.
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { commitKeyHolder } from '../lib/commitKey.js';
 import { api } from '../api.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { TopBar, Modal, LabelSheet } from '../components/common.jsx';
@@ -61,6 +62,7 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
   // so this is the flow that benefits most from a stack of pre-printed stickers.
   const rawVins = !!prefs.rawVins;
   const inputRef = useRef(null);
+  const saveKey = useRef(commitKeyHolder());            // one-time save code — src/lib/commitKey.js
   const recentRef = useRef({});
   // Bumped after EVERY scan, whatever it did. The re-focus effect used to key on
   // `rows.length`, which is not the same thing: re-scanning a shoe already on the shelf
@@ -265,13 +267,16 @@ export function ExistingStock({ navBack, onHome, onSignOut }) {
         // Raw mode: the pair's number comes off the sticker already on the shoe.
         vin: rawVins ? (r.vins || [])[i] || null : null,
       })));
-      const res = await api.batchCommit({
+      const payload = {
         kind: 'existing',
         // No shelf: the pairs are filed under the location only and wait as "needs shelf".
         ...(location ? { locationCode: location.code } : {}),
         batch: { origin: location ? (location.label || location.code) : inboundSiteLabel(site), inboundSite: site },
         items,
-      });
+      };
+      // Save once: a retry of this exact count carries the same code (src/lib/commitKey.js).
+      const res = await api.batchCommit({ ...payload, commitKey: saveKey.current.take(payload) });
+      saveKey.current.done();
       // Keep the label items ON `done` — the success modal's "Print again" button
       // needs them after the sheet has been closed (closing sets `labels` to null,
       // so a button reading from `labels` would be permanently dead).

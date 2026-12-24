@@ -1754,6 +1754,12 @@ button.ph-plat-chip { cursor: pointer; }
   padding-top: 12px; border-top: 1px solid var(--border); }
 /* Five tabs since the Waitlist: on a phone they wrap rather than run off the edge. */
 .ph-status-filter .seg { flex-wrap: wrap; }
+.cal-custom { flex-wrap: wrap; gap: 8px 12px; }
+.cal-custom label { display: inline-flex; align-items: center; gap: 6px; }
+.cal-custom input[type="date"] { padding: 6px 10px; font-size: 13px; }
+.ph-miss-filter { border-top: 0; padding-top: 0; margin-top: 8px; }
+.ph-sup-filter { display: inline-flex; align-items: center; gap: 6px; }
+.ph-sup-filter select { padding: 3px 8px; font-size: 12px; max-width: 220px; }
 /* PH grid search — filters the lines already on screen (the date range is what
    widens the net). Full width on a phone so it's a real tap target, not a sliver. */
 .ph-search { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px;

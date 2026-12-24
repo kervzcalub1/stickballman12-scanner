@@ -2333,6 +2333,7 @@ export async function phListItems(from, to, kind = null) {
              i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify, i.goat_only, i.listed_price,
              i.ph_note, i.first_edit_by, i.first_edit_at, i.last_edit_by, i.last_edit_at,
              i.pre_sell, b.pre_sell AS from_pre_sell,
+             b.supplier_name,  -- New Inventory's Supplier filter (ph-report.md)
              i.original_sku, i.original_size,  -- GS received as men's (receiving.md)
              ev.details -> 'fix' AS rescale_fix,  -- record fixed from the box at this rescale
              (SELECT count(*)::int FROM product_photos p WHERE p.sku = i.sku) AS photo_count,
@@ -2377,6 +2378,7 @@ export async function phListItems(from, to, kind = null) {
            i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify, i.goat_only, i.listed_price,
            i.ph_note, i.first_edit_by, i.first_edit_at, i.last_edit_by, i.last_edit_at,
            i.pre_sell, b.pre_sell AS from_pre_sell,
+           b.supplier_name,  -- New Inventory's Supplier filter (ph-report.md)
              i.original_sku, i.original_size,  -- GS received as men's (receiving.md)
            i.waitlist_until, i.waitlisted_at, i.waitlisted_by, i.waitlist_note,
            coalesce(i.waitlist_until > now(), false) AS waitlisted,

@@ -488,20 +488,47 @@ export function TrackingTimeline({ events, status }) {
 // Reusable Day/Week/Month calendar switcher. Controlled: parent owns
 // {mode, anchor} and reloads when onChange fires. Pages compute from/to with
 // periodRange(mode, anchor).map(ymd).
-export function DateRangeBar({ mode, anchor, onChange, right }) {
+// One date box of the Custom range. It keeps what is being typed to itself: a date box is
+// EMPTY while a part of it is being retyped or after its own "clear", and a box tied straight
+// to the saved date would snap back under the fingers (Codex QA, 2026-12-25). A complete date
+// is passed up at once; a box left empty goes back to the saved date when it loses the focus.
+function DateBox({ value, onCommit, testid }) {
+  const [v, setV] = useState(value || '');
+  useEffect(() => { setV(value || ''); }, [value]);
+  return (
+    <input type="date" value={v} data-testid={testid}
+      onChange={(e) => { setV(e.target.value); if (e.target.value) onCommit(e.target.value); }}
+      onBlur={() => { if (!v) setV(value || ''); }} />
+  );
+}
+
+// `custom` (optional): { from, to, onChange(from, to, moved), maxDays } — adds a fourth
+// mode, "Custom", whose From / To date boxes replace the ‹ › stepper. Only screens that
+// pass it show the button (PH New Inventory, 2026-12-25); the dates are EST days.
+export function DateRangeBar({ mode, anchor, onChange, right, custom = null }) {
+  const modes = [['day', 'Day'], ['week', 'Week'], ['month', 'Month']];
+  if (custom) modes.push(['custom', 'Custom']);
   return (
     <div className="cal-bar">
       <div className="seg cal-modes" role="group" aria-label="Date range">
-        {[['day', 'Day'], ['week', 'Week'], ['month', 'Month']].map(([m, lbl]) => (
+        {modes.map(([m, lbl]) => (
           <button key={m} type="button" className={`seg-btn ${mode === m ? 'on' : ''}`} onClick={() => onChange(m, anchor)}>{lbl}</button>
         ))}
       </div>
-      <div className="cal-nav">
-        <button type="button" className="btn ghost sm" onClick={() => onChange(mode, shiftAnchor(mode, anchor, -1))} aria-label="Previous">‹</button>
-        <span className="cal-label">{periodLabel(mode, anchor)}</span>
-        <button type="button" className="btn ghost sm" onClick={() => onChange(mode, shiftAnchor(mode, anchor, 1))} aria-label="Next">›</button>
-        <button type="button" className="btn ghost sm" onClick={() => onChange(mode, new Date())}>Today</button>
-      </div>
+      {custom && mode === 'custom' ? (
+        <div className="cal-nav cal-custom" data-testid="cal-custom">
+          <label className="muted sm">From <DateBox value={custom.from} onCommit={(v) => custom.onChange(v, custom.to, 'from')} testid="cal-from" /></label>
+          <label className="muted sm">To <DateBox value={custom.to} onCommit={(v) => custom.onChange(custom.from, v, 'to')} testid="cal-to" /></label>
+          <span className="muted sm">EST{custom.maxDays ? ` · up to ${custom.maxDays} days` : ''}</span>
+        </div>
+      ) : (
+        <div className="cal-nav">
+          <button type="button" className="btn ghost sm" onClick={() => onChange(mode, shiftAnchor(mode, anchor, -1))} aria-label="Previous">‹</button>
+          <span className="cal-label">{periodLabel(mode, anchor)}</span>
+          <button type="button" className="btn ghost sm" onClick={() => onChange(mode, shiftAnchor(mode, anchor, 1))} aria-label="Next">›</button>
+          <button type="button" className="btn ghost sm" onClick={() => onChange(mode, new Date())}>Today</button>
+        </div>
+      )}
       {right}
     </div>
   );

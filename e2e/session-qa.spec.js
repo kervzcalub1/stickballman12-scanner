@@ -479,7 +479,8 @@ test.describe('Session QA · PH home + status filter empty-state', () => {
   test('New Inventory: deselecting every status shows the empty-state hint', async ({ page }) => {
     await loginAs(page, 'ph_team');
     await page.goto('/ph/new-inventory');
-    await expect(page.locator('.ph-status-filter')).toBeVisible();
+    // The "Still missing" row shares the class, so name the Status row itself.
+    await expect(page.locator('.ph-status-filter:not(.ph-miss-filter)')).toBeVisible();
     // Default = Pending only.
     await expect(page.getByRole('button', { name: 'Pending', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('button', { name: 'In-Progress', exact: true })).toHaveAttribute('aria-pressed', 'false');

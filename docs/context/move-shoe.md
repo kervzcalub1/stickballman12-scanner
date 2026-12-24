@@ -99,3 +99,17 @@ Inventory's "Move to shelf" is unchanged. Move Shoe's own words no longer send a
 - Shelving in the same scan (move, then scan the shelf): today it is two steps, Move Shoe then
   Shelve / Put-away.
 - Any effect on listings: a move never touches the store flags or the PH worklists.
+
+## Page-guide QA (2026-12-25)
+Found in the scenario review before the "?" guide (`page-guide.md`), fixed with it:
+- **The scan field is never closed while a scan is being saved.** Scans line up (`chain` ref)
+  and are saved in order; before, a gun's next scan was typed into a disabled field and lost.
+- **Today's list that cannot be read** says so with "Try again" (`loadError`); it used to say
+  "Loading…" until the next live tick. Scanning works meanwhile.
+- **A take-back that fails is said aloud** (tone + the page's own failure block), and names the pair.
+- **Undo guard:** a move is not taken back when the pair was counted after it
+  (`items.recounted_at > shoe_moves.created_at`), even at the same location.
+- **Saved locations:** the page tracks `sitesState` (loading / ok / failed). A `?to=` that is not
+  a saved location is said in words (`move-to-gone`); a failed read has "Try again".
+- A scan with no destination is logged as `move_no_destination` (was `not_found`).
+Tests: `e2e/floor-undo-guards.spec.js`, `e2e/page-guide-floor.spec.js`.

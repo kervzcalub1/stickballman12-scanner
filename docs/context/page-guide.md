@@ -54,6 +54,11 @@ viewer may not have — say what to do when it is not there.
 
 | Inventory (list + one pair) | `src/lib/help/inventory.js` | list: loading · error · camera · rapid · staged · selection · empty · capped · view_only · open_line · ready — pair: detail_loading · detail_missing · sticker_free / used / gone / void / unknown · detail_staged · detail_closed · detail_view_only · detail |
 | Receiving (+ In-Store Buying, Rescale Stock: one component) | `src/lib/help/receiving.js` | ~50 keys by step: `recent` · step 1 (shipment_start, po_linked, multibox_*, box_add / box_continue, dup_*, batch_finished…) · step 2 (items_*, line_*, sticker_*, missed_stickers, po_sheet_*, box_order_counting, rescale_*) · step 3 (review*) · step 4 (issues_*) |
+| Scan Out | `src/lib/help/scanOut.js` | camera · error (a take-back that failed) · load_error · loading · not_saved · everyone · empty · no_undo · ready |
+| Move Shoe | `src/lib/help/moveShoe.js` | camera · sites_failed · to_gone · sites_loading · no_destination · changing · not_moved · taken_back · load_error · everyone · moved · ready |
+
+**Not guided, on purpose:** Shelve / Put-away, Mark Sold / Mark Shipped, Count Existing Stock —
+off Home and being retired (2026-12-17/18). Tests for the two floor pages: `e2e/page-guide-floor.spec.js`.
 
 New Inventory notes: with the red "Take these off the platforms" box on screen the key is
 `pulled`, and the tour continues with the steps of the situation UNDER the box
@@ -63,7 +68,7 @@ and the empty-state paragraph `data-testid="ph-empty"` — tour hooks; keep them
 **A new card, banner, tab or empty state on a guided page needs a key (or a tour step) there**,
 or the "?" falls back to the ordinary text.
 
-## Scanning pages (Inventory, Receiving)
+## Scanning pages (Inventory, Receiving, Scan Out, Move Shoe)
 A scan gun is a keyboard. Both pages pass `onScanWhileOpen`: while the guide is open every typed
 key is swallowed, and on Enter the guide closes and the page says *"The guide was open, so that
 scan was not taken. Scan it again."* (a notice on Inventory, a scan flash on Receiving).

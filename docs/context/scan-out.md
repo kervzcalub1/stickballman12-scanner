@@ -65,3 +65,15 @@ Undo adds a `ph_update` line under the scan's "Shipped — removed from Intellig
 stores": "Scan out taken back — the pair did not ship." + either "Its listing marks are as they were
 before the scan." (inside the 30 minutes) or "It is NOT marked as listed any more: list it again."
 (an admin undoing an older scan: the flags stay off).
+
+## Page-guide QA (2026-12-25)
+Found in the scenario review before the "?" guide (`page-guide.md`), fixed with it:
+- **The scan field is never closed while a scan is being saved.** Scans line up (`chain` ref)
+  and are saved in order; before, a gun's next scan was typed into a disabled field and lost.
+- **Today's list that cannot be read** says so with "Try again" (`loadError`); it used to say
+  "Loading…" until the next live tick. Scanning works meanwhile.
+- **A take-back that fails is said aloud** (tone + the page's own failure block), and names the pair.
+- **Undo guard:** a scan-out is taken back only when the pair's newest `status_change` event is
+  that scan's own (`scanOut: true`). If the status was changed after the scan and reads Shipped
+  again by another road, undo is refused (409) with the sentence to set it on Inventory.
+Tests: `e2e/floor-undo-guards.spec.js`, `e2e/page-guide-floor.spec.js`.

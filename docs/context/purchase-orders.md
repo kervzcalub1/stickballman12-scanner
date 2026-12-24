@@ -2191,3 +2191,10 @@ uploads. They see our uploads as "Our team".
 - The empty list says the real reason (nothing inbound · no shipment matches the filters ·
   nothing under that tile / state · everything landed). From later than To is said in words.
 - "Clear filters" also clears "Show fully delivered". The EST day is re-read each minute.
+
+### Expected This Week — page-guide QA (2026-12-25)
+- An **Overdue** tile (only when > 0): overdue boxes were in the tables but in neither "Today"
+  nor "This whole week", so the top of the page understated what to chase. The note under the
+  tiles says Overdue and Delayed are not counted in the first two.
+- A failed first load has "Try again"; a failed live re-read keeps what is shown and says it may
+  be a few minutes old (it was an unhandled rejection). The EST day is re-read each minute.

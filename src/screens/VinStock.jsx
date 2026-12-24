@@ -13,6 +13,8 @@ import { useLive } from '../hooks.js';
 import { TopBar, RawVinLabelSheet } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { PH_DATETIME } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { VIN_STOCK_HELP, vinStockHelpKey, vinStockTour } from '../lib/help/vinStock.js';
 
 const MINT_SIZES = [100, 250, 500, 1000];
 // Below this the warehouse should print more before the stack runs out mid-shift.
@@ -23,15 +25,15 @@ export function VinStock({ onHome, onSignOut }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');   // the counts and the runs could not be read
   const [count, setCount] = useState(500);
   const [busy, setBusy] = useState(false);
   const [labels, setLabels] = useState(null); // vins queued for the print dialog
   const [voidInput, setVoidInput] = useState('');
 
   async function load() {
-    setError('');
-    try { setSummary(await api.vinStock()); }
-    catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    try { setSummary(await api.vinStock()); setLoadError(''); }
+    catch (err) { if (err.unauthorized) return onSignOut(); setLoadError(err.message || 'No answer from the server.'); }
     finally { setLoading(false); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -58,7 +60,7 @@ export function VinStock({ onHome, onSignOut }) {
 
   async function mint() {
     const n = Number(count) || 0;
-    if (n < 1 || n > 2000) { setError('Choose between 1 and 2000 stickers.'); return; }
+    if (!Number.isInteger(n) || n < 1 || n > 2000) { setError('Choose a whole number of stickers, from 1 to 2000.'); return; }
     // Minting burns the numbers permanently, so ask before doing it a second time when
     // the last lot is still sitting unused. Reprinting is almost always what was meant.
     if (strandedRun && !window.confirm(
@@ -75,7 +77,13 @@ export function VinStock({ onHome, onSignOut }) {
       load();
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      setError(err.message);
+      // No answer at all (err.status is set only when the server answered): the numbers may have
+      // been minted. Read the runs again, so the new run shows and the "print it again" box and
+      // the question before a second mint both know about it.
+      if (!err.status) {
+        await load();
+        setError('No answer came back, so the stickers may have been minted without printing. Look at the top line under “Print runs”. If a new run is there, press “Reprint” on it. Do not mint again.');
+      } else setError(err.message);
     } finally { setBusy(false); }
   }
 
@@ -92,13 +100,15 @@ export function VinStock({ onHome, onSignOut }) {
   }
 
   async function voidStickers() {
-    const vins = voidInput.split(/[\s,]+/).map((v) => v.trim().toUpperCase()).filter(Boolean);
+    const vins = [...new Set(voidInput.split(/[\s,]+/).map((v) => v.trim().toUpperCase()).filter(Boolean))];
     if (!vins.length) return;
+    // A voided number can never be used again, and there is no undo: ask first, and name them.
+    if (!window.confirm(`Void ${vins.length} sticker${vins.length === 1 ? '' : 's'}? ${vins.slice(0, 6).join(', ')}${vins.length > 6 ? ` and ${vins.length - 6} more` : ''}\n\nA voided sticker can never be put on a pair, and this cannot be undone. Throw the paper sticker away.`)) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const { voided } = await api.voidVins(vins);
       const missed = vins.filter((v) => !voided.includes(v));
-      setNotice(`${voided.length} sticker${voided.length === 1 ? '' : 's'} voided${missed.length ? ` — ${missed.length} skipped (already on a shoe, or not ours): ${missed.slice(0, 5).join(', ')}` : ''}.`);
+      setNotice(`${voided.length} sticker${voided.length === 1 ? ' was' : 's were'} voided.${missed.length ? ` ${missed.length} ${missed.length === 1 ? 'was' : 'were'} left as ${missed.length === 1 ? 'it is' : 'they are'}, because ${missed.length === 1 ? 'it is' : 'each is'} already on a pair, already voided, or not one of our stickers: ${missed.slice(0, 5).join(', ')}${missed.length > 5 ? '…' : ''}.` : ''}`);
       setVoidInput('');
       load();
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
@@ -119,8 +129,13 @@ export function VinStock({ onHome, onSignOut }) {
           under <b>Preferences → Raw 1ID stickers</b> on the Receiving screen.
         </p>
 
-        {loading ? <div className="muted mt">Loading…</div> : (
-          <div className={`vs-counts ${low ? 'low' : ''}`}>
+        {loading ? <div className="muted mt">Loading…</div> : !summary ? (
+          <p className="error mt" data-testid="vs-load-error">
+            The sticker counts could not be loaded ({loadError || 'no answer from the server'}), so this page cannot say how many stickers are left.{' '}
+            <button type="button" className="btn ghost sm" onClick={() => { setLoading(true); load(); }}>Try again</button>
+          </p>
+        ) : (
+          <div className={`vs-counts ${low ? 'low' : ''}`} data-testid="vs-counts">
             <div className="vs-count big">
               <span className="vs-n">{c?.available ?? 0}</span>
               <span className="muted sm">unused, ready to stick</span>
@@ -157,7 +172,8 @@ export function VinStock({ onHome, onSignOut }) {
           ))}
           <input type="number" min={1} max={2000} value={count} aria-label="How many stickers"
             onChange={(e) => setCount(e.target.value)} />
-          <button className="btn primary" disabled={busy} onClick={mint}>
+          <button className="btn primary" disabled={busy || !summary} onClick={mint} data-testid="vs-mint"
+            title={summary ? undefined : 'The sticker counts must load first'}>
             <Icon name="print" /> {busy ? 'Minting…' : `Mint & print ${Number(count) || 0}`}
           </button>
         </div>
@@ -169,7 +185,8 @@ export function VinStock({ onHome, onSignOut }) {
 
       <div className="card">
         <h3 className="rows-title">Print runs</h3>
-        {!summary?.runs?.length ? <p className="muted">Nothing minted yet.</p> : (
+        {!summary ? <p className="muted">{loading ? 'Loading…' : 'The print runs could not be loaded.'}</p>
+          : !summary.runs?.length ? <p className="muted">Nothing minted yet.</p> : (
           <div className="inv-tablewrap">
             <table className="inv-table">
               <thead>
@@ -179,7 +196,7 @@ export function VinStock({ onHome, onSignOut }) {
                 {summary.runs.map((r) => (
                   <tr key={r.run_id}>
                     <td>#{r.run_id}</td>
-                    <td className="sm">{r.printed_at ? PH_DATETIME.format(new Date(r.printed_at)) : '—'}</td>
+                    <td className="sm">{r.printed_at ? `${PH_DATETIME.format(new Date(r.printed_at))} EST` : '—'}</td>
                     <td className="sm">{r.printed_by || '—'}</td>
                     <td className="mono sm">{r.first_vin} – {r.last_vin}</td>
                     <td>{r.available} <span className="muted sm">of {r.total}</span></td>
@@ -212,6 +229,10 @@ export function VinStock({ onHome, onSignOut }) {
       </div>
 
       {labels && <RawVinLabelSheet vins={labels} onClose={() => setLabels(null)} />}
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="1ID Stickers" help={VIN_STOCK_HELP} tour={vinStockTour} closeSignal={labels ? 1 : 0}
+        helpKey={vinStockHelpKey({ loading, hasSummary: !!summary, error: !!error, stranded: !!strandedRun, low: !!low,
+          runs: summary?.runs?.length || 0 })} />
     </div>
   );
 }

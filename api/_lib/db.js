@@ -4390,14 +4390,20 @@ export async function setItemsGoatOnly(vins, goatOnly, by) {
 export async function mintVinStock(count, by) {
   const n = Math.min(2000, Math.max(1, Number(count) || 0));
   const sql = db();
-  const [{ run_id: runId }] = await sql`SELECT coalesce(max(run_id), 0) + 1 AS run_id FROM vin_stock`;
-  const rows = await sql`
-    INSERT INTO vin_stock (vin, run_id, printed_by)
-    SELECT 'SBM-R-' || lpad(nextval('vin_roll_seq')::text, 6, '0'), ${runId}, ${by || null}
-      FROM generate_series(1, ${n})
-    RETURNING vin
-  `;
-  return { runId, vins: rows.map((r) => r.vin) };
+  // The run number and its stickers are one transaction behind one lock: two people minting at
+  // the same moment used to read the same max(run_id) and share a run, so "Reprint run N"
+  // printed the other person's stickers too.
+  return await sql.interactive(async (run) => {
+    await run(sql`SELECT pg_advisory_xact_lock(hashtext('vin_stock_run_id'))`);
+    const [{ run_id: runId }] = await run(sql`SELECT coalesce(max(run_id), 0) + 1 AS run_id FROM vin_stock`);
+    const rows = await run(sql`
+      INSERT INTO vin_stock (vin, run_id, printed_by)
+      SELECT 'SBM-R-' || lpad(nextval('vin_roll_seq')::text, 6, '0'), ${runId}, ${by || null}
+        FROM generate_series(1, ${n})
+      RETURNING vin
+    `);
+    return { runId, vins: rows.map((r) => r.vin) };
+  });
 }
 
 // What a scanned sticker is, for the guard at scan time.
@@ -4468,7 +4474,7 @@ export async function voidVinStock(vins, by) {
   if (!list.length) return [];
   return await db()`
     UPDATE vin_stock SET status = 'void', voided_by = ${by || null}, voided_at = now()
-     WHERE vin = ANY(${list}) AND status <> 'assigned'
+     WHERE vin = ANY(${list}) AND status = 'available'   -- an unused sticker only: one on a shoe, or already voided, is left as it is
     RETURNING vin
   `;
 }
@@ -17412,6 +17418,12 @@ export async function listReceivedItems({ names = null, from, to, limit = 5000, 
       LEFT JOIN purchase_orders po ON po.id = b.po_id
      WHERE (${list}::text[] IS NULL OR i.created_by = ANY(${list}::text[]))
        AND (${excluded}::text[] IS NULL OR b.kind IS NULL OR b.kind <> ALL(${excluded}::text[]))
+       -- The three unit-level PH exclusions, alongside the kinds (CLAUDE.md "Always-on gotchas"):
+       -- a pre-sell pair, a pair on the waitlist, a pair waiting for its box swap.
+       AND (NOT ${phSafe === true}::boolean OR (
+             NOT coalesce(i.pre_sell, false)
+             AND (i.waitlist_until IS NULL OR i.waitlist_until <= now())
+             AND i.status <> 'box_swap'))
        AND (i.created_at AT TIME ZONE 'America/New_York')::date BETWEEN ${from}::date AND ${to}::date
      ORDER BY coalesce(i.scanned_at, i.created_at) DESC, i.id DESC LIMIT ${lim}`;
 }

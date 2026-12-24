@@ -1146,7 +1146,7 @@ export async function createBatch(h, createdBy) {
   const rows = await db()`
     INSERT INTO batches
       (buyer_name, supplier_name, tracking_number, no_tracking, date_received,
-       default_cost, notes, special_rules, kind, origin, duplicate_of, po_id, pre_sell, pre_sell_scope, manifest_received, inbound_site, status, created_by, committed_at)
+       default_cost, notes, special_rules, kind, origin, duplicate_of, po_id, pre_sell, pre_sell_scope, manifest_received, inbound_site, commit_key, status, created_by, committed_at)
     VALUES
       (${h.buyer || null}, ${h.supplier || null}, ${h.tracking || null}, ${h.noTracking === true},
        ${h.dateReceived || null}, ${h.defaultCost ?? null}, ${h.notes || null},
@@ -1156,10 +1156,22 @@ export async function createBatch(h, createdBy) {
        -- always had it, which is the only reason this hadn't bitten.
        ${h.specialRules || null}, ${['receiving', 'rescale', 'instore', 'existing', 'boxes'].includes(h.kind) ? h.kind : 'receiving'},
        ${h.origin || null}, ${h.duplicateOf ?? null}, ${h.poId ?? null}, ${h.preSell === true}, ${preSellScope(h)},
-       ${manifestFlag(h)}, ${h.inboundSite || null}, 'committed', ${createdBy || null}, now())
+       ${manifestFlag(h)}, ${h.inboundSite || null}, ${h.commitKey || null}, 'committed', ${createdBy || null}, now())
     RETURNING id, batch_code
   `;
   return rows[0];
+}
+
+// Save once: the batch a one-time save code already made, with its pairs' 1IDs in the order
+// they were saved (insertItems hands out ids in input order). null when the code is new.
+export async function getBatchByCommitKey(key) {
+  if (!key) return null;
+  const rows = await db()`
+    SELECT b.id, b.batch_code, b.created_by,
+           coalesce((SELECT array_agg(i.vin ORDER BY i.id) FROM items i WHERE i.batch_id = b.id), '{}') AS vins
+    FROM batches b WHERE b.commit_key = ${key} LIMIT 1
+  `;
+  return rows[0] || null;
 }
 
 // Bulk-insert items in one transaction; returns [{ id, vin }] in input order.

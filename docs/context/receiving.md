@@ -874,3 +874,23 @@ server-side two (empty PO box, atomic box submit) are described above/below by t
   twice on retry — `api/batches/commit.js` has no idempotency key (needs a schema change).
 - The guide: `src/lib/help/receiving.js`; `<PageGuide>` near the end of the `Receiving` render.
   **A new banner, step, card or refusal that stays on screen needs a key or a tour step there.**
+
+## Save once (2026-12-25)
+A single-batch save (`POST /api/batches/commit`: Receiving without boxes, In-Store, Rescale's
+new pairs, Count Existing Stock, Box Labels) used to make a **second batch** when the answer
+to the first save never reached the screen and the person pressed Submit again.
+
+- The screen sends `commitKey`, a one-time code (`src/lib/commitKey.js`, `commitKeyHolder`).
+  The code stays the same while the payload is word for word the same (a retry) and is replaced
+  as soon as anything in the list changes, or after a save that went through.
+- `batches.commit_key` (unique where not null) stores it. `createBatch` writes it;
+  `getBatchByCommitKey` reads the batch back with its 1IDs in saved order.
+- A repeat answers `200 { repeat: true, batchCode, count, vins }` and writes nothing: no pairs,
+  no events, no PO link, no alerts. `reconcile`, `shelved` and `inboundIssues` are empty on a
+  repeat (they were worked out by the first save).
+- Refusals, all `409` and all in words: `save_in_progress` (the first save has no pairs yet),
+  `save_key_taken` (another account's code), `already_saved` (same code, different number of pairs).
+- A save with no code, or a malformed one, behaves as before. A failed first save drops its
+  empty batch (`dropEmptyBatch`), so its code is free and the retry saves normally.
+- Multi-box saves (`box-commit`) do not use this; a box is found-or-created by its number.
+- Schema: `db:setup` adds the column and index. Test: `e2e/commit-save-once.spec.js`.

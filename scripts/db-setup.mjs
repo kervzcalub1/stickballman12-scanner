@@ -2706,6 +2706,12 @@ await sql(`CREATE INDEX IF NOT EXISTS presell_listings_stock_idx ON presell_list
 // that delivery shows them, including one opened days later.
 await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS evidence JSONB`);
 await sql(`ALTER TABLE batch_boxes ADD COLUMN IF NOT EXISTS evidence JSONB`);
+// Save once (2026-12-25, docs/context/receiving.md "Save once"): the screen sends a one-time
+// code with each single-batch save. When the answer is lost and the person presses Submit
+// again, the same code arrives and the server answers with the batch it already made instead
+// of making a second one. NULL on every batch saved before this, and on multi-box batches.
+await sql(`ALTER TABLE batches ADD COLUMN IF NOT EXISTS commit_key TEXT`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS batches_commit_key_uidx ON batches (commit_key) WHERE commit_key IS NOT NULL`);
 // Alias Cross-Listing (2026-11-20, docs/context/alias-cross-listing.md): ONE physical pair
 // listed on Alias under several SKUs that are the same shoe (re-releases), to take whichever
 // SKU's price is better. A sale on any SKU takes one listing down on every other.

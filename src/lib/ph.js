@@ -255,6 +255,7 @@ export function groupPhSized(list, isLocked, rescaleIdFor) {
         // GS received as men's: how many of these pairs sit in a GS box (receiving.md) —
         // the row says so, so whoever pulls one looks for the GS code on the shelf.
         gsBoxes: 0, _boxCodes: new Set(),
+        _suppliers: new Set(), // every supplier a pair of this row came from (Supplier filter)
         _flags: { added_to_intel_inv: true, synced_alias: true, synced_stockx: true, synced_shopify: true },
         _counts: zeroCounts(),
         _sizes: new Map(),
@@ -271,6 +272,7 @@ export function groupPhSized(list, isLocked, rescaleIdFor) {
     // A unit edited more than once has last_edit_at strictly after its own
     // first_edit_at (per-VIN, same-submit edits share now()) → subsequent edits exist.
     if (r.first_edit_at && r.last_edit_at && new Date(r.last_edit_at) > new Date(r.first_edit_at)) g._hasSubsequent = true;
+    if (r.supplier_name) g._suppliers.add(r.supplier_name);
     // Group badge = all units true; the count beside it = how many of them actually are.
     for (const f of FLAG_KEYS) { g._flags[f] = g._flags[f] && !!r[f]; if (r[f]) g._counts[f] += 1; }
     g.goat_only = g.goat_only && !!r.goat_only; // GOAT-only only if every unit is
@@ -308,6 +310,7 @@ export function groupPhSized(list, isLocked, rescaleIdFor) {
   const out = [...map.values()].map((g) => ({
     ...g, ...g._flags, flagCounts: g._counts, priceChanged: g._drift,
     boxCodes: [...g._boxCodes],
+    suppliers: [...g._suppliers].sort(),
     days: [...g._days].sort(), // ≥2 only on a merged pending row; drives the Date cell
     sizes: [...g._sizes.values()]
       .sort((a, b) => compareSizes(a.size, b.size))
@@ -318,6 +321,9 @@ export function groupPhSized(list, isLocked, rescaleIdFor) {
         price: s.price, priceMixed: s._prices.size > 1,
         listed_price: s.listed_price, priceChanged: s._drift,
         note: s.note,
+        // ANY pair of the size blank — the value above is the first one found, so a size
+        // with one priced pair and one not would otherwise read as priced (phMissing).
+        costBlank: s._costs.has(''), giBlank: s._globals.has(''), priceBlank: s._prices.has(''),
         ...s._flags, flagCounts: s._counts,
       })),
   }));
@@ -434,6 +440,37 @@ export function phRowMatches(g, tokens) {
   const hay = [g.name, g.sku, ...(g.vins || [])].filter(Boolean).join(' ').toLowerCase();
   return tokens.every((t) => hay.includes(t));
 }
+// "What is still missing" — the counter-check filters on New Inventory (2026-12-25, owner:
+// "help the user to counter check, and prevent missed items to input"). Each is one thing
+// PH types or ticks per size; a row is missing it when ANY of its sizes is. A store that
+// does not apply to the row (GOAT only → Alias alone) is never missing, and a row nobody
+// can edit any more (sold / shipped, or held on the waitlist) is missing nothing.
+// `pricing: true` = shown only to the people who see prices (not the warehouse).
+export const PH_MISSING = [
+  { key: 'noprice',   label: 'No final price',      pricing: true },
+  { key: 'nogi',      label: 'No Global indicator', pricing: true },
+  { key: 'nocost',    label: 'No cost' },
+  { key: 'noii',      label: 'Not on II',      flag: 'added_to_intel_inv' },
+  { key: 'noalias',   label: 'Not on Alias',   flag: 'synced_alias' },
+  { key: 'nostockx',  label: 'Not on StockX',  flag: 'synced_stockx' },
+  { key: 'noshopify', label: 'Not on Shopify', flag: 'synced_shopify' },
+  { key: 'nophoto',   label: 'No photo' },
+];
+const blankNum = (v) => v == null || v === '' || !(Number(v) > 0);
+export function phMissing(g) {
+  const out = new Set();
+  if (!g || isPhClosed(g) || g.waitlisted) return out;
+  const sizes = g.sizes || [];
+  if (sizes.some((s) => s.priceBlank || blankNum(s.price))) out.add('noprice');
+  if (sizes.some((s) => s.giBlank || blankNum(s.global_indicator))) out.add('nogi');
+  // Blank is "nobody has said", $0 is an answer (costs.md) — only blank is missing.
+  if (sizes.some((s) => s.costBlank || s.cost == null || s.cost === '')) out.add('nocost');
+  const req = requiredFlags(g);
+  for (const m of PH_MISSING) if (m.flag && req.includes(m.flag) && sizes.some((s) => !s[m.flag])) out.add(m.key);
+  if (!(Number(g.photo_count) > 0)) out.add('nophoto');
+  return out;
+}
+
 export function phListingStatus(g) {
   // Sold/shipped first: a gone pair is done whatever its flags say, and both group
   // shapes key on item status, so a row is never half sold.

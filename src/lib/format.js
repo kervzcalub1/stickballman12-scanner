@@ -97,3 +97,22 @@ export function periodLabel(mode, a) {
 
 // from/to (YYYY-MM-DD) for the current period.
 export const rangeOf = (mode, anchor) => periodRange(mode, anchor).map(ymd);
+
+// A typed From/To pair (DateRangeBar's Custom mode). Pure string/UTC arithmetic on civil
+// 'YYYY-MM-DD' days, so no clock or timezone enters it. Returns the pair in order and no
+// longer than `maxDays`: the end that was just edited (`moved`: 'from' | 'to') is kept and
+// the other end is pulled in. A blank, malformed or impossible end falls back to the other one.
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ymdShift = (s, days) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(Date.UTC(y, m - 1, d + days, 12))); };
+export const CUSTOM_RANGE_MAX_DAYS = 92;
+export function customRange(from, to, moved = 'to', maxDays = CUSTOM_RANGE_MAX_DAYS) {
+  // A real calendar day, not just the right shape: '2026-99-99' must never reach a SQL date.
+  const real = (v) => (YMD_RE.test(v || '') && ymdShift(v, 0) === v ? v : null);
+  let f = real(from);
+  let t = real(to);
+  if (!f && !t) return null;
+  f = f || t; t = t || f;
+  if (f > t) { if (moved === 'from') t = f; else f = t; }
+  if (ymdShift(f, maxDays - 1) < t) { if (moved === 'from') t = ymdShift(f, maxDays - 1); else f = ymdShift(t, -(maxDays - 1)); }
+  return [f, t];
+}

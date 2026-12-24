@@ -180,6 +180,44 @@ worksheet: `rescale.md`. **⏸ Waitlist** (2026-10-09) is a fifth bucket: pairs 
 listing until a date, own row (rule 5 of `groupPhSized`), read-only with ▶ Release now —
 `waitlist.md`.
 
+## The "?" guide (2026-12-25)
+New Inventory has the site-wide "?" guide: text, state→key rule and tour in
+`src/lib/help/newInventory.js`, shown by `PageGuide` at the bottom of `PHGrid` (`kind ===
+'receiving'` only). Pattern and rules: `page-guide.md`. **A new banner, tab, filter or empty
+state on this page needs a key or a tour step there.**
+
+## Custom date range (2026-12-25, owner)
+New Inventory's date bar has a fourth mode, **Custom**: From / To date boxes (EST days)
+instead of the ‹ › stepper — `DateRangeBar`'s optional `custom` prop, passed only when
+`kind === 'receiving'`. In the URL as `?dm=custom&df=YYYY-MM-DD&dt=YYYY-MM-DD`. Entering
+Custom starts from the period on screen. `customRange` (`src/lib/format.js`) keeps the pair
+in order and **at most 92 days** (`CUSTOM_RANGE_MAX_DAYS`): the end just edited stays, the
+other is pulled in — so "the widest is one month" above is now three, still far under
+`PH_LIST_MAX` and still covered by the "Too many pairs" banner. A custom link with no usable
+dates reads as the month. The server was already a plain from/to (`api/ph/list`).
+
+## Counter-check filters: Still missing + Supplier (2026-12-25, owner)
+New Inventory only (`kind === 'receiving'`), a second row under the Status tabs. Asked for
+so PH can counter-check a day's work and not leave a line half filled in.
+- **Still missing** chips, each with a count: *No final price · No Global indicator* (hidden
+  from the warehouse, like the columns) *· No cost · Not on II · Not on Alias · Not on StockX ·
+  Not on Shopify · No photo*. The rule is one pure function, `phMissing(g)` in `src/lib/ph.js`
+  (list: `PH_MISSING`): a line is missing a thing when **any size — any pair of a size** — is
+  (`costBlank` / `giBlank` / `priceBlank` on each size, because the size's shown value is the
+  first one found). A store that does not apply (GOAT only → Alias alone, `requiredFlags`) is
+  never missing; a **sold / shipped or waitlisted** line is missing nothing (read-only).
+  Blank cost is missing, **$0 is not** (`costs.md`).
+- Ticking several shows a line missing **any** of them (a union, like the Status tabs).
+- **Supplier** dropdown: the suppliers of the pairs loaded for the date range
+  (`b.supplier_name`, now on both `phListItems` branches; a line holds every supplier its
+  pairs came from, `g.suppliers`).
+- Order: Status tabs → Supplier → Still missing → search. Chip counts are over the lines of
+  the picked status + supplier, so a chip's number is what ticking it alone shows.
+- Both run **in the browser** over the loaded rows, live in the URL (`?miss=noprice,noii`,
+  `?sup=`), and **never hide a row being edited** — same rules as the search box.
+  **Clear filters** resets the two; the empty state names the filters, not "not found".
+- Tests: `e2e/ph-missing-filter.spec.js`.
+
 ## Editable fields (one Edit ⇄ Submit per group)
 - **Per size**: Global indicator (number) → **Final price auto-calculates** = GI ×
   markup, **rounded to the nearest whole dollar** (`calcFinalPrice`; server

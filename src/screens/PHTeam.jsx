@@ -17,14 +17,16 @@ import { roleLabel, SYNC_BADGES, homeCardBadges, hasAnyPriv, hasPriv } from '../
 import { CheckAccess } from './CheckAccess.jsx';
 import { HomeToolCard, HomeDescToggle, HomeSectionTitle, useHomeDescriptions } from '../components/HomeTools.jsx';
 import { markupSuffix } from '../lib/config.js';
-import { rangeOf, ymd, estCivil, estCivilFromYmd, PH_DATE, PH_DATETIME, fmtPrice, estDate, estToday } from '../lib/format.js';
+import { rangeOf, customRange, CUSTOM_RANGE_MAX_DAYS, ymd, estCivil, estCivilFromYmd, PH_DATE, PH_DATETIME, fmtPrice, estDate, estToday } from '../lib/format.js';
 import {
   frozenStyle, rightStyle, PH_FLAGS, calcFinalPrice, groupPhSized, PRICE_BASES,
-  phListingStatus, PH_TABS, phTabOf, rescaleRequestFor, requiredFlags,
+  phListingStatus, PH_TABS, phTabOf, PH_MISSING, phMissing, rescaleRequestFor, requiredFlags,
   phPathForPage, phPageForPath, HEARTBEAT_MS, PRESENCE_POLL_MS, IDLE_RELEASE_MS, LIST_POLL_MS,
   phSearchTokens, phRowMatches, PH_HOME_SECTIONS, PH_ATTENTION,
 } from '../lib/ph.js';
 import { clearQuery, useQueryParam, writeParam } from '../lib/urlstate.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { NEW_INV_HELP, newInvHelpKey, newInvTour } from '../lib/help/newInventory.js';
 import { NoBoxReport } from './NoBoxReport.jsx';
 import { ItemCosts } from './ItemCosts.jsx';
 import { MyScans } from './MyScans.jsx';
@@ -401,14 +403,29 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // back to today if the param is missing or unparseable.
   const [drMode, setDrMode] = useQueryParam('dm', kind === 'rescale' ? 'day' : 'month');
   const [drAnchor, setDrAnchor] = useQueryParam('da', '');
+  const [drFrom, setDrFrom] = useQueryParam('df', ''); // Custom range (?dm=custom&df=&dt=), EST days
+  const [drTo, setDrTo] = useQueryParam('dt', '');
   const dr = useMemo(() => {
     // EST civil dates at both ends — see estCivilFromYmd. A local-midnight parse put a
     // Manila viewer's "today" on the previous EST day, and writing it back moved it again.
     const d = drAnchor ? estCivilFromYmd(drAnchor) : estCivil();
-    return { mode: drMode, anchor: d };
-  }, [drMode, drAnchor]);
+    // Custom exists on New Inventory only. A `dm=custom` that reaches another grid of this
+    // component (a link, a leftover query) reads as that grid's own default, and its df/dt
+    // are ignored - the From / To boxes are not shown there (Codex QA, 2026-12-25).
+    const mode = drMode === 'custom' && kind !== 'receiving' ? (kind === 'rescale' ? 'day' : 'month') : drMode;
+    return { mode, anchor: d, from: drFrom, to: drTo };
+  }, [drMode, drAnchor, drFrom, drTo, kind]);
+  // The from/to the list is asked for. Custom = the typed pair (New Inventory only);
+  // a custom link with no usable dates reads as the month, never as "everything".
+  const drRange = () => (dr.mode === 'custom' && customRange(dr.from, dr.to)) || rangeOf(dr.mode === 'custom' ? 'month' : dr.mode, dr.anchor);
+  const setCustomDates = (from, to, moved) => {
+    const r = customRange(from, to, moved);
+    if (r) { setDrFrom(r[0]); setDrTo(r[1]); }
+  };
   const setDr = (next) => {
     const v = typeof next === 'function' ? next(dr) : next;
+    // Entering Custom starts from the period on screen, so nothing jumps.
+    if (v.mode === 'custom' && dr.mode !== 'custom') { const [f, t] = rangeOf(dr.mode, dr.anchor); setDrFrom(f); setDrTo(t); }
     setDrMode(v.mode);
     const a = v.anchor instanceof Date ? v.anchor : new Date(v.anchor);
     setDrAnchor(Number.isNaN(a.getTime()) ? '' : ymd(estCivil(a)));
@@ -580,7 +597,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
     releaseAll();
     setLoading(true); setError(''); setNotice('');
     try {
-      const [from, to] = rangeOf(dr.mode, dr.anchor);
+      const [from, to] = drRange();
       const { rows: r, truncated, limit } = await api.phList(from, to, kind);
       knownVinsRef.current = null; newVinsRef.current = new Set(); noteArrivals(r);
       setRows(r); setCut(truncated ? { limit } : null); setEditing(new Set()); setDrafts({}); setExpanded(new Set());
@@ -611,7 +628,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
     if (editingCountRef.current > 0 || savingRef.current || pollBusyRef.current) return;
     pollBusyRef.current = true;
     try {
-      const [from, to] = rangeOf(dr.mode, dr.anchor);
+      const [from, to] = drRange();
       const { rows: r, truncated, limit } = await api.phList(from, to, kind);
       // Re-check: the user may have started editing during the fetch.
       if (editingCountRef.current === 0 && !savingRef.current) { noteArrivals(r); setRows(r); setCut(truncated ? { limit } : null); }
@@ -1287,6 +1304,16 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   const isRescale = kind === 'rescale';
   // Click-to-copy the shoe name / SKU on the PH work pages (New Inventory +
   // Rescale) only — not the admin/warehouse "Listings & Sync" (kind=null).
+  // Counter-check filters (New Inventory): "still missing" chips + supplier. In the URL like
+  // the rest, so the view survives a refresh and can be handed to the next shift.
+  const [missRaw, setMissRaw] = useQueryParam('miss', '');
+  const missFilter = useMemo(() => new Set(missRaw ? missRaw.split(',').filter(Boolean) : []), [missRaw]);
+  const toggleMiss = (k) => {
+    const n = new Set(missFilter);
+    n.has(k) ? n.delete(k) : n.add(k);
+    setMissRaw([...n].join(','));
+  };
+  const [supFilter, setSupFilter] = useQueryParam('sup', '');
   const canCopy = kind === 'receiving' || kind === 'rescale';
   const copyable = (text, node, cls) => (canCopy
     ? <CopyText text={text} className={cls}>{node}</CopyText>
@@ -1308,7 +1335,21 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // A row being EDITED always stays on screen, whatever is typed — hiding it would
   // strand an unsaved draft behind a filter and leave its server-side edit lock held
   // by a row nobody can see.
-  const groups = statusGroups.filter((g) => editing.has(g.key) || phRowMatches(g, searchTokens));
+  // Supplier, then "still missing": both narrow the status tabs' rows, and both leave a row
+  // being edited alone for the same reason. The chips' counts come off `phMissing`, the
+  // function the filter uses, over the rows of the picked status + supplier — so a chip's
+  // number is what ticking it alone would show. Ticking several shows a row missing ANY.
+  const missChips = useStatusFilter ? PH_MISSING.filter((m) => showPricing || !m.pricing) : [];
+  const supplierNames = useStatusFilter ? [...new Set(allGroups.flatMap((g) => g.suppliers || []))].sort((a, b) => a.localeCompare(b)) : [];
+  const supOn = useStatusFilter && !!supFilter;
+  const supGroups = supOn ? statusGroups.filter((g) => editing.has(g.key) || (g.suppliers || []).includes(supFilter)) : statusGroups;
+  const missOf = new Map(missChips.length ? supGroups.map((g) => [g.key, phMissing(g)]) : []);
+  const missCounts = {};
+  for (const set of missOf.values()) for (const k of set) missCounts[k] = (missCounts[k] || 0) + 1;
+  const missOn = missChips.filter((m) => missFilter.has(m.key));
+  const missGroups = missOn.length ? supGroups.filter((g) => editing.has(g.key) || missOn.some((m) => missOf.get(g.key)?.has(m.key))) : supGroups;
+  const narrowed = supOn || missOn.length > 0;
+  const groups = missGroups.filter((g) => editing.has(g.key) || phRowMatches(g, searchTokens));
   const iiPicked = canIi ? groups.filter((g) => iiSel.has(g.key)) : [];   // only what is on screen counts
   const iiAllOn = groups.length > 0 && iiPicked.length === groups.length;
   const toggleIiAll = () => setIiSel(iiAllOn ? new Set() : new Set(groups.map((g) => g.key)));
@@ -1341,7 +1382,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
     } catch (e) { if (e.unauthorized) onSignOut(); else setNotice(e.message || 'The II file could not be made.'); }
     finally { setIiBusy(false); }
   }
-  const hiddenBySearch = statusGroups.length - groups.length;
+  const hiddenBySearch = missGroups.length - groups.length;
   // Best-platform chip — New Inventory only, and only for the people who price.
   const market = useMarketQuotes(groups, showPricing && kind === 'receiving' && !!rows, onSignOut);
   const platChip = (g) => (showPricing && kind === 'receiving' ? (
@@ -1357,6 +1398,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
       <TopBar title={title} onHome={onHome} onSignOut={onSignOut} />
       <div className="card">
         <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(mode, anchor) => setDr({ mode, anchor })}
+          custom={kind === 'receiving' ? { from: dr.from, to: dr.to, onChange: setCustomDates, maxDays: CUSTOM_RANGE_MAX_DAYS } : null}
           right={(
             <span className="muted sm">
               {isRescale ? 'pending restocks · ' : ''}{groups.length} line{groups.length === 1 ? '' : 's'} · {totalUnits} unit{totalUnits === 1 ? '' : 's'}{canEdit ? '' : ' · view only'}
@@ -1382,7 +1424,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
           <input type="search" className="ph-search-input" value={q} onChange={(e) => setQ(e.target.value)}
             placeholder="Search this range — shoe name, SKU or VIN…" aria-label="Search the lines shown" />
           {q ? <button type="button" className="btn ghost sm" onClick={() => setQ('')}>Clear</button> : null}
-          {q ? <span className="muted sm">{groups.length} of {statusGroups.length} line{statusGroups.length === 1 ? '' : 's'}{hiddenBySearch > 0 ? '' : ' · nothing filtered'}</span> : null}
+          {q ? <span className="muted sm">{groups.length} of {missGroups.length} line{missGroups.length === 1 ? '' : 's'}{hiddenBySearch > 0 ? '' : ' · nothing filtered'}</span> : null}
         </div>
         {kind === 'rescale' && fixedAtRescale.length > 0 && (
           <div className="ph-fixed" data-rescale-fixed>
@@ -1439,21 +1481,50 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
             )}
           </div>
         )}
+        {useStatusFilter && (
+          <div className="ph-status-filter ph-miss-filter" data-testid="ph-miss-filter">
+            <span className="muted sm" title="Show only the lines where something has not been filled in yet. Tick more than one to see a line missing any of them.">Still missing</span>
+            <div className="seg sm">
+              {missChips.map((m) => (
+                <button key={m.key} type="button" aria-pressed={missFilter.has(m.key)} data-miss={m.key}
+                  className={`seg-btn${missFilter.has(m.key) ? ' on' : ''}`}
+                  title={`${missCounts[m.key] || 0} line${(missCounts[m.key] || 0) === 1 ? '' : 's'} in this view: ${m.label.toLowerCase()} on at least one size`}
+                  onClick={() => toggleMiss(m.key)}>
+                  {m.label} <span className={`seg-n${missCounts[m.key] ? ' warnn' : ''}`} aria-hidden="true">{missCounts[m.key] || 0}</span>
+                </button>
+              ))}
+            </div>
+            <label className="ph-sup-filter muted sm">Supplier
+              <select value={supFilter} onChange={(e) => setSupFilter(e.target.value)} data-testid="ph-sup-filter">
+                <option value="">All</option>
+                {supFilter && !supplierNames.includes(supFilter) && <option value={supFilter}>{supFilter}</option>}
+                {supplierNames.map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            {narrowed && (
+              <button type="button" className="btn ghost sm" onClick={() => { setMissRaw(''); setSupFilter(''); }} data-testid="ph-filters-clear">
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {error && <div className="error mt">{error}</div>}
       {cut && (
         <div className="error mt" role="alert">
           Too many pairs in this range — showing the newest {cut.limit.toLocaleString('en-US')} only.
-          Older pairs are hidden. Switch to Week or Day to see everything.
+          Older pairs are hidden. Pick a shorter range (Week, Day, or fewer days in Custom) to see everything.
         </div>
       )}
       {notice && <div className="notice mt">{notice}</div>}
 
       <div className="card">
         {!rows ? <p className="muted">Loading…</p> : !groups.length ? (
-          <p className="muted">
-            {q && allGroups.length > 0
+          <p className="muted" data-testid="ph-empty">
+            {narrowed && missGroups.length === 0 && statusGroups.length > 0
+              ? 'No lines match the filters above (Still missing / Supplier). Press "Clear filters" to see every line again.'
+              : q && allGroups.length > 0
               ? `Nothing matches “${q}” in this date range — the search only looks at the lines shown, so try a wider range above.`
               : useStatusFilter && allGroups.length > 0
                 ? (statusFilter.size === 0 ? 'Select a status above to show lines.' : 'No lines match the selected status in this range.')
@@ -1573,7 +1644,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                       if (g.waitlisted) return canWaitlist ? releaseBtn(g) : null; // held: nothing to edit until it's back
                       if (locked) return <span className="presence-badge" title={`${locked} is editing this right now`}>{locked} editing…</span>;
                       return (
-                        <span className="ph-edit-actions">
+                        <span className="ph-edit-actions" data-guide="line-actions">
                           <button className="btn sm ghost" disabled={editing.size > 0} title={editing.size > 0 ? 'Finish your current edit first' : ''} onClick={() => startEdit(g)}>Edit</button>
                           <button className="btn sm ghost danger" disabled={editing.size > 0}
                             title="Correct the count — deletes pairs and files them under Deleted"
@@ -1650,7 +1721,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                                 ? (canWaitlist ? releaseBtn(g) : <span className="muted">—</span>)
                                 : (lockHolder(g)
                                   ? <span className="presence-badge" title={`${lockHolder(g)} is editing this right now`}>{lockHolder(g)} editing…</span>
-                                  : (<span className="ph-edit-actions">
+                                  : (<span className="ph-edit-actions" data-guide="line-actions">
                                       <button className="btn sm ghost" disabled={editing.size > 0} title={editing.size > 0 ? 'Finish your current edit first' : ''} onClick={() => startEdit(g)}>Edit</button>
                                       {canRescaleRequest && (
                                         <button className="btn sm ghost ph-rescale-btn" disabled={editing.size > 0}
@@ -1879,6 +1950,18 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
           </div>
         )}
       </div>
+      {/* The "?" guide: what THIS screen shows now (src/lib/help/newInventory.js). */}
+      {kind === 'receiving' && (() => {
+        const st = {
+          loading: !rows, error: !!error, editing: editing.size > 0, total: allGroups.length,
+          tabs: [...statusFilter], inTabs: statusGroups.length, afterFilters: missGroups.length, shown: groups.length,
+          q: q.trim(), narrowed, pulled: pulled.length, cut: !!cut, canEdit,
+        };
+        const under = newInvHelpKey({ ...st, pulled: 0 }); // what the list itself shows, under the red box
+        // A dialog of the page opening (GOAT only, Rescale, Waitlist, History, Remove) closes the guide.
+        const dialogs = [goatConfirm, rescaleFor, waitlistFor, waitlistReport, historyFor, removing].filter(Boolean).length;
+        return <PageGuide name="New Inventory" help={NEW_INV_HELP} helpKey={newInvHelpKey(st)} tour={(k) => newInvTour(k, under)} closeSignal={dialogs} />;
+      })()}
       {historyFor && <HistoryModal vins={historyFor.vins} title={historyFor.title} onClose={() => setHistoryFor(null)} />}
       {goatConfirmModal}
       {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}

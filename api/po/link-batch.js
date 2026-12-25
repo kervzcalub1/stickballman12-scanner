@@ -5,7 +5,7 @@
 // could never be joined to that shipment — it read as outstanding forever while its stock
 // sat on the shelf. See docs/context/purchase-orders.md.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { linkBatchToPo, storeOutcomeForIntake, dbConfigured } from '../_lib/db.js';
+import { linkBatchToPo, storeOutcomeForIntake, dbConfigured, getBatchKind, PH_EXCLUDED_KINDS } from '../_lib/db.js';
 import { alertPoDiscrepancy } from '../_lib/alerts.js';
 
 export default async function handler(req, res) {
@@ -22,6 +22,16 @@ export default async function handler(req, res) {
   const batchId = Number(body.batchId);
   if (!Number.isInteger(poId) || !Number.isInteger(batchId)) {
     return send(res, 400, { ok: false, error: 'A valid poId and batchId are required.' });
+  }
+  // A PH account never reaches an in-store, existing-stock or empty-box batch: the list and the
+  // batch page hide them, so an id typed into a request must not walk past that (CLAUDE.md).
+  if (user.role === 'ph_team') {
+    // If the kind cannot be read, nothing is done: a guard that lets a request through when its
+    // own check failed is no guard.
+    let kind;
+    try { kind = await getBatchKind(batchId); }
+    catch { return send(res, 500, { ok: false, error: 'That batch could not be checked. Nothing was changed. Try again.' }); }
+    if (kind && PH_EXCLUDED_KINDS.includes(kind)) return send(res, 404, { ok: false, error: 'Batch not found.' });
   }
   const boxMap = (Array.isArray(body.boxMap) ? body.boxMap : [])
     .slice(0, 200)

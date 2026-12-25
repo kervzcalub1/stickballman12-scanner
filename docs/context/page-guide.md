@@ -113,3 +113,11 @@ every label in `INBOUND_STATES` and `ARRIVAL_BUCKETS`, so a renamed label fails 
 
 Tests: `e2e/page-guide-stickers-scans-expected.spec.js` (it also checks that the Expected guide
 quotes every label in `EXPECTED_COLUMNS`).
+
+## Batches (2026-12-25 EST)
+| Page | File | Keys |
+|---|---|---|
+| Batches (list + one batch) | `src/lib/help/batches.js` | list: list_error · list_loading · error · dates_backwards · search_error · search_busy · search_none · search · filtered · audit_waiting · list_view_only · list — batch: batch_loading · batch_error · batch_merged · batch_audit · batch_audit_held · batch_audit_view · batch_link_hint · batch_view_only · batch_open_pending · batch_open · batch_done |
+
+A batch tied to no order has no key of its own (most batches are like that); the "link" tour
+step covers it. Tests: `e2e/page-guide-batches.spec.js`.

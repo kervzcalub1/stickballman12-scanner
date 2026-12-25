@@ -2014,6 +2014,18 @@ export async function renumberBatchBox(batchId, boxId, boxNumber) {
   if (clash && (clash.status === 'received' || clash.item_count > 0)) {
     return { error: `Box ${boxNumber} already exists in this batch and has ${clash.item_count} item${clash.item_count === 1 ? '' : 's'} in it.` };
   }
+  // An empty pending slot is absorbed, and its tracking number and PO label are inherited —
+  // but only where this box has none of its own. When BOTH carry one and they differ, taking
+  // the slot's place would throw the slot's away (the label tie is what says which carton, and
+  // on a store order which store). Refuse, and say which number to look at.
+  if (clash) {
+    const mine = String(box.tracking_number || '').trim(); const theirs = String(clash.tracking_number || '').trim();
+    const trackingLost = mine && theirs && mine.toUpperCase() !== theirs.toUpperCase();
+    const labelLost = box.po_box_id != null && clash.po_box_id != null && Number(box.po_box_id) !== Number(clash.po_box_id);
+    if (trackingLost || labelLost) {
+      return { error: `Box ${boxNumber} is waiting in this batch with ${trackingLost ? `its own tracking number (${theirs})` : 'its own label from the order'}, and this box has a different one. Nothing was changed. Check which carton is really box ${boxNumber}.` };
+    }
+  }
   const queries = [];
   if (clash) queries.push(sql`DELETE FROM batch_boxes WHERE id = ${clash.id}`);
   // The absorbed slot may be the only place this box's tracking number was ever written
@@ -2079,6 +2091,13 @@ export async function releaseBatchAudit(id, key, at) {
        AND date_trunc('milliseconds', audit_taken_at) = date_trunc('milliseconds', ${at}::timestamptz)
      RETURNING id`;
   return rows[0] || null;
+}
+
+// The kind of one batch ('receiving' | 'instore' | 'existing' | 'boxes' | …), or undefined when
+// there is no such batch. For the PH guards on endpoints that take a batch id.
+export async function getBatchKind(id) {
+  const rows = await db()`SELECT kind FROM batches WHERE id = ${id}`;
+  return rows[0] ? (rows[0].kind || 'receiving') : undefined;
 }
 
 export async function getBatchWithBoxes(id) {

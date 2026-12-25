@@ -16,7 +16,7 @@ import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
   isShoeSize,
-  II_HEADER, II_WEIGHT, II_WEIGHT_UNIT, DEFAULT_MARKUP, DEFAULT_PAGE_SIZE, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL, PRICE_BASIS_LABEL,
+  II_HEADER, II_WEIGHT, II_WEIGHT_UNIT, II_TAGS, DEFAULT_MARKUP, DEFAULT_PAGE_SIZE, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL, PRICE_BASIS_LABEL,
   parseMarkup, parsePageSize, iiLines, iiCsv, pageOf, lineProblems,
 } from '../lib/iiExport.js';
 
@@ -292,7 +292,7 @@ export function IiExport({ onHome, onSignOut }) {
         <details className="iix-preview">
           <summary>What the file looks like (the heading and the first rows of this page)</summary>
           <pre>{preview}</pre>
-          <p className="muted sm">In the file, the Product Name is the shoe’s name followed by its style code in brackets. Weight is {II_WEIGHT} and Weight Unit is {II_WEIGHT_UNIT} on every row. Product ID and Description are left empty. Category is Footwear and Condition is New on every row.</p>
+          <p className="muted sm">In the file, the Product Name is the shoe’s name followed by its style code in brackets. Weight is {II_WEIGHT} and Weight Unit is {II_WEIGHT_UNIT} on every row. Description is the store’s welcome text and Tags is {II_TAGS} on every row; Intelligent Inventory puts the style code where the file says {'{STYLE_ID}'} and {'{STYLE_TAG}'}. Product ID is left empty. Category is Footwear and Condition is New on every row.</p>
         </details>
       </div>
 

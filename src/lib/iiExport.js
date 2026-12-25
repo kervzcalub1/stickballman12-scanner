@@ -9,7 +9,8 @@
 // The layout is II's sample file ("data (39).csv", 2026-12-04), byte for byte in its header:
 //   Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,
 //   Acquisition Date,Acquisition Cost,Quantity,Description
-// plus, since 2026-12-22 (owner): Weight and Weight Unit before Description — the SAME fixed
+// plus, since 2026-12-26 (owner): Description and Tags filled with one fixed text each (`II_DESCRIPTION`,
+// `II_TAGS`, Tags a new last column); and since 2026-12-22 (owner): Weight and Weight Unit before Description — the SAME fixed
 // values on every row (`II_WEIGHT`, `II_WEIGHT_UNIT`, as II's own product form shows them) — and
 // the Product Name written as name + (style code): "Air Jordan 3 Retro 'World's Best Dad' (IF4396-103)".
 //
@@ -27,13 +28,20 @@ export const II_COLS = [
   ['name', 'Product Name'], ['productId', 'Product ID'], ['brand', 'Brand'], ['styleId', 'Style ID'],
   ['category', 'Category'], ['condition', 'Condition'], ['unitPrice', 'Unit Price'], ['size', 'Size'],
   ['acquiredAt', 'Acquisition Date'], ['cost', 'Acquisition Cost'], ['quantity', 'Quantity'],
-  ['weight', 'Weight'], ['weightUnit', 'Weight Unit'], ['description', 'Description'],
+  ['weight', 'Weight'], ['weightUnit', 'Weight Unit'], ['description', 'Description'], ['tags', 'Tags'],
 ];
 export const II_HEADER = II_COLS.map(([, label]) => label).join(',');
 
 // Fixed for every row (owner, 2026-12-22): what II's product form holds for a boxed pair.
-export const II_WEIGHT = '4lb';
+export const II_WEIGHT = '4';             // owner, 2026-12-26: the number alone ("4lb" before); the unit is its own column
 export const II_WEIGHT_UNIT = 'Lb';
+
+// Description and Tags (owner, 2026-12-26): the SAME text on every row, taken as it is from II's
+// own export of our products ("data (2).csv", its Description and Tags columns — one value each
+// across the whole file). `{STYLE_ID}` and `{STYLE_TAG}` are II's placeholders: they go up as
+// written, and II puts the style code in. Do not fill them in here.
+export const II_DESCRIPTION = "<p>{STYLE_ID}</p><p><br></p><p><strong>Welcome to Stickballman12</strong></p><p>Founded in 2007, Stickballman12 is built on integrity, honesty, and taking care of our customers the right way. We understand that when you shop online, trust matters — and our goal is to make every transaction smooth, fast, and stress-free.</p><p>We take pride in:</p><ul><li>✅ Fast shipping and quick handling times</li><li>✅ Honest and accurate listings</li><li>✅ Great communication and customer support</li><li>✅ Treating every customer with respect</li><li>✅ Making sure you are satisfied with your purchase</li></ul><p>Our business has grown through hard work, consistency, and putting customers first. Whether you’re buying your first pair or you’re a longtime supporter, we truly appreciate your business and aim to give you the best experience possible.</p><p>At Stickballman12, we don’t just sell products — we build relationships based on trust and reliability. Thank you for supporting our store since 2007. We look forward to earning your business and serving you with integrity every step of the way.</p>";
+export const II_TAGS = "{STYLE_TAG},GSYNC,stadiumgoods";
 
 export const DEFAULT_MARKUP = 12;
 const hasGi = (v) => v != null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
@@ -320,7 +328,7 @@ const cell = (v) => {
 };
 /** The file: II's header, one line per row, UTF-8 with a BOM like II's own sample. */
 export function iiCsv(lines) {
-  const value = (l, k) => (k === 'name' ? iiFileName(l) : k === 'weight' ? II_WEIGHT : k === 'weightUnit' ? II_WEIGHT_UNIT : l[k]);
+  const value = (l, k) => (k === 'name' ? iiFileName(l) : k === 'weight' ? II_WEIGHT : k === 'weightUnit' ? II_WEIGHT_UNIT : k === 'description' ? II_DESCRIPTION : k === 'tags' ? II_TAGS : l[k]);
   const body = (lines || []).map((l) => II_COLS.map(([k]) => cell(value(l, k))).join(','));
   return `﻿${[II_HEADER, ...body].join('\n')}\n`;
 }

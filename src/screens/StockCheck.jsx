@@ -27,6 +27,10 @@ import { stickerState } from '../lib/stickerState.js';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { useInboundSites } from '../hooks.js';
 import { pairVerdict, shopifyForSize, shopifySizes, countResult, entryVia } from '../lib/stockCheck.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { STOCK_CHECK_HELP, stockCheckHelpKey, stockCheckTour } from '../lib/help/stockCheck.js';
+
+const LOG_SHOWN = 30;   // the newest scans of a count that the log lists
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const VERDICT_ICON = { in: '✅', out: '❌', warn: '⚠️' };
@@ -41,6 +45,8 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
   const [vinOnly, setVinOnly] = useState(false);
   const [flash, setFlash] = useState(null);     // { kind: 'ok'|'err', text } — the count's per-scan banner
   const [showCam, setShowCam] = useState(false);
+  const [resumeError, setResumeError] = useState('');   // an open count could not be looked for
+  const [guideShut, setGuideShut] = useState(0);
   const [prefs, setPrefs] = useState(loadPrefs);
   const setCameraZoom = (z) => setPrefs((p) => { const n = { ...p, cameraZoom: z }; savePrefs(n); return n; });
   const inputRef = useRef(null);
@@ -53,10 +59,17 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
   const keys = useRef({ first: 0, last: 0, pasted: false });
 
   // A count left open (refresh, closed tab, dead battery) carries on where it stopped.
-  useEffect(() => {
-    api.stockCountOpen().then((r) => { if (r.count) setCount({ ...r.count, tally: r.tally, scans: r.scans }); })
-      .catch((e) => { if (e.unauthorized) onSignOut(); });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // If that look-up fails it is SAID: starting a new count would close the one left open.
+  function resume() {
+    setResumeError('');
+    return api.stockCountOpen().then((r) => { if (r.count) { const c = { ...r.count, tally: r.tally, scans: r.scans }; countRef.current = c; setCount(c); } })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); setResumeError(e.message || 'No answer from the server.'); });
+  }
+  useEffect(() => { resume(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // What the server holds for this person's count right now ({ count } or { count: null }), or
+  // undefined when even that could not be read. Used after an action whose answer never came.
+  const readOpen = () => api.stockCountOpen().catch((e) => { if (e.unauthorized) onSignOut(); return undefined; });
+  const CLOSED_ELSEWHERE = 'This count is closed. It was finished or cancelled, perhaps on another device or by a press whose answer did not reach this screen. The count is in “My scans”, on the tab “Counts”.';
   useEffect(() => { if (!showCam) { const t = setTimeout(() => inputRef.current?.focus(), 50); return () => clearTimeout(t); } }, [showCam, answer, count]);
 
   function pulse(kind, text) {
@@ -88,11 +101,16 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
     setBusy(true); setError(''); setResult(null);
     try {
       const r = await api.stockCheck(code, { size, via, recheck });
+      // A different shoe: the "VINs only" tick was for the one before.
+      if (!recheck && (r.shoe?.sku || '') !== (answer?.shoe?.sku || '')) setVinOnly(false);
       setAnswer(r);
       if (!recheck) { if (r.unknown) beepErr(); else beepOk(); }
     } catch (e) {
       if (e.unauthorized) return onSignOut();
-      setError(e.message); beepErr();
+      // The answer on screen belongs to the scan BEFORE this one: take it away, so its numbers
+      // are never read as the answer to the code that just failed.
+      setAnswer(null);
+      setError(`${code} could not be checked (${e.message || 'no answer from the server'}). Nothing is shown for it. Scan it again.`); beepErr();
     } finally { setBusy(false); }
   }
 
@@ -100,14 +118,30 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
     const c = countRef.current;
     try {
       const r = await api.stockCheck(code, { countId: c.id, via });
+      // The ref first: the next queued scan (and the compare after a lost answer) must see THIS tally.
+      if (countRef.current && countRef.current.id === c.id)
+        countRef.current = { ...countRef.current, tally: r.tally, scans: [{ ...r.scan, code, vin: r.pair?.vin || null }, ...(countRef.current.scans || [])] };
       setCount((cur) => (cur && cur.id === c.id ? { ...cur, tally: r.tally, scans: [{ ...r.scan, code, vin: r.pair?.vin || null }, ...cur.scans] } : cur));
       if (r.scan.counted) pulse(r.scan.note ? 'err' : 'ok', r.scan.note ? `+1 · but ${r.scan.note}` : `+1 · ${c.size}`);
       else pulse('err', `Not counted — ${r.scan.note}`);
     } catch (e) {
       if (e.unauthorized) return onSignOut();
-      pulse('err', `Not counted — ${e.message}`);
-      // The count was closed elsewhere (another tab finished it): stop showing it as open.
-      if (e.status === 409 || e.status === 404) setCount(null);
+      // The count was closed elsewhere (another tab finished it): stop showing it as open, and say so.
+      if (e.status === 409 || e.status === 404) { countRef.current = null; setCount(null); setError(CLOSED_ELSEWHERE); beepErr(); return; }
+      // The server answered and refused: not counted, for the reason it gives.
+      if (e.status) { pulse('err', `Not counted — ${e.message}`); return; }
+      // NO answer: the scan may have been counted. Read the count again and compare, so the
+      // person is told what is true and does not scan a box a second time for nothing.
+      const before = c.tally?.counted || 0;
+      // A moment first: the request may still be finishing on the server after the answer was lost.
+      await new Promise((done) => setTimeout(done, 1500));
+      const now = await readOpen();
+      if (now === undefined) { pulse('err', `No answer came back for ${code}. Do not scan it again yet: wait for the number above to refresh, or press “Undo last” if it went up by one.`); return; }
+      if (!now.count || now.count.id !== c.id) { countRef.current = null; setCount(null); setError(CLOSED_ELSEWHERE); beepErr(); return; }
+      const fresh = { ...now.count, tally: now.tally, scans: now.scans };
+      countRef.current = fresh; setCount(fresh);
+      if ((now.tally?.counted || 0) > before) pulse('ok', `+1 · ${c.size} (the answer came late, but it was counted)`);
+      else pulse('err', `No answer came back for ${code}, and the count did not go up. Scan it again, then check that the number went up by one only.`);
     }
   }
 
@@ -136,23 +170,45 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
   // Undo and Finish also wait their turn behind scans still being answered.
   const undoLast = () => { queue.current = queue.current.then(undoLastNow).catch(() => {}); };
   const finish = () => { queue.current = queue.current.then(finishNow).catch(() => {}); };
+  // After Undo / Finish / Cancel failed: show what the server really holds now.
+  async function afterFailedAction(id) {
+    const now = await readOpen();
+    if (now === undefined) return;                       // still no answer: the red line stands
+    if (!now.count || now.count.id !== id) { countRef.current = null; setCount(null); setError(CLOSED_ELSEWHERE); return; }
+    const fresh = { ...now.count, tally: now.tally, scans: now.scans };
+    countRef.current = fresh; setCount(fresh);
+  }
   async function undoLastNow() {
-    const r = await countAction('undo', { id: countRef.current.id });
-    if (r) setCount({ ...r.count, tally: r.tally, scans: r.scans });
+    if (!countRef.current) return;
+    const id = countRef.current.id;
+    const r = await countAction('undo', { id });
+    if (r) { const c = { ...r.count, tally: r.tally, scans: r.scans }; countRef.current = c; setCount(c); } else await afterFailedAction(id);
   }
   async function finishNow() {
-    const r = await countAction('finish', { id: countRef.current.id });
-    if (!r) return;
+    if (!countRef.current) return;
+    const id = countRef.current.id;
+    const r = await countAction('finish', { id });
+    if (!r) { await afterFailedAction(id); return; }
     const c = r.count;
     setResult({ ...c, tally: r.tally, checkedAt: r.checkedAt, readErr: r.shopifyError, ...countResult(c.counted, c.expected_end) });
     countRef.current = null;
     setCount(null);
   }
-  async function cancelCount() {
-    if (count.tally?.counted && !window.confirm('Stop this count? It is kept in My Scans as cancelled.')) return;
-    const r = await countAction('cancel', { id: count.id });
-    if (r) { countRef.current = null; setCount(null); }
+  // Cancel and "Check again" wait their turn too: neither may overtake a scan still being answered.
+  // The question is asked AFTER the scans ahead of it are answered, on the tally as it is then.
+  function cancelCount() {
+    queue.current = queue.current.then(async () => {
+      if (!countRef.current) return;
+      if (countRef.current.tally?.counted && !window.confirm('Stop this count? It is kept in My Scans as cancelled.')) return;
+      const id = countRef.current.id;
+      const r = await countAction('cancel', { id });
+      if (r) { countRef.current = null; setCount(null); } else await afterFailedAction(id);
+    }).catch(() => {});
   }
+  const recheck = () => {
+    const a = answer;
+    queue.current = queue.current.then(() => check(a.kind === 'sku' ? a.shoe.sku : a.code, null, { size: a.kind === 'sku' ? a.shoe.size || '' : '', recheck: true })).catch(() => {});
+  };
 
   const t = count?.tally || {};
   const expected = count?.expected_start;
@@ -177,7 +233,13 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
               onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
           </Suspense>
         )}
-        {error && <div className="error mt">{error}</div>}
+        {error && <div className="error mt" data-testid="stk-error">{error}</div>}
+        {resumeError && !count && (
+          <div className="notice mt" data-testid="stk-resume-error">
+            The page could not check whether you left a count open ({resumeError}). If you did, starting a new count closes it.{' '}
+            <button type="button" className="btn ghost sm" onClick={resume}>Look again</button>
+          </div>
+        )}
 
         {count && (
           <section className="card stkchk-count" aria-label="Counting">
@@ -211,7 +273,7 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
             </div>
             {count.scans?.length > 0 && (
               <ol className="stkchk-log">
-                {count.scans.slice(0, 30).map((l) => (
+                {count.scans.slice(0, LOG_SHOWN).map((l) => (
                   <li key={l.id} className={l.counted && !l.undone ? 'ok' : 'bad'}>
                     <span className="mono">{l.vin || l.code}</span>
                     <span className="muted sm">{l.undone ? 'undone' : l.counted ? 'counted' : 'not counted'}{l.note ? ` — ${l.note}` : ''}</span>
@@ -219,6 +281,7 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
                 ))}
               </ol>
             )}
+            {count.scans?.length > LOG_SHOWN && <p className="muted xs" data-testid="stk-log-more">The list shows the newest {LOG_SHOWN} scans. Every scan of this count is kept in “My scans”.</p>}
           </section>
         )}
 
@@ -248,7 +311,7 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
 
         {!count && answer && <Answer a={answer} busy={busy} vinOnly={vinOnly} onVinOnly={setVinOnly}
           onPickSize={(size) => setAnswer((cur) => ({ ...cur, shoe: { ...cur.shoe, size } }))}
-          onRecheck={() => check(answer.kind === 'sku' ? answer.shoe.sku : answer.code, null, { size: answer.kind === 'sku' ? answer.shoe.size || '' : '', recheck: true })}
+          onRecheck={recheck}
           onCount={startCount} />}
 
         {!answer && !count && !result && (
@@ -263,8 +326,24 @@ export function StockCheck({ onHome, onSignOut, onMyScans }) {
           still on the shelf but no longer counted — <b>count after the day’s orders have shipped</b>.
         </p>
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). A scan made while it is open is not taken. */}
+      <PageGuide name="Stock Check" help={STOCK_CHECK_HELP} tour={stockCheckTour} closeSignal={guideShut}
+        helpKey={stockCheckHelpKey({ camera: showCam, error: !!error, counting: !!count, vinOnly: !!count?.vin_only, counted: t.counted || 0,
+          noShopify: !!count && expected == null, result: result && !count ? result.tone : null, resumeError: !!resumeError && !count,
+          answer: !count && answer ? answerKind(answer) : null })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setError('The guide was open, so that scan was not taken. Scan it again.'); beepErr(); } }} />
     </div>
   );
+}
+
+// What the open answer is, for the "?" guide: 'unknown' | 'pair' | 'sticker' | 'shoe_error' |
+// 'shoe_pick_size' | 'shoe'.
+function answerKind(a) {
+  if (a.unknown || (!a.shoe && !a.pair && !a.sticker)) return 'unknown';
+  if (a.pair) return 'pair';
+  if (a.sticker && !a.pair && !a.shoe) return 'sticker';
+  if (a.shopify?.error) return 'shoe_error';
+  return a.shoe?.size ? 'shoe' : 'shoe_pick_size';
 }
 
 function Answer({ a, busy, vinOnly, onVinOnly, onPickSize, onRecheck, onCount }) {

@@ -88,3 +88,11 @@ good as put-away.
 - The match is by order **created** day. An order placed at 11:58 PM EST is that day's.
 - 10 reads a minute per person (`rateLimit`); a throttled or failed Shopify read is an error on
   the page, never an empty day.
+
+## Page-guide QA (2026-12-25 EST)
+- The sentence about how a pair is picked now says what the code does: In Stock first and of
+  those the one inbounded longest ago; another pair of the size when none of that kind is free.
+- The counts line says it is for all the days picked when the search or "Show" narrows the list.
+- The EST day (max date, "Today") is re-read each minute.
+- **Not changed, the owner's decision (2026-12-10, in `api/sold-pairs.js` and `db.js`):** PH
+  reads the same list, every batch kind except empty boxes.

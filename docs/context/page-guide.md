@@ -114,6 +114,14 @@ every label in `INBOUND_STATES` and `ARRIVAL_BUCKETS`, so a renamed label fails 
 Tests: `e2e/page-guide-stickers-scans-expected.spec.js` (it also checks that the Expected guide
 quotes every label in `EXPECTED_COLUMNS`).
 
+## Stock Check and Sold Pairs (2026-12-25 EST)
+| Page | File | Keys |
+|---|---|---|
+| Stock Check | `src/lib/help/stockCheck.js` | camera · error · counting_no_shopify · counting_vin · counting · result_in / out / warn · resume_error · unknown · pair · sticker · shoe_error · shoe_pick_size · shoe · start |
+| Sold Pairs | `src/lib/help/soldPairs.js` | error · reading · pick · incomplete · none · nothing_matches · cut · no_pair · ready |
+
+Tests: `e2e/page-guide-stock-sold.spec.js`.
+
 ## Batches (2026-12-25 EST)
 | Page | File | Keys |
 |---|---|---|

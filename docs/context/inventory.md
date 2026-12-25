@@ -524,3 +524,19 @@ Found by the scenario review + Codex QA that precede a page's "?" guide (`page-g
 A failed load says so with "Try again" (it said "Loading…" for ever). When Received or Stock
 Check reaches the server's 5,000-row limit a yellow line says the tab, its totals and the
 CSV/PDF leave the older lines out.
+
+### Stock Check — page-guide QA (2026-12-25 EST)
+- **A check that fails takes the previous answer off the screen** (its numbers were being read
+  as the answer to the new code). The red line names the code that could not be checked.
+- **A count scan with no answer** re-reads the count and compares the tally: the page then says
+  "+1 … (the answer came late, but it was counted)" or "Not counted … scan it again". A box
+  barcode has no once-only guard on the server (a real fix needs a one-time code per scan and
+  a schema change — NOT done), so telling the truth here is what stops a blind second scan.
+- **Undo / Finish / Cancel with no answer** re-read the count; when it is gone the page says the
+  count is closed and that its result is in My scans → Counts (it used to drop it silently on
+  the next scan). The same sentence shows when a scan finds the count closed elsewhere.
+- **Cancel and "Check again" go through the scan queue**, like Undo and Finish.
+- **A failed look for an open count** is said, with "Look again" (starting a new count closes
+  the old one).
+- The "VINs only" tick is cleared when a different shoe is checked. The log says it lists the
+  newest 30 scans.

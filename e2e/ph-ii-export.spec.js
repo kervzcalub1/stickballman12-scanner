@@ -63,7 +63,7 @@ test('tick a row on New Inventory and download it in II’s layout', async ({ pa
   const text = fs.readFileSync(await dl.path(), 'utf8');
   const lines = text.replace(/^﻿/, '').trimEnd().split('\n');
   expect(text.charCodeAt(0)).toBe(0xFEFF);   // a BOM, as II's own sample
-  expect(lines[0]).toBe('Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description');
+  expect(lines[0]).toBe('Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description,Tags');
   expect(lines).toHaveLength(3);
   const cells = lines.slice(1).map((l) => l.split(','));
   // Sizes in shoe order; 8.5 has no cost of its own and takes the newest for this shoe and size (none: 0).
@@ -74,7 +74,9 @@ test('tick a row on New Inventory and download it in II’s layout', async ({ pa
   expect(ten[6]).toBe('235');     // the higher Global Indicator (210) + 12 %, to the whole dollar
   expect(ten[9]).toBe('90');      // the average of 80 and 100
   expect(ten[10]).toBe('2');
-  expect(ten[11]).toBe('4lb'); expect(ten[12]).toBe('Lb'); expect(ten[13]).toBe('');
+  expect(ten[11]).toBe('4'); expect(ten[12]).toBe('Lb');
+  // Description and Tags: the same fixed text on every row, II's placeholders left as written.
+  for (const l of lines.slice(1)) { expect(l).toContain(',4,Lb,"<p>{STYLE_ID}</p><p><br></p><p><strong>Welcome to Stickballman12</strong></p>'); expect(l.endsWith(',"{STYLE_TAG},GSYNC,stadiumgoods"')).toBe(true); }
   expect(cells[0][6]).toBe('168'); expect(cells[0][10]).toBe('1');
   await expect(page.locator('.notice')).toContainText('II file downloaded: 2 rows, 3 pairs');
   // New Inventory never shows the no-box pair, so it was not ticked; the 8.5 has no cost on file.

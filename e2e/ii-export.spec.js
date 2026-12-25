@@ -16,7 +16,7 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loadEnv, loginAs } from './helpers/auth.js';
 import {
-  II_HEADER, iiUnitPrice, iiCost, iiSize, isShoeSize, sizeMatchKey, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, iiFileName, pageOf, parseMarkup, parsePageSize, lineProblems,
+  II_HEADER, II_DESCRIPTION, II_TAGS, iiUnitPrice, iiCost, iiSize, isShoeSize, sizeMatchKey, iiBrand, iiAcquiredAt, iiLine, iiLines, iiCsv, iiFileName, pageOf, parseMarkup, parsePageSize, lineProblems,
 } from '../src/lib/iiExport.js';
 
 loadEnv();
@@ -30,8 +30,11 @@ const PH = auth({ uid: 990303, username: 'e2e_iix_ph', name: 'E2E IIX Ph', role:
 
 test.afterAll(async () => { await pool.end(); });
 
+// How every row of the file ends: Weight, Weight Unit, Description, Tags — the same on each.
+const FILE_TAIL = `,4,Lb,"${II_DESCRIPTION.replace(/"/g, '""')}","${II_TAGS}"`;
+
 test('the file is in II’s layout: its heading, and what each column carries', () => {
-  expect(II_HEADER).toBe('Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description');
+  expect(II_HEADER).toBe('Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description,Tags');
 
   // Unit Price: Global Indicator + 12%, to the whole dollar; nothing to mark up → 0.
   expect(iiUnitPrice(100)).toBe(112);
@@ -146,8 +149,13 @@ test('rows: one per style code + size with its Quantity, the pricing rule’s pr
   expect(csv.charCodeAt(0)).toBe(0xFEFF);                                           // a BOM, like II's own sample
   const out = csv.slice(1).split('\n');
   expect(out[0]).toBe(II_HEADER);
-  expect(out[1]).toBe('Jordan 4 Retro Lakers (FV5029-500),,Jordan,FV5029-500,Footwear,New,336,12,2026-03-24T12:00:00.000Z,190,2,4lb,Lb,');
-  expect(out[2]).toBe('"Shoe, ""Special"" Edition (FV5029-500)",,,FV5029-500,Footwear,New,0,12,2026-03-24T12:00:00.000Z,0,1,4lb,Lb,');
+  // Description and Tags: one fixed text each on every row (owner, 2026-12-26), II's placeholders left as written.
+  const TAIL = `,4,Lb,"${II_DESCRIPTION.replace(/"/g, '""')}","${II_TAGS}"`;
+  expect(II_DESCRIPTION.startsWith('<p>{STYLE_ID}</p><p><br></p><p><strong>Welcome to Stickballman12</strong></p>')).toBe(true);
+  expect(II_TAGS).toBe('{STYLE_TAG},GSYNC,stadiumgoods');
+  expect(II_DESCRIPTION).not.toMatch(/[\r\n]/);                                    // one line: a row of the file stays one line
+  expect(out[1]).toBe(`Jordan 4 Retro Lakers (FV5029-500),,Jordan,FV5029-500,Footwear,New,336,12,2026-03-24T12:00:00.000Z,190,2${TAIL}`);
+  expect(out[2]).toBe(`"Shoe, ""Special"" Edition (FV5029-500)",,,FV5029-500,Footwear,New,0,12,2026-03-24T12:00:00.000Z,0,1${TAIL}`);
   expect(out[3].startsWith('"\'=HYPERLINK(""x"") (FV5029-500)"')).toBe(true);                    // never run as a formula by a spreadsheet
   // The Product Name in the FILE is name + (style code); the line itself keeps the plain name for the screen.
   expect(iiFileName({ name: "Air Jordan 3 Retro 'World’s Best Dad'", styleId: 'IF4396-103' })).toBe("Air Jordan 3 Retro 'World’s Best Dad' (IF4396-103)");
@@ -327,8 +335,8 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
   expect(got.file).toMatch(/^ii-upload-\d{4}-\d{2}-\d{2}-page-1-of-3-1000-rows\.csv$/);
   expect(got.lines[0]).toBe(II_HEADER);
   expect(got.lines).toHaveLength(1001);
-  expect(got.lines[1]).toBe('Nike Test Shoe 1 (TS10000-100),,Nike,TS10000-100,Footwear,New,224,9,2026-11-01T12:00:00.000Z,70,2,4lb,Lb,');
-  expect(got.lines[2]).toBe('Nike Test Shoe 2 (TS10001-100),,Nike,TS10001-100,Footwear,New,112,9,2026-11-01T12:00:00.000Z,50,1,4lb,Lb,');
+  expect(got.lines[1]).toBe(`Nike Test Shoe 1 (TS10000-100),,Nike,TS10000-100,Footwear,New,224,9,2026-11-01T12:00:00.000Z,70,2${FILE_TAIL}`);
+  expect(got.lines[2]).toBe(`Nike Test Shoe 2 (TS10001-100),,Nike,TS10001-100,Footwear,New,112,9,2026-11-01T12:00:00.000Z,50,1${FILE_TAIL}`);
   await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('Downloaded 1000 rows (1100 pairs)');
   // EVERY page as its own file, all cut from ONE reading: 3 files of 1000 + 1000 + 300, every row in exactly one —
   // which a page-by-page download cannot promise once a pair sells in between.
@@ -390,7 +398,7 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
   const before = reads;
   got = await save(/CSV — selected \(2\)/);
   expect(reads).toBe(before + 1);                                                  // and read once more at the download itself
-  expect(got.lines.slice(1).map((l) => [l.split(',')[3], l.split(',').at(-4)])).toEqual([['TS10010-100', '1'], ['TS10021-100', '1']]);
+  expect(got.lines.slice(1).map((l) => [l.split(',')[3], l.split(',')[10]])).toEqual([['TS10010-100', '1'], ['TS10021-100', '1']]);
   await expect(page.getByRole('status').filter({ hasText: 'Downloaded' })).toContainText('1 pair was left out: no longer in stock to sell');
   await page.getByRole('button', { name: 'Clear the selection' }).click();
   await page.getByLabel('Search').fill('');
@@ -404,7 +412,7 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
   await expect(counts).toContainText('2530 pairs · 2530 rows');
   got = await save(/CSV — everything \(2530\)/);
   expect(got.lines).toHaveLength(2531);
-  expect(got.lines[1]).toBe('Nike Test Shoe 1 (TS10000-100),,Nike,TS10000-100,Footwear,New,230,9,2026-11-01T12:00:00.000Z,0,1,4lb,Lb,');
+  expect(got.lines[1]).toBe(`Nike Test Shoe 1 (TS10000-100),,Nike,TS10000-100,Footwear,New,230,9,2026-11-01T12:00:00.000Z,0,1${FILE_TAIL}`);
   await page.getByLabel(/Markup on the Global Indicator/).fill('abc');
   await expect(page.locator('.error')).toContainText('The markup must be a number');
   await expect(page.getByRole('button', { name: /CSV — everything/ })).toBeDisabled();

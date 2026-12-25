@@ -40,16 +40,17 @@ by pair. II takes a CSV in its own layout. II confirmed bulk upload works **in c
 
 ## The file (II's sample "data (39).csv")
 Heading, exactly:
-`Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description`
+`Product Name,Product ID,Brand,Style ID,Category,Condition,Unit Price,Size,Acquisition Date,Acquisition Cost,Quantity,Weight,Weight Unit,Description,Tags`
 
-(Weight, Weight Unit and the style code in the Product Name: owner, 2026-12-22.)
+(Weight, Weight Unit and the style code in the Product Name: owner, 2026-12-22. Description and Tags filled, Weight `4` not `4lb`: owner, 2026-12-26.)
 UTF-8 with a BOM and `\n` line ends, as II's sample. Rules in `src/lib/iiExport.js` (pure):
 
 | Column | What goes in |
 |---|---|
 | Product Name | `items.name` + ` (Style ID)`: "Air Jordan 3 Retro 'World's Best Dad' (IF4396-103)" (`iiFileName`; the screen keeps the plain name; not added twice; no style code → the name alone) |
-| Weight / Weight Unit | fixed on every row: `4lb` / `Lb` (`II_WEIGHT`, `II_WEIGHT_UNIT`), as II's product form shows them |
-| Product ID / Description | empty |
+| Weight / Weight Unit | fixed on every row: `4` / `Lb` (`II_WEIGHT`, `II_WEIGHT_UNIT`) |
+| Description / Tags | fixed on every row (`II_DESCRIPTION`, `II_TAGS`): the text II's own export of our products holds ("data (2).csv", 2026-12-26 — one value each across that file). Description = `<p>{STYLE_ID}</p>` + the store's welcome text (HTML); Tags = `{STYLE_TAG},GSYNC,stadiumgoods`. **`{STYLE_ID}` / `{STYLE_TAG}` are II's placeholders and go up as written** — never filled in by us |
+| Product ID | empty |
 | Brand | read off the name (`iiBrand`): what it starts with after a `Wmns` / `GS` prefix, else the first brand named anywhere ("Supreme x Nike…" → Nike). Empty when the name does not say |
 | Style ID | the style code; a shoe carried under two (`A/B`, `A-/-B`) goes up under the **first** |
 | Category / Condition | `Footwear` / `New` on every row |

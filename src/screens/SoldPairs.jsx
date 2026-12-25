@@ -15,6 +15,8 @@ import { downloadCSV } from '../lib/csv.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
 import { dayRange, soldCsv, soldCsvName, soldSheets, soldXlsxName, soldWhere, inventoryLink, MAX_DAYS } from '../lib/soldPairs.js';
 import { useInboundSites } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SOLD_PAIRS_HELP, soldPairsHelpKey, soldPairsTour } from '../lib/help/soldPairs.js';
 
 const SHOWS = [
   ['all', 'Every sold pair'],
@@ -31,6 +33,12 @@ const when = (t) => (t ? <>{estDate(t)}<div className="muted xs">{estTime(t)} ES
 export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
   const siteList = useInboundSites();   // the saved location names (the Location column, search, the files)
   const today = estToday();
+  // A page left open over midnight EST must move to the new day: look once a minute.
+  const [, setDayTick] = useState(today);
+  useEffect(() => {
+    const t = setInterval(() => setDayTick((d) => (d === estToday() ? d : estToday())), 60_000);
+    return () => clearInterval(t);
+  }, []);
   const [from, setFrom] = useQueryParam('from', today);
   const [to, setTo] = useQueryParam('to', today);
   const [show, setShow] = useQueryParam('show', 'all');
@@ -106,6 +114,7 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
               {' · '}<b>{found}</b> matched to a pair on our records · <b>{all.length - found}</b> with no pair found · <b>{open}</b> not shipped yet
               {data.cancelled > 0 && <> · {data.cancelled} cancelled {data.cancelled === 1 ? 'order' : 'orders'} left out</>}
               {data.removed > 0 && <> · {data.removed} {data.removed === 1 ? 'pair' : 'pairs'} taken off an order left out</>}
+              {rows.length !== all.length && <span data-testid="sp-shown"> · These numbers are for all the days picked. The search and the “Show” box leave <b>{rows.length}</b> in the list below.</span>}
             </p>
             {!data.complete && <div className="error mt">Shopify has more orders for these days than one read takes, so this list is not complete. Pick fewer days.</div>}
             {data.cut > 0 && <div className="error mt">{data.cut} {data.cut === 1 ? 'order has' : 'orders have'} more than 10 different shoes: only the first 10 are listed here. Open {data.cut === 1 ? 'it' : 'them'} in Shopify for the rest.</div>}
@@ -120,8 +129,8 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
                 onClick={() => downloadCSV(soldCsvName(data.from, data.to), soldCsv(rows, statusLabel))}>⬇ CSV</button>
             </div>
             <p className="muted sm mt">
-              Shopify knows the shoe and the size that sold, not which of our pairs it was. The pair shown is picked the same way every time: for an order not shipped yet, a pair still on hand (on a shelf first, then the oldest inbound);
-              for a shipped order, a pair already marked Sold or Shipped. One pair is never shown for two orders.
+              Shopify knows the shoe and the size that sold, not which of our pairs it was. The pair shown is picked the same way every time: for an order not shipped yet, a pair still on hand (In Stock first, and of those the one inbounded longest ago);
+              for a shipped order, a pair already marked Sold or Shipped. When no pair of that kind is free, another pair of the size is shown. One pair is never shown for two orders.
             </p>
           </>
         )}
@@ -130,7 +139,13 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
       <div className="card">
         {busy && (!data || stale) ? <p className="muted">Reading the orders from Shopify…</p>
           : !data || stale ? <p className="muted">{err ? 'Not loaded.' : 'Pick the days.'}</p>
-            : !all.length ? <p className="muted">Shopify has no orders for {data.from === data.to ? data.from : `${data.from} to ${data.to}`} (EST).</p>
+            : !all.length ? (
+              <p className="muted" data-testid="sp-none">
+                {data.cancelled > 0 || data.removed > 0
+                  ? <>No sold pair is left in the list for {data.from === data.to ? data.from : `${data.from} to ${data.to}`} (EST). Cancelled orders and pairs taken off an order are never listed; the line above says how many there were.</>
+                  : <>Shopify has no orders for {data.from === data.to ? data.from : `${data.from} to ${data.to}`} (EST).</>}
+              </p>
+            )
               : !rows.length ? <p className="muted">Nothing matches.</p>
                 : (
                   <div className="bc-scroll">
@@ -165,6 +180,10 @@ export function SoldPairs({ onHome, onSignOut, inventoryBase = '/inventory' }) {
                   </div>
                 )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Sold Pairs" help={SOLD_PAIRS_HELP} tour={soldPairsTour}
+        helpKey={soldPairsHelpKey({ busy, error: !!err, hasData: !!data && !stale, all: all.length, rows: rows.length,
+          incomplete: !!data && !stale && !data.complete, cut: data && !stale ? data.cut || 0 : 0, noPair: all.length - found, open })} />
     </div>
   );
 }

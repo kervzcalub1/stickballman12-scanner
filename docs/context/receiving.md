@@ -894,3 +894,27 @@ to the first save never reached the screen and the person pressed Submit again.
   empty batch (`dropEmptyBatch`), so its code is free and the retry saves normally.
 - Multi-box saves (`box-commit`) do not use this; a box is found-or-created by its number.
 - Schema: `db:setup` adds the column and index. Test: `e2e/commit-save-once.spec.js`.
+
+## Batches page — page-guide QA (2026-12-25 EST)
+- **A batch in the address that is loading, or cannot be read, has its own screen** ("Loading
+  the batch…" / "This batch could not be loaded" with Try again and ← Batches). The page used
+  to draw the LIST under a batch address.
+- **Opening another batch clears the one on screen at once**, and only the answer for the batch
+  in the address is shown (`wantId`). Before, batch A stayed under batch B's address until B
+  loaded, with A's buttons live.
+- **A search that fails says so** (`searchError`); it used to say "No batch matches that".
+  A search past its last page offers "Back to the first page".
+- **A list that cannot be read** says so with "Try again" (`listError`).
+- **Empty lists under filters** say "No … batch matches the filters above"; "Received from"
+  later than "to" is said in words.
+- **The red message of a batch is at the TOP** (it was under the boxes); the audit sign-off
+  keeps its failure inside its dialog.
+- **Dates are the EST day**: `shortDate()` keeps a DATE column as it is and turns a timestamp
+  into its EST day (it used to cut the UTC day). The open list is filtered by the same day.
+- **Renumber:** a box no longer takes the place of a waiting box that carries a DIFFERENT
+  tracking number or order label (that number was thrown away). It is refused in words.
+- **PH guard by id:** `batches/delete` and `po/link-batch` answer 404 to a PH account for an
+  in-store, existing-stock or empty-box batch (`getBatchKind`).
+- **Not changed, on purpose:** PH still sees pre-sell batches and their pairs here (the
+  Pre-sell chip is on every list for exactly that reason); `batches/delete` still admits the
+  PH role, although the page offers PH no delete button — the owner's call.

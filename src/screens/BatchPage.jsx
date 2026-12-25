@@ -14,7 +14,9 @@ import { DeliveryStatusLine } from '../components/DeliveryStatus.jsx';
 import { BatchLinkPoModal } from '../components/PoLinkBatch.jsx';
 import { BatchLinkOnlineModal } from '../components/OnlineOrderLinkBatch.jsx';
 import { batchMatchesSearch } from '../lib/postatus.js';
-import { estTime } from '../lib/format.js';
+import { estTime, estDate } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { BATCHES_HELP, batchesHelpKey, batchesTour } from '../lib/help/batches.js';
 import { issueTypeLabel } from '../lib/constants.js';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { useQueryParam } from '../lib/urlstate.js';
@@ -26,7 +28,14 @@ import { useCriteria } from '../lib/useCriteria.js';
 import { batchPayoutSummary } from '../lib/payout.js';
 import { BatchPayoutCard, PayoutChip, BatchTodayBlock, useBatchToday } from '../components/PayoutAtReceiving.jsx';
 
-const shortDate = (s) => String(s || '').slice(0, 10);
+// The EST day of a value. A DATE column arrives as 'YYYY-MM-DD' and is that day already; a
+// timestamp must be turned into the EST day (cutting its first 10 characters gives the UTC day).
+const shortDate = (s) => {
+  const v = String(s || '');
+  if (!v) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  try { return estDate(v); } catch { return ''; }   // a value that is not a date shows nothing, never a crash
+};
 
 // Everything a batch carries a tracking number in, as one list — the batch's own number
 // (single-box shipments, or whatever was typed at intake) plus one per box.
@@ -84,6 +93,9 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
   const [openBox, setOpenBox] = useState(null); // box id whose items are expanded
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [listError, setListError] = useState('');     // the two lists could not be read
+  const [detailError, setDetailError] = useState(''); // the batch in the address could not be read
+  const [searchError, setSearchError] = useState(''); // the search could not be run
   const [reopenId, setReopenId] = useState(null);
   // The SUBMITTED box being reopened for more pairs — "I submitted box 3, then found
   // two more pairs in it". Confirmed, it goes straight into scanning that box.
@@ -171,7 +183,8 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       if (seq !== listSeq.current) return;
       setOpen(o.batches || []);
       setRecent(r);
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+      setListError('');
+    } catch (err) { if (err.unauthorized) return onSignOut(); if (seq === listSeq.current) setListError(err.message || 'No answer from the server.'); }
   }
   // A batch that was merged away keeps its code (it is on printed labels) but holds
   // nothing. Landing on an empty page after scanning that code is the exact confusion the
@@ -207,10 +220,14 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     } finally { setReportBusy(''); }
   }
 
+  // Only the answer for the batch that is in the address NOW may be shown.
+  const wantId = useRef(null);
   async function loadDetail(id) {
-    setError('');
+    setError(''); setDetailError('');
+    wantId.current = Number(id);
     try {
       const d = await api.batchFull(id);
+      if (wantId.current !== Number(id)) return;
       const into = d.batch?.merged_into_batch_id;
       if (into && Number(into) !== Number(id)) {
         setMergedFrom(d.batch.batch_code);
@@ -219,7 +236,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       }
       setMergedFrom((f) => (selId && Number(selId) === Number(id) ? f : null));
       setDetail(d);
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    } catch (err) { if (err.unauthorized) return onSignOut(); if (wantId.current === Number(id)) setDetailError(err.message || 'No answer from the server.'); }
   }
 
   useEffect(() => { loadLists(); }, [page, from, to, supplier, po, audit]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -241,23 +258,29 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
   // page on screen would answer "no such batch" for a batch that exists.
   useEffect(() => {
     const query = q.trim();
-    if (!query) { setFound(null); setSearching(false); return undefined; }
+    if (!query) { setFound(null); setSearching(false); setSearchError(''); return undefined; }
     // Drop the previous answer the moment the query changes — otherwise the last
     // search's results sit under a different number while the new one is in flight,
     // which is the one thing this page must never do.
-    setFound(null);
+    setFound(null); setSearchError('');
     setSearching(true);
     // Typing "1Z999AA10123456784" is 20 renders; wait for the pause before asking.
     let current = true;   // a filter changed mid-flight: this answer is for the old one
     const t = setTimeout(() => {
       api.batchList({ kind: 'receiving', q: query, page, from, to, supplier, po, audit })
         .then((r) => { if (current) setFound(r); })
-        .catch((err) => { if (err.unauthorized) return onSignOut(); if (!current) return; setError(err.message); setFound({ batches: [], total: 0 }); })
+        .catch((err) => { if (err.unauthorized) return onSignOut(); if (!current) return; setSearchError(err.message || 'No answer from the server.'); })
         .finally(() => { if (current) setSearching(false); });
     }, 250);
     return () => { current = false; clearTimeout(t); };
   }, [q, page, from, to, supplier, po, audit]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setOpenBox(null); if (selId) loadDetail(selId); else { setDetail(null); setMergedFrom(null); } }, [selId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A different batch in the address: the one on screen goes at once, so its details and its
+  // buttons are never shown under another batch's address while the new one loads.
+  useEffect(() => {
+    setOpenBox(null);
+    setDetail((cur) => (cur && selId && Number(cur.batch?.id) === Number(selId) ? cur : null));
+    if (selId) loadDetail(selId); else { wantId.current = null; setDetailError(''); setMergedFrom(null); }
+  }, [selId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // LIVE (docs/context/live-updates.md). Another bench submitting a box, a batch being
   // audited or closed, a pair sold off it — the lists and the open batch re-read with the
@@ -392,6 +415,28 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
     finally { setBusy(false); }
   }
 
+  // ---- A batch is in the address but not on screen yet (loading, or it could not be read) ----
+  // `detail` must be THIS batch: after a merge redirect the address changes one render before
+  // the old batch is cleared, and it must not be drawn under the new address in between.
+  if (selId && !(detail && Number(detail.batch?.id) === Number(selId))) {
+    return (
+      <div className="app">
+        <TopBar title="Batch" onHome={onHome} onSignOut={onSignOut}
+          right={<button className="btn ghost sm" onClick={closeBatch}>← Batches</button>} />
+        <div className="card">
+          {detailError ? (
+            <p className="error" data-testid="batch-load-error">
+              This batch could not be loaded ({detailError}). {' '}
+              <button type="button" className="btn ghost sm" onClick={() => loadDetail(selId)}>Try again</button>{' '}
+              <button type="button" className="btn ghost sm" onClick={closeBatch}>← Batches</button>
+            </p>
+          ) : <p className="muted" data-testid="batch-loading">Loading the batch…</p>}
+        </div>
+        <PageGuide name="Batch" help={BATCHES_HELP} tour={batchesTour} helpKey={detailError ? 'batch_error' : 'batch_loading'} />
+      </div>
+    );
+  }
+
   // ---- Batch detail view ----
   if (selId && detail) {
     const b = detail.batch;
@@ -443,6 +488,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       <div className="app">
         <TopBar title="Batch" onHome={onHome} onSignOut={onSignOut}
           right={<button className="btn ghost sm" onClick={closeBatch}>← Batches</button>} />
+        {error && <div className="error mt" data-testid="batch-error" role="alert">{error}</div>}
         {mergedFrom && (
           <div className="card merge-note">
             <b>{mergedFrom}</b> was merged into this batch — its pairs are here.
@@ -549,7 +595,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
               {b.audited_at ? (
                 <div>
                   <b className="batch-report-h">Audited</b>
-                  <p className="muted sm">Signed off by <b>{b.audited_by || 'somebody'}</b> on {shortDate(b.audited_at)}{b.audit_note ? <> — “{b.audit_note}”</> : ''}.</p>
+                  <p className="muted sm">Signed off by <b>{b.audited_by || 'somebody'}</b> on {shortDate(b.audited_at)} (EST){b.audit_note ? <> — “{b.audit_note}”</> : ''}.</p>
                 </div>
               ) : (
                 <>
@@ -768,7 +814,6 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
           </div>
         )}
 
-        {error && <div className="error mt">{error}</div>}
         {sizeNotice && <div className="notice mt">{sizeNotice}</div>}
         {expNotice && <div className="notice mt">{expNotice}</div>}
         {ooNotice && <div className="notice mt" role="status">{ooNotice}</div>}
@@ -875,10 +920,11 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
             onClose={() => !auditBusy && setAuditing(null)}>
             <textarea className="batch-audit-note" rows={3} maxLength={2000} placeholder="What you checked it against, and anything short (optional)"
               value={auditing.note} onChange={(e) => setAuditing({ note: e.target.value })} />
+            {auditing.err && <div className="error" data-testid="audit-error">{auditing.err}</div>}
             <button className="btn primary" disabled={auditBusy} onClick={async () => {
               setAuditBusy(true); setError('');
               try { await api.batchAudit(Number(b.id), auditing.note); setAuditing(null); await loadDetail(Number(b.id)); }
-              catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+              catch (err) { if (err.unauthorized) return onSignOut(); setAuditing((x) => (x ? { ...x, err: err.message || 'The audit could not be signed off. Try again.' } : x)); }
               finally { setAuditBusy(false); }
             }}>{auditBusy ? 'Saving…' : 'Sign off the audit'}</button>
             <button className="btn ghost" disabled={auditBusy} onClick={() => setAuditing(null)}>Cancel</button>
@@ -892,6 +938,13 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
             <button className="btn ghost" onClick={() => setReopenId(null)}>Cancel</button>
           </Modal>
         )}
+        {/* The "?" guide (docs/context/page-guide.md). The dialogs explain themselves: no key. */}
+        <PageGuide name="Batch" help={BATCHES_HELP} tour={batchesTour} closeSignal={dialogUp ? 1 : 0}
+          helpKey={batchesHelpKey({ view: 'batch', error: !!error, readOnly, isOpen, merged: !!mergedFrom,
+            auditPending: b.manifest_received === false && !b.audited_at, canAudit,
+            auditHeldByOther: !!b.audit_taken_by && !b.audit_taken_mine,
+            unlinked: !b.po_id && oo?.source !== 'linked' && canLinkPo, trackingMatch: poMatches.length > 0,
+            boxes: boxes.length, pendingBoxes: boxes.filter((x) => x.status !== 'received').length, items: (detail.items || []).length })} />
       </div>
     );
   }
@@ -901,7 +954,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
   // here. Leaving it unfiltered would show a card full of batches the filter excludes,
   // directly above one that honours it.
   const inRange = (b) => {
-    const d = String(b.date_received || b.created_at || '').slice(0, 10);
+    const d = shortDate(b.date_received || b.created_at);   // the EST day, as the server filters the recent list
     if (from && (!d || d < from)) return false;
     if (to && (!d || d > to)) return false;
     if (supplier && String(b.supplier_name || '').trim() !== supplier) return false;
@@ -979,7 +1032,13 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
   return (
     <div className="app">
       <TopBar title="Batches" onHome={onHome} onSignOut={onSignOut} />
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="batch-error" role="alert">{error}</div>}
+      {listError && (
+        <div className="error mt" data-testid="batch-list-error">
+          {open == null ? 'The batches could not be loaded' : 'The batches could not be read again, so the lists below may be old'} ({listError}).{' '}
+          <button type="button" className="btn ghost sm" onClick={loadLists}>Try again</button>
+        </div>
+      )}
 
       <div className="card">
         <div className="po-ov-filters batch-filters">
@@ -1013,11 +1072,12 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
           </label>
           {filtering && <button className="btn sm ghost" onClick={clearFilters}>Clear filters</button>}
         </div>
+        {from && to && from > to && <p className="error" data-testid="batch-dates-backwards">“Received from” is later than “to”, so no batch can match. Change one of the two dates.</p>}
         <label className="batch-search"><span className="muted xs">Search</span>
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)}
             placeholder="Tracking number, batch code, SKU, PO or online order"
             aria-label="Search batches by tracking number, batch code, SKU, PO or online order" /></label>
-        <p className="muted sm">Searches every batch, not just the recent ones. Type a tracking number (the last few digits are enough), a batch code (B-101972), a SKU (HM6803-019), a PO (PO-100107) or an online order (OO-0012 or the store’s order number).</p>
+        <p className="muted sm">Searches every batch, not just the recent ones{filtering ? <> — <b>but only inside the filters set above</b></> : ''}. Type a tracking number (the last few digits are enough), a batch code (B-101972), a SKU (HM6803-019), a PO (PO-100107) or an online order (OO-0012 or the store’s order number).</p>
       </div>
 
       {searchingNow ? (
@@ -1025,9 +1085,12 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
           <h3 className="rows-title">
             Matches <span className="muted">({found?.total ?? hits.length}{searching && found == null ? '…' : ''})</span>
           </h3>
-          {!hits.length ? (
+          {searchError ? (
+            <p className="error" data-testid="batch-search-error">The search could not be run ({searchError}), so this does not mean there is no such batch. Change the search or type it again to retry.</p>
+          ) : !hits.length ? (
             searching ? <p className="muted">Searching…</p>
-              : <p className="muted">No batch matches that. Check the digits or the spelling — a SKU, PO or online order needs at least 3 characters.</p>
+              : page > 1 ? <p className="muted">Nothing on page {page} of the matches. <button className="btn ghost sm" onClick={() => setPageRaw('')}>Back to the first page</button></p>
+                : <p className="muted" data-testid="batch-no-match">No batch matches that{filtering ? ' with the filters above' : ''}. Check the digits or the spelling — a SKU, PO or online order needs at least 3 characters.</p>
           ) : (
             <>
               <div className="batch-nav-list">{hits.map((b) => row(b, { showKind: true }))}</div>
@@ -1042,8 +1105,8 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
 
       <div className="card">
         <h3 className="rows-title">Open batches {open != null && <span className="muted">({openList.length})</span>}</h3>
-        {open == null ? <p className="muted">Loading…</p>
-          : !openList.length ? <p className="muted">No open batches{readOnly ? '.' : <>. Start one from <b>Receive New</b>.</>}</p> : (
+        {open == null ? <p className="muted">{listError ? 'Not loaded.' : 'Loading…'}</p>
+          : !openList.length ? <p className="muted">{filtering ? 'No open batch matches the filters above.' : <>No open batches{readOnly ? '.' : <>. Start one from <b>Receive New</b>.</>}</>}</p> : (
             <>
               <div className="batch-nav-list">{openShown.map((b) => row(b))}</div>
               <Pager page={Math.min(openPage, openPages)} pageSize={OPEN_PAGE} total={openList.length}
@@ -1054,14 +1117,14 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
 
       <div className="card">
         <h3 className="rows-title">Recent batches</h3>
-        {recent == null ? <p className="muted">Loading…</p>
+        {recent == null ? <p className="muted">{listError ? 'Not loaded.' : 'Loading…'}</p>
           : !recentList.length ? (
             // An empty page past the end is NOT an empty list — the window count rides on
             // the rows, so there is nothing to count when you page off the end. Saying
             // "no batches" there would be a lie about the whole list.
             page > 1
               ? <p className="muted">Nothing on page {page}. <button className="btn ghost sm" onClick={() => setPageRaw('')}>Back to the first page</button></p>
-              : <p className="muted">No closed batches yet.</p>
+              : <p className="muted" data-testid="batch-recent-empty">{filtering ? 'No finished batch matches the filters above.' : 'No closed batches yet.'}</p>
           ) : (
             <>
               <div className="batch-nav-list">{recentList.map((b) => row(b))}</div>
@@ -1072,6 +1135,12 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       </div>
       </>
       )}
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Batches" help={BATCHES_HELP} tour={batchesTour}
+        helpKey={batchesHelpKey({ view: 'list', error: !!error, listError: !!listError, loaded: open != null && recent != null, readOnly,
+          searching: searchingNow, searchBusy: searching && found == null, searchError: !!searchError, hits: hits.length,
+          filtering, datesBackwards: !!(from && to && from > to), open: openList.length, recent: recentList.length,
+          auditPending: [...openList, ...recentList].some(auditPending), canAudit })} />
     </div>
   );
 }

@@ -9,7 +9,7 @@
 // money already happened. Nothing is touched in that case — a batch half-emptied
 // around its sold pairs would be worse than either outcome.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole } from '../_lib/util.js';
-import { deleteBatch, dbConfigured } from '../_lib/db.js';
+import { deleteBatch, dbConfigured, getBatchKind, PH_EXCLUDED_KINDS } from '../_lib/db.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -25,6 +25,16 @@ export default async function handler(req, res) {
   const batchId = Number(body.batchId);
   const reason = String(body.reason ?? '').trim().slice(0, 500);
   if (!Number.isInteger(batchId)) return send(res, 400, { ok: false, error: 'Which batch?' });
+  // A PH account never reaches an in-store, existing-stock or empty-box batch: the list and the
+  // batch page hide them, so an id typed into a request must not walk past that (CLAUDE.md).
+  if (user.role === 'ph_team') {
+    // If the kind cannot be read, nothing is done: a guard that lets a request through when its
+    // own check failed is no guard.
+    let kind;
+    try { kind = await getBatchKind(batchId); }
+    catch { return send(res, 500, { ok: false, error: 'That batch could not be checked. Nothing was changed. Try again.' }); }
+    if (kind && PH_EXCLUDED_KINDS.includes(kind)) return send(res, 404, { ok: false, error: 'That batch does not exist.' });
+  }
 
   try {
     const out = await deleteBatch(batchId, reason, user.name || user.username);

@@ -348,3 +348,96 @@ export function parsePageSize(v) {
   const n = Number(t);
   return n >= 1 ? n : null;
 }
+
+/* ───────── Entering the inventory in II BY HAND (docs/context/ii-export.md, 2026-12-29) ─────────
+ * II's bulk upload does not fill its meta fields, so the team types every shoe into II. The unit
+ * of work is a SHOE: one style code with all of its sizes. Shared by the page and the server
+ * (api/ii-export/entry.js), so both agree on which pairs are one shoe. */
+
+/** The Style ID a pair goes into II under: its first style code, as written, in capitals. */
+export function iiStyleId(row) {
+  const codes = skuCodes(row?.sku).map((c) => c.replace(/^-+|-+$/g, '')).filter(Boolean);
+  return (codes[0] || '').toUpperCase();
+}
+/** Which shoe a pair belongs to: its Style ID as letters and digits ("KI4559" = "KI-4559").
+ *  A pair with no style code is a shoe by itself ('#<id>'): nothing says it is another's. */
+export function iiShoeKey(row) {
+  return iiStyleId(row).replace(/[^A-Z0-9]/g, '') || `#${row?.id}`;
+}
+/** The size a price is asked and kept under: the size as it is on the pair. */
+export const iiPriceSize = (row) => String(row?.size ?? '').trim();
+
+const sizeOrder = (a, b) => {
+  const n = (l) => { const m = /\d+(?:\.\d+)?/.exec(l.ourSize || ''); return m ? Number(m[0]) : Infinity; };
+  return n(a) - n(b) || String(a.ourSize).localeCompare(String(b.ourSize));
+};
+/**
+ * Every pair → the ROWS of the hand-entry page. Shoes only (a size that is not a shoe size is
+ * left out, as in the file). A style code can have several rows, and they are never merged
+ * (owner, 2026-12-29: a person working on a row would overlook pairs added to it, and each
+ * piece of finished work has to stay traceable):
+ *   · 'working' — the pairs somebody TOOK (a claim's `ids`), still to enter;
+ *   · 'todo'    — pairs to enter that nobody has taken. Pairs that arrive while a row of the
+ *                 same shoe is being worked on, or after it was done, land HERE, on a new row.
+ *                 `waitFor` = who is entering that shoe right now (the row cannot be taken yet);
+ *   · 'done'    — one row per finished piece of work (`ii_entry_id`): who entered it and when.
+ * `alreadyIn` = how many pairs of the same style code are already in II.
+ * `claims` = [{ id, code, ids, username, name }]. Lines are one per size, in shoe order.
+ */
+export function iiEntryRows(rows, { claims = [], ...opts } = {}) {
+  const byCode = new Map((claims || []).map((c) => [c.code, c]));
+  const taken = new Map();
+  for (const c of claims || []) for (const id of c.ids || []) taken.set(String(id), c);
+  const groups = new Map();          // row key -> { code, state, rows, claim, entryId }
+  const put = (key, init, r) => { if (!groups.has(key)) groups.set(key, { ...init, rows: [] }); groups.get(key).rows.push(r); };
+  const marked = new Map();
+  for (const r of rows || []) {
+    if (!isShoeSize(r?.size, { gender: r?.gender, name: r?.name })) continue;
+    const code = iiShoeKey(r);
+    if (r.ii_entered_at) {
+      marked.set(code, (marked.get(code) || 0) + 1);
+      put(`d:${code}:${r.ii_entry_id ?? ''}`, { code, state: 'done', entryId: r.ii_entry_id ?? null }, r);
+    } else {
+      const c = taken.get(String(r.id));
+      if (c && c.code === code) put(`w:${c.id}`, { code, state: 'working', claim: c }, r);
+      else put(`t:${code}`, { code, state: 'todo' }, r);
+    }
+  }
+  const out = [];
+  for (const [key, g] of groups) {
+    const head = iiLine(g.rows.find((r) => r.name) || g.rows[0], opts);
+    const last = g.state === 'done' ? g.rows.reduce((a, r) => (!a || String(r.ii_entered_at) > String(a.ii_entered_at) ? r : a), null) : null;
+    const holder = byCode.get(g.code) || null;
+    out.push({
+      key, code: g.code, state: g.state, styleId: head.styleId, name: head.name, brand: head.brand,
+      image: (g.rows.find((r) => r.image_url) || {}).image_url || '',
+      pairs: g.rows.length, ids: g.rows.map((r) => r.id),
+      lines: iiLines(g.rows, { ...opts, mode: 'combined' }).sort(sizeOrder),
+      claim: g.claim || null, entryId: g.entryId ?? null,
+      waitFor: g.state === 'todo' && holder ? holder : null,
+      enteredAt: last?.ii_entered_at || null, enteredBy: last?.ii_entered_by || '',
+      alreadyIn: g.state === 'done' ? 0 : marked.get(g.code) || 0,
+    });
+  }
+  // By style code (a shoe with no style code goes last: it cannot be entered until it has one),
+  // then the rows of one shoe in the order they were worked: done (oldest first), working, to do.
+  const rank = { done: 0, working: 1, todo: 2 };
+  return out.sort((a, b) => (a.styleId ? 0 : 1) - (b.styleId ? 0 : 1) || String(a.styleId).localeCompare(String(b.styleId)) || String(a.code).localeCompare(String(b.code))
+    || rank[a.state] - rank[b.state] || String(a.enteredAt || '').localeCompare(String(b.enteredAt || '')));
+}
+
+/** One line of a row's History, as a complete sentence. */
+export function iiHistoryLine(e) {
+  const who = e?.user_name || e?.username || 'Someone';
+  const n = Number(e?.pairs) || 0; const pairs = `${n} pair${n === 1 ? '' : 's'}`;
+  const tail = e?.note ? ` ${e.note}` : '';
+  switch (e?.action) {
+    case 'taken': return `${who} took this row to enter it in II (${pairs}).${tail}`;
+    case 'done': return `${who} marked ${pairs} as entered in II.${tail}`;
+    case 'given_back': return `${who} gave the row back without entering it (${pairs}).${tail}`;
+    case 'released': return `${who} released the row so someone else can take it (${pairs}).${tail}`;
+    case 'ran_out': return `The hold of ${who} ran out, because their page did not report in for 10 minutes, so the row was free again (${pairs}).${tail}`;
+    case 'unmarked': return `${who} put ${pairs} back on To do: not entered in II after all.${tail}`;
+    default: return `${who}: ${e?.action || 'a change'}.${tail}`;
+  }
+}

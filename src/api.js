@@ -262,6 +262,10 @@ export const api = {
   iiExport: () => get('/api/ii-export'),
   iiExportPrice: (skus) => post('/api/ii-export/price', { skus }),
   iiExportRows: (vins) => post('/api/ii-export/rows', { vins }),
+  iiEntry: (device) => get(`/api/ii-export/entry?device=${encodeURIComponent(device || '')}`),
+  iiEntryLight: (since) => get(`/api/ii-export/entry?light=1${since ? `&since=${encodeURIComponent(since)}` : ''}`),
+  iiEntryHistory: (code) => get(`/api/ii-export/entry?history=${encodeURIComponent(code)}`),
+  iiEntryAct: (action, code, extra = {}) => post('/api/ii-export/entry', { action, code, ...extra }),
   markDelivered: (number, on, note) => post('/api/undelivered/mark', { number, on, note }),
   unmarkDelivered: (number) => post('/api/undelivered/mark', { number, undo: true }),
   // Pull the latest from 17TRACK for every number with no movement for `stalledDays`.

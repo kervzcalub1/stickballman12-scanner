@@ -16626,7 +16626,8 @@ export async function listIiExportItems({ vins = null } = {}) {
   const [rows, costs] = await Promise.all([
     rawQuery(`
       SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
-             i.created_at, i.location_code, i.inbound_site, i.recount_site, b.date_received, b.kind
+             i.created_at, i.location_code, i.inbound_site, i.recount_site, b.date_received, b.kind,
+             i.image_url, i.ii_entered_at, i.ii_entered_by, i.ii_entered_price, i.ii_entry_id
         FROM items i
         LEFT JOIN batches b ON b.id = i.batch_id
        WHERE i.with_box = true
@@ -16669,6 +16670,157 @@ export async function listIiExportItems({ vins = null } = {}) {
       return { ...r, upc_cost: u ? byUpc.get(u) ?? null : null, size_cost: best ? best.cost : null };
     }),
   };
+}
+
+// ── II Export: entering the inventory in II by hand (docs/context/ii-export.md) ─────────
+// A ROW is taken by one person (ii_entry_claims: the style code + the pairs that were on the row
+// at that moment) and its pairs are MARKED when typed into II (items.ii_entered_*, ii_entry_id).
+// Everything that happens to a row is written to ii_entry_log (its History). The handler
+// (api/ii-export/entry.js) decides which pairs are a shoe; these keep the claim, the mark, the log.
+export const II_CLAIM_MINUTES = 10;
+const II_CLAIM_COLS = `id, code, holder, username, user_name, item_ids, claimed_at, heartbeat_at, prices, priced_at`;
+const II_CLAIM_LIVE = `heartbeat_at > now() - interval '${II_CLAIM_MINUTES} minutes'`;
+const iiLog = (c, { code, entryId = null, action, username = null, userName = null, pairs = null, note = null }) => c.query(
+  `INSERT INTO ii_entry_log (code, entry_id, action, username, user_name, pairs, note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+  [code, entryId, action, username, userName, pairs, note]);
+
+/** Every claim somebody is still keeping alive. */
+export async function iiEntryClaims() {
+  return rawQuery(`SELECT ${II_CLAIM_COLS} FROM ii_entry_claims WHERE ${II_CLAIM_LIVE} ORDER BY claimed_at`);
+}
+/** Pairs marked as entered since `since` (ISO) - what another person finished meanwhile. */
+export async function iiEntryMarksSince(since) {
+  return rawQuery(`SELECT id, ii_entered_at, ii_entered_by, ii_entered_price, ii_entry_id FROM items WHERE ii_entered_at > $1::timestamptz`, [since]);
+}
+/**
+ * Pairs marked as entered, WHATEVER became of them since (sold, shipped, held, no box …), in the
+ * shape of listIiExportItems' rows. A done row is a record of work: it must not shrink or vanish
+ * because its pairs sold after the relist. (A pair removed to the Deleted archive is gone from
+ * here too; the History still has the count.)
+ */
+export async function iiEntryMarkedItems() {
+  return rawQuery(`
+    SELECT i.id, i.vin, i.name, i.sku, i.size, i.upc, i.status, i.global_indicator, i.cost, i.gender,
+           i.created_at, i.location_code, i.inbound_site, i.recount_site, b.date_received, b.kind,
+           i.image_url, i.ii_entered_at, i.ii_entered_by, i.ii_entered_price, i.ii_entry_id
+      FROM items i LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.ii_entered_at IS NOT NULL`);
+}
+/** A style code's History, oldest first. */
+export async function iiEntryHistory(code) {
+  return rawQuery(`SELECT id, entry_id, action, user_name, username, pairs, note, created_at FROM ii_entry_log WHERE code = $1 ORDER BY id`, [code]);
+}
+/**
+ * Take a row: the style code + `itemIds` (the pairs on the row now).
+ * -> { claim } | { heldBy: claim } (someone is entering this shoe) | { mineOther: claim }
+ * (this person is still on another row: one at a time). Taking the row you already hold
+ * returns it unchanged. Claims nobody kept alive are removed first (logged "ran_out").
+ */
+export async function iiEntryTake({ code, holder, username, userName, itemIds, note = null }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const dead = await client.query(`DELETE FROM ii_entry_claims WHERE NOT (${II_CLAIM_LIVE}) RETURNING id, code, username, user_name, cardinality(item_ids) AS n`);
+    for (const d of dead.rows) await iiLog(client, { code: d.code, entryId: d.id, action: 'ran_out', username: d.username, userName: d.user_name, pairs: d.n });
+    const mine = (await client.query(`SELECT ${II_CLAIM_COLS} FROM ii_entry_claims WHERE holder = $1 FOR UPDATE`, [holder])).rows[0];
+    if (mine && mine.code !== code) { await client.query('COMMIT'); return { mineOther: mine }; }
+    if (mine) {
+      const kept = (await client.query(`UPDATE ii_entry_claims SET heartbeat_at = now() WHERE code = $1 RETURNING ${II_CLAIM_COLS}`, [code])).rows[0];
+      await client.query('COMMIT');
+      return { claim: kept };
+    }
+    const made = (await client.query(
+      `INSERT INTO ii_entry_claims (code, holder, username, user_name, item_ids) VALUES ($1, $5, $2, $3, $4::bigint[]) ON CONFLICT DO NOTHING RETURNING ${II_CLAIM_COLS}`,
+      [code, username, userName || null, itemIds, holder])).rows[0];
+    if (made) {
+      await iiLog(client, { code, entryId: made.id, action: 'taken', username, userName, pairs: itemIds.length, note });
+      await client.query('COMMIT');
+      return { claim: made };
+    }
+    const other = (await client.query(`SELECT ${II_CLAIM_COLS} FROM ii_entry_claims WHERE code = $1`, [code])).rows[0];
+    await client.query('COMMIT');
+    return other ? { heldBy: other } : { retry: true };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    if (e.code === '23505') return { retry: true };        // two takes by one person at the same instant
+    throw e;
+  } finally { client.release(); }
+}
+/** The claim this person holds, kept alive. null = they hold none (it ran out, or was released). */
+export async function iiEntryBeat(holder) {
+  const rows = await rawQuery(`UPDATE ii_entry_claims SET heartbeat_at = now() WHERE holder = $1 AND ${II_CLAIM_LIVE} RETURNING ${II_CLAIM_COLS}`, [holder]);
+  return rows[0] || null;
+}
+/** Today's prices, kept on the claim so a refresh shows the same numbers. */
+// By the claim's own number: prices asked for one claim never land on a later claim of the same shoe.
+export async function iiEntrySetPrices(claimId, holder, prices) {
+  const rows = await rawQuery(
+    `UPDATE ii_entry_claims SET prices = $3::jsonb, priced_at = now(), heartbeat_at = now() WHERE id = $1 AND holder = $2 AND ${II_CLAIM_LIVE} RETURNING ${II_CLAIM_COLS}`,
+    [claimId, holder, JSON.stringify(prices || {})]);
+  return rows[0] || null;
+}
+/** Give a row back, nothing marked. `holder` null = whoever holds it (an admin frees it) - then `claimId`
+ *  says WHICH hold the admin saw, so a newer hold on the same shoe is never the one released. `by` = who did. */
+export async function iiEntryRelease(code, holder = null, by = {}, claimId = null) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const gone = (await client.query(`DELETE FROM ii_entry_claims WHERE code = $1 AND ($2::text IS NULL OR holder = $2) AND ($3::bigint IS NULL OR id = $3) RETURNING id, holder, username, user_name, cardinality(item_ids) AS n`, [code, holder, claimId])).rows[0];
+    if (gone) {
+      const self = gone.holder === by.holder;
+      await iiLog(client, { code, entryId: gone.id, action: self ? 'given_back' : 'released', username: by.username, userName: by.userName, pairs: gone.n,
+        note: self ? null : `It was held by ${gone.user_name || gone.username}.` });
+    }
+    await client.query('COMMIT');
+    return !!gone;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+/**
+ * Mark pairs as typed into II and give the row back, in one transaction. Only the person who
+ * holds the row can, and only pairs OF that row (the claim's item_ids). `marks` = [{ id, price }].
+ * A pair already marked keeps its first mark. -> { marked, entryId } | null when not held.
+ */
+export async function iiEntryDone({ claimId, code, holder, username, userName, marks, note = null }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    // THIS claim (by its number), this holder, and still alive: a hold that ran out marks nothing.
+    const held = (await client.query(`SELECT id, item_ids FROM ii_entry_claims WHERE id = $1 AND code = $2 AND holder = $3 AND ${II_CLAIM_LIVE} FOR UPDATE`, [claimId, code, holder])).rows[0];
+    if (!held) { await client.query('ROLLBACK'); return null; }
+    const up = await client.query(`
+      UPDATE items i SET ii_entered_at = now(), ii_entered_by = $1, ii_entered_price = m.price, ii_entry_id = $4
+        FROM (SELECT * FROM unnest($2::bigint[], $3::numeric[]) AS t(id, price)) m
+       WHERE i.id = m.id AND i.ii_entered_at IS NULL AND i.id = ANY($5::bigint[])
+      RETURNING i.id`, [userName || username, marks.map((m) => m.id), marks.map((m) => (m.price > 0 ? m.price : null)), held.id, held.item_ids]);
+    await client.query(`DELETE FROM ii_entry_claims WHERE id = $1`, [held.id]);
+    const left = held.item_ids.length - up.rowCount;
+    await iiLog(client, { code, entryId: held.id, action: 'done', username, userName, pairs: up.rowCount,
+      note: [note, left > 0 ? `${left} pair${left === 1 ? '' : 's'} of the row ${left === 1 ? 'was' : 'were'} not entered and went back to To do.` : ''].filter(Boolean).join(' ') || null });
+    await client.query('COMMIT');
+    return { marked: up.rowCount, entryId: Number(held.id) };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+/** Take the mark off the pairs of one done row (it goes back to "To do"), and say who did. */
+export async function iiEntryUnmark({ code, entryId, ids, username, userName }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const up = await client.query(
+      `UPDATE items SET ii_entered_at = NULL, ii_entered_by = NULL, ii_entered_price = NULL, ii_entry_id = NULL
+        WHERE id = ANY($1::bigint[]) AND ii_entered_at IS NOT NULL AND ii_entry_id IS NOT DISTINCT FROM $2 RETURNING id`, [ids, entryId]);
+    if (up.rowCount) await iiLog(client, { code, entryId, action: 'unmarked', username, userName, pairs: up.rowCount });
+    await client.query('COMMIT');
+    return up.rowCount;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
 }
 
 /**

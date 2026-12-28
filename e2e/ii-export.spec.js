@@ -303,7 +303,7 @@ test('the page: 1,000 rows a page by default, one row per style code + size, and
     return route.fulfill({ json: { ok: true, configured: true, prices: skus.flatMap((x) => x.sizes.map((size) => ({ sku: x.sku, size, value: 200, basis: 'with_you' }))) } });
   });
   await loginAs(page, 'admin');
-  await page.goto('/ii-export');
+  await page.goto('/ii-export?tab=csv');
   const counts = page.locator('.iix-counts');
   await expect(counts).toContainText('2530 pairs · 2300 rows');
   await expect(counts).toContainText('1 with no price');
@@ -444,7 +444,7 @@ test('the warehouse has no II Export: no card, and the address itself opens Home
   await page.goto('/');
   await expect(page.getByText('Inventory', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('II Export')).toHaveCount(0);
-  await page.goto('/ii-export');
+  await page.goto('/ii-export?tab=csv');
   await expect(page.getByText('Receive New')).toBeVisible();                       // Home, not the export page
   await expect(page.locator('.iix-page')).toHaveCount(0);
   expect(asked).toBe(0);

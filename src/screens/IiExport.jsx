@@ -12,6 +12,8 @@ import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive, useInboundSites } from '../hooks.js';
+import { isAdminRole } from '../lib/constants.js';
+import { IiEntry } from './IiEntry.jsx';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
@@ -34,7 +36,23 @@ const shows = (l, show) => {
 // that has no location on record (stock from before locations were recorded).
 const linePlaces = (l) => [...(l.sites || []).map(inboundSiteLabel), ...(l.shelvesOnly || (l.sites?.length ? [] : l.locations) || [])];
 
-export function IiExport({ onHome, onSignOut }) {
+// The page: "Enter in II by hand" (IiEntry.jsx - the PH team and admins) and, for admins, the CSV
+// file below (`?tab=csv`). II's bulk upload does not fill its meta fields, so the relist after
+// the recount is typed in by hand; the file is kept for what II can still take from it.
+export function IiExport(props) {
+  const [tab, setTab] = useQueryParam('tab', 'entry');
+  const admin = isAdminRole(props.user?.role);
+  const csv = admin && tab === 'csv';
+  const tabs = admin ? (
+    <div className="seg iie-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={!csv} className={`seg-btn${csv ? '' : ' on'}`} onClick={() => setTab('entry')}>Enter in II by hand</button>
+      <button type="button" role="tab" aria-selected={csv} className={`seg-btn${csv ? ' on' : ''}`} onClick={() => setTab('csv')}>CSV file</button>
+    </div>
+  ) : null;
+  return csv ? <IiExportCsv {...props} tabs={tabs} /> : <IiEntry {...props} tabs={tabs} />;
+}
+
+function IiExportCsv({ onHome, onSignOut, tabs = null }) {
   useInboundSites();   // the saved location names
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -214,6 +232,7 @@ export function IiExport({ onHome, onSignOut }) {
   return (
     <div className="app iix-page">
       <TopBar title="II Export" onHome={onHome} onSignOut={onSignOut} />
+      {tabs}
       <div className="card">
         <p className="muted sm">
           Every pair we hold that can be sold, as a file in <b>Intelligent Inventory’s</b> own layout, for a bulk upload.

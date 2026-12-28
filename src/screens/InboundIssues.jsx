@@ -28,6 +28,8 @@ import { evidenceCount, EVIDENCE_KEYS, EVIDENCE_LABEL } from '../lib/receivingEv
 import { TrackingLink } from '../components/TrackingLink.jsx';
 import { OrderEmail, OrderSearchDialog } from '../components/IssueOrderSearch.jsx';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { INBOUND_ISSUES_HELP, inboundIssuesHelpKey, inboundIssuesTour } from '../lib/help/inboundIssues.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
@@ -55,7 +57,11 @@ const EVENT_WORDS = {
   not_sellable: 'Marked NOT sellable', sellable_again: 'Marked sellable again',
 };
 
-function copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); }
+// True only when the text really is on the clipboard (no clipboard on plain http, or the
+// browser refused): the green "Copied" line must never be said about nothing.
+async function copy(text) {
+  try { if (!navigator.clipboard?.writeText) return false; await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
 
 // What a refund claim needs, in the order you'd type it into an email to the supplier.
 function claimText(r) {
@@ -307,7 +313,11 @@ function Case({ row, canWork, me, assignees, onChanged, onOpenPhoto, onError, se
         {canWork && !row.order_lookup && <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('order')}>📧 Find order email…</button>}
         <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => setAsk('note')}>Note…</button>
         {!resolved && <button type="button" className="btn sm ghost" onClick={() => setAsk('photos')}>＋ Photos</button>}
-        <button type="button" className="btn sm ghost" onClick={() => { copy(claimText(row)); setNote(`Copied #${row.id}’s details — paste them into the message to the supplier.`); }}>Copy for supplier</button>
+        <button type="button" className="btn sm ghost" onClick={async () => {
+          onError('');
+          if (await copy(claimText(row))) setNote(`Copied #${row.id}’s details — paste them into the message to the supplier.`);
+          else { setNote(''); onError(`#${row.id}’s details were NOT copied: this browser did not allow it. Nothing is on the clipboard. Open the page in Chrome at its https address and press “Copy for supplier” again, or use “⬇ CSV”.`); }
+        }}>Copy for supplier</button>
         <button type="button" className="btn sm ghost" onClick={() => onToggleTrail(row.id)}>{trailOpen ? 'Hide history' : 'History'}</button>
       </div>
       {trailOpen && <Trail id={row.id} key={row.updated_at} />}
@@ -549,7 +559,7 @@ function ReportModal({ onClose, onDone, onSignOut }) {
     <div className="modal-overlay" onClick={() => (busy ? null : onClose())}>
       <form className="modal form-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h3 className="modal-title">Report a problem</h3>
-        <p className="modal-msg">Found after receiving? File it here — the PH team gets it on Telegram, same as one recorded at receiving.</p>
+        <p className="modal-msg">Found after receiving? File it here. It becomes a case on the PH team’s New tab, same as one recorded at receiving, and the PH people with Telegram alerts on are told there.</p>
         <div className="seg sm" role="tablist" aria-label="About">
           <button type="button" role="tab" aria-selected={scope === 'pair'} className={`seg-btn ${scope === 'pair' ? 'on' : ''}`} onClick={() => setScope('pair')}>One pair</button>
           <button type="button" role="tab" aria-selected={scope === 'shipment'} className={`seg-btn ${scope === 'shipment' ? 'on' : ''}`} onClick={() => setScope('shipment')}>The delivery</button>
@@ -802,7 +812,7 @@ export function InboundIssues({ onHome, onSignOut }) {
           {canWork
             ? <> <b>Take it</b>, contact the supplier or the store (<b>Copy for supplier</b> has the supplier, PO, tracking #, pair, cost and photos), mark it <b>Waiting on supplier</b> while they answer, ask the warehouse for anything physical, then <b>Resolve</b> it with what happened.</>
             : <> the PH team takes it and sorts it out with the supplier or the store. Record problems on the receiving Issues step (or <b>Report a problem</b> here), keep the box aside with its case number, and do the jobs on <b>Warehouse to-do</b>. The paper in the parcel does not match the box? <b>Report a manifest discrepancy</b>, with the photos.</>}
-          {' '}A flagged pair is held off listing until its case is resolved.
+          {' '}A flagged pair is held off listing while its case is open. A pair marked <b>Not sellable</b> stays off listing after that too. Reopening a case does not hold its pair again.
         </p>
         <div className="ii-report">
           <button type="button" className="btn primary" onClick={() => { setNote(''); setReporting(true); }}>+ Report a problem</button>
@@ -845,14 +855,17 @@ export function InboundIssues({ onHome, onSignOut }) {
           <button type="button" className="btn sm" disabled={!rows.length} onClick={downloadCsv}>⬇ CSV</button>
         </div>
         {focus && <div className="ii-focus muted sm">Showing case #{focus}. <button type="button" className="btn xs ghost" onClick={() => { setFocus(''); setFocusRow(null); }}>Show all</button></div>}
-        {error && <div className="error mt mr-msg">{error}</div>}
-        {claimErr && <div className="error mt mr-msg" role="alert">{claimErr}</div>}
-        {note && <div className="ok mt mr-msg" role="status">{note}</div>}
+        {error && <div className="error mt mr-msg" data-testid="ii-error">{error}</div>}
+        {claimErr && <div className="error mt mr-msg" role="alert" data-testid="ii-claim-error">{claimErr}</div>}
+        {note && <div className="ok mt mr-msg" role="status" data-testid="ii-note">{note}</div>}
       </div>
 
       <div className="ii-list">
-        {!data ? <div className="card"><p className="muted">Loading…</p></div> : !rows.length ? (
-          <div className="card"><p className="muted">{focus && focusMissing === String(focus) ? `Case #${focus} is not shown. Use “Show all” above for the list.`
+        {/* A read that failed is not "Loading…" for ever: it says so, with a way to read again. */}
+        {!data ? <div className="card">{error
+          ? <p className="muted" data-testid="ii-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); load(); }}>↻ Try again</button></p>
+          : <p className="muted" data-testid="ii-loading">Loading…</p>}</div> : !rows.length ? (
+          <div className="card"><p className="muted" data-testid="ii-empty">{focus && focusMissing === String(focus) ? `Case #${focus} is not shown. Use “Show all” above for the list.`
             : focus ? `Opening case #${focus}…`
             : supOn && !q.trim() ? `No cases for ${supOn} on this tab.`
             : q.trim() ? 'Nothing matches the search.'
@@ -888,16 +901,22 @@ export function InboundIssues({ onHome, onSignOut }) {
       )}
       {reporting && (
         <ReportModal onClose={() => setReporting(false)} onSignOut={onSignOut}
-          onDone={(row) => { setReporting(false); setNote(row ? `Reported as case #${row.id} — the PH team has been told.` : 'Reported.'); load(); }} />
+          onDone={(row) => { setReporting(false); setNote(row ? `Reported as case #${row.id}. It is on the PH team’s New tab now, and the PH people with Telegram alerts on are told there.` : 'Reported.'); load(); }} />
       )}
       {newOpen === '1' && (
         <ManifestReportModal onClose={() => setNewOpen('')} onSignOut={onSignOut}
           onDone={(row) => {
             setNewOpen('');
-            setNote(row ? `Sent as #${row.id}. The PH team has been told on Telegram. Keep the parcel and its paper together, aside, marked #${row.id}.` : 'Sent.');
+            setNote(row ? `Sent as #${row.id}. It is on the PH team’s New tab now, and the PH people with Telegram alerts on are told there. Keep the parcel and its paper together, aside, marked #${row.id}.` : 'Sent.');
             setView('open'); load();
           }} />
       )}
+      {/* The "?" guide (docs/context/page-guide.md). A dialog of the page closes it. */}
+      <PageGuide name="Inbound Issues" help={INBOUND_ISSUES_HELP} tour={inboundIssuesTour} fallback="wh"
+        closeSignal={(dialog ? dialog.n : 0) + (reporting ? 100000 : 0) + (newOpen === '1' ? 200000 : 0) + (big ? 400000 : 0)}
+        helpKey={inboundIssuesHelpKey({ loaded: !!data, error: !!error, claimErr: !!claimErr, focus: !!focus, focusMissing: !!focus && focusMissing === String(focus),
+          rows: rows.length, q: !!q.trim(), sup: !!supOn, view, canWork, capped: (data?.rows || []).length >= 1500,
+          urgent: rows.some((r) => r.status === 'open' && isManifestCase(r)), late: rows.some((r) => ageFlags(r).length > 0) })} />
     </div>
   );
 }

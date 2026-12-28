@@ -364,3 +364,15 @@ Everything else here (take, waiting, resolve, daily summary) applies. `docs/cont
 - No backfill: issues recorded before 2026-10-24 stay plain records on their batches.
 - No return-label upload (paste the label link / tracking in the warehouse task or a note).
 - No courier-claim path (damaged in transit vs supplier's fault) — use the outcome note.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`) found and fixed:
+- **Copy for supplier said "Copied" when nothing was copied** (no clipboard on plain http, or
+  the browser refused). `copy()` now answers true / false; a refusal is a red line that says
+  nothing is on the clipboard.
+- **A read that failed showed "Loading…" for ever** → "The list was not loaded. ↻ Try again".
+- **Words that promised more than the code does:** the report dialogs and their green notes no
+  longer say the PH team "has been told on Telegram" (alerts can be off or fail) — they say the
+  case is on PH's New tab and that PH people with Telegram alerts on are told there. The lede
+  now says a flagged pair is held *while its case is open*, that a Not sellable pair stays off
+  listing after that, and that reopening does not hold the pair again.

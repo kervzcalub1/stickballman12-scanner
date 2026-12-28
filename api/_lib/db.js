@@ -2908,8 +2908,15 @@ export async function listRescaleRequests(status = 'open', from = null, to = nul
 const sizeNorm = (s) => String(s || '').toUpperCase().replace(/\s+/g, '');
 export async function resolveAuditScan({ requestId, code, catalogue = null }) {
   const sql = db();
-  const [reqRow] = await sql`SELECT id, sku, sku_all, name FROM rescale_requests WHERE id = ${requestId}`;
-  if (!reqRow) return { error: 'That request no longer exists.' };
+  const [reqRow] = await sql`SELECT id, sku, sku_all, name, status FROM rescale_requests WHERE id = ${requestId}`;
+  if (!reqRow) return { error: 'That request no longer exists.', gone: true };
+  // Only an OPEN request is counted (page-guide QA, 2026-12-28). PH may cancel it, or somebody
+  // else may submit its count, while this panel is open: every scan after that would be counted
+  // on the screen and then refused at Submit. Said at the next scan instead.
+  if (reqRow.status !== 'open') {
+    return { gone: true, error: reqRow.status === 'cancelled' ? 'PH cancelled this request while you were counting. There is nothing to count any more.'
+      : 'This request was already counted by somebody else. Your count is not needed.' };
+  }
   // Both columns: `sku` is what the warehouse was asked to count, `sku_all` the full
   // dual code a re-released shoe carries. Either spelling on the pair is a match.
   const want = new Set([...rcCodes(reqRow.sku_all || ''), ...rcCodes(reqRow.sku || '')]
@@ -3604,7 +3611,9 @@ export async function listItemsAtLocation(locationId) {
 export async function updateRescaleRequestListing(id, listing, by, baseListedAt = undefined) {
   // Optimistic concurrency: refuse if someone saved a newer listing since the
   // client loaded it (was a blind full-array overwrite → silent clobber).
-  const cur = await db()`SELECT status, listed_at FROM rescale_requests WHERE id = ${id}`;
+  // `stamp` is listed_at as TEXT (microseconds kept): the UPDATE below saves only onto the very
+  // row version that was checked here, so two saves that both pass the check cannot both land.
+  const cur = await db()`SELECT status, listed_at, listed_at::text AS stamp FROM rescale_requests WHERE id = ${id}`;
   if (!cur.length || cur[0].status !== 'audited') return null; // not found / not audited yet
   if (baseListedAt !== undefined) {
     const curMs = cur[0].listed_at ? new Date(cur[0].listed_at).getTime() : 0;
@@ -3618,11 +3627,17 @@ export async function updateRescaleRequestListing(id, listing, by, baseListedAt 
   const rows = await db()`
     UPDATE rescale_requests
     SET listing = ${JSON.stringify(listing || [])}::jsonb, listed_by = ${by || null}, listed_at = now()
-    WHERE id = ${id} AND status = 'audited'
+    WHERE id = ${id} AND status = 'audited' AND listed_at::text IS NOT DISTINCT FROM ${cur[0].stamp}
     RETURNING id, sku, name, sizes, actual_sizes, audit_note, price, reason, note, status,
               listing, listed_by, listed_at, requested_by, resolved_by, resolved_at, created_at
   `;
-  return rows[0] || null;
+  if (!rows.length) {
+    // Somebody saved (or closed) between the check and the write.
+    const e = new Error('This listing was just updated by someone else. Reload and re-apply your changes.');
+    e.conflict = true;
+    throw e;
+  }
+  return rows[0];
 }
 
 // "Box found": a no-box unit gets a box → becomes sellable. Sets with_box=true +

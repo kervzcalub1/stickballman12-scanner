@@ -42,7 +42,7 @@ export default async function handler(req, res) {
     const r = await resolveAuditScan({ requestId: id, code, catalogue });
     // A scan that resolves to nothing is a 409, not a 500: it is an answer about the
     // shoe in somebody's hand, and the screen has to say what to do about it.
-    if (r.error) return send(res, 409, { ok: false, error: r.error });
+    if (r.error) return send(res, 409, { ok: false, error: r.error, gone: r.gone || undefined });
     return send(res, 200, { ok: true, ...r });
   } catch (e) {
     console.error('[rescale-requests/audit-scan]', e.message);

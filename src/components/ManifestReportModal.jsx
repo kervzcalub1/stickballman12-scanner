@@ -97,7 +97,7 @@ export function ManifestReportModal({ onClose, onDone, onSignOut }) {
     <div className="modal-overlay" onClick={() => (busy ? null : onClose())}>
       <form className="modal form-modal mr-form" role="dialog" aria-modal="true" aria-label="Report a manifest discrepancy" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h3 className="modal-title">Report a manifest discrepancy</h3>
-        <p className="modal-msg">The paper in the parcel says one thing and the box holds another. The PH team is told on Telegram the moment you send this. Keep the parcel and its paper together, aside.</p>
+        <p className="modal-msg">The paper in the parcel says one thing and the box holds another. It becomes an urgent case on the PH team’s New tab the moment you send this, and the PH people with Telegram alerts on are told there. Keep the parcel and its paper together, aside.</p>
 
         <div className="seg sm" role="tablist" aria-label="Where it is from">
           {ORIGINS.map(([k, l]) => (

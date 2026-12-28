@@ -129,3 +129,18 @@ Tests: `e2e/page-guide-stock-sold.spec.js`.
 
 A batch tied to no order has no key of its own (most batches are like that); the "link" tour
 step covers it. Tests: `e2e/page-guide-batches.spec.js`.
+
+## Rescale Requests and Inbound Issues (2026-12-28 EST)
+| Page | File | Keys |
+|---|---|---|
+| Rescale Requests (list + PH's "Request Rescale" form) | `src/lib/help/rescaleRequests.js` | form: form · form_error · form_done — a count: audit_camera · audit_error · audit_scan_refused · audit_scan · audit_type — PH: editing · cancelling — list: load_error · loading · error · empty · plan_unsaved · capped · to_count · counted · ph_plan · ph_open · ready |
+| Inbound Issues | `src/lib/help/inboundIssues.js` | one_missing · load_error · loading · not_done · error · one · one_opening · empty_search · empty_supplier · empty_new · empty_mine · empty_jobs · empty · capped — PH / admin: urgent · take · late · working · waiting · jobs_ph · resolved · all — warehouse: wh_jobs · resolved · wh |
+
+Rescale Requests is a scanning page while a count is open in Scanning mode (`onScanWhileOpen`
+only then). The form mounts its own `PageGuide`. Inbound Issues has two readers: `canWork`
+(PH / admin) and the warehouse, and the warehouse never gets a text about Take it / Resolve.
+Its dialogs have no key (`closeSignal`). Tour hooks to keep: `data-guide="audit-start"`,
+`"ph-actions"`, `"status-tabs"`, `.rc-audit-warns`, and the `rc-*` / `ii-*` test ids.
+Tests: `e2e/page-guide-rescale-issues.spec.js` (it also checks that the Inbound Issues guide
+quotes every label in `STATUSES` and `AGE_FLAGS`). What the QA found is in `rescale.md` and
+`inbound-issues.md` ("Page-guide QA").

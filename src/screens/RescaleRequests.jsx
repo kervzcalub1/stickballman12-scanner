@@ -15,11 +15,28 @@ import { PH_FLAGS, calcFinalPrice } from '../lib/ph.js';
 import { normalizeSize } from '../lib/codes.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { NudgeButton } from '../components/NudgeButton.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { RESCALE_REQ_HELP, rescaleReqHelpKey, rescaleReqTour } from '../lib/help/rescaleRequests.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
 // Monotonic key source for this screen's React lists (unique among siblings).
 let cartKey = 1;
+
+// One size on two rows is ONE size (page-guide QA, 2026-12-28): the rows are added together
+// before anything is sent, so the Reported / Actual grid never shows one row's number under a
+// total that counts both. Sizes are matched the way the rest of the app spells them.
+const sizeKeyOf = (v) => normalizeSize(v) || String(v ?? '').trim().toUpperCase();
+function mergeSizes(rows) {
+  const out = new Map();
+  for (const r of rows) {
+    const k = sizeKeyOf(r.size);
+    const cur = out.get(k);
+    if (cur) out.set(k, { ...cur, qty: cur.qty + r.qty, ...(cur.vins || r.vins ? { vins: [...(cur.vins || []), ...(r.vins || [])] } : {}) });
+    else out.set(k, r);
+  }
+  return [...out.values()];
+}
 
 // PH form: flag a SKU (sizes/qty, current price, reason) for the warehouse to
 // recount / rescan. Lands in the warehouse Rescale Requests inbox.
@@ -39,6 +56,9 @@ function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
   const [done, setDone] = useState(false);
   const dirty = !done && (sku.trim() || name.trim() || note.trim() || sizes.some((s) => String(s.size).trim()));
   useUnsavedGuard(!!dirty);
+  // Going back with a half-typed request asks first (page-guide QA, 2026-12-28).
+  const back = () => { if (!dirty || window.confirm('This request is not sent yet. Leave it? Press OK to leave, or Cancel to stay and press “Submit request”.')) onHome(); };
+  const guide = <PageGuide name="Request Rescale" help={RESCALE_REQ_HELP} tour={rescaleReqTour} helpKey={rescaleReqHelpKey({ form: done ? 'done' : 'new', formError: !!error })} />;
 
   // Look the SKU up and auto-fill the shoe name (Alias catalog).
   async function lookupSku() {
@@ -66,7 +86,7 @@ function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
     setError('');
     if (!sku.trim()) { setError('Enter the SKU.'); return; }
     if (reason === 'other' && !reasonOther.trim()) { setError('Enter a custom reason.'); return; }
-    const cleanSizes = sizes.filter((s) => String(s.size).trim()).map((s) => ({ size: String(s.size).trim(), qty: Math.max(1, Number(s.qty) || 1) }));
+    const cleanSizes = mergeSizes(sizes.filter((s) => String(s.size).trim()).map((s) => ({ size: String(s.size).trim(), qty: Math.max(1, Number(s.qty) || 1) })));
     if (!cleanSizes.length) { setError('Add at least one size + quantity.'); return; }
     setBusy(true);
     try {
@@ -92,12 +112,13 @@ function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
           <button className="btn ghost" onClick={onHome}>{backLabel}</button>
         </div>
       </div>
+      {guide}
     </div>
   );
 
   return (
     <div className="app">
-      <TopBar title="Request Rescale" onHome={onHome} onSignOut={onSignOut} />
+      <TopBar title="Request Rescale" onHome={back} onSignOut={onSignOut} />
       <div className="card">
         <h3 className="rows-title">Request a rescale</h3>
         <div className="batch-form">
@@ -137,9 +158,10 @@ function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
         {error && <div className="error mt">{error}</div>}
       </div>
       <div className="batch-bar">
-        <button className="btn ghost" onClick={onHome}>{backLabel}</button>
+        <button className="btn ghost" onClick={back}>{backLabel}</button>
         <button className="btn primary" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Submit request'}</button>
       </div>
+      {guide}
     </div>
   );
 }
@@ -179,8 +201,19 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
   const [listDrafts, setListDrafts] = useState({}); // { [reqId]: rows[] }
   const [giBusyId, setGiBusyId] = useState(null);   // request whose GI is being fetched
   const [saveBusyId, setSaveBusyId] = useState(null);
-  const [listDirty, setListDirty] = useState(false);
-  useUnsavedGuard(listDirty); // guard unsaved listing edits against Back/refresh
+  // Which requests' plans have edits that are not saved. One flag for the whole page let a
+  // save of ONE plan switch the leave-warning off for another (page-guide QA, 2026-12-28).
+  const [dirtyIds, setDirtyIds] = useState(() => new Set());
+  const dirtyRef = useRef(dirtyIds); dirtyRef.current = dirtyIds;
+  const listDirty = dirtyIds.size > 0;
+  const markDirty = (id, on) => setDirtyIds((s) => { if (s.has(id) === on) return s; const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
+  // A count in progress (scans, typed numbers, a note) is work too: a refresh, Home, another
+  // request's "Audit shelf" or "Cancel" used to throw it away without a word.
+  const [auditTouched, setAuditTouched] = useState(false);
+  const [guideShut, setGuideShut] = useState(0);
+  useUnsavedGuard(listDirty || auditTouched); // guard unsaved work against Back/refresh
+  const dropAuditOk = () => !auditTouched || window.confirm('This count is not submitted yet. Throw it away? Press OK to throw it away, or Cancel to keep counting.');
+  const leavePlansOk = () => !listDirty || window.confirm('A listing plan has changes that are not saved. Leave without saving them? Press OK to leave, or Cancel to stay and press “Save plan”.');
 
   async function load() {
     setError('');
@@ -192,10 +225,17 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
       // listing, else the audited size counts) — and for closed ones too, which are
       // browsable on their own filter tab and whose saved plan is the record of what
       // was done. Closed renders read-only; only `audited` is still editable.
-      setListDrafts(Object.fromEntries((r || []).filter((x) => x.status === 'audited' || x.status === 'closed').map((x) => [x.id, buildListRows(x)])));
-      setListDirty(false);
+      // A plan with unsaved edits keeps them through a re-read (editing or cancelling ANOTHER
+      // request reloads the list); one that is no longer in the list is no longer dirty.
+      const dirty = dirtyRef.current;
+      const shown = (r || []).filter((x) => x.status === 'audited' || x.status === 'closed');
+      setListDrafts((cur) => Object.fromEntries(shown.map((x) => [x.id, x.status === 'audited' && dirty.has(x.id) && cur[x.id] ? cur[x.id] : buildListRows(x)])));
+      setDirtyIds((s) => { const n = new Set([...s].filter((id) => shown.some((x) => x.id === id && x.status === 'audited'))); return n.size === s.size ? s : n; });
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
   }
+  // The request stopped being open under an open count (counted by somebody else, cancelled by
+  // PH): the panel closes, the reason is said, the list is read again.
+  function auditGone(msg) { setAuditId(null); setAuditTouched(false); setAuditCam(false); load().then(() => setError(msg)); }
   useEffect(() => { if (mode === 'list') load(); }, [dr, statusF, mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Scanning starts every size at ZERO. Seeding the counts from what PH reported and
@@ -205,12 +245,17 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
     key: cartKey++, size: String(s.size), qty: mode === 'scan' ? 0 : s.qty, scanned: 0,
   }));
   function startAudit(r) {
+    if (auditId != null && auditId !== r.id && !dropAuditOk()) return;
+    setAuditTouched(false);
     setError(''); setAuditId(r.id);
     setAuditMode('scan');
     setAuditRows(seedAuditRows(r, 'scan'));
     setAuditNote(''); setAuditScan(''); setAuditVins([]); setAuditFails([]); setAuditFlash(null); setAuditCam(false);
   }
   function switchAuditMode(r, mode) {
+    // Switching starts the count again (scanning from 0, typing from what PH reported).
+    if (!dropAuditOk()) return;
+    setAuditTouched(false);
     setAuditMode(mode);
     setAuditRows(seedAuditRows(r, mode));
     setAuditVins([]); setAuditFails([]); setAuditFlash(null);
@@ -218,7 +263,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
   const auditPulse = (kind, text) => { setAuditFlash({ kind, text }); setTimeout(() => setAuditFlash(null), 2600); };
   // Sizes are compared the way the rest of the app spells them, so a shelf scan that
   // resolves to "9" lands on the row PH raised as "9 " or "US 9".
-  const sizeKey = (v) => normalizeSize(v) || String(v ?? '').trim().toUpperCase();
+  const sizeKey = sizeKeyOf;
   function bumpAuditSize(size) {
     setAuditRows((rows) => {
       const k = sizeKey(size);
@@ -242,12 +287,13 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
     try {
       const res = await api.rescaleAuditScan(r.id, code);
       if (!res.size) { auditPulse('dup', `${code} has no size — count it by hand.`); return; }
-      bumpAuditSize(res.size);
+      bumpAuditSize(res.size); setAuditTouched(true);
       setAuditVins((a) => [...a, { code: res.upc || code, vin: res.vin || null, size: res.size }]);
       if (res.warn) { auditPulse('dup', res.warn); setAuditFails((f) => [{ code: res.upc || code, reason: res.warn, counted: true }, ...f]); }
       else auditPulse('ok', `✓ size ${res.size}${res.note ? ` · ${res.note}` : ''}`);
     } catch (err) {
       if (err.unauthorized) return onSignOut();
+      if (err.data?.gone) return auditGone(err.message);
       // Kept, not just flashed: "it wouldn't scan" is answerable from a list, and a
       // refused scan is usually the finding ("that shelf has someone else's shoe").
       auditPulse('err', err.message);
@@ -262,9 +308,9 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
       ? { ...x, qty: Math.max(0, (Number(x.qty) || 0) - 1), scanned: Math.max(0, (x.scanned || 0) - 1) } : x)));
     auditPulse('dup', `Removed one size ${last.size} (${last.vin || last.code})`);
   };
-  const setAuditRow = (k, patch) => setAuditRows((a) => a.map((x) => (x.key === k ? { ...x, ...patch } : x)));
+  const setAuditRow = (k, patch) => { setAuditTouched(true); setAuditRows((a) => a.map((x) => (x.key === k ? { ...x, ...patch } : x))); };
   const addAuditRow = () => setAuditRows((a) => [...a, { key: cartKey++, size: '', qty: 0 }]);
-  const rmAuditRow = (k) => setAuditRows((a) => a.filter((x) => x.key !== k));
+  const rmAuditRow = (k) => { setAuditTouched(true); setAuditRows((a) => a.filter((x) => x.key !== k)); };
   // Editing a submitted request: PH only, and only while it is still open — the same
   // rule as cancelling, for the same reason. Once the warehouse has counted, the
   // reported numbers are one half of a comparison somebody made at a shelf.
@@ -323,8 +369,8 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
   const addEditRow = () => setEditRows((a) => [...a, { key: cartKey++, size: '', qty: 1 }]);
   const rmEditRow = (k) => setEditRows((a) => a.filter((x) => x.key !== k));
   async function submitEdit(r) {
-    const sizes = editRows.filter((x) => String(x.size).trim())
-      .map((x) => ({ size: String(x.size).trim(), qty: Math.max(1, Number(x.qty) || 1) }));
+    const sizes = mergeSizes(editRows.filter((x) => String(x.size).trim())
+      .map((x) => ({ size: String(x.size).trim(), qty: Math.max(1, Number(x.qty) || 1) })));
     if (!sizes.length) { setError('Keep at least one size and quantity.'); return; }
     const reason = (editReason === 'other' ? editReasonOther.trim() : editReason) || '';
     if (!reason) { setError('Pick a reason.'); return; }
@@ -417,15 +463,16 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
       if (!vinsBySize.has(k)) vinsBySize.set(k, []);
       vinsBySize.get(k).push(v.vin);
     }
-    const actual = auditRows.filter((x) => String(x.size).trim()).map((x) => ({
-      size: String(x.size).trim(),
-      qty: Math.max(0, Number(x.qty) || 0),
-      vins: vinsBySize.get(sizeKey(x.size)) || [],
+    // The 1IDs go on the FIRST row of their size; a size typed on two rows is then added up.
+    const given = new Set();
+    const actual = mergeSizes(auditRows.filter((x) => String(x.size).trim()).map((x) => {
+      const k = sizeKey(x.size); const first = !given.has(k); given.add(k);
+      return { size: String(x.size).trim(), qty: Math.max(0, Number(x.qty) || 0), vins: first ? vinsBySize.get(k) || [] : [] };
     }));
     if (!actual.length) { setError('Enter the actual count for at least one size.'); return; }
     setBusyId(r.id); setError('');
-    try { await api.rescaleRequestAudit(r.id, actual, auditNote.trim()); setAuditId(null); load(); }
-    catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    try { await api.rescaleRequestAudit(r.id, actual, auditNote.trim()); setAuditId(null); setAuditTouched(false); setAuditCam(false); load(); }
+    catch (err) { if (err.unauthorized) return onSignOut(); if (err.data?.gone) return auditGone(err.message); setError(err.message); }
     finally { setBusyId(null); }
   }
 
@@ -447,7 +494,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
   }
   const setListRow = (reqId, size, patch) => {
     setListDrafts((d) => ({ ...d, [reqId]: (d[reqId] || []).map((x) => (x.size === size ? { ...x, ...patch } : x)) }));
-    setListDirty(true);
+    markDirty(reqId, true);
   };
   // A hand-typed indicator came off no hierarchy level, so drop the basis (and its chip).
   const setListGI = (reqId, size, v) => setListRow(reqId, size, { global_indicator: v, price: calcFinalPrice(v), gi_basis: null });
@@ -463,7 +510,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
         const g = bySize.get(String(x.size));
         return g ? { ...x, global_indicator: g.global_indicator, price: g.price, gi_basis: g.basis ?? null } : x;
       }) }));
-      setListDirty(true);
+      markDirty(r.id, true);
       if (!results?.length) setError('No Alias prices found for this SKU’s sizes.');
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setGiBusyId(null); }
@@ -483,12 +530,14 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
       const { request } = await api.rescaleRequestListUpdate(r.id, listing, r.listed_at || null);
       setRequests((rs) => (rs || []).map((x) => (x.id === request.id ? request : x)));
       setListDrafts((d) => ({ ...d, [request.id]: buildListRows(request) }));
-      setListDirty(false);
+      markDirty(request.id, false);
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setSaveBusyId(null); }
   }
 
   if (mode === 'new') return <RescaleRequestForm onHome={() => setMode('list')} onSignOut={onSignOut} backLabel="← Requests" />;
+  // The list endpoint returns the newest 500 at most.
+  const capped = (requests || []).length >= 500;
 
   return (
     <div className="app app-wide">
@@ -497,18 +546,21 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
         <p className="muted sm">{canAudit
           ? 'PH-flagged SKUs. Audit the shelf and enter the actual count per size — both teams then see reported vs actual.'
           : 'Track your rescale requests and the warehouse audit (reported vs actual on shelf).'}</p>
-        <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(m, a) => setDr({ mode: m, anchor: a })}
+        <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(m, a) => { if (dropAuditOk() && leavePlansOk()) { setAuditId(null); setAuditTouched(false); setDr({ mode: m, anchor: a }); } }}
           right={(
             <span className="ph-edit-actions">
-              <span className="seg">
+              <span className="seg" data-guide="status-tabs">
                 {[['open', 'Open'], ['audited', 'Audited'], ...(canCreate ? [['closed', 'Closed'], ['cancelled', 'Cancelled']] : []), ['all', 'All']].map(([v, l]) =>
-                  <button key={v} type="button" className={`seg-btn ${statusF === v ? 'on' : ''}`} onClick={() => setStatusF(v)}>{l}</button>)}
+                  <button key={v} type="button" className={`seg-btn ${statusF === v ? 'on' : ''}`} onClick={() => { if (v !== statusF && dropAuditOk() && leavePlansOk()) { setAuditId(null); setAuditTouched(false); setStatusF(v); } }}>{l}</button>)}
               </span>
-              {canCreate && <button className="btn sm primary" onClick={() => setMode('new')}>+ New request</button>}
+              {canCreate && <button className="btn sm primary" onClick={() => { if (leavePlansOk()) setMode('new'); }}>+ New request</button>}
             </span>
           )} />
-        {error && <div className="error mt">{error}</div>}
-        {!requests ? <p className="muted">Loading…</p> : !requests.length ? <p className="muted">No requests in this range.</p> : (
+        {error && <div className="error mt" data-testid="rc-error">{error}</div>}
+        {/* A first read that failed is not "Loading…" for ever: it says so, with a way to read again. */}
+        {!requests && error && <p className="muted" data-testid="rc-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>}
+        {capped && <p className="muted sm" data-testid="rc-capped">Only the newest 500 requests of this period are shown. Pick a shorter period (Day or Week) to see the others.</p>}
+        {!requests ? (error ? null : <p className="muted" data-testid="rc-loading">Loading…</p>) : !requests.length ? <p className="muted" data-testid="rc-empty">No requests in this range.</p> : (
           <div className="rc-list">
             {requests.map((r) => (
               <div className="rc-item" key={r.id}>
@@ -613,10 +665,12 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
                       </div>
                     ))}
                     <button type="button" className="btn sm ghost" onClick={addAuditRow}>+ Add size</button>
-                    {auditFails.length > 0 && (
+                    {/* Two lists, never one: a scan that WAS counted (with a warning about our
+                        records) must not sit under "didn’t count" (page-guide QA, 2026-12-28). */}
+                    {auditFails.some((f) => !f.counted) && (
                       <div className="rc-audit-fails">
-                        <b className="sm">Scans that didn’t count ({auditFails.length})</b>
-                        {auditFails.map((f, i) => (
+                        <b className="sm">Scans that didn’t count ({auditFails.filter((f) => !f.counted).length})</b>
+                        {auditFails.filter((f) => !f.counted).map((f, i) => (
                           <div className="rc-audit-fail" key={`${f.code}-${i}`}>
                             <span className="vin">{f.code}</span>
                             <span className="muted sm">{f.reason}</span>
@@ -624,14 +678,25 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
                         ))}
                       </div>
                     )}
-                    <input className="rc-auditnote" placeholder="Audit note (optional)" value={auditNote} onChange={(e) => setAuditNote(e.target.value)} />
+                    {auditFails.some((f) => f.counted) && (
+                      <div className="rc-audit-fails rc-audit-warns">
+                        <b className="sm">Counted, with a warning ({auditFails.filter((f) => f.counted).length})</b>
+                        {auditFails.filter((f) => f.counted).map((f, i) => (
+                          <div className="rc-audit-fail" key={`${f.code}-${i}`}>
+                            <span className="vin">{f.code}</span>
+                            <span className="muted sm">{f.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <input className="rc-auditnote" placeholder="Audit note (optional)" value={auditNote} onChange={(e) => { setAuditTouched(true); setAuditNote(e.target.value); }} />
                     <div className="ph-edit-actions">
                       <button className="btn sm primary" disabled={busyId === r.id} onClick={() => submitAudit(r)}>{busyId === r.id ? '…' : 'Submit audit'}</button>
-                      <button className="btn sm ghost" onClick={() => setAuditId(null)}>Cancel</button>
+                      <button className="btn sm ghost" onClick={() => { if (dropAuditOk()) { setAuditId(null); setAuditTouched(false); setAuditCam(false); } }}>Cancel</button>
                     </div>
                   </div>
                 ) : (
-                  <div className="rc-foot"><button className="btn sm primary" onClick={() => startAudit(r)}>🔍 Audit shelf</button></div>
+                  <div className="rc-foot" data-guide="audit-start"><button className="btn sm primary" onClick={() => startAudit(r)}>🔍 Audit shelf</button></div>
                 ))}
 
                 {/* Edit — PH only, open only. Same window as Cancel below: after an
@@ -700,7 +765,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
                     </div>
                   </div>
                 ) : (
-                  <div className="rc-foot">
+                  <div className="rc-foot" data-guide="ph-actions">
                     {editId !== r.id && <button className="btn sm ghost" onClick={() => startEdit(r)}>Edit request…</button>}
                     <button className="btn sm ghost danger" onClick={() => startCancel(r)}>Cancel request…</button>
                     <NudgeButton kind="rescale" id={r.id} className="btn sm ghost"
@@ -786,6 +851,14 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
           </div>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: while the guide is
+          open over a count, a scan is not taken, and the page says so. */}
+      <PageGuide name="Rescale Requests" help={RESCALE_REQ_HELP} tour={rescaleReqTour} closeSignal={guideShut}
+        helpKey={rescaleReqHelpKey({ auditing: auditId != null, auditMode, auditCam, refused: auditFails.some((f) => !f.counted),
+          editing: editId != null, cancelling: cancelId != null, loaded: !!requests, error: !!error, rows: (requests || []).length, capped,
+          dirty: listDirty, canAudit, canCreate, open: (requests || []).some((x) => x.status === 'open'), audited: (requests || []).some((x) => x.status === 'audited'),
+          counted: (requests || []).some((x) => x.status === 'audited' || x.status === 'closed') })}
+        onScanWhileOpen={auditId != null && auditMode === 'scan' ? (done) => { if (done) { setGuideShut((n) => n + 1); auditPulse('err', 'The guide was open, so that scan was not taken. Scan the box again.'); } } : undefined} />
     </div>
   );
 }

@@ -366,3 +366,30 @@ row never scrolls sideways.
 - The two halves loop: PH request → warehouse audits/rescans → restock worklist
   → PH re-lists. Reasons may be revised after team confirmation.
 - `db:reset` clears `rescale_requests` along with inventory.
+
+## Page-guide QA of Rescale Requests (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`) found and fixed:
+- **A count in progress was thrown away without a word** by Cancel, another request's
+  **🔍 Audit shelf**, the Scanning / Typing switch, a status tab, the date bar, a refresh or
+  Home. `auditTouched` (a scan, a typed number, a removed row, a note) now feeds the unsaved
+  guard, and each of those asks first (`dropAuditOk`).
+- **A request that stopped being open under a count** (PH cancelled it, somebody else counted
+  it): `resolveAuditScan` refuses a non-open request and `audit.js` answers **409 `gone`**; the
+  screen closes the panel, reads the list again and says why (`auditGone`). Before, scans kept
+  counting on the screen and Submit said "Request not found or already audited" with the panel
+  stuck open.
+- **A first load that failed showed "Loading…" for ever** → "The list was not loaded.
+  ↻ Try again".
+- **One size on two rows**: `mergeSizes` adds them together on create, edit and audit submit,
+  and `RescaleCompare` sums per size (a cell showed one row's number under a total of both).
+- **Unsaved listing plans are tracked per request** (`dirtyIds`): saving one plan no longer
+  switches the leave-warning off for another; a re-read keeps a dirty plan's draft; a tab, the
+  date bar and **+ New request** ask before leaving one (`leavePlansOk`).
+- **Listing save race**: `updateRescaleRequestListing` writes only onto the row version it
+  checked (`listed_at::text`), so two saves that both passed the check cannot both land.
+- A scan that WAS counted with a warning is listed under **Counted, with a warning**
+  (`.rc-audit-warns`), not under "Scans that didn't count". The list says when it is cut at
+  500 requests. PH's form asks before going back with a half-typed request.
+- **Told to the owner, not changed:** the list shows only requests MADE in the period picked
+  (default Day), so an open request from an earlier day is not on the warehouse's Open tab
+  until Week / Month is picked, while the Home badge counts every open one.

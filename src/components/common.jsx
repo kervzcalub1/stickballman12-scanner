@@ -1179,8 +1179,10 @@ export function PreferencesModal({ prefs, onCameraZoom, onRawVins, onSoftKeypad,
 export function RescaleCompare({ reported, actual }) {
   const sizes = [...new Set([...(reported || []).map((s) => String(s.size)), ...(actual || []).map((s) => String(s.size))])]
     .sort((a, b) => compareSizes(a, b));
-  const rep = Object.fromEntries((reported || []).map((s) => [String(s.size), s.qty]));
-  const act = actual ? Object.fromEntries(actual.map((s) => [String(s.size), s.qty])) : null;
+  // A size written on two rows counts ONCE, as the sum: the cell must agree with the Total.
+  const bySize = (arr) => arr.reduce((o, s) => { const k = String(s.size); o[k] = (Number(o[k]) || 0) + (Number(s.qty) || 0); return o; }, {});
+  const rep = bySize(reported || []);
+  const act = actual ? bySize(actual) : null;
   return (
     <table className="rcmp">
       <tbody>

@@ -48,7 +48,9 @@ export default async function handler(req, res) {
 
   try {
     const ok = await auditRescaleRequest(id, actualSizes, note, user.name || user.username || '');
-    if (!ok) return send(res, 404, { ok: false, error: 'Request not found or already audited.' });
+    // 409 + `gone`: the request stopped being open under this count (counted by somebody else,
+    // or cancelled by PH). The screen closes the panel and reads the list again.
+    if (!ok) return send(res, 409, { ok: false, gone: true, error: 'This count was not saved: the request was already counted by somebody else, or PH cancelled it. The list was read again.' });
     alertRescaleCounted(ok, user); // whoever asked, on Telegram
     return send(res, 200, { ok: true });
   } catch (e) {

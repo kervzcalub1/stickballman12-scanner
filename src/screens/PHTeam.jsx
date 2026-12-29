@@ -46,6 +46,7 @@ import { SoldPairs } from './SoldPairs.jsx';
 import { SgDaily } from './SgDaily.jsx';
 import { Restock } from './Restock.jsx';
 import { LostPackages } from './LostPackages.jsx';
+import { IiExport } from './IiExport.jsx';
 import { Expected } from './Expected.jsx';
 import { TrackingDuplicates } from './TrackingDuplicates.jsx';
 import { Cancellations } from './Cancellations.jsx';
@@ -122,6 +123,7 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     if (page === 'soldpairs') return <SoldPairs inventoryBase={phPathForPage('inventory')} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'undelivered') return <Undelivered onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'lostpackages') return <LostPackages onHome={() => goPage(null)} onSignOut={onSignOut} />;
+    if (page === 'iiexport') return <IiExport user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'duptracking') return <TrackingDuplicates user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'cancellations') return <Cancellations onHome={() => goPage(null)} onSignOut={onSignOut} />;
     if (page === 'inboundissues') return <InboundIssues onHome={() => goPage(null)} onSignOut={onSignOut} />;

@@ -8462,6 +8462,23 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .iix-bad { color: #e08f8f; font-weight: 600; }
 .iix-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(224,163,63,.5); background: rgba(224,163,63,.08); font-size: 14px; }
 .iix-rule > span:first-child { flex: 1 1 320px; min-width: 0; }
+/* II Export -> Enter in II by hand (IiEntry.jsx) */
+.iie-tabs { margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.iie-views { display: flex; flex-wrap: wrap; gap: 8px; }
+.iie-work { border: 1px solid rgba(79,124,255,.55); }
+.iie-bar { margin: -4px 0 12px; padding: 9px 12px; border-radius: 8px; background: rgba(79,124,255,.14); font-weight: 600; font-size: 14px; }
+.iie-head { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.iie-img { width: 110px; height: 110px; object-fit: contain; border-radius: 10px; background: #fff; flex: 0 0 auto; }
+.iie-fields { flex: 1 1 320px; min-width: 0; margin: 0; display: grid; gap: 6px; }
+.iie-fields > div { display: grid; grid-template-columns: 150px 1fr; gap: 8px; font-size: 14px; }
+.iie-fields dt { color: var(--muted); }
+.iie-fields dd { margin: 0; overflow-wrap: anywhere; }
+.iie-unit { font-size: 16px; }
+.iie-hl { font-weight: 600; }
+.iie-hl { font-weight: 600; }
+.iie-sizes { max-width: 380px; overflow-wrap: anywhere; color: var(--muted); }
+.iie-list td:last-child { white-space: nowrap; text-align: right; }
+@media (max-width: 640px) { .iie-fields > div { grid-template-columns: 1fr; gap: 0; } .iie-list td:last-child { white-space: normal; } }
 
 /* "Take it" — one person claims an audit before working it (AuditTake.jsx). */
 .audit-take { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; vertical-align: middle; max-width: 100%; min-width: 0; }

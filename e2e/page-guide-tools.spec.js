@@ -272,7 +272,7 @@ test('II Export: a markup that is not a number is the reason the list is gone, a
   let fail = true;
   await page.route('**/api/ii-export', (route) => (fail ? route.fulfill(json({ ok: false, error: 'Could not load the inventory for the II export.' }, 500))
     : route.fulfill(json({ ok: true, rows: [{ ...PAIR, id: 1, vin: 'SBM-T-1' }, { ...PAIR, id: 2, vin: 'SBM-T-2', sku: 'GD2000-100' }], at: '2026-12-28T15:00:00.000Z' }))));
-  await page.goto('/ii-export?markup=abc');
+  await page.goto('/ii-export?tab=csv&markup=abc');
   const fab = page.getByTestId('page-guide');
   await expect(page.getByTestId('iix-loading')).toHaveText('Not loaded.');
   await expect(fab).toHaveAttribute('data-help', 'load_error');

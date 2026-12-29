@@ -177,8 +177,8 @@ export const HOME_SECTIONS = [
     // "Counted old stock" list + Shopify check stay in use until the Stock page takes them over;
     // the Recount's Progress tab links to it.
     { key: 'inventory', icon: '🔎', title: 'Inventory', sub: 'Search, scan & print labels' },
-    // Admin only: the file carries every pair's cost and re-lists the whole warehouse (ii-export.md).
-    { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Every pair we hold as a CSV in Intelligent Inventory’s layout — pick a page, download, bulk upload', adminOnly: true },
+    // Admins here; the PH team has it at /ph/ii-export (ii-export.md). Not a warehouse job.
+    { key: 'ii-export', icon: '📤', title: 'II Export', sub: 'Enter every shoe we hold in Intelligent Inventory by hand: take a shoe, it is locked to you, today’s prices are pulled, mark it done', adminOnly: true },
     // Scan anything, get one answer — and count a size against Shopify (inventory.md).
     { key: 'stock-check', icon: '🔢', title: 'Stock Check', sub: 'Scan a box: how many Shopify has in that size. Scan a VIN: is this pair still in inventory. Then count a size' },
     // The day's Shopify orders, each sold pair next to our own record of it (sold-pairs.md).

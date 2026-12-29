@@ -5072,6 +5072,61 @@ await sql(`
     done_by          TEXT
   )`);
 
+
+// ── II Export: entering the inventory in II BY HAND (docs/context/ii-export.md) ─────────
+// II's bulk upload does not fill its meta fields, so after the recount the team types every
+// shoe into II. One person TAKES a shoe (a style code with all its sizes) and nobody else can
+// take it until it is done or released. `code` = the style code as letters and digits
+// (iiShoeKey), or '#<item id>' for a pair with no style code. One shoe a person (the unique
+// index on `holder`). A claim nobody has kept alive for 10 minutes is free again. `prices` = today's
+// price per size, pulled when the shoe was taken: { "<size>": { value, basis } }.
+await sql(`
+  CREATE TABLE IF NOT EXISTS ii_entry_claims (
+    code         TEXT PRIMARY KEY,
+    username     TEXT NOT NULL,
+    user_name    TEXT,
+    claimed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    prices       JSONB,
+    priced_at    TIMESTAMPTZ
+  )`);
+// One row a HOLDER: the account + the browser it is signed in on (`holder` = 'username|device').
+// The env `admin` login is shared by several people, so the account alone would make two people
+// one holder (as edit_locks does for New Inventory, a holder is a session, not an account).
+await sql(`ALTER TABLE ii_entry_claims ADD COLUMN IF NOT EXISTS holder TEXT`);
+await sql(`UPDATE ii_entry_claims SET holder = username WHERE holder IS NULL`);
+await sql(`DROP INDEX IF EXISTS ii_entry_claims_user_idx`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS ii_entry_claims_holder_idx ON ii_entry_claims (holder)`);
+// A claim is for THE PAIRS THAT WERE ON THE ROW WHEN IT WAS TAKEN (`item_ids`), not for whatever
+// the shoe holds later: pairs that arrive afterwards are a new row (owner, 2026-12-29). `id` is
+// the number of this piece of work; the pairs it marks carry it (items.ii_entry_id), so each
+// done row stays its own row.
+await sql(`ALTER TABLE ii_entry_claims ADD COLUMN IF NOT EXISTS id BIGSERIAL`);
+await sql(`ALTER TABLE ii_entry_claims ADD COLUMN IF NOT EXISTS item_ids BIGINT[] NOT NULL DEFAULT '{}'`);
+await sql(`CREATE UNIQUE INDEX IF NOT EXISTS ii_entry_claims_id_idx ON ii_entry_claims (id)`);
+// Who took a row, who marked it, who gave it back - the row's History (like New Inventory's).
+await sql(`
+  CREATE TABLE IF NOT EXISTS ii_entry_log (
+    id         BIGSERIAL PRIMARY KEY,
+    code       TEXT NOT NULL,
+    entry_id   BIGINT,
+    action     TEXT NOT NULL,
+    username   TEXT,
+    user_name  TEXT,
+    pairs      INT,
+    note       TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS ii_entry_log_code_idx ON ii_entry_log (code, id)`);
+// The mark "this pair was typed into II" (who, when, at what unit price). It is NOT
+// items.added_to_intel_inv: that tick is from before the recount and 9 pairs in 10 carry it.
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS ii_entered_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS ii_entered_by TEXT`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS ii_entered_price NUMERIC(10,2)`);
+await sql(`ALTER TABLE items ADD COLUMN IF NOT EXISTS ii_entry_id BIGINT`);
+await sql(`CREATE INDEX IF NOT EXISTS items_ii_entered_idx ON items (ii_entered_at) WHERE ii_entered_at IS NOT NULL`);
+
+
 const LIVE_TABLES = [
   'shopify_listing_variants', 'listing_market_prices', 'kc_listings', 'kc_catalog', 'kc_overrides',
   'items', 'item_events', 'batches', 'batch_boxes', 'deleted_items', 'deleted_batches',
@@ -5099,7 +5154,7 @@ const LIVE_TABLES = [
   'cancellations', 'cancellation_photos', 'cancellation_events',
   'inbound_issues', 'inbound_issue_events', 'order_merchants',
   'stock_counts', 'stock_check_scans',
-  'recounts', 'recount_scans', 'scan_outs', 'shoe_moves',
+  'recounts', 'recount_scans', 'scan_outs', 'shoe_moves', 'ii_entry_claims',
   'ebay_sync_products', 'ebay_sync_links', 'ebay_sync_log', 'ebay_sync_profiles', 'ebay_sync_overrides',
   'poizon_orders',
   'online_order_receipt_checks', 'online_order_shipments',

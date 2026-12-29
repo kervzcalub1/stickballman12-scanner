@@ -3,12 +3,14 @@
 // overage / wrong-size / wrong-sku), leave a note explaining the outcome, copy a
 // discrepancy report to send the supplier in the group chat, and reconcile & close
 // the PO — which freezes the snapshot onto it. See docs/context/purchase-orders.md.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TrackingLink } from '../components/TrackingLink.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
-import { PH_DATETIME } from '../lib/format.js';
+import { PH_DATETIME, estDate } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { RECONCILIATION_HELP, reconciliationHelpKey, reconciliationTour } from '../lib/help/reconciliation.js';
 import { poMatchesSearch, reconcileChipOf, expectsAtOrderLevel, hasOrderedList } from '../lib/postatus.js';
 import { TopBar, copyToClipboard } from '../components/common.jsx';
 import { PoKindChip } from '../components/PoKindChip.jsx';
@@ -164,15 +166,30 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
   const [supplier, setSupplier] = useQueryParam('supplier');
   const [rstate, setRstate] = useQueryParam('rstate');
 
+  // A list that could NOT be read is said so, with a way to read it again (page-guide QA,
+  // 2026-12-28 EST): it used to leave "Loading…" on the screen for ever under the red line.
+  const [listFailed, setListFailed] = useState({ active: false, archived: false });
+  // The red message of a failed list read, so a later read that works takes exactly that
+  // message away (and never the message of something else the person did).
+  const listErr = useRef('');
+  const listRead = (which, ok, msg = '') => {
+    setListFailed((f) => ({ ...f, [which]: !ok }));
+    if (ok) { const old = listErr.current; listErr.current = ''; if (old) setError((cur) => (cur === old ? '' : cur)); }
+    else { listErr.current = msg; setError(msg); }
+  };
   const loadList = () => {
     api.poReconcileList()
-      .then((r) => setPos(r.pos || []))
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+      .then((r) => { setPos(r.pos || []); listRead('active', true); })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); listRead('active', false, e.message); });
   };
   const loadArchived = () => {
     api.poArchived()
-      .then((r) => setArchivedPos(r.pos || []))
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+      .then((r) => { setArchivedPos(r.pos || []); listRead('archived', true); })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); listRead('archived', false, e.message); });
+  };
+  const retryList = () => {
+    setError(''); setListFailed({ active: false, archived: false });
+    if (archived) loadArchived(); else loadList();
   };
   useEffect(loadList, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A supplier picked → their archived orders count too, so the totals are the whole story.
@@ -240,16 +257,19 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
   }, { mount: false, minGap: 5000, paused: busy || noteBusy });
 
   const doUnarchive = async (poId, poCode) => {
-    if (!window.confirm(`Bring ${poCode} back? It returns to Reconciled — the frozen count is unchanged.`)) return;
-    setBusy(true);
+    if (!window.confirm(`Bring ${poCode} back? It returns to Reconciled — the frozen count is unchanged.`)) return false;
+    setBusy(true); setError('');
     try {
       await api.poUnarchive(poId);
       loadArchived(); loadList();
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+      return true;   // only then does the open order close (it used to close on Cancel and on a failure too)
+    } catch (e) { if (e.unauthorized) { onSignOut(); return false; } setError(e.message); return false; }
     finally { setBusy(false); }
   };
 
+  const [detailFailed, setDetailFailed] = useState(false);
   const loadDetail = (id) => {
+    setDetailFailed(false);
     api.poReconciliation(id)
       .then((r) => {
         setDetail({
@@ -262,13 +282,21 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
         });
         setNote(r.po.reconcile_note || ''); setNoteSaved(r.po.reconcile_note || '');
       })
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); setDetailFailed(true); });
   };
 
   const open = (id) => {
     setOpenId(id); setDetail(null); setError(''); setCopied(false); setShowMatched(false);
-    setNote(''); setNoteSaved('');
+    setNote(''); setNoteSaved(''); setDetailFailed(false);
   };
+  // Leaving an order with a note that was typed and not saved asks first (page-guide QA,
+  // 2026-12-28 EST): "← All" and Home used to throw the text away without a word.
+  const noteDirty = !!detail && note !== noteSaved;
+  const leave = (then) => {
+    if (noteDirty && !window.confirm('The note to the supplier is not saved yet. Leave this order and lose what you typed?')) return;
+    setError(''); setCopied(false); then();
+  };
+  const backToList = () => leave(() => { setOpenId(null); setDetail(null); setDetailFailed(false); });
 
   // Fetch whenever a PO is open but its detail isn't loaded. Driven off `openId` rather
   // than the click, because ?po= can arrive from the URL — a refresh, a Back, or the
@@ -305,7 +333,8 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
       const r = await api.poComment(openId, body);
       setDetail((d) => ({ ...d, comments: [...(d.comments || []), r.comment] }));
       loadList();
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+      return true;
+    } catch (e) { if (e.unauthorized) { onSignOut(); return false; } setError(e.message); return false; }   // false = the text stays in the box
     finally { setBusy(false); }
   };
 
@@ -335,7 +364,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
 
   const doReconcile = async () => {
     if (!window.confirm('Reconcile & close this PO? This freezes the current received-vs-expected snapshot.')) return;
-    setBusy(true);
+    setBusy(true); setError('');
     try {
       const r = await api.poReconcile(openId);
       setDetail((d) => ({ ...d, po: r.po, rows: r.rows, summary: r.summary, receivedBoxes: r.received_boxes || d.receivedBoxes, boxDiffs: r.box_diffs || d.boxDiffs }));
@@ -346,7 +375,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
 
   const doArchive = async () => {
     if (!window.confirm('Archive this PO? It moves to the Archived tab — you can bring it back from there.')) return;
-    setBusy(true);
+    setBusy(true); setError('');
     try {
       await api.poClose(openId);
       setOpenId(null); setDetail(null); loadList();
@@ -357,7 +386,9 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
 
   const copyReport = async () => {
     const ok = await copyToClipboard(buildReport(detail.po, detail.rows, detail.summary, noteSaved));
-    if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    if (ok) { setError(''); setCopied(true); setTimeout(() => setCopied(false), 1800); }
+    // A copy the browser refused used to do nothing at all: the person then pasted an older text.
+    else setError('The report was not copied. This browser did not allow it. Press “Copy report” again.');
   };
 
   // ---- List ----
@@ -432,7 +463,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
       <div className="app">
         <TopBar title="PO Reconciliation" onHome={onHome} onSignOut={onSignOut} />
         <div className="wrap-narrow">
-          {error && <div className="po-err">{error}</div>}
+          {error && <div className="po-err" data-testid="rcn-error">{error}</div>}
           <div className="rcn-tabs">
             <button className={archived ? '' : 'on'} onClick={() => setTab('')}>Active</button>
             <button className={archived ? 'on' : ''} onClick={() => setTab('archived')}>Archived</button>
@@ -463,7 +494,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
             )}
           </div>
           {tally && (
-            <div className="rcn-tally">
+            <div className="rcn-tally" data-testid="rcn-tally">
               <b>{supplier}</b>: {tally.open + tally.done} active PO{tally.open + tally.done === 1 ? '' : 's'}
               {' — '}<span className="rcn-tally-open">{tally.open} not reconciled</span>
               {' · '}<span className="rcn-tally-done">{tally.done} reconciled</span>
@@ -472,9 +503,14 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               {tally.notReceived ? <> · {tally.notReceived} not received yet (on Purchase Orders)</> : null}
             </div>
           )}
-          {list == null ? <p className="muted">Loading…</p>
+          {list == null ? ((archived ? listFailed.archived : listFailed.active) ? (
+            <div className="card empty-state" data-testid="rcn-list-failed">
+              The list was not loaded.{' '}
+              <button className="btn sm ghost" onClick={retryList}>↻ Try again</button>
+            </div>
+          ) : <p className="muted" data-testid="rcn-loading">Loading…</p>)
             : list.length === 0 ? (
-              <div className="card empty-state">
+              <div className="card empty-state" data-testid="rcn-empty">
                 {!q && (supplier || rstate) ? (
                   <>No {archived ? 'archived ' : ''}{rstate === 'done' ? 'reconciled ' : rstate === 'open' ? 'unreconciled ' : ''}order{supplier ? <> from <b>{supplier}</b></> : null} here.
                     {' '}<button className="btn sm ghost" onClick={() => { setSupplier(''); setRstate(''); }}>Clear the filter</button></>
@@ -489,7 +525,17 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
             ) : (
               <div className="po-list">{list.map(card)}</div>
             )}
+          {/* po/archived returns the newest 100 only: say so, or an older order reads as "not archived". */}
+          {archived && (archivedPos || []).length >= 100 && (
+            <p className="muted xs" data-testid="rcn-capped">Only the 100 archived orders that were reconciled last are listed here. An older archived order is not on this list, and the search and the supplier’s count do not include it.</p>
+          )}
         </div>
+        {/* The "?" guide (docs/context/page-guide.md). */}
+        <PageGuide name="PO Reconciliation" help={RECONCILIATION_HELP} tour={reconciliationTour} fallback="list"
+          helpKey={reconciliationHelpKey({ view: 'list', loaded: list != null, listFailed: archived ? listFailed.archived : listFailed.active,
+            error: !!error, archived, q: !!q, supplier: !!supplier, rstate: !!rstate, rows: list ? list.length : 0,
+            capped: archived && (archivedPos || []).length >= 100,
+            toDo: !archived && (list || []).some((p) => p.status === 'receiving') })} />
       </div>
     );
   }
@@ -548,20 +594,29 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
 
   return (
     <div className="app">
-      <TopBar title={po ? po.po_code : 'Reconciliation'} onHome={onHome} onSignOut={onSignOut}
-        right={<button className="btn ghost sm" onClick={() => { setOpenId(null); setDetail(null); }}>← All</button>} />
+      <TopBar title={po ? po.po_code : 'Reconciliation'} onHome={() => leave(onHome)} onSignOut={onSignOut}
+        right={<button className="btn ghost sm" onClick={backToList}>← All</button>} />
       <div className="wrap-narrow">
-        {error && <div className="po-err">{error}</div>}
-        {!po ? <p className="muted">Loading…</p> : (
+        {error && <div className="po-err" data-testid="rcn-error">{error}</div>}
+        {!po ? (detailFailed ? (
+          <div className="card empty-state" data-testid="rcn-one-failed">
+            This order was not loaded.{' '}
+            <button className="btn sm ghost" onClick={() => { setError(''); loadDetail(openId); }}>↻ Try again</button>{' '}
+            <button className="btn sm ghost" onClick={backToList}>← All orders</button>
+          </div>
+        ) : <p className="muted" data-testid="rcn-loading">Loading…</p>) : (
           <>
-            <div className="card">
+            <div className="card" data-guide="rcn-head">
               <div className="po-card-top">
                 <h3 className="rows-title">{po.po_code}{tagOf(po) ? ` · ${tagOf(po)}` : ''}</h3>
                 <span className={`po-chip ${headChip.cls}`}>{headChip.label}</span>
                 <SizeBadge rc={s} />
                 <PoKindChip po={po} />
               </div>
-              <p className="muted sm">{po.supplier_name} · received <b>{s.received_units}</b> of <b>{s.expected_units}</b> expected {isBoxesOrder(po) ? 'boxes' : 'units'}</p>
+              {/* "received 5 of 0 expected" is nonsense on a blind receipt (the list card already says it this way). */}
+              {blind
+                ? <p className="muted sm">{po.supplier_name} · received <b>{s.received_units}</b> {isBoxesOrder(po) ? 'box' : 'unit'}{s.received_units === 1 ? '' : (isBoxesOrder(po) ? 'es' : 's')} · no manifest</p>
+                : <p className="muted sm">{po.supplier_name} · received <b>{s.received_units}</b> of <b>{s.expected_units}</b> expected {isBoxesOrder(po) ? 'boxes' : 'units'}</p>}
               {/* Where the gap actually is, on an order that knew what it was owed before
                   a box was filled. Three different conversations: a pair still in the
                   buyer's hands, a pair on a truck, and a pair that did not turn up. */}
@@ -794,7 +849,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               </div>
             )}
 
-            <div className="card">
+            <div className="card" data-guide="rcn-lines">
               <div className="rcn-toolbar">
                 <span className="rcn-head-lbl">SKU / size</span>
                 <div className="rcn-seg">
@@ -843,7 +898,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                 <h4 className="rows-title">Note to the supplier</h4>
                 {po.reconcile_note_by && po.reconcile_note_at && (
                   <span className="muted xs">
-                    {po.reconcile_note_by} · {String(po.reconcile_note_at).slice(0, 10)}
+                    {po.reconcile_note_by} · {estDate(po.reconcile_note_at)} EST
                   </span>
                 )}
               </div>
@@ -865,7 +920,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
               />
               <div className="rcn-note-foot">
                 <span className="muted xs">Visible to the supplier · {2000 - note.length} left</span>
-                <button className="btn ghost sm" disabled={noteBusy || note === noteSaved} onClick={saveNote}>
+                <button className="btn ghost sm" data-testid="rcn-note-save" disabled={noteBusy || note === noteSaved} onClick={saveNote}>
                   {noteBusy ? 'Saving…' : note === noteSaved ? 'Saved ✓' : 'Save note'}
                 </button>
               </div>
@@ -876,7 +931,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                 started, even after the order is reconciled or archived: the money often
                 lands weeks after the count did. */}
             {(!s.clean || detail.resolution?.state !== 'none') && (
-              <PoResolution
+              <div data-guide="rcn-resolution"><PoResolution
                 resolution={detail.resolution}
                 steps={detail.steps}
                 comments={detail.comments}
@@ -885,7 +940,7 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                 onComment={doComment}
                 onSendToSupplier={sendToSupplier}
                 supplierNote={noteSaved}
-              />
+              /></div>
             )}
 
             {/* Admins have no PH app, so this is where their Telegram link lands. */}
@@ -893,14 +948,21 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
 
             <div className="rcn-actions">
               <button className="btn ghost" onClick={copyReport}>{copied ? 'Copied ✓' : 'Copy report'}</button>
-              {canReconcile && po.status === 'receiving' && (
+              {/* A store order is closed by its audit, never here: the server refuses the button, so it is
+                  not offered (page-guide QA, 2026-12-28 EST). The line says where the audit is. */}
+              {po.by_store && po.status === 'receiving' && (
+                <p className="muted xs rcn-warn" data-testid="rcn-store-order">
+                  This order was bought from several stores. It is not closed here: it is closed by its audit, with “Mark audited” on the order’s page under Purchase Orders.
+                </p>
+              )}
+              {canReconcile && !po.by_store && po.status === 'receiving' && (
                 <button className="btn primary" disabled={busy} onClick={doReconcile}>
                   {busy ? 'Closing…' : sizeOnly(s) ? 'Sizes reviewed · close' : s?.clean && !blind ? 'Confirm & close' : 'Reconcile & close'}
                 </button>
               )}
               {/* Closing mid-intake freezes a snapshot that's missing whatever hasn't
                   arrived yet — worth saying out loud, not blocking. */}
-              {canReconcile && po.status === 'receiving' && (detail?.intakeDone === false || detail?.awaitingBoxes) && (
+              {canReconcile && !po.by_store && po.status === 'receiving' && (detail?.intakeDone === false || detail?.awaitingBoxes) && (
                 <p className="muted xs rcn-warn">
                   {detail.intakeDone === false
                     ? 'The receiving batch is still open — more units may still be scanned in.'
@@ -909,14 +971,14 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
                 </p>
               )}
               {po.status === 'reconciled' && po.reconciled_at && (
-                <span className="muted sm"><Icon name="reconcile" /> Reconciled {String(po.reconciled_at).slice(0, 10)}</span>
+                <span className="muted sm"><Icon name="reconcile" /> Reconciled {estDate(po.reconciled_at)} EST</span>
               )}
               {canReconcile && po.status === 'reconciled' && (
                 <button className="btn ghost" disabled={busy} onClick={doArchive}>Archive</button>
               )}
               {canReconcile && po.status === 'closed' && (
                 <button className="btn ghost" disabled={busy}
-                  onClick={() => doUnarchive(po.id, po.po_code).then(() => { setOpenId(null); setDetail(null); })}>
+                  onClick={() => doUnarchive(po.id, po.po_code).then((done) => { if (done) { setOpenId(null); setDetail(null); } })}>
                   Bring back from archive
                 </button>
               )}
@@ -924,6 +986,11 @@ export function Reconciliation({ canReconcile, showDropoff = false, onHome, onSi
           </>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). The page's questions are browser dialogs, so there is no closeSignal. */}
+      <PageGuide name="PO Reconciliation" help={RECONCILIATION_HELP} tour={reconciliationTour} fallback="one"
+        helpKey={reconciliationHelpKey({ view: 'one', loaded: !!po, loadFailed: detailFailed, error: !!error, noteDirty,
+          status: po?.status, byStore: !!po?.by_store, blind, intakeDone: detail?.intakeDone !== false, awaitingBoxes: !!detail?.awaitingBoxes,
+          clean: !!s?.clean, sizeOnly: sizeOnly(s), resolution: detail?.resolution?.state || 'none', noteSaved: !!noteSaved.trim() })} />
     </div>
   );
 }

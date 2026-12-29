@@ -18,6 +18,7 @@
 // whose "auth accepted" URL is https://<host>/api/ebay/callback), EBAY_ENV=sandbox for
 // eBay's sandbox (default production).
 import crypto from 'node:crypto';
+import { pullAlive } from '../../src/lib/ebayPull.js';
 import { getSetting, setSetting, ebaySyncStateGet, ebaySyncStateSet } from './db.js';
 import { encryptSecret, decryptSecret, secretsConfigured } from './secrets.js';
 
@@ -71,6 +72,9 @@ async function readJson(key) {
   try { const v = await getSetting(key); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 
+// The saved pull state plus `alive`: whether that pull is running NOW, decided here by the
+// server's clock with the one rule (src/lib/ebayPull.js) - the page never guesses from its own.
+const pullForPage = (p) => (p && typeof p === 'object' ? { ...p, alive: pullAlive(p) } : p);
 export async function ebayStatus() {
   const auth = await readJson(AUTH_KEY);
   return {
@@ -87,7 +91,7 @@ export async function ebayStatus() {
     canMarket: hasScope(auth, MARKETING_SCOPE),
     canOrders: hasScope(auth, ORDERS_SCOPE),
     canFinances: hasScope(auth, FINANCES_SCOPE),
-    pull: await readJson(PULL_KEY),
+    pull: pullForPage(await readJson(PULL_KEY)),
   };
 }
 

@@ -234,3 +234,26 @@ result goes to two throwaway tables. Make keeps doing the real work.
 - Needs `db:setup`. Measured while building: on production the last Make check handed over
   **800 emails from Yahoo `Inbox` and 800 from `Footlocker`** — exactly the cap, so that run may
   have stopped short. `only_ours` is where such a gap would show.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/receipts.js`). Fixed on
+the Receipts page (`src/screens/Receipts.jsx`), no schema change:
+- **A failed first load said "Loading…" for ever.** It now says "The list was not loaded." with
+  the reason and **↻ Try again**. A re-read that fails over a list already shown says the list
+  below is the last one that was read, with the same button.
+- **An older answer could land over a newer one** (filters changed quickly): each read is
+  numbered and only the newest is kept.
+- **The list is cut at 300 rows by the server and did not say so** (the count and the total read
+  as "all of them"). At 300 it says "This list shows up to 300 receipts, newest first; older ones
+  may be missing…" and how to narrow it (`RECEIPTS_CAP`).
+- **"No receipts yet — press Check mailboxes above"** was shown on a server where the button is
+  hidden (checks not set up). The empty line now follows the box: the button's real label when it
+  is there, "Mailbox checks are not set up on this server…" when it is not.
+- **The check box said "Never checked — the first check looks at the last 3 days" while its
+  status had not been read**, and for ever when that read failed (the button stayed grey). It now
+  says it is reading, and on a failure "The mailbox check was not loaded. ↻ Try again".
+- **Receipt dialog, admin:** a buyer who is not in the picker's list (an account no longer
+  approved) showed as "Unassigned"; the buyer on file is now always an option. After a change,
+  "set by" showed the PREVIOUS admin's name (or nothing) until the dialog was reopened; the
+  receipt is read back after the save.
+Not fixed: none open. Left as is: the notice after a check starts stays until the next press.

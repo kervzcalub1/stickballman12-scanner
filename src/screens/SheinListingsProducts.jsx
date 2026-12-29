@@ -332,7 +332,7 @@ function FilterChips({ chips, onClearAll }) {
 export { FilterChips };
 
 export function SheinListingsProducts({ d, status, any = false, sort = 'worst', setSort, setStatus, setAny, clearAll, q, setQ, brand, setBrand, blocker, setBlocker, shop = '', setShop,
-  page, setPage, pageSize, onOpen, onAct, busy, onSignOut, active, onDryRun }) {
+  page, setPage, pageSize, onOpen, onAct, busy, onSignOut, active, onDryRun, onGuide }) {
   const [text, setText] = useSearchBox(q, setQ);
   const [open, setOpen] = useState(() => new Set());
   const [picked, setPicked] = useState(() => new Set());   // in memory only — ticks are never restored
@@ -448,12 +448,15 @@ export function SheinListingsProducts({ d, status, any = false, sort = 'worst', 
   const narrowed = !!(q || brand || blocker || shop);
   const bStat = s.byStatus?.[status] || null;
   const clearEverything = () => { setText(''); clearAll(); };
+  // what the "?" guide needs to know about this tab (SheinListings.jsx mounts the one guide)
+  const facts = { rows: products.length, picked: nPicked, narrowed, sheet: !!bulk, dialog: !!(askOff || photoAsk) };
+  useEffect(() => { onGuide?.('products', facts); }, [JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="card">
       <ModelFixStrip active={active} busy={busy} onDryRun={(ids, ops) => onDryRun(ids, ops, 'model')} onSignOut={onSignOut} />
       <ActNote where="model" />
-      <div className="ebl-filters shl-filters">
+      <div className="ebl-filters shl-filters" data-guide="search">
         <input type="search" className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search name, style code, SKU or SHEIN code…" aria-label="Search products" />
         {reasonHere && (
           <select className="input shl-select" value={blocker} onChange={(e) => setBlocker(e.target.value)} aria-label={TERMS.stopping} data-reason-filter="">

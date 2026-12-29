@@ -11,14 +11,18 @@ import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estToday } from '../lib/format.js';
 import { SheinAdvanced, HowItWorks } from '../components/SheinNav.jsx';
 import { TERMS, plain } from '../lib/sheinWords.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (t) => (t ? `${PH_DATETIME.format(new Date(t))} EST` : '—');
 const MODES = [
   ['dry', 'Preview (changes nothing)', 'Reads everything, decides everything, changes NOTHING. Start here.'],
-  ['stock', 'Fix stock', 'Sets every SHEIN size to Shopify’s live stock (wrong links → 0). Instant, no SHEIN review.'],
+  ['stock', 'Fix stock', 'Sets each SHEIN size whose number is wrong to Shopify’s live stock (wrong links → 0). A size that is stopped on SHEIN is skipped. Instant, no SHEIN review.'],   // + SHELF_NOTE below
   ['full', 'Fix stock + SKUs', 'Also corrects SKUs the rules proved (swaps, same style + size, confirmed matches). SHEIN reviews those edits.'],
 ];
+// What BOTH fixes also do to whole shoes (stepShelf in api/_lib/shein-live.js). The mode lines above did
+// not say it, and a person pressing "Fix stock" delists and deletes real products (page-guide QA, 2026-12-28).
+const SHELF_NOTE = 'It also takes a shoe off sale on SHEIN (delists it) when every size is at 0, and lists a shoe it delisted again once stock is back; SHEIN’s 20-minute gap can delay either. A shoe that is already off sale, whose SKUs are all gone from Shopify, and that SHEIN says can be deleted, is sent to SHEIN to delete; SHEIN can refuse.';
 const VIEWS = [['changed', 'Changed'], ['person', 'Needs a person'], ['skipped', 'Not changed'], ['failed', 'Errors'], ['all', 'Every size']];
 const UNIT = { 1: 'pending', 2: 'to ship', 4: 'shipped', 5: 'delivered', 6: 'refunded', 7: 'to pick up', 8: 'lost', 9: 'rejected' };
 const tone = (it) => (it.result === 'failed' || it.result === 'mismatch' ? 'bad' : it.reason !== 'ok' ? 'warn' : it.result === 'changed' ? 'info' : 'ok');
@@ -58,6 +62,7 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
   const [view, setView] = useState('changed');
   const [q, setQ] = useState('');
   const [shown, setShown] = useState(80);
+  const [advOpen, setAdvOpen] = useState(false);
 
   async function load() {
     try { setD(await api.sheinLive()); setErr(''); }
@@ -114,10 +119,17 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
     downloadCSV(`SHEIN live ${run?.mode || ''} run ${run?.id || ''} ${estToday()}.csv`, [cols.join(','), ...rows.map((it) => cols.map((k) => esc(it[k])).join(','))].join('\n'));
   }
 
-  if (!d) return <div className="card"><p className="muted sm">{err || 'Loading automatic sync…'}</p></div>;
+  const sync = d?.sync || {};
+  const uc = d?.unitCounts || {};
+  useSheinGuide('panel', { loaded: !!d, err: !!err, asking: askOrders, running, runMode: run?.mode === 'dry' ? 'dry' : run ? 'fix' : '', fixChosen: mode !== 'dry', advOpen,
+    failing: Number(uc.failing) > 0, ordersOff: !!d && sync.orders !== 'on', runEnded: !!run && ['failed', 'interrupted', 'stopped'].includes(run.status) });
+  // A first read that failed is not "loading" (page-guide QA, 2026-12-28): it says so, with a way to read again.
+  if (!d) return (
+    <div className="card">{err
+      ? <p className="error sm" data-testid="shv-load-failed">Automatic sync was not loaded: {err} <button type="button" className="btn ghost sm" onClick={load}>↻ Try again</button></p>
+      : <p className="muted sm" data-testid="shv-loading">Loading automatic sync…</p>}</div>
+  );
   if (!d.connected) return null;   // the connection card above says why (not set up / not connected)
-  const sync = d.sync || {};
-  const uc = d.unitCounts || {};
   const pct = run?.total ? Math.round((100 * (run.done || 0)) / run.total) : 0;
 
   const startLabel = MODES.find((m) => m[0] === mode)[1];
@@ -128,7 +140,7 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
         : <button type="button" className="btn primary sm" disabled={!!busy} onClick={() => setAskOrders(true)}>Turn on SHEIN sales → Shopify…</button>}
       {sync.push === 'on'
         ? <button type="button" className="btn ghost sm" disabled={!!busy} onClick={() => act('push_off')}>Turn off Shopify → SHEIN</button>
-        : <button type="button" className="btn sm" disabled={!!busy || sync.orders !== 'on' || !paused4seller} title={sync.orders !== 'on' ? 'Turn on SHEIN sales → Shopify first' : !paused4seller ? 'Tick “4seller is paused” below first' : ''} onClick={() => act('push_on')}>{busy === 'push_on' ? 'Registering with Shopify…' : 'Turn on Shopify → SHEIN'}</button>}
+        : <button type="button" className="btn sm" disabled={!!busy || sync.orders !== 'on' || !paused4seller} title={sync.orders !== 'on' ? 'Turn on SHEIN sales → Shopify first' : !paused4seller ? 'Tick “4seller’s SHEIN sync is paused” below first' : ''} onClick={() => act('push_on')}>{busy === 'push_on' ? 'Registering with Shopify…' : 'Turn on Shopify → SHEIN'}</button>}
       {sync.shopifyOrders === 'on'
         ? <button type="button" className="btn ghost sm" disabled={!!busy} onClick={() => act('shopify_orders_off')}>Stop SHEIN orders in Shopify</button>
         : <button type="button" className="btn sm" disabled={!!busy || !d.shopifyOrdersReady} title={d.shopifyOrdersReady ? 'From now on, each SHEIN order goes into Shopify when it ships' : 'The SHEIN orders app isn’t set up on this server'} onClick={() => act('shopify_orders_on')}>Turn on SHEIN orders in Shopify</button>}
@@ -140,9 +152,9 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
 
   return (
     <>
-      <div className="card">
+      <div className="card" data-guide="shv-sync">
         {!d.worker && <p className="notice xs">This server doesn’t run the sync (only production does — dev and prod share the SHEIN and Shopify accounts). Switches here still save.</p>}
-        <div className="shc-tiles">
+        <div className="shc-tiles" data-guide="shv-tiles">
           <div className={`shc-tile ${sync.orders === 'on' ? 'ok' : 'bad'}`}>
             <b>{sync.orders === 'on' ? 'ON' : 'OFF'}</b>
             <span>SHEIN sales → Shopify{sync.orders === 'on' ? ` · since ${when(sync.since)}` : ''}</span>
@@ -155,13 +167,13 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
         <p className="sm">{sync.orders === 'on'
           ? <>Every pair SHEIN sells comes off Shopify within seconds. Last check {when(sync.polledAt)}.</>
           : <>Off: a SHEIN sale is NOT taken off Shopify, so eBay / StockX / Alias can sell the same pair. Turn it on before the first stock fix.</>}</p>
-        {isAdmin && Number(uc.failing) > 0 && <div className="er-actions"><button type="button" className="btn primary sm" disabled={!!busy} onClick={() => act('retry')}>{busy === 'retry' ? 'Retrying…' : 'Retry the failed ones'}</button></div>}
+        {isAdmin && Number(uc.failing) > 0 && <div className="er-actions" data-guide="shv-retry"><button type="button" className="btn primary sm" disabled={!!busy} onClick={() => act('retry')}>{busy === 'retry' ? 'Retrying…' : 'Retry the failed ones'}</button></div>}
         <HowItWorks>
           <p className="muted xs">SHEIN tells us the moment an order comes in; every minute we also check SHEIN for anything missed. Each pair is taken off Shopify once, never twice, and put back only if SHEIN cancels it before it ships.</p>
         </HowItWorks>
         {msg && <p className="sm mt">{msg}</p>}
         {!!d.units?.length && (
-          <details className="mt">
+          <details className="mt" data-guide="shv-sales">
             <summary className="sm">Latest SHEIN sales ({fmt(d.units.length)})</summary>
             <div className="ap-tablewrap">
               <table className="table shc-table">
@@ -187,11 +199,11 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
         )}
       </div>
 
-      <SheinAdvanced param="liveadv" label={TERMS.advanced} hint="Sync switches and the full check" force={running || askOrders || sync.orders !== 'on'} className="card">
+      <SheinAdvanced param="liveadv" label={TERMS.advanced} hint="Sync switches and the full check" force={running || askOrders || sync.orders !== 'on' || !!err} className="card" onOpen={setAdvOpen}>
         {isAdmin && <h4 className="shl-h4">Sync switches</h4>}
         {switches}
         {askOrders && (
-          <div className="notice mt">
+          <div className="notice mt" data-guide="shv-ask">
             <p className="sm"><b>From now on, every pair SHEIN sells comes off Shopify within seconds.</b></p>
             <label className="sm"><input type="checkbox" checked={openAtStart} onChange={(e) => setOpenAtStart(e.target.checked)} /> Also take off the SHEIN orders that are <b>already sold but not shipped yet</b> (nobody has taken those off Shopify).</label>
             <p className="muted xs">Untick only if someone already took those off Shopify by hand — otherwise those pairs can still sell on another channel.</p>
@@ -206,18 +218,19 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
         <HowItWorks>
           <p className="muted xs">For each product it reads the Shopify stock <b>at that moment</b>, checks every size (SKU, size, age group, stock, duplicates), fixes it, reads SHEIN back, then moves to the next. The rules decide; the AI only suggests a link for a SKU Shopify no longer has, and only a link the rules verify is used.</p>
         </HowItWorks>
-        <div className="seg sm">
+        <div className="seg sm" data-guide="shv-modes">
           {MODES.map(([k, l, help]) => (
             <button key={k} type="button" className={`seg-btn${mode === k ? ' on' : ''}`} aria-pressed={mode === k} disabled={running} title={help} onClick={() => setMode(k)}>{l}</button>
           ))}
         </div>
-        <p className="muted xs">{MODES.find((m) => m[0] === mode)[2]}</p>
+        <p className="muted xs" data-testid="shv-mode-help">{MODES.find((m) => m[0] === mode)[2]}{mode !== 'dry' ? ` ${SHELF_NOTE}` : ''}</p>
         <p className="sm"><label><input type="checkbox" checked={ai} disabled={running} onChange={(e) => setAi(e.target.checked)} /> Ask the AI about SKUs Shopify no longer has</label></p>
-        {mode !== 'dry' && (
+        {/* Also while Shopify → SHEIN is off: its button asks for this tick, which used to be hidden on "Preview" (page-guide QA, 2026-12-28). */}
+        {(mode !== 'dry' || (isAdmin && sync.push !== 'on')) && (
           <p className="sm"><label><input type="checkbox" checked={paused4seller} onChange={(e) => setPaused4seller(e.target.checked)} /> <b>4seller’s SHEIN sync is paused</b> (otherwise it writes its numbers right back)</label></p>
         )}
         {mode !== 'dry' && sync.orders !== 'on' && <p className="notice xs">SHEIN sales → Shopify is OFF — the fix will hold back what SHEIN holds for open orders, but new SHEIN sales won’t leave Shopify. Turn it on first.</p>}
-        <div className="er-actions">
+        <div className="er-actions" data-guide="shv-start">
           {running
             ? <button type="button" className="btn" disabled={!!busy || run.stop_requested} onClick={() => act('stop')}>{run.stop_requested ? 'Stopping after this product…' : 'Stop'}</button>
             : <button type="button" className="btn primary" disabled={!!busy || (mode !== 'dry' && !paused4seller)}
@@ -225,11 +238,11 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
               {busy === 'start' ? 'Starting…' : `Start: ${startLabel}`}</button>}
           {!!d.items?.length && <button type="button" className="btn ghost sm" disabled={busy === 'csv'} onClick={csv}>{busy === 'csv' ? 'Preparing CSV…' : `⬇ This run (CSV${d.itemsTotal ? ` · ${fmt(d.itemsTotal)}` : ''})`}</button>}
         </div>
-        {err && <div className="error mt">{err}</div>}
+        {err && <div className="error mt" data-testid="shv-error">{err}</div>}
 
         {run && (
           <>
-            <p className="sm mt"><b>{MODES.find((m) => m[0] === run.mode)?.[1] || run.mode}</b> · {run.status}{run.phase ? ` — ${plain(run.phase)}` : ''} · started {when(run.started_at)}{run.started_by ? ` by ${run.started_by}` : ''}{run.finished_at ? ` · ended ${when(run.finished_at)}` : ''}</p>
+            <p className="sm mt" data-guide="shv-run"><b>{MODES.find((m) => m[0] === run.mode)?.[1] || run.mode}</b> · {run.status}{run.phase ? ` — ${plain(run.phase)}` : ''} · started {when(run.started_at)}{run.started_by ? ` by ${run.started_by}` : ''}{run.finished_at ? ` · ended ${when(run.finished_at)}` : ''}</p>
             {running && <div className="progress-bar" aria-label="progress"><span style={{ width: `${pct}%` }} /></div>}
             {running && <p className="muted xs">{fmt(run.done)} of {fmt(run.total)} products{run.current ? ` · now ${run.current}` : ''}</p>}
             {run.error && <div className="error">{plain(run.error)}</div>}
@@ -253,7 +266,7 @@ export function SheinLivePanel({ isAdmin, onSignOut }) {
       </SheinAdvanced>
 
       {!!d.items?.length && (
-        <div className="card">
+        <div className="card" data-guide="shv-items">
           <h4 className="shl-h4">Last full check, size by size</h4>
           <div className="ebl-filters">
             <input type="search" className="input" value={q} onChange={(e) => { setQ(e.target.value); setShown(80); }} placeholder="Search shoe, SKU, size…" aria-label="Search the run" />

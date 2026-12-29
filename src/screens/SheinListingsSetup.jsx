@@ -5,7 +5,7 @@
 // details (attribute defaults) per SHEIN product type. All DB only; refreshing SHEIN is a read
 // (admin / Connect integrations). `?pt=` = the product type open in the details editor.
 // Phase 5: the Go-live checklist and the Switching over from 4seller card sit on top (src/components/SheinCutover.jsx).
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
@@ -44,13 +44,14 @@ function Gates({ gates, readAt, canWrite, reload, onSignOut }) {
   );
 }
 
-function Categories({ canWrite, onSignOut }) {
+function Categories({ canWrite, onSignOut, onFacts }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [edit, setEdit] = useState(null);   // { productType, sizeGroup, current }
   const [msg, setMsg] = useState('');
   async function load() { try { setD(await api.sheinPublishMaps('category')); setErr(''); } catch (e) { if (e.unauthorized) onSignOut(); else setErr(plain(e.message)); } }
   useLive(['shein_category_map', 'shein_listing_products'], load);
+  useEffect(() => { onFacts?.('cat', { loaded: !!d, error: !!err && !d }); }, [!!d, !!err]); // eslint-disable-line react-hooks/exhaustive-deps
   const maps = d?.maps || [];
   const types = useMemo(() => {
     const t = new Map((d?.usage || []).map((u) => [u.productType, u.products]));
@@ -65,7 +66,7 @@ function Categories({ canWrite, onSignOut }) {
     <div className="card" data-setup="categories">
       <h3 className="er-step-title">Categories</h3>
       <p className="muted sm">SHEIN files every product in one last-level category. Pick it once per Shopify product type and size group — every product of that kind uses it. From a product’s Details, SHEIN also suggests one from the photo.</p>
-      {err && <p className="error sm">{err}</p>}
+      {err && <p className="error sm" data-guide={d ? undefined : 'setup-failed'}>{err}</p>}
       {msg && <p className="ebl-ok sm">{msg}</p>}
       {!d && !err && <div className="shl-skel shl-skel-row" />}
       {d && <p className="muted xs">{d.leaves ? `${fmt(d.leaves.length)} SHEIN categories read.` : 'SHEIN’s category list hasn’t been read yet — an admin reads it from the picker, or a publish preview does.'}</p>}
@@ -106,19 +107,20 @@ function Categories({ canWrite, onSignOut }) {
   );
 }
 
-function Brands({ canWrite, onSignOut }) {
+function Brands({ canWrite, onSignOut, onFacts }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [edit, setEdit] = useState('');
   const [msg, setMsg] = useState('');
   async function load() { try { setD(await api.sheinPublishMaps('brand')); setErr(''); } catch (e) { if (e.unauthorized) onSignOut(); else setErr(plain(e.message)); } }
   useLive(['shein_brand_map'], load);
+  useEffect(() => { onFacts?.('brand', { loaded: !!d, error: !!err && !d }); }, [!!d, !!err]); // eslint-disable-line react-hooks/exhaustive-deps
   const vendors = d?.vendors || [];
   return (
     <div className="card" data-setup="brands">
       <h3 className="er-step-title">Brands</h3>
       <p className="muted sm">Shopify vendor → the SHEIN brand it goes up as. Only brands SHEIN lists as authorised for our store can be used (listing an unauthorised Nike / Jordan can get products rejected); a new one is applied for in <a className="ebl-link" href={SELLER_CENTER} target="_blank" rel="noreferrer">Seller Center ↗</a>.</p>
-      {err && <p className="error sm">{err}</p>}
+      {err && <p className="error sm" data-guide={d ? undefined : 'setup-failed'}>{err}</p>}
       {msg && <p className="ebl-ok sm">{msg}</p>}
       {!d && !err && <div className="shl-skel shl-skel-row" />}
       {d && !vendors.length && <div className="empty-state">No vendor has a product that isn’t on SHEIN.</div>}
@@ -150,7 +152,8 @@ function Brands({ canWrite, onSignOut }) {
 
 function Details({ pt, setPt, canWrite, onSignOut }) {
   const [d, setD] = useState(null);
-  async function load() { try { setD(await api.sheinPublishMaps('category')); } catch (e) { if (e.unauthorized) onSignOut(); } }
+  const [err, setErr] = useState('');   // a failed read says so (it used to stay a grey bar for ever)
+  async function load() { try { setD(await api.sheinPublishMaps('category')); setErr(''); } catch (e) { if (e.unauthorized) onSignOut(); else setErr(plain(e.message)); } }
   useLive(['shein_category_map'], load);
   // the SHEIN product types our category maps use (a type can sit under more than one category)
   const types = useMemo(() => {
@@ -163,7 +166,8 @@ function Details({ pt, setPt, canWrite, onSignOut }) {
     <div className="card" data-setup="details">
       <h3 className="er-step-title">SHEIN details per product type</h3>
       <p className="muted sm">SHEIN asks for details Shopify doesn’t have (upper material, closure, …). A person sets them once per SHEIN product type; never guessed. Copy them from one of our approved SHEIN products of the same type to save typing — you check them before they’re saved.</p>
-      {!d && <div className="shl-skel shl-skel-row" />}
+      {err && !d && <p className="error sm" data-details-failed="">The SHEIN product types were not loaded: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></p>}
+      {!d && !err && <div className="shl-skel shl-skel-row" />}
       {d && !types.length && <div className="empty-state">Choose a category first (above) — the details SHEIN asks for depend on it.</div>}
       {types.length > 0 && (
         <>
@@ -177,13 +181,18 @@ function Details({ pt, setPt, canWrite, onSignOut }) {
   );
 }
 
-export function SheinListingsSetup({ canWrite, gates, cut, onSignOut, onOpenProduct, onOpenJob }) {
+export function SheinListingsSetup({ canWrite, gates, cut, onSignOut, onOpenProduct, onOpenJob, onGuide }) {
   const [pt, setPt] = useQueryParam('pt', '');
+  // for the "?" guide: the two lists of this tab (categories, brands) loaded or failed
+  const [parts, setParts] = useState({});
+  const onFacts = (k, f) => setParts((p) => (p[k]?.loaded === f.loaded && p[k]?.error === f.error ? p : { ...p, [k]: f }));
+  const facts = { tabLoaded: !!parts.cat?.loaded && !!parts.brand?.loaded, tabError: !!parts.cat?.error || !!parts.brand?.error };
+  useEffect(() => { onGuide?.('setup', facts); }, [JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="shl-setup">
       {cut && <GoLiveCard cut={cut} canWrite={canWrite} />}
       {cut && <CutoverCard cut={cut} canWrite={canWrite} onOpenProduct={onOpenProduct} onOpenJob={onOpenJob} />}
-      <div className="card shl-setup-lede">
+      <div className="card shl-setup-lede" data-guide="setup-lede">
         <h3 className="er-step-title">Publishing setup</h3>
         <p className="muted sm">What SHEIN needs before a Shopify shoe that isn’t on SHEIN can be published — set once, used by every product of that kind. Saving here changes <b>our records only</b>; nothing goes to SHEIN until a publish preview is checked and confirmed. Each product’s Details shows exactly which of these it is still missing.</p>
       </div>
@@ -193,8 +202,8 @@ export function SheinListingsSetup({ canWrite, gates, cut, onSignOut, onOpenProd
         <p className="muted sm">SHEIN needs every size’s box: length × width × height (inches) and weight (pounds). One default per size group.</p>
         <BoxDefaults canWrite={canWrite} onSignOut={onSignOut} />
       </div>
-      <Categories canWrite={canWrite} onSignOut={onSignOut} />
-      <Brands canWrite={canWrite} onSignOut={onSignOut} />
+      <Categories canWrite={canWrite} onSignOut={onSignOut} onFacts={onFacts} />
+      <Brands canWrite={canWrite} onSignOut={onSignOut} onFacts={onFacts} />
       <Details pt={pt} setPt={setPt} canWrite={canWrite} onSignOut={onSignOut} />
     </div>
   );

@@ -23,7 +23,7 @@ import { beepOk, beepErr } from '../lib/beep.js';
 import { estTime } from '../lib/format.js';
 import { isAdminRole } from '../lib/constants.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { MOVE_SHOE_HELP, moveShoeHelpKey, moveShoeTour } from '../lib/help/moveShoe.js';
+import { moveShoeHelpFor, moveShoeHelpKey, moveShoeTourFor } from '../lib/help/moveShoe.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const shoeWords = (it) => `${it?.name || it?.sku || it?.vin || ''}${it?.size ? ` · US ${it.size}` : ''}`;
@@ -346,7 +346,7 @@ export function MoveShoe({ user, navBack, onHome, onSignOut }) {
         </div>
       </div>
       {/* The "?" guide (docs/context/page-guide.md). A scan made while it is open is not taken. */}
-      <PageGuide name="Move Shoe" help={MOVE_SHOE_HELP} tour={moveShoeTour} closeSignal={guideShut}
+      <PageGuide name="Move Shoe" help={moveShoeHelpFor(admin)} tour={moveShoeTourFor(admin)} closeSignal={guideShut}
         helpKey={moveShoeHelpKey({ camera: showCam, to: !!to, toGone, sites: sitesState, hasSites: siteList.length > 0, changing,
           last: last?.kind || null, hasToday: !!today, loadError: !!loadError, everyone: admin && everyone })}
         onScanWhileOpen={(done) => {

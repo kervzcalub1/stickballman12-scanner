@@ -10,6 +10,7 @@ import { compareSize, parseSize } from '../lib/sheinCheck.js';
 import { addLabel } from '../lib/sheinFix.js';
 import { HowItWorks } from '../components/SheinNav.jsx';
 import { plain } from '../lib/sheinWords.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const NEEDS = new Set(['swap', 'wrong_size', 'no_shopify', 'no_size', 'other_system', 'duplicate', 'no_seller_sku', 'pending_change']);
@@ -57,9 +58,11 @@ export function SheinMatch({ fix, variants, links, sheinApi, onSaved, onSignOut 
       .sort((a, b) => b.needs - a.needs || String(a.name).localeCompare(String(b.name)));
   }, [groups, q, view]);
   const counts = { needs: groups.filter((g) => g.needs > 0).length, decided: groups.filter((g) => g.decided > 0).length, all: groups.length };
+  const openShown = !!openKey && shownGroups.slice(0, shown).some((g) => g.key === openKey);
+  useSheinGuide('match', { shown: shownGroups.length, view, q: !!q.trim(), open: openShown });
 
   return (
-    <div className="card">
+    <div className="card" data-guide="chk-match">
       <h3 className="er-step-title">Match sizes</h3>
       <p className="sm">For each SHEIN size, pick the Shopify SKU it should carry. Only the <b>same size</b> is offered.</p>
       <HowItWorks><p className="muted xs">Matches are saved for the whole team. Each one becomes a SKU change to make on SHEIN, and the size sells Shopify’s stock again once SHEIN shows the new SKU.</p></HowItWorks>
@@ -71,7 +74,7 @@ export function SheinMatch({ fix, variants, links, sheinApi, onSaved, onSignOut 
           ))}
         </div>
       </div>
-      {!shownGroups.length ? <p className="muted">{view === 'needs' ? 'Nothing needs a match.' : 'Nothing matches.'}</p> : shownGroups.slice(0, shown).map((g) => (
+      {!shownGroups.length ? <p className="muted" data-testid="shm-empty">{view === 'needs' ? 'Nothing needs a match.' : 'Nothing matches.'}</p> : shownGroups.slice(0, shown).map((g) => (
         <div key={g.key} className={`shm-group${openKey === g.key ? ' open' : ''}`}>
           <button type="button" className="shm-head" aria-expanded={openKey === g.key} onClick={() => setOpenKey(openKey === g.key ? null : g.key)}>
             {g.image ? <img className="ebl-thumb" src={g.image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="ebl-thumb ebl-thumb-empty" aria-hidden="true" />}
@@ -196,7 +199,7 @@ function MatchEditor({ group, products, variants, links, sheinApi, onSaved, onSi
           </tbody>
         </table>
       </div>
-      <div className="er-actions">
+      <div className="er-actions" data-guide="shm-save">
         <button type="button" className="btn primary" disabled={busy || !changes.length} onClick={save}>{busy ? 'Saving…' : `Save ${changes.length || ''} match${changes.length === 1 ? '' : 'es'}`}</button>
         <button type="button" className="btn" disabled title="Waiting for SHEIN API access">Save to SHEIN</button>
         <span className="muted xs">{sheinApi?.connected ? 'SHEIN is connected — writing straight to SHEIN is the next build.' : 'Save to SHEIN turns on when SHEIN approves our API access.'}</span>

@@ -2489,3 +2489,24 @@ email" because of a default). Sent as `from` / `to` with `cart/receipt-email`, b
 (`widened` → the card says "found OUTSIDE the dates you set"); mailboxes.md → "A date window".
 Only our own mailbox connection uses the dates; the Make way back ignores them.
 Tests: `e2e/buy-cart.spec.js` ("the email search carries a date range"), `e2e/mailboxes.spec.js`.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`, guide files
+`src/lib/help/buyCarts.js` and `src/lib/help/buyCart.js`). Fixed:
+- **The list said "Loading…" for ever after a failed first read** (red message above it, no way to
+  read again). It now says "The list was not loaded: …" with **↻ Try again** (`loadErr` in
+  `BuyCarts.jsx`).
+- **A change of tab, pile, buyer or SKU that failed left the OLD requests on the screen** under the
+  new tab's name, with only a red line above. A failed read now clears the list and shows the same
+  "not loaded" line, so nobody reads the old tab's rows as the new tab's.
+- **One request that failed to load had no way to read it again** (a red message and nothing else).
+  It now says "The request was not loaded: …" with **↻ Try again** (`BuyCart.jsx`).
+
+Found, NOT fixed (reported to the owner):
+- The number on the **To audit** pile counts `receipted` AND `audited` requests
+  (`buyCartPendingCounts`), but pressing the pile lists `receipted` only — the number can be higher
+  than the list it opens. The guide says only what the pile lists.
+- The list is cut at 100 rows by the server and the screen does not say so (only the SKU line
+  shows "100+"). The guide has a `capped` text; the screen itself is unchanged.
+- The list's status labels and the request's are different words for the same status ("Needs
+  auditing" vs "Receipt in — needs auditing"). The guide quotes each where it is shown.

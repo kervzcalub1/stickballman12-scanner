@@ -65,3 +65,12 @@ women's style is its own catalogue entry), so the suffix is not what disambiguat
   no ragged rows, every difference in Start price.
 
 Not built: reading eBay's upload-result report (step 5 in the skill).
+
+## Page-guide QA (2026-12-28 EST)
+The page has a "?" guide (`src/lib/help/ebayReprice.js`, `page-guide.md`). No defect was fixed on this page. The guide
+says, in every state, that the page sends nothing to eBay (the person uploads the file), that it never raises a price,
+and that it does not read the 🔒 Keep price locks of the eBay page.
+Found, not fixed: **the Style IDs typed in step 2 are lost without a question** when the person presses Home or reloads
+(only a running price fetch is guarded). `useUnsavedGuard` keeps ONE flag for the whole app and `useMarketPrices`
+already drives it on this page, so a second caller would switch the first one off; it needs a guard that can take two
+callers.

@@ -123,3 +123,43 @@ cut) · queue strip (waiting / confirming / done today / failed, **Stop the rest
 - **"Listed ≥ days" is the StockX LISTING's age, not the stock's**: on the real pull most listings
   were 1–3 days old even where the ask was months stale (listings get re-created), so *Over
   Standard ≥ %* is the reliable way to find over-priced ones.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`) fixed, in
+`src/screens/StockxListings.jsx`:
+- **A first read that failed said "Loading…" for ever.** Now: "The listings were not loaded (…).
+  ↻ Try again". The record of price changes had the same trap, and has the same line.
+- **A red message of a refused step vanished at the next read of the list** (a pull re-reads the
+  list every few seconds). A step's refusal (`err`) and a failed read (`loadErr`) are two things
+  now: the first stays until the next step, the second is cleared by the next good read and
+  says "The list could not be read again … ↻ Try again".
+- **A pull that died with the server said "Pulling…" for ever, with the button off** — and the
+  server's own guard ("started more than 30 min ago") let a SECOND pull start on top of a real
+  one that was still running (a pull has taken 40 min). Staleness is now "no sign of life",
+  not "age": every write of the pull's state carries `at`, a heartbeat re-writes it once a minute
+  (`PULL_HEARTBEAT_MS`), and `pullRunning(pull, now)` in `src/lib/stockxReprice.js` = `running`
+  with a write in the last 10 min (`PULL_STALE_MS`). The POST guards in `api/stockx/listings.js`
+  and `daily.js` use it; the GET returns `pullRunning` (server clock) and the page shows
+  "Pulling…" only while it is true, else "The last pull stopped before it finished", button on.
+- **Starting a pull is ONE atomic claim** (`claimStockxPull` in `db.js`: `INSERT … ON CONFLICT DO
+  UPDATE … WHERE` the saved state is not alive), used by the button's POST (`claimPull`) and by
+  the daily run (`runStockxPull` claims when it is not handed a claim). The loser: 409 on the
+  page; the daily run returns `busy`, writes NOTHING on today's row and counts no try, so the
+  next 5-min tick tries again. Later writes go through `putStockxPullIf` (only while the state
+  still carries this pull's `startedAt`), so a pull that was replaced cannot write over its
+  successor, and stops. The heartbeat stops `PULL_HEARTBEAT_MAX_MS` (10 min) after the last real
+  progress write, so a call that hangs for ever goes silent and is replaced 10 min later.
+- **Turning the daily update OFF during a run did not stop that run** (the switch was read before
+  the ~15-min market read). `runStockxDaily` reads it again right before queueing; off now =
+  nothing queued, the day recorded `{ off: true, turnedOff: true }`, and the card says "was
+  turned OFF while it ran". (`runStockxDaily(by, deps)` takes test doubles for the pull, the
+  database and Telegram.)
+- **"0 price changes queued — they go to StockX a few a second"** when the server skipped every
+  listing. Now: "No price change was queued, so nothing goes to StockX." + the reasons.
+- **The admin's "Rules…" form closed when the save was refused**, losing what was typed. It stays
+  open now (`saveAuto` returns whether it saved).
+
+Known, not changed: a failed read of `/api/stockx/daily` shows no "Daily price update" card and
+no message; **"Stop the rest" stops every queued change, the daily update's too**; **a 🔒 does not
+stop a change that was queued before the lock** (the worker does not re-check locks) — the guide
+says both; "done today" on the queue line is the last 24 hours.

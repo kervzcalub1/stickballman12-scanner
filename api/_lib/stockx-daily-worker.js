@@ -47,34 +47,46 @@ function summaryLines(day, s, stats, auto) {
  * changes. Also what an admin's "Run today's update now" calls — the switch still decides
  * whether a price moves; the button only means "don't wait for the hour".
  */
-export async function runStockxDaily(by = AUTO_BY) {
+// `deps` is for the tests only (e2e/page-guide-stockx-shopify.spec.js): they run a whole pass with
+// the pull, the database and Telegram replaced, so a test never reaches StockX.
+const REAL = { getDay: getStockxDaily, saveDay: saveStockxDaily, readAuto, pull: runStockxPull, record: recordStockxDay, queue: queueStockxAuto, alert: sendPriceAlert };
+export async function runStockxDaily(by = AUTO_BY, deps = {}) {
+  const d = { ...REAL, ...deps };
   if (running) return { ok: false, error: 'The daily update is already running.' };
   running = true;
   const day = estDay();
-  const prev = (await getStockxDaily(day).catch(() => null))?.auto || {};
+  const prev = (await d.getDay(day).catch(() => null))?.auto || {};
   const tries = Number(prev.tries || 0) + 1;
   try {
-    const s = await readAuto();
-    const pull = await runStockxPull(by);
+    const s = await d.readAuto();
+    const pull = await d.pull(by);
+    // Somebody's pull is running (the claim is atomic, so this run did not start a second one).
+    // NOT a failed try and nothing is written on today's row: today still has no run, so the
+    // next tick (5 min) tries again, and goes once that pull has ended.
+    if (pull.busy) { console.log('[stockx-daily] a pull is already running — trying again at the next tick'); return { ok: false, busy: true, error: pull.error }; }
     if (!pull.ok) throw new Error(`The market read failed: ${pull.error || 'unknown error'}`);
-    const { rows, stats } = await recordStockxDay(s);
+    const { rows, stats } = await d.record(s);
     if (pull.sizes > 0 && pull.marketFailed / pull.sizes > BAD_READ)
       throw new Error(`The market read was incomplete (${pull.marketFailed} of ${pull.sizes} sizes had no answer) — no price was changed.`);
+    // THE SWITCH IS READ AGAIN, right before queueing (Codex QA, 2026-12-28): the market read
+    // above takes many minutes, and an admin who turned the update OFF during it must not see
+    // this run queue prices anyway. Off now = nothing is queued, recorded as an "off" day.
+    const on = s.on && (await d.readAuto()).on;
     let auto;
-    if (!s.on) {
-      auto = { at: new Date().toISOString(), by, off: true, tries };
-      await saveStockxDaily(day, { auto });
+    if (!on) {
+      auto = { at: new Date().toISOString(), by, off: true, ...(s.on ? { turnedOff: true } : {}), tries };
+      await d.saveDay(day, { auto });
     } else {
-      auto = { ...(await queueStockxAuto(rows, s, by)), tries };
-      await saveStockxDaily(day, { auto });
+      auto = { ...(await d.queue(rows, s, by)), tries };
+      await d.saveDay(day, { auto });
     }
-    await sendPriceAlert(summaryLines(day, s, stats, auto)).catch(() => {});
+    await d.alert(summaryLines(day, s, stats, auto)).catch(() => {});
     return { ok: true, auto, stats };
   } catch (e) {
     console.error('[stockx-daily]', e.message);
     const auto = { at: new Date().toISOString(), by, failed: e.message, tries };
-    await saveStockxDaily(day, { auto }).catch(() => {});
-    if (tries >= MAX_TRIES) await sendPriceAlert(summaryLines(day, null, null, auto)).catch(() => {});
+    await d.saveDay(day, { auto }).catch(() => {});
+    if (tries >= MAX_TRIES) await d.alert(summaryLines(day, null, null, auto)).catch(() => {});
     return { ok: false, error: e.message };
   } finally { running = false; }
 }

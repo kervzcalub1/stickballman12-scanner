@@ -11,6 +11,7 @@
 // into the same timeline, so the thread doubles as the audit trail.
 import React, { useState } from 'react';
 import { Icon } from './NavIcons.jsx';
+import { PH_DATETIME, estDate } from '../lib/format.js';
 
 const OUTCOMES = [
   { key: 'refund', label: 'Refund' },
@@ -38,7 +39,9 @@ function referenceLabel(outcome) {
 }
 
 const money = (v) => (v == null ? null : Number(v).toFixed(2));
-const stamp = (by, at) => [by, at ? String(at).slice(0, 10) : null].filter(Boolean).join(' · ');
+// Days and times are EST, never the UTC text of the timestamp (an evening tick used to show the next day).
+const day = (at) => `${estDate(at)} EST`;
+const stamp = (by, at) => [by, at ? day(at) : null].filter(Boolean).join(' · ');
 
 export function PoResolution({ resolution, steps, comments, onStep, onComment, onSendToSupplier, supplierNote, busy }) {
   const r = resolution || {};
@@ -68,8 +71,8 @@ export function PoResolution({ resolution, steps, comments, onStep, onComment, o
   const post = async () => {
     const body = draft.trim();
     if (!body) return;
-    setDraft('');
-    await onComment(body);
+    // The box is emptied only when the note was saved: a post that failed used to throw the text away.
+    if ((await onComment(body)) !== false) setDraft('');
   };
 
   const row = (step) => {
@@ -96,7 +99,7 @@ export function PoResolution({ resolution, steps, comments, onStep, onComment, o
                 {step === 'contacted' && stamp(r.contacted_by, r.contacted_at)}
                 {step === 'outcome' && stamp(r.outcome_by, r.outcome_at)}
                 {step === 'reference' && stamp(r.ref_by, r.ref_at)}
-                {step === 'settled' && (r.settled_by ? stamp(r.settled_by, r.settled_at) : `automatic · ${String(r.settled_at).slice(0, 10)}`)}
+                {step === 'settled' && (r.settled_by ? stamp(r.settled_by, r.settled_at) : `automatic · ${day(r.settled_at)}`)}
               </span>
             )}
           </div>
@@ -203,12 +206,12 @@ export function PoResolution({ resolution, steps, comments, onStep, onComment, o
               c.kind === 'system' ? (
                 <div className="rsl-sys" key={c.id}>
                   <Icon name="reconcile" /> {c.body}
-                  <span className="muted xs"> · {String(c.created_at).slice(0, 10)}</span>
+                  <span className="muted xs"> · {day(c.created_at)}</span>
                 </div>
               ) : (
                 <div className="rsl-msg" key={c.id}>
                   <div className="rsl-msg-head">
-                    {c.author_name || 'Someone'} · {String(c.created_at).slice(0, 16).replace('T', ' ')}
+                    {c.author_name || 'Someone'} · {PH_DATETIME.format(new Date(c.created_at))} EST
                   </div>
                   <div className="rsl-msg-body">{c.body}</div>
                   {/* Usually the thing worth telling the supplier is already written here.

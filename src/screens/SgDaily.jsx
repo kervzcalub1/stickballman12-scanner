@@ -12,6 +12,8 @@ import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SG_DAILY_HELP, sgDailyHelpKey, sgDailyTour } from '../lib/help/sgDaily.js';
 import { estInput, VERDICT_TONE, sgDailySummary, platformName, sgDailySheets, verdictLabel } from '../lib/sgDaily.js';
 
 const FILTERS = [['', 'All', 'all'], ['hold', 'Hold', 'hold'], ['check', 'Check by hand', 'check'], ['shared', 'Shared with other platforms', 'shared'], ['ok', 'OK', 'ok'], ['cancelled', 'Cancelled', 'cancelled']];
@@ -33,6 +35,7 @@ export function SgDaily({ onHome, onSignOut }) {
   const [open, setOpen] = useState({});
   const [exporting, setExporting] = useState(false);
   const asked = useRef(0);
+  const [stale, setStale] = useState(false);       // the last READ failed (a file that could not be made is not that)
 
   async function load() {
     const mine = ++asked.current;
@@ -40,11 +43,11 @@ export function SgDaily({ onHome, onSignOut }) {
     try {
       const r = await api.sgDaily({ from, to });
       if (mine !== asked.current) return;
-      setData(r); setError('');
+      setData(r); setError(''); setStale(false);
       setFromField(estInput(r.from)); setToField(estInput(r.to));
     } catch (e) {
       if (e.unauthorized) return onSignOut();
-      if (mine === asked.current) setError(e.message || 'Could not load the Stadium Goods check.');
+      if (mine === asked.current) { setError(e.message || 'Could not load the Stadium Goods check.'); setStale(true); }
     } finally { if (mine === asked.current) setLoading(false); }
   }
   useEffect(() => { load(); }, [from, to]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -120,10 +123,14 @@ export function SgDaily({ onHome, onSignOut }) {
         </div>
       )}
 
-      {error && <p className="error">{error}</p>}
-      {!data && !error && <p className="muted">Loading…</p>}
+      {error && <p className="error" data-testid="sgd-error">{error}</p>}
+      {/* Page-guide QA (2026-12-28 EST): after a read that failed, the list of the EARLIER time is
+          still below, while the two boxes above show the time that was asked for. Say which it is. */}
+      {error && stale && data && <p className="muted sm" data-testid="sgd-stale">The list below was not changed. It still shows the Stadium Goods orders from {when(data.from)} to {when(data.to)}.</p>}
+      {error && !data && <p className="muted" data-testid="sgd-load-failed">The list was not loaded. Check the two times, then press “Show”.</p>}
+      {!data && !error && <p className="muted" data-testid="sgd-loading">Loading…</p>}
       {data && !data.rows.length && <div className="card muted" data-testid="sgd-empty">No Stadium Goods order came in during this time.</div>}
-      {data && data.rows.length > 0 && !rows.length && <div className="card muted">No order matches this filter or search. Tap “All” or clear the search to see the whole list.</div>}
+      {data && data.rows.length > 0 && !rows.length && <div className="card muted" data-testid="sgd-none">No order matches this filter or search. Tap “All” or clear the search to see the whole list.</div>}
 
       {rows.length > 0 && (
         <ul className="sgd-list" data-testid="sgd-list">
@@ -174,6 +181,10 @@ export function SgDaily({ onHome, onSignOut }) {
       )}
 
       {data?.canEdit && data.settings && <SgSettings data={data} onSaved={(settings, last) => setData((d) => ({ ...d, settings, ...(last ? { last } : {}) }))} />}
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Stadium Goods Check" help={SG_DAILY_HELP} tour={sgDailyTour}
+        helpKey={sgDailyHelpKey({ hasData: !!data, error: !!error, stale: !!error && stale, all: (data?.rows || []).length, rows: rows.length, narrowed: !!(show || needle),
+          hold: counts.hold || 0, check: counts.check || 0, noLog: !!data && !data.logSince })} />
     </div>
   );
 }

@@ -114,3 +114,54 @@ coded coupons (`ebay-coupons.md`, needs scope `sell.marketing` → Connect eBay 
 
 ## Not built (next phases, see the plan)
 Quantity updates, list, delist. Each needs the DPL decision first.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/ebay.js`) found and fixed:
+- **A first read that failed showed "Loading…" for ever.** The page's own read now has its own
+  red line (`loadErr`, apart from a refused button): "The eBay page was not loaded … ↻ Try again";
+  a later live re-read that fails says the page may be old; either goes when a read succeeds.
+- **A pull that died kept the pull button off, and two pulls could overlap** (reviewer,
+  2026-12-28). See "Pull: one at a time" below. The page no longer judges by its own clock: the
+  status carries `pull.alive`, decided by the server; a dead pull shows "The last pull stopped
+  without finishing" and the button is back.
+- **An End run kept going after the tab was left** ("Not in Shopify — end"): the loop went on
+  sending one live End request per listing with nobody watching, and its result line was lost.
+  Leaving the tab now stops it — no further End request is STARTED, the one in flight finishes —
+  and the result is kept in the shell (`endRun`), so on return it reads "The run stopped when
+  you left this tab: N ended, M not sent." (The owner was told; it can be put back on request.)
+- The line after a pull says "Shopify check: not done." when no check ran and none failed
+  (Shopify not set up on the server), so the three outcomes are all named.
+- **The Ended tab said "Nothing ended from here yet" when its read failed** → a red line with
+  "↻ Try again".
+- **Not connected + `?tab=coupons`** drew the Coupons tab, which then said a permission was
+  missing. The tab is drawn only while connected (like Orders, Sales report and Sync).
+- **Words that promised more than the code does:** the account card said "Quantities are never
+  changed here (DPL … still does that)". It now says a pull only reads, and that the Sync tab's
+  Stock part sends Shopify quantities to eBay when set to "Live", still sends them for the
+  listings the sync created when set to "Test", and that its kill switch stops new sync writes.
+Not changed: `?tab=reprice` is still drawn while not connected (the Reprice tab is another
+builder's); the Ended tab also lists what the Sync tab ended (same table), and the guide says so.
+
+## Pull: one at a time (2026-12-28 EST)
+A pull can run longer than 15 minutes (pages of listings, re-reads, the Inventory count, then
+every Shopify variant), and the old check was read-then-start, so a second pull could start
+over a running one and both wrote listing state.
+- **One rule** (`src/lib/ebayPull.js` `pullAlive`): a pull is running when its state says
+  `running` AND its last sign of life is younger than `PULL_STALE_MS` (15 min). The sign of
+  life is `at` — stamped on every progress write and by a once-a-minute heartbeat that re-writes
+  the last state. A state saved before this change has no `at` and falls back to `startedAt`.
+  A missing, damaged or future time frees the pull.
+- **Heartbeat** (`api/ebay/pull.js` `run`): every write goes through one promise chain, in
+  order; after the terminal write is queued nothing else lands, so a late heartbeat cannot sit on
+  "done" / "failed". It stops after `PULL_GIVE_UP_MS` (20 min) without a REAL progress write, so
+  a hung call goes stale by itself.
+- **One atomic claim** (`api/_lib/db.js` `claimEbayPull`, one `INSERT … ON CONFLICT DO UPDATE …
+  WHERE NOT alive` on the `ebay_pull` row of `app_settings`; the rule is mirrored as text
+  matching, no cast). Used by BOTH entry paths: `POST /api/ebay/pull` (the button → 409 for the
+  loser) and `autoPull` (the every-30-min `listings-watch-worker` → "skipped"). No schema change.
+- **A replaced pull cannot write**: progress, heartbeat and final writes use
+  `saveEbayPullState` (only while the row still holds this pull's `startedAt`); a pull that
+  lost its row saves no listings and no Shopify verdicts.
+- The page reads `pull.alive` from `/api/ebay/status` (`ebayStatus` → `pullForPage`).
+Tests: `e2e/page-guide-ebay.spec.js` (the rule; the claim on its own key — first wins, second
+loses, a heartbeat keeps a slow pull, a silent one is taken over, the old pull cannot write).

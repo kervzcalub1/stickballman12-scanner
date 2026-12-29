@@ -4,13 +4,15 @@
 // covering all its sizes); each store is an independent toggle applied to the
 // whole SKU group. A group drops off the "Needs listing" view once all three
 // stores are ticked. Read/edit is warehouse + admin only (ph_team never sees it).
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, DateRangeBar, ShoeThumb, StatusPill } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { rangeOf } from '../lib/format.js';
 import { useQueryParam, useQueryDateRange } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { INSTORE_LISTING_HELP, instoreListingHelpKey, instoreListingTour, INSTORE_CAP } from '../lib/help/instoreListing.js';
 
 const STORES = [['alias', 'Alias'], ['stockx', 'StockX'], ['shopify', 'Shopify']];
 
@@ -54,17 +56,25 @@ export function InstoreListing({ onHome, onSignOut }) {
   const setNeedsOnly = (v) => setNeedsRaw(v ? '1' : '');
   const [savingSku, setSavingSku] = useState(null);
 
+  // Page-guide QA (2026-12-28 EST): a read that failed used to leave "Loading…" for ever (first
+  // read) or the OLD period's shoes under the new period's name. Now the list is taken away, the
+  // page says it was not loaded, and only the LATEST read counts.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const asked = useRef(0);
   async function load() {
-    setError('');
-    try { const [from, to] = rangeOf(dr.mode, dr.anchor); const { rows: r } = await api.instoreList(from, to); setRows(r); }
-    catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    const mine = ++asked.current;
+    setError(''); setLoadFailed(false); setRows(null);
+    try { const [from, to] = rangeOf(dr.mode, dr.anchor); const { rows: r } = await api.instoreList(from, to); if (mine === asked.current) setRows(r || []); return true; }
+    catch (err) { if (err.unauthorized) return onSignOut(); if (mine === asked.current) { setError(err.message || 'Could not load the in-store listing worklist.'); setLoadFailed(true); } return false; }
   }
   useEffect(() => { load(); }, [dr]); // eslint-disable-line react-hooks/exhaustive-deps
   // LIVE (docs/context/live-updates.md) — a store ticked on another device, or a new
   // in-store buy, shows up here without a refresh. Held while this person's tick saves.
   useLive(['items', 'batches', 'product_photos'], async () => {
+    const mine = asked.current;
     const [from, to] = rangeOf(dr.mode, dr.anchor);
     const { rows: r } = await api.instoreList(from, to);
+    if (mine !== asked.current) return;
     setRows((cur) => (JSON.stringify(cur) === JSON.stringify(r) ? cur : r));
   }, { mount: false, paused: rows == null || !!savingSku });
 
@@ -80,8 +90,14 @@ export function InstoreListing({ onHome, onSignOut }) {
     const next = { ...g.flags, [store]: !g.flags[store] };
     setSavingSku(g.key); setError('');
     try {
-      await api.instoreListed(g.vins, next);
-      setRows((rs) => rs.map((r) => (g.vins.includes(r.vin)
+      const { rows: done } = await api.instoreListed(g.vins, next);
+      // The server changes only pairs that are still in-store pairs on our records. When it changed
+      // fewer than were sent, the ticks are not drawn from a guess: the list is read again.
+      if ((done || []).length !== g.vins.length) {
+        if (await load()) setError('Not every pair of that shoe could be changed, because the list was out of date. The list was read again. Check the ticks of that shoe.');
+        return;
+      }
+      setRows((rs) => (rs || []).map((r) => (g.vins.includes(r.vin)
         ? { ...r, instore_listed_alias: next.alias, instore_listed_stockx: next.stockx, instore_listed_shopify: next.shopify }
         : r)));
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
@@ -97,16 +113,18 @@ export function InstoreListing({ onHome, onSignOut }) {
       <div className="card">
         <p className="muted sm">
           In-store buys are listed to the stores <b>by hand</b> (they skip the PH team). Tick each store as you list a
-          SKU. A pair drops off once Alias, StockX &amp; Shopify are all ticked.
+          SKU. With <b>Needs listing only</b> ticked, a SKU leaves the list once Alias, StockX &amp; Shopify are all ticked.
         </p>
         <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(mode, anchor) => setDr({ mode, anchor })} />
         <div className="istore-filterbar">
-          <span className="muted sm">{totalUnlisted} SKU{totalUnlisted === 1 ? '' : 's'} still need listing</span>
+          <span className="muted sm" data-testid="istore-count">{rows ? `${totalUnlisted} SKU${totalUnlisted === 1 ? '' : 's'} still need${totalUnlisted === 1 ? 's' : ''} listing` : ''}</span>
           <label className="check-pill"><input type="checkbox" checked={needsOnly} onChange={(e) => setNeedsOnly(e.target.checked)} /> Needs listing only</label>
         </div>
-        {error && <div className="error mt">{error}</div>}
-        {!rows ? <p className="muted">Loading…</p>
-          : !groups.length ? <p className="ok">{needsOnly ? 'All in-store pairs are listed everywhere ✓' : 'No in-store pairs in this range.'}</p>
+        {error && <div className="error mt" data-testid="istore-error">{error}</div>}
+        {rows && rows.length >= INSTORE_CAP && <p className="muted sm" data-testid="istore-capped">This list shows up to {INSTORE_CAP} pairs, the newest first. Older ones in this period may be missing: pick a shorter period.</p>}
+        {loadFailed ? <p className="muted" data-testid="istore-load-failed">The list was not loaded. <button type="button" className="btn sm ghost" onClick={load}>↻ Try again</button></p>
+          : !rows ? <p className="muted" data-testid="istore-loading">Loading…</p>
+          : !groups.length ? <p className="ok" data-testid="istore-empty">{needsOnly && rows.length ? 'Every in-store pair in this range is listed on all three stores ✓' : 'No in-store pairs in this range.'}</p>
             : (
               <>
                 <div className="istore-list">
@@ -147,6 +165,10 @@ export function InstoreListing({ onHome, onSignOut }) {
               </>
             )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="In-Store Listing" help={INSTORE_LISTING_HELP} tour={instoreListingTour} fallback="to_list"
+        helpKey={instoreListingHelpKey({ loaded: !!rows, loadFailed, error: !!error, rows: (rows || []).length, groups: groups.length, needsOnly,
+          unlisted: totalUnlisted, capped: !!rows && rows.length >= INSTORE_CAP })} />
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // would send SHEIN for it — SHEIN's own size (standard), a person's pick, a confirmed custom
 // spelling, or nothing yet. "Add as a custom size" saves to shein_size_map (OUR database only;
 // a later phase sends it). Above it, the Phase 0 probe: "Ask SHEIN which sizes it allows".
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { fmt, when, NEEDS_PRIV, CustomSizeModal } from '../components/SheinListingsBits.jsx';
@@ -112,7 +112,7 @@ function SizeRow({ u, onAdd, onClear, goBlocker, busy }) {
   );
 }
 
-export function SheinListingsSizes({ sz, setSz, canWrite, connected, active, onAct, busy, goBlocker, onSignOut }) {
+export function SheinListingsSizes({ sz, setSz, canWrite, connected, active, onAct, busy, goBlocker, onSignOut, onGuide }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [adding, setAdding] = useState(null);
@@ -125,8 +125,10 @@ export function SheinListingsSizes({ sz, setSz, canWrite, connected, active, onA
   }
   useLive(['shein_size_map', 'shein_listing_variants'], load);
   const usage = d?.usage || [];
-  const counts = useMemo(() => ({ needs: usage.filter(needs).length, custom: usage.filter((u) => u.map?.custom_value).length, all: usage.length }), [usage]);
+  const counts = useMemo(() => ({ needs: usage.filter((u) => needs(u) && !u.map).length, custom: usage.filter((u) => u.map?.custom_value).length, all: usage.length }), [usage]);
   const rows = usage.filter((u) => (filter === 'all' ? true : filter === 'custom' ? !!u.map?.custom_value : needs(u) && !u.map));
+  const facts = { tabLoaded: !!d, tabError: !!err, rows: rows.length, filter };
+  useEffect(() => { onGuide?.('sizes', facts); }, [JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
   async function clear(m) {
     if (!window.confirm(`Clear the mapping for ${m.custom_value || m.shein_label}? The sizes go back to “needs mapping”. Nothing on SHEIN changes.`)) return;
     setWorking(true); setMsg('');
@@ -141,14 +143,14 @@ export function SheinListingsSizes({ sz, setSz, canWrite, connected, active, onA
         <h3 className="er-step-title">Our sizes → SHEIN’s sizes</h3>
         <p className="sm">Every size our Shopify shoes use, and what it goes to SHEIN as. We only ever use the <b>exact same</b> size.</p>
         <HowItWorks><p className="muted xs">SHEIN’s own size is taken only when it’s exactly the same size, never the nearest one. A size SHEIN doesn’t have needs a person to confirm its custom spelling once. It’s saved here only, and goes to SHEIN when someone confirms “Add missing sizes”.</p></HowItWorks>
-        <div className="seg sm shl-sz-filter" role="group" aria-label="Which sizes">
+        <div className="seg sm shl-sz-filter" role="group" aria-label="Which sizes" data-guide="size-filter">
           {FILTERS.map(([k, l]) => <button key={k} type="button" className={`seg-btn${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setSz(k === 'needs' ? '' : k)}>{l} <span className="seg-n">{fmt(counts[k])}</span></button>)}
         </div>
-        {err && <p className="error sm mt">{err}</p>}
+        {err && <p className="error sm mt" data-guide={d ? 'tab-error' : 'tab-failed'}>{d ? err : <>The sizes were not loaded: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></>}</p>}
         {msg && <p className="ebl-ok sm mt">{msg}</p>}
-        {!d && !err && <><div className="shl-skel shl-skel-row" /><div className="shl-skel shl-skel-row" /></>}
+        {!d && !err && <div data-guide="tab-loading" aria-busy="true"><div className="shl-skel shl-skel-row" /><div className="shl-skel shl-skel-row" /></div>}
         {d && !rows.length && (
-          <div className="empty-state">{filter === 'needs' ? 'No size needs mapping — every size is a SHEIN size, mapped, or not checked yet.' : filter === 'custom' ? 'No custom size confirmed yet.' : 'No sizes read yet — refresh from SHEIN.'}</div>
+          <div className="empty-state" data-empty="">{filter === 'needs' ? 'No size needs mapping — every size is a SHEIN size, mapped, or not checked yet.' : filter === 'custom' ? 'No custom size confirmed yet.' : 'No sizes read yet — refresh from SHEIN.'}</div>
         )}
         {d && GROUPS.map(([g, label]) => {
           const list = rows.filter((u) => groupOf(u) === g).sort(bySize);

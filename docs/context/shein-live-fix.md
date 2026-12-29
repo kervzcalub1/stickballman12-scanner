@@ -276,3 +276,25 @@ run is 4,000+ sizes, and the CSV used to stop at 3,000.
 
 Tests: `e2e/shein-live.spec.js` (rules, one product end to end with fake SHEIN + Shopify,
 the sales → Shopify write incl. a sale elsewhere in between, both webhooks' signatures, the page).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md` → SHEIN). Fixed:
+- **"Fix stock" and "Fix stock + SKUs" did not say they delist and delete.** The line under the modes
+  named stock (and SKUs) only, while both modes also delist a shoe whose every size is at 0, re-list
+  one we delisted, and ask SHEIN to delete a delisted shoe gone from Shopify (`stepShelf`). The line
+  now says so for both (`SHELF_NOTE` in `SheinLivePanel.jsx`).
+- **A failed step could show nothing.** The red message sits inside "Advanced". With it folded
+  (sales sync on, no run), a refused "Retry the failed ones" or "Add to Shopify" left the screen
+  unchanged. "Advanced" now opens while a red message is shown.
+- **Automatic sync, first read failed:** the reason was printed in grey where "Loading…" goes, with no
+  way to read again. It is red now, with "↻ Try again".
+- **"Turn on Shopify → SHEIN" asked for a tick that was not on screen.** The box "4seller’s SHEIN sync
+  is paused" was drawn only with a fix mode picked; on "Preview" the button stayed grey with nothing
+  to tick. The box is also shown (to an account with the switches) while that switch is off, and the
+  button's hint now quotes the box's real label.
+- **Orders, first read failed:** under the red message the list said "No SHEIN orders recorded in this
+  period." It now says "The orders were not loaded.", and the red message carries "↻ Try again" (it
+  also says when the list under it is from an earlier read).
+Not changed, on purpose: any PH account can start "Fix stock" / "Fix stock + SKUs" (the server's
+`start` has no privilege check, unlike the switches) — the guide says so truthfully; whether that
+should need the privilege is the owner's call.

@@ -9,6 +9,18 @@
 // team and admins WORK a case (`canWork`); the warehouse reports, adds notes and photos, and
 // does the jobs. A text never promises a button its reader does not have. The page's dialogs
 // have no key: a dialog's own words are its guide.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `inboundIssuesHelpFor(canWork)` and
+// `inboundIssuesTourFor(canWork)`. `INBOUND_ISSUES_HELP` below is the one source of the texts.
+import { pickHelp, withoutPoints, tourFor } from './readers.js';
+
+// Sentences only one of the two readers gets (kept here so each is written once).
+const NOT_TAKEN = 'When it says “Not taken”, somebody else took that case first, or it changed. Look at its card: the Owner line says who has it.';
+const PHOTO_NOT_ADDED = 'When it says “Photo NOT added”, the photo is not on the case. Open “＋ Photos” on that case and add it again.';
+const REOPEN = 'PH and admins can press “Reopen…”. The case goes back to “In progress”. A pair that went back to stock is not held again.';
+const TAKE_ALL = 'The button that starts with “✋ Take all” takes every parcel nobody has. The number on it says how many.';
+const RESOLVED_STEPS = ['Pick the period in the box next to the tabs.', 'Press “⬇ CSV” to save the cases that are shown.', 'A red “Still owed” line means less came back than was claimed.'];
 
 export const INBOUND_ISSUES_HELP = {
   load_error: { tone: 'stop', title: 'The list was not loaded.',
@@ -28,7 +40,7 @@ export const INBOUND_ISSUES_HELP = {
     steps: ['Read the case and use its buttons as usual.', 'Press “Show all” to see the list of cases again.'] },
   not_done: { tone: 'stop', title: 'Something was not done.',
     why: 'The red message names the case and says what was not done: a case that was not taken, or a photo that was not added.',
-    steps: ['When it says “Not taken”, somebody else took that case first, or it changed. Look at its card: the Owner line says who has it.', 'When it says “Photo NOT added”, the photo is not on the case. Open “＋ Photos” on that case and add it again.', 'The message stays until you pick another tab or take another case.'] },
+    steps: [NOT_TAKEN, PHOTO_NOT_ADDED, 'The message stays until you pick another tab or take another case.'] },
   error: { tone: 'stop', title: 'The last step was refused.',
     why: 'The red message says what was refused, and why. The case is as it was before.',
     steps: ['Read the red message.', 'When somebody else changed the case first, look at the card as it is now.', 'When it says the details were not copied, nothing is on the clipboard: press “Copy for supplier” again in a browser that allows it.', 'Otherwise do the step again.'] },
@@ -50,8 +62,8 @@ export const INBOUND_ISSUES_HELP = {
   empty: { tone: 'ok', title: 'No case is on this tab.',
     why: 'No case has this status in the pile that is picked. “Resolved” and “All” also show only the period in the period box.',
     steps: ['Press another tab.', 'On “Resolved” or “All”, pick a longer period in the box next to the tabs.', 'Press “All” above the tabs to see both piles.'] },
-  capped: { tone: 'warn', title: 'Only the first 1,500 cases are shown.',
-    why: 'This tab has more cases than one list holds. The others are not on the screen and not in the CSV.',
+  capped: { tone: 'warn', title: 'This list shows up to 1,500 cases.',
+    why: 'The page got 1,500 cases, and that is the most one list holds. Other cases of this tab may be missing from the screen and from the CSV.',
     steps: ['Pick “Supplier orders” or “Online orders” to see one pile.', 'Pick a shorter period, or type in the search box. The search also looks through the cases that are not shown.'] },
 
   // ---- PH and admins ----
@@ -81,8 +93,7 @@ export const INBOUND_ISSUES_HELP = {
     steps: ['Wait for the warehouse to press “✓ Done”. The card then says who did it and when.', 'Press “Ask the warehouse…” to change what you asked. The new job takes the place of the old one.'] },
   resolved: { tone: 'ok', title: 'These cases are resolved.',
     why: 'The box on each card says what the supplier did, the amount that came back, and what happened to the pair.',
-    steps: ['Pick the period in the box next to the tabs.', 'Press “⬇ CSV” to save the cases that are shown.', 'A red “Still owed” line means less came back than was claimed.',
-      'PH and admins can press “Reopen…”. The case goes back to “In progress”. A pair that went back to stock is not held again.'] },
+    steps: [...RESOLVED_STEPS, REOPEN] },
   all: { tone: 'ok', title: 'This tab shows the cases of every status.',
     why: 'The label on each card says where the case stands: New, In progress, Waiting on supplier or Resolved.',
     steps: ['Pick the period in the box next to the tabs. It limits this tab and “Resolved” only.', 'Type in the search box to find a case by supplier, PO, tracking number, 1ID, SKU or case number.', 'Press “⬇ CSV” to save the cases that are shown.'] },
@@ -98,6 +109,27 @@ export const INBOUND_ISSUES_HELP = {
       'Keep the pair or the parcel aside, marked with its case number.', 'Press “＋ Photos” or “Note…” on a card to add what you see.', 'Press “Warehouse to-do” to see the jobs the PH team asked for.'],
     tip: 'A pair whose card says “held — not listed” must stay aside. It cannot be shelved or sold until its case is resolved.' },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+// Keys both readers can get: why nothing is shown, a refusal, the reason a list is empty.
+const SHARED_KEYS = ['load_error', 'loading', 'one_missing', 'one_opening', 'one', 'not_done', 'error',
+  'empty_search', 'empty_supplier', 'empty_new', 'empty_mine', 'empty_jobs', 'empty', 'capped', 'resolved'];
+const WORK_KEYS = [...SHARED_KEYS, 'urgent', 'take', 'late', 'working', 'waiting', 'jobs_ph', 'all'];
+const WAREHOUSE_KEYS = [...SHARED_KEYS, 'wh_jobs', 'wh'];
+// The warehouse cannot take a case or reopen one, so its two shared texts leave those out.
+const WAREHOUSE_SWAP = {
+  not_done: { tone: 'stop', title: INBOUND_ISSUES_HELP.not_done.title,
+    why: 'The red message names the case and says what was not done: a photo that was not added.',
+    steps: [PHOTO_NOT_ADDED, 'The message stays until you pick another tab.'] },
+  resolved: { ...INBOUND_ISSUES_HELP.resolved, steps: RESOLVED_STEPS },
+};
+const HELP_WORK = pickHelp(INBOUND_ISSUES_HELP, WORK_KEYS);
+const HELP_WAREHOUSE = pickHelp(INBOUND_ISSUES_HELP, WAREHOUSE_KEYS, WAREHOUSE_SWAP);
+
+/** The texts ONE reader can open: `canWork` = the PH team and admins, else the warehouse. */
+export const inboundIssuesHelpFor = (canWork) => (canWork ? HELP_WORK : HELP_WAREHOUSE);
+/** The text used when the key is not one of this reader's (it never should be). */
+export const inboundIssuesFallback = (canWork) => (canWork ? 'working' : 'wh');
 
 /**
  * Which text fits the screen. Order: why nothing is shown (a failed read, a read in progress,
@@ -144,7 +176,7 @@ const P = {
   job: { sel: '.ii-task', hl: 'Warehouse job', title: 'This is a job for the warehouse.', points: ['It says what to do, who asked and when.', 'The warehouse presses “✓ Done” when it is done.', 'After that the box says who did it and when.'] },
   resolution: { sel: '.ii-resolution', hl: 'The outcome', title: 'This is how the case ended.', points: ['It says what the supplier did and the amount that came back.', 'For a pair it says whether we kept it or returned it.', 'A red line says how much is still owed.'] },
   actions: { sel: `${CARD.split(', ').map((s) => `${s} > .ii-actions`).join(', ')}`, hl: 'The buttons of the case', title: 'These act on this case.', points: ['The buttons you see are the ones you may use on this case as it stands now.', '“Note…” writes a line in its history.', '“＋ Photos” adds pictures while the case is open.', '“Copy for supplier” copies the claim details.', '“History” shows every step, who did it and when.'] },
-  group: { sel: '.mr-group > .ii-head', hl: 'One order, several cases', title: 'These cases are about one order.', points: ['Each parcel is its own case under this heading.', 'The line under it adds the parcels together.', 'The button that starts with “✋ Take all” takes every parcel nobody has. The number on it says how many.'] },
+  group: { sel: '.mr-group > .ii-head', hl: 'One order, several cases', title: 'These cases are about one order.', points: ['Each parcel is its own case under this heading.', 'The line under it adds the parcels together.', TAKE_ALL] },
   csv: { sel: '.ii-filters > .btn', hl: '⬇ CSV', title: 'This saves the cases that are shown.', points: ['The file holds the cases on the screen, with their facts.', 'It is off when no case is shown.'] },
 };
 
@@ -178,3 +210,8 @@ const TOURS = {
 export function inboundIssuesTour(key) {
   return (TOURS[INBOUND_ISSUES_HELP[key] ? key : 'wh']).map((p) => P[p]);
 }
+
+// The warehouse has no “✋ Take all” button, so its tour does not name it.
+const TOUR_WAREHOUSE = tourFor(inboundIssuesTour, new Map([[P.group, withoutPoints(P.group, TAKE_ALL)]]));
+/** The walkthrough ONE reader gets (see `inboundIssuesHelpFor`). */
+export const inboundIssuesTourFor = (canWork) => (canWork ? inboundIssuesTour : TOUR_WAREHOUSE);

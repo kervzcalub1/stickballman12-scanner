@@ -14,9 +14,12 @@ import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { PH_DATETIME } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { RESTOCK_GALLERY_HELP, RESTOCK_GALLERY_SUPPLIER_HELP, restockGalleryHelpKey, restockGalleryTour, restockGallerySupplierTour } from '../lib/help/restock.js';
 import { GALLERY_WINDOWS, GALLERY_DEFAULT, GALLERY_LABEL, galleryDays, galleryMatch } from '../lib/restockGallery.js';
 
 const STATES = [['', 'All'], ['sold_out', GALLERY_LABEL.sold_out], ['low', GALLERY_LABEL.low], ['sizes_out', GALLERY_LABEL.sizes_out]];
+const READ_WAIT_MS = (typeof window !== 'undefined' && Number(window.__LSG_READ_WAIT_MS)) || 5 * 60_000;   // the window value is a test seam
 const when = (v) => { const d = new Date(v); return !v || Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
 
 export function RestockGalleryBody() {
@@ -29,6 +32,7 @@ export function RestockGalleryBody() {
   // A photo link that no longer loads is drawn as "No photo", not as a broken picture.
   const [broken, setBroken] = useState({});
   const [reading, setReading] = useState(false);
+  const [readNote, setReadNote] = useState('');
   const days = galleryDays(daysParam);
   const asked = useRef(0);
 
@@ -52,9 +56,18 @@ export function RestockGalleryBody() {
   }, [zoom]);
 
   const readAgain = async () => {
-    setReading(data?.salesAt || 'first');
+    setReading(data?.salesAt || 'first'); setReadNote('');
     try { await api.restockGalleryRefresh(); } catch (e) { setReading(false); setError(e.message || 'The sales could not be read again.'); }
   };
+  // The read happens on the server and leaves no word when it fails (Shopify cut it short, or
+  // could not be read): the button must not say "Reading…" for ever. A read takes about two
+  // minutes; after READ_WAIT_MS with no newer saved sales the button is given back, with a line
+  // that says so.
+  useEffect(() => {
+    if (!reading) return undefined;
+    const t = setTimeout(() => { setReading(false); setReadNote('No newer sales were saved in the last five minutes, so the read may not have finished. The list below is the last saved one. Press “Read the sales again” to try once more.'); }, READ_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [reading]);
 
   const windows = data?.windows || [];
   const shown = (data?.cards || []).filter((c) => (!state || c.state === state) && galleryMatch(c, q));
@@ -72,7 +85,7 @@ export function RestockGalleryBody() {
         </p>
         <div className="lsg-row">
           <span className="lsg-label" id="lsg-days">Sort by sales in the last</span>
-          <div className="seg lsg-days" role="group" aria-labelledby="lsg-days">
+          <div className="seg lsg-days" data-guide="lsg-days" role="group" aria-labelledby="lsg-days">
             {GALLERY_WINDOWS.map((w) => {
               const ready = !data || windows.includes(w);
               return (
@@ -112,10 +125,12 @@ export function RestockGalleryBody() {
             <span className="muted sm">Only staff see this button.</span>
           </div>
         )}
+        {readNote && !reading && <p className="warn-text sm lsg-note" data-testid="lsg-read-note">{readNote}</p>}
       </div>
 
-      {error && <p className="error">{error}</p>}
-      {!data && !error && <p className="muted">Loading…</p>}
+      {error && <p className="error" data-testid="lsg-error">{error}</p>}
+      {!data && error && <p className="muted" data-testid="lsg-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>}
+      {!data && !error && <p className="muted" data-testid="lsg-loading">Loading…</p>}
       {data && !shown.length && (
         <div className="card muted" data-testid="lsg-empty">
           {q ? `No low stock shoe matches “${q}”. Check the name or the style code and search again.`
@@ -171,6 +186,11 @@ export function RestockGalleryBody() {
           </div>
         </div>
       )}
+      {/* The "?" guide (docs/context/page-guide.md). The large photo is a dialog: it closes the guide. */}
+      {/* Staff only once the server has said so (`canRefresh`): until then, and for a supplier, the supplier-safe texts. */}
+      <PageGuide name="Low Stock" help={data?.canRefresh ? RESTOCK_GALLERY_HELP : RESTOCK_GALLERY_SUPPLIER_HELP} tour={data?.canRefresh ? restockGalleryTour : restockGallerySupplierTour} closeSignal={zoom ? 1 : 0}
+        helpKey={restockGalleryHelpKey({ loaded: !!data, error: !!error, staff: !!data?.canRefresh, reading: !!reading, readNote: !!readNote,
+          fallback: !!data && data.days !== data.asked, q: !!q.trim(), state: !!state, worked: !!data?.at, shown: shown.length })} />
     </>
   );
 }

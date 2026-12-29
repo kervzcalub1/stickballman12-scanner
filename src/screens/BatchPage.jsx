@@ -16,7 +16,7 @@ import { BatchLinkOnlineModal } from '../components/OnlineOrderLinkBatch.jsx';
 import { batchMatchesSearch } from '../lib/postatus.js';
 import { estTime, estDate } from '../lib/format.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { BATCHES_HELP, batchesHelpKey, batchesTour } from '../lib/help/batches.js';
+import { batchesHelpFor, batchesFallback, batchesHelpKey, batchesTourFor } from '../lib/help/batches.js';
 import { issueTypeLabel } from '../lib/constants.js';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { useQueryParam } from '../lib/urlstate.js';
@@ -68,6 +68,8 @@ function AuditChip({ b }) {
 const NO_ITEMS = [];
 export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenPo = null, onHome, onSignOut, readOnly = false, canAudit = !readOnly, canLinkPo = true, onlineOrderHref = (id) => `/online-orders?o=${id}` }) {
   useInboundSites();   // the saved location names; re-renders when they load, so "Inbounded from" is never a bare key
+  // The "?" guide gets the texts of ONE reader (page-guide.md): "Every situation" lists every key it is given.
+  const guideReader = { readOnly, canAudit };
   const [criteria, , , criteriaReady] = useCriteria({ onSignOut });
   const [open, setOpen] = useState(null);     // open batches
   const [recent, setRecent] = useState(null); // { batches, total, page, pageSize }
@@ -432,7 +434,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
             </p>
           ) : <p className="muted" data-testid="batch-loading">Loading the batch…</p>}
         </div>
-        <PageGuide name="Batch" help={BATCHES_HELP} tour={batchesTour} helpKey={detailError ? 'batch_error' : 'batch_loading'} />
+        <PageGuide name="Batch" help={batchesHelpFor(guideReader)} tour={batchesTourFor(guideReader)} fallback={batchesFallback(guideReader, 'batch')} helpKey={detailError ? 'batch_error' : 'batch_loading'} />
       </div>
     );
   }
@@ -939,7 +941,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
           </Modal>
         )}
         {/* The "?" guide (docs/context/page-guide.md). The dialogs explain themselves: no key. */}
-        <PageGuide name="Batch" help={BATCHES_HELP} tour={batchesTour} closeSignal={dialogUp ? 1 : 0}
+        <PageGuide name="Batch" help={batchesHelpFor(guideReader)} tour={batchesTourFor(guideReader)} fallback={batchesFallback(guideReader, 'batch')} closeSignal={dialogUp ? 1 : 0}
           helpKey={batchesHelpKey({ view: 'batch', error: !!error, readOnly, isOpen, merged: !!mergedFrom,
             auditPending: b.manifest_received === false && !b.audited_at, canAudit,
             auditHeldByOther: !!b.audit_taken_by && !b.audit_taken_mine,
@@ -1136,7 +1138,7 @@ export function BatchPage({ initialBatchId = null, onAddBox, onOpenItem, onOpenP
       </>
       )}
       {/* The "?" guide (docs/context/page-guide.md). */}
-      <PageGuide name="Batches" help={BATCHES_HELP} tour={batchesTour}
+      <PageGuide name="Batches" help={batchesHelpFor(guideReader)} tour={batchesTourFor(guideReader)} fallback={batchesFallback(guideReader)}
         helpKey={batchesHelpKey({ view: 'list', error: !!error, listError: !!listError, loaded: open != null && recent != null, readOnly,
           searching: searchingNow, searchBusy: searching && found == null, searchError: !!searchError, hits: hits.length,
           filtering, datesBackwards: !!(from && to && from > to), open: openList.length, recent: recentList.length,

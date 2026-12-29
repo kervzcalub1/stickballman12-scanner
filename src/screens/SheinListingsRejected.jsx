@@ -72,7 +72,7 @@ function RejectedRow({ r, canWrite, active, busy, onAct, onDryRun, onOpen }) {
   );
 }
 
-export function SheinListingsRejected({ q, setQ, brand, setBrand, brands = [], canWrite, active, busy, onAct, onDryRun, onOpen, onSignOut }) {
+export function SheinListingsRejected({ q, setQ, brand, setBrand, brands = [], canWrite, active, busy, onAct, onDryRun, onOpen, onSignOut, onGuide }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [text, setText] = useSearchBox(q, setQ);
@@ -92,12 +92,14 @@ export function SheinListingsRejected({ q, setQ, brand, setBrand, brands = [], c
     brand && { key: 'brand', label: `Brand: ${brand}`, off: () => setBrand('') },
   ].filter(Boolean);
   const clear = () => { setText(''); setQ(''); setBrand(''); };
+  const facts = { tabLoaded: !!d, tabError: !!err, rows: rows.length, narrowed: chips.length > 0 };
+  useEffect(() => { onGuide?.('rejected', facts); }, [JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
   const brandList = [...new Set([...brands.map((b) => b.brand), ...rows.map((r) => r.vendor).filter(Boolean)])];
 
   return (
     <div className="card shl-rejected" data-rejected-view="">
       <h3 className="er-step-title">Rejected by SHEIN</h3>
-      <p className="sm shl-rej-lead">These were sent from this page and SHEIN refused them — in its review, or at its pre-check. <b>Yes, each one can be fixed and sent again:</b> fix what SHEIN names (Details has the photos, SHEIN details, category and title), then press the button on its row. It previews the same change again; once someone who can send confirms it, SHEIN reviews it again.</p>
+      <p className="sm shl-rej-lead" data-guide="rej-lead">These were sent from this page and SHEIN refused them — in its review, or at its pre-check. <b>Yes, each one can be fixed and sent again:</b> fix what SHEIN names (Details has the photos, SHEIN details, category and title), then press the button on its row. It previews the same change again; once someone who can send confirms it, SHEIN reviews it again.</p>
       <p className="muted xs shl-rej-limit">Shoes SHEIN rejected that were sent by another tool (4seller, Seller Center) can’t be listed here — SHEIN’s API doesn’t give us its list of rejected products.</p>
       <div className="ebl-filters shl-filters">
         <input type="search" className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search name, style code, SKU or SHEIN code…" aria-label="Search rejected shoes" />
@@ -108,12 +110,12 @@ export function SheinListingsRejected({ q, setQ, brand, setBrand, brands = [], c
       </div>
       <FilterChips chips={chips} onClearAll={clear} />
       {err && (
-        <div className="shl-state">
+        <div className="shl-state" data-guide="tab-failed">
           <p className="error sm">Couldn’t load the rejected shoes: {err}</p>
           <button type="button" className="btn ghost sm" onClick={load}>Try again</button>
         </div>
       )}
-      {!d && !err && [0, 1, 2].map((i) => <div key={i} className="shl-skel shl-skel-row" />)}
+      {!d && !err && <div data-guide="tab-loading" aria-busy="true">{[0, 1, 2].map((i) => <div key={i} className="shl-skel shl-skel-row" />)}</div>}
       {d && (
         <p className="muted xs shl-listhead-say" data-list-head="">{rows.length ? `${plural(rows.length, 'shoe')} — newest rejection first.` : ''}</p>
       )}

@@ -12,8 +12,7 @@ import { stockxConfigured } from '../_lib/stockx.js';
 import { readAuto, writeAuto, estDay } from '../_lib/stockx-daily.js';
 import { runStockxDaily, stockxDailyRunning, stockxDailyEnabled } from '../_lib/stockx-daily-worker.js';
 import { PULL_KEY } from './listings.js';
-
-const STALE_MS = 30 * 60 * 1000;
+import { pullRunning } from '../../src/lib/stockxReprice.js';
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -58,10 +57,10 @@ export default async function handler(req, res) {
     if (b.run === true) {
       if (!stockxConfigured()) return send(res, 503, { ok: false, error: 'StockX isn’t set up on this server.' });
       // A dev database is a copy and dev shares the ONE StockX account: never from a dev server.
-      if (!stockxDailyEnabled()) return send(res, 409, { ok: false, error: 'The daily update only runs on the production server.' });
+      if (!stockxDailyEnabled()) return send(res, 409, { ok: false, error: 'The daily update does not run on this copy of the site.' });
       let last = null;
       try { last = JSON.parse((await getSetting(PULL_KEY)) || 'null'); } catch { /* none */ }
-      if (stockxDailyRunning() || (last?.state === 'running' && Date.now() - Date.parse(last.startedAt) < STALE_MS))
+      if (stockxDailyRunning() || pullRunning(last, Date.now()))
         return send(res, 409, { ok: false, error: 'A market read is already running — wait for it to finish.' });
       runStockxDaily(by).catch((e) => console.error('[stockx/daily] run', e.message));
       return send(res, 200, { ok: true, started: true });

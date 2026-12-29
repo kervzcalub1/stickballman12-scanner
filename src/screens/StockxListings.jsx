@@ -12,7 +12,9 @@ import { useLive } from '../hooks.js';
 import { PH_DATETIME, estDate, estToday } from '../lib/format.js';
 import { toCsv } from '../lib/manifestCsv.js';
 import { downloadCSV } from '../lib/csv.js';
-import { RULES, BANDS, MAX_CUT_NO_COST, planListing, gapPct, daysListed, floorPrice, ruleLabel, dailyStats } from '../lib/stockxReprice.js';
+import { RULES, BANDS, MAX_CUT_NO_COST, pullRunning, planListing, gapPct, daysListed, floorPrice, ruleLabel, dailyStats } from '../lib/stockxReprice.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { STOCKX_LISTINGS_HELP, STOCKX_LISTINGS_ADMIN_HELP, stockxListingsHelpKey, stockxListingsTour, stockxListingsAdminTour } from '../lib/help/stockxListings.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const money = (n) => (n == null || n === '' ? '—' : `$${Number(n).toFixed(2).replace(/\.00$/, '')}`);
@@ -24,8 +26,10 @@ const CHANGE = ['change', 'floored'];
 export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
   const [data, setData] = useState(null);   // { rows, pull, queue, configured }
   const [daily, setDaily] = useState(null); // { settings, days, today, running, enabledHere }
-  const [err, setErr] = useState('');
+  const [err, setErr] = useState('');          // what the last ACTION was refused for
+  const [loadErr, setLoadErr] = useState('');  // why the last READ of the list failed (cleared by the next good one)
   const [note, setNote] = useState('');
+  const [rulesOpen, setRulesOpen] = useState(false);   // the admin's "Rules…" form of the daily card
   // The rule — never remembered: every visit starts at "match the Standard lowest ask", $5 floor.
   const [rule, setRule] = useState('standard');
   const [offset, setOffset] = useState('1');
@@ -49,21 +53,27 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
   const [busy, setBusy] = useState('');
   const [showLog, setShowLog] = useState(false);
   const [edits, setEdits] = useState(null);
+  const [logErr, setLogErr] = useState('');
 
   async function load() {
-    try { setData(await api.stockxListings()); setErr(''); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
+    try { setData(await api.stockxListings()); setLoadErr(''); }
+    catch (e) { if (e.unauthorized) return onSignOut(); setLoadErr(e.message || 'Could not load the StockX listings.'); }
     try { setDaily(await api.stockxDaily()); } catch (e) { if (e.unauthorized) onSignOut(); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['stockx_listings', 'stockx_price_edits', 'stockx_price_locks', 'stockx_teach', 'stockx_daily', 'app_settings'], load, { mount: false, paused: confirm || !!lockAsk || !!teachAsk });
-  const loadLog = async () => { try { setEdits((await api.stockxEdits()).edits || []); } catch (e) { if (e.unauthorized) onSignOut(); } };
+  const loadLog = async () => { try { setEdits((await api.stockxEdits()).edits || []); setLogErr(''); } catch (e) { if (e.unauthorized) return onSignOut(); setLogErr(e.message || 'Could not load the price changes.'); } };
   useEffect(() => { if (showLog) loadLog(); }, [showLog, data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = data?.rows || [];
   const pull = data?.pull || null;
   const queue = data?.queue || {};
-  const pulling = pull?.state === 'running';
+  // "Pulling…" only while the pull is alive. The SERVER decides (`pullRunning`, by its own clock):
+  // a running pull writes a sign of life every minute, and one that has been silent for ten
+  // minutes died with the server (src/lib/stockxReprice.js pullRunning — the same rule lets a
+  // new pull start). The page's own clock is used only when the server did not say.
+  const pulling = pull?.state === 'running' && (data?.pullRunning ?? pullRunning(pull, Date.now()));
+  const pullStopped = pull?.state === 'running' && !pulling;
   const opts = useMemo(() => ({ rule, offset: numOr(offset) ?? 0, minProfit: numOr(minProfit) ?? 5, allowNoCost, maxCutNoCost: numOr(maxCut) ?? 0 }), [rule, offset, minProfit, allowNoCost, maxCut]);
   const nowMs = Date.now();
   const plans = useMemo(() => new Map(rows.map((r) => [r.listing_id, planListing(r, opts)])), [rows, opts]);
@@ -107,13 +117,14 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
     setConfirm(false); setBusy('reprice'); setErr(''); setNote('');
     try {
       const r = await api.stockxReprice({ listingIds: toSend.map((x) => x.listing_id), rule, offset: opts.offset, minProfit: opts.minProfit, allowNoCost, maxCutNoCost: opts.maxCutNoCost });
-      setNote(`${fmt(r.queued)} price change${r.queued === 1 ? '' : 's'} queued — they go to StockX a few a second; this page follows them.${r.skipped?.length ? ` ${fmt(r.skipped.length)} skipped (${[...new Set(r.skipped.map((s) => s.why))].slice(0, 3).join(' · ')}).` : ''}`);
+      setNote(`${r.queued > 0 ? `${fmt(r.queued)} price change${r.queued === 1 ? '' : 's'} queued — they go to StockX a few a second; this page follows them.` : 'No price change was queued, so nothing goes to StockX.'}${r.skipped?.length ? ` ${fmt(r.skipped.length)} skipped (${[...new Set(r.skipped.map((s) => s.why))].slice(0, 3).join(' · ')}).` : ''}`);
       setSel(new Set());
       await load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
     finally { setBusy(''); }
   }
   async function stopQueue() {
+    setErr('');
     try { const r = await api.stockxRepriceCancel(); setNote(`${fmt(r.cancelled)} queued change${r.cancelled === 1 ? '' : 's'} stopped.`); await load(); }
     catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
   }
@@ -133,8 +144,8 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
   }
   async function saveAuto(patch) {
     setBusy('auto'); setErr('');
-    try { const r = await api.stockxDailySettings(patch); setDaily((d) => (d ? { ...d, settings: r.settings } : d)); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
+    try { const r = await api.stockxDailySettings(patch); setDaily((d) => (d ? { ...d, settings: r.settings } : d)); return true; }
+    catch (e) { if (e.unauthorized) { onSignOut(); return false; } setErr(e.message); return false; }
     finally { setBusy(''); }
   }
   async function runDaily() {
@@ -164,7 +175,7 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
   return (
     <div className="app">
       <TopBar title="StockX Listings" onHome={onHome} onSignOut={onSignOut} />
-      <div className="card">
+      <div className="card" data-guide="sx-top">
         <p className="muted sm">Our live StockX listings (Direct) next to the market for each size — the <b>Standard</b> (Ship to Verify) lowest ask, the <b>Direct</b> lowest ask, Flex and the highest bid. Filter to the ones priced over the market, 🔒 keep the exceptions, and send <b>match the Standard lowest ask</b> to the rest at once — never under the profit floor, and only ever lower.</p>
         <div className="sx-pull">
           <button type="button" className="btn primary" disabled={pulling || busy === 'pull' || data?.configured === false} onClick={startPull}>
@@ -176,17 +187,18 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
             </span>
           )}
           {!pulling && pull?.state === 'done' && <span className="muted sm">Last pulled {when(pull.finishedAt)}{pull.by ? ` by ${pull.by}` : ''} — {fmt(pull.listings)} listings, {fmt(pull.sizes)} sizes{pull.ended ? `, ${fmt(pull.ended)} gone since the pull before` : ''}{pull.marketFailed ? ` · ${fmt(pull.marketFailed)} market reads failed` : ''}.</span>}
-          {!pulling && pull?.state === 'failed' && <span className="error sm">The last pull failed: {pull.error}</span>}
+          {!pulling && pull?.state === 'failed' && <span className="error sm" data-testid="sx-pull-failed">The last pull failed: {pull.error}</span>}
+          {pullStopped && <span className="error sm" data-testid="sx-pull-stopped">The last pull stopped before it finished. Press the Pull button to read StockX again.</span>}
           {data && !pull && <span className="muted sm">Not pulled yet — press Pull (about 15 minutes for ~1,750 listings).</span>}
         </div>
-        {data?.configured === false && <div className="error sm mt">StockX isn’t set up on this server.</div>}
+        {data?.configured === false && <div className="error sm mt" data-testid="sx-not-set-up">StockX isn’t set up on this server.</div>}
       </div>
 
       {daily && <DailyCard daily={daily} rows={rows} isAdmin={isAdmin} busy={busy === 'auto'} pulling={pulling}
-        onSave={saveAuto} onRun={runDaily} onShow={showState} />}
+        onSave={saveAuto} onRun={runDaily} onShow={showState} onForm={setRulesOpen} />}
 
       <div className="card sl-toolbar">
-        <div className="sl-filters">
+        <div className="sl-filters" data-guide="sx-rule">
           <label className="sl-markup"><span className="muted xs">Rule</span>
             <select className="input" value={rule} onChange={(e) => setRule(e.target.value)} aria-label="Reprice rule">
               {RULES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
@@ -203,7 +215,7 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
         <div className="sl-search-row">
           <input type="search" className="sl-search" value={q} onChange={(e) => { setQ(e.target.value); setShown(PAGE); }} placeholder="Search shoe, style code, size…" aria-label="Search StockX listings" />
         </div>
-        <div className="sl-filters ebr-find">
+        <div className="sl-filters ebr-find" data-guide="sx-find">
           <span className="muted xs">Find them:</span>
           <label className="sl-markup"><span className="muted xs">Over Standard ≥</span>
             <input type="text" inputMode="decimal" value={gapMin} placeholder="—" aria-label="Over the Standard lowest ask by at least percent" onChange={(e) => { setGapMin(e.target.value); setShown(PAGE); }} /> %</label>
@@ -230,31 +242,35 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
         </p>
       </div>
 
-      {(queue.queued > 0 || queue.sent > 0 || note || err) && (
-        <div className={`er-verify ${err ? 'fail' : 'pass'}`}>
+      {(queue.queued > 0 || queue.sent > 0 || note || err || (loadErr && data)) && (
+        <div className={`er-verify ${err || loadErr ? 'fail' : 'pass'}`} data-testid="sx-banner">
           {(queue.queued > 0 || queue.sent > 0) && (
-            <div className="sx-queue"><b>Sending to StockX:</b> {fmt(queue.queued)} waiting · {fmt(queue.sent)} confirming · {fmt(queue.done_24h)} done today{queue.failed_24h ? ` · ${fmt(queue.failed_24h)} failed` : ''}
+            <div className="sx-queue" data-testid="sx-queue"><b>Sending to StockX:</b> {fmt(queue.queued)} waiting · {fmt(queue.sent)} confirming · {fmt(queue.done_24h)} done today{queue.failed_24h ? ` · ${fmt(queue.failed_24h)} failed` : ''}
               {queue.queued > 0 && <button type="button" className="btn xs ghost" onClick={stopQueue}>Stop the rest</button>}</div>
           )}
-          {note && <div className="sm">{note}</div>}
-          {err && <div className="error sm">{err}</div>}
+          {note && <div className="sm" data-testid="sx-note">{note}</div>}
+          {err && <div className="error sm" data-testid="sx-error">{err}</div>}
+          {loadErr && data && <div className="error sm" data-testid="sx-reload-failed">The list could not be read again ({loadErr}), so it may be out of date. <button type="button" className="btn xs ghost" onClick={load}>↻ Try again</button></div>}
         </div>
       )}
 
       <div className="card sl-list">
-        <div className="ebr-bulk">
+        <div className="ebr-bulk" data-guide="sx-bulk">
           {filtered.filter((r) => !r.locked).length > 0 && <button type="button" className="btn sm" onClick={() => setLockAsk({ lock: true, ids: filtered.filter((r) => !r.locked).map((r) => r.listing_id) })}>🔒 Keep all {fmt(filtered.filter((r) => !r.locked).length)} in view</button>}
           {filtered.filter((r) => r.locked).length > 0 && <button type="button" className="btn sm ghost" onClick={() => setLockAsk({ lock: false, ids: filtered.filter((r) => r.locked).map((r) => r.listing_id) })}>🔓 Unlock all {fmt(filtered.filter((r) => r.locked).length)} in view</button>}
           <button type="button" className="btn sm ghost" disabled={!filtered.length} onClick={exportView}>⬇ CSV of this view</button>
         </div>
-        <div className="ebl-endbar">
+        <div className="ebl-endbar" data-guide="sx-send">
           <label className="ebl-check"><input type="checkbox" checked={allPicked} disabled={!inView.length} onChange={(e) => setMany(inView, e.target.checked)} /> Select all {fmt(inView.length)} that would drop</label>
           <span className="ebr-sel-actions">
             {sel.size > 0 && <button type="button" className="btn ghost sm" onClick={() => setSel(new Set())}>Clear ({fmt(sel.size)})</button>}
             <button type="button" className="btn primary" disabled={!toSend.length || busy === 'reprice'} onClick={() => setConfirm(true)}>Reprice {toSend.length ? fmt(toSend.length) : ''} on StockX</button>
           </span>
         </div>
-        {!data ? <p className="muted">Loading…</p> : !filtered.length ? <p className="muted">{rows.length ? 'Nothing matches.' : 'No listings yet — pull them from StockX.'}</p> : (
+        {!data ? (loadErr
+          ? <p className="error" data-testid="sx-load-failed">The listings were not loaded ({loadErr}). <button type="button" className="btn xs ghost" onClick={load}>↻ Try again</button></p>
+          : <p className="muted" data-testid="sx-loading">Loading…</p>)
+          : !filtered.length ? <p className="muted" data-testid="sx-empty">{rows.length ? 'Nothing matches.' : 'No listings yet — pull them from StockX.'}</p> : (
           <div className="sx-rows">
             {filtered.slice(0, shown).map((r) => {
               const p = plans.get(r.listing_id);
@@ -305,10 +321,12 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
         {filtered.length > shown && <button type="button" className="btn ghost sm mt" onClick={() => setShown((n) => n + PAGE * 5)}>Show more ({fmt(filtered.length - shown)} left)</button>}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="sx-log">
         <button type="button" className="btn ghost sm" onClick={() => setShowLog((v) => !v)}>{showLog ? '▾' : '▸'} Price changes sent from here</button>
         {showLog && (
-          !edits ? <p className="muted">Loading…</p> : !edits.length ? <p className="muted mt">Nothing repriced from here yet.</p> : (
+          !edits ? (logErr
+            ? <p className="error mt" data-testid="sx-log-failed">The price changes were not loaded ({logErr}). <button type="button" className="btn xs ghost" onClick={loadLog}>↻ Try again</button></p>
+            : <p className="muted">Loading…</p>) : !edits.length ? <p className="muted mt">Nothing repriced from here yet.</p> : (
             <>
               <p className="muted xs mt">“Ended” = the listing has gone from StockX since (sold, or taken down) — the check for whether a cut moved it.
                 <button type="button" className="btn xs ghost" onClick={exportLog}>⬇ CSV</button></p>
@@ -367,6 +385,16 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
           onClose={() => setLockAsk(null)} onSubmit={doLock}
           fields={lockAsk.lock ? [{ name: 'note', label: 'Why? (optional)', type: 'textarea', placeholder: 'e.g. rare size — holding' }] : []} />
       )}
+      {/* The "?" guide (docs/context/page-guide.md). A dialog of the page closes it. The admin
+          page has the daily card's buttons, so it gets its own texts and tour. */}
+      <PageGuide name="StockX Listings" help={isAdmin ? STOCKX_LISTINGS_ADMIN_HELP : STOCKX_LISTINGS_HELP} tour={isAdmin ? stockxListingsAdminTour : stockxListingsTour}
+        closeSignal={(confirm ? 1 : 0) + (lockAsk ? 2 : 0) + (teachAsk ? 4 : 0)}
+        helpKey={stockxListingsHelpKey({ loaded: !!data, loadErr: !!loadErr, err: !!err, rules: isAdmin && rulesOpen && !!daily, configured: data?.configured,
+          pulling, picked: sel.size > 0, sending: queue.queued > 0 || queue.sent > 0, pullFailed: !pulling && pull?.state === 'failed', pullStopped,
+          pulled: !!pull, rows: rows.length, shown: filtered.length, q: !!q.trim(), changesOnly, lockedOnly, stateOnly,
+          otherFilters: gapN != null || daysN != null || minN != null || maxN != null,
+          dailyFailed: !!daily && !daily.running && !!(daily.days || []).find((d) => d.day === daily.today)?.auto?.failed,
+          toLook: (counts.no_cost || 0) > 0 })} />
     </div>
   );
 }
@@ -375,30 +403,31 @@ export function StockxListings({ onHome, onSignOut, isAdmin = false }) {
 // The server reads the market every day at the set EST hour and — when the switch is ON —
 // lowers every ask the rules allow. This card is the switch, the rules it runs by, today's
 // picture and the record of the last days. Only an admin changes the switch or the rules.
-function DailyCard({ daily, rows, isAdmin, busy, pulling, onSave, onRun, onShow }) {
+function DailyCard({ daily, rows, isAdmin, busy, pulling, onSave, onRun, onShow, onForm }) {
   const s = daily.settings;
   const [form, setForm] = useState(null);   // the rules being edited, or null
+  useEffect(() => { onForm?.(!!form); }, [!!form]); // eslint-disable-line react-hooks/exhaustive-deps
   const live = useMemo(() => dailyStats(rows, { rule: s.rule, offset: s.offset, minProfit: s.minProfit, maxCutNoCost: s.maxCutNoCost }), [rows, s]);
   const today = (daily.days || []).find((d) => d.day === daily.today) || null;
   const a = today?.auto || null;
   const hour12 = (h) => `${((h + 11) % 12) + 1}:00 ${h < 12 ? 'AM' : 'PM'} EST`;
   const status = daily.running || (pulling && !a) ? 'Running now — reading the market…'
     : a?.failed ? `Today’s run failed: ${a.failed}`
-      : a?.off ? 'Today’s market read is done. The automatic update is OFF, so no price was changed.'
+      : a?.off ? (a.turnedOff ? 'Today’s market read is done. The automatic update was turned OFF while it ran, so no price was changed.' : 'Today’s market read is done. The automatic update is OFF, so no price was changed.')
         : a ? `Today’s run is done: ${fmt(a.queued)} listing${a.queued === 1 ? '' : 's'} sent to be lowered${a.cutUsd != null ? ` (−$${fmt(a.cutUsd)})` : ''} at ${when(a.at)}.`
-          : daily.enabledHere ? `Today’s run starts at ${hour12(s.hour)}.` : 'The daily run only happens on the production server.';
+          : daily.enabledHere ? `Today’s run starts at ${hour12(s.hour)}.` : 'The daily update does not run by itself on this copy of the site.';
   return (
-    <div className="card sx-daily">
+    <div className="card sx-daily" data-guide="sx-daily">
       <div className="sx-daily-head">
         <h3 className="sx-daily-h">Daily price update <span className={`ebr-chip ${s.on ? 'up' : 'down'}`}>{s.on ? 'AUTOMATIC — ON' : 'AUTOMATIC — OFF'}</span></h3>
         {isAdmin && (
-          <span className="sx-daily-actions">
+          <span className="sx-daily-actions" data-guide="sx-daily-actions">
             <button type="button" className={`btn sm ${s.on ? 'ghost' : 'primary'}`} disabled={busy}
               onClick={() => { if (s.on || window.confirm(`Turn the automatic update ON? Every day at ${hour12(s.hour)} the server will lower our StockX asks by these rules, with nobody pressing anything.`)) onSave({ on: !s.on }); }}>
               {s.on ? 'Turn it off' : 'Turn it on'}</button>
             <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setForm(form ? null : { minProfit: String(s.minProfit), maxCutNoCost: String(s.maxCutNoCost), hour: String(s.hour) })}>Rules…</button>
             <button type="button" className="btn sm ghost" disabled={busy || daily.running || pulling || !daily.enabledHere} onClick={onRun}
-              title={daily.enabledHere ? '' : 'Only on the production server'}>Run today’s update now</button>
+              title={daily.enabledHere ? '' : 'The daily update does not run on this copy of the site'}>Run today’s update now</button>
           </span>
         )}
       </div>
@@ -410,7 +439,7 @@ function DailyCard({ daily, rows, isAdmin, busy, pulling, onSave, onRun, onShow 
         {s.changedBy ? ` Rules last changed by ${s.changedBy}.` : ''}
       </p>
       {form && (
-        <div className="sl-filters sx-daily-form">
+        <div className="sl-filters sx-daily-form" data-guide="sx-daily-form">
           <label className="sl-markup"><span className="muted xs">Min profit $</span>
             <input type="text" inputMode="decimal" value={form.minProfit} onChange={(e) => setForm({ ...form, minProfit: e.target.value })} aria-label="Daily update: minimum profit" /></label>
           <label className="sl-markup"><span className="muted xs">No cost: cut up to</span>
@@ -418,10 +447,10 @@ function DailyCard({ daily, rows, isAdmin, busy, pulling, onSave, onRun, onShow 
           <label className="sl-markup"><span className="muted xs">Hour (EST, 0–23)</span>
             <input type="text" inputMode="numeric" value={form.hour} onChange={(e) => setForm({ ...form, hour: e.target.value })} aria-label="Daily update: hour of the day, EST" /></label>
           <button type="button" className="btn sm primary" disabled={busy}
-            onClick={async () => { await onSave({ minProfit: numOr(form.minProfit) ?? s.minProfit, maxCutNoCost: numOr(form.maxCutNoCost) ?? s.maxCutNoCost, hour: numOr(form.hour) ?? s.hour }); setForm(null); }}>Save the rules</button>
+            onClick={async () => { if (await onSave({ minProfit: numOr(form.minProfit) ?? s.minProfit, maxCutNoCost: numOr(form.maxCutNoCost) ?? s.maxCutNoCost, hour: numOr(form.hour) ?? s.hour })) setForm(null); }}>Save the rules</button>
         </div>
       )}
-      <div className="sx-daily-tiles">
+      <div className="sx-daily-tiles" data-guide="sx-tiles">
         <div className="sx-tile"><b>{fmt(live.over)}</b><span>of {fmt(live.active)} over the Standard lowest ask · ${fmt(live.overUsd)} over</span>
           <span className="muted xs">{BANDS.map(([k, label]) => `${fmt(live.bands[k])} ${label}`).join(' · ')}</span></div>
         <button type="button" className="sx-tile act" onClick={() => onShow('')}><b>{fmt(live.ready)}</b><span>{s.on ? 'go down with the next run' : 'ready to lower'} · −${fmt(live.readyUsd)}</span>

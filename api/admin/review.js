@@ -38,7 +38,16 @@ export default async function handler(req, res) {
       if (why) return send(res, 403, { ok: false, error: why });
     }
     if (decision === 'delete') {
-      const ok = await deleteUser(userId);
+      let ok;
+      try { ok = await deleteUser(userId); }
+      catch (e) {
+        // 23503 = other records still point at this account (a supplier's purchase orders,
+        // buying requests, cost presets). It used to answer "Could not update the account."
+        // with no way forward (page-guide QA, 2026-12-28).
+        if (e.code === '23503')
+          return send(res, 409, { ok: false, error: 'This account was not deleted: purchase orders, buying requests or cost presets are filed under it. Press “Reject” instead. That blocks the sign-in and keeps the records.' });
+        throw e;
+      }
       if (!ok) return send(res, 404, { ok: false, error: 'Account not found.' });
       return send(res, 200, { ok: true, deleted: userId });
     }

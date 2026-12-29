@@ -7,6 +7,8 @@ import { NavIcon } from '../components/NavIcons.jsx';
 import { usePendingCounts } from '../hooks.js';
 import { InboundToday } from '../components/InboundToday.jsx';
 import { isVinCode } from '../lib/codes.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { HOME_HELP, homeHelpKey, homeTour } from '../lib/help/home.js';
 import { roleLabel, HOME_SECTIONS, HOME_ATTENTION, HOME_QUICK, homeCardBadges, isAdminRole, hasAnyPriv, hasPriv } from '../lib/constants.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -125,6 +127,9 @@ export function Home({ user, onPick, onSignOut }) {
         </section>
       ))}
       </div>
+      {/* The "?" guide of the home page (src/lib/help/home.js). */}
+      <PageGuide name="Home" help={HOME_HELP} tour={homeTour}
+        helpKey={homeHelpKey({ loaded: !!counts, now: now.length, backlog: backlog.length })} />
     </div>
   );
 }

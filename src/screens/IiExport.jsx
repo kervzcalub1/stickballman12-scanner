@@ -14,6 +14,8 @@ import { useQueryParam } from '../lib/urlstate.js';
 import { useLive, useInboundSites } from '../hooks.js';
 import { inboundSiteLabel } from '../lib/inboundSites.js';
 import { estDate, estTime } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { II_EXPORT_HELP, iiExportHelpKey, iiExportTour } from '../lib/help/iiExport.js';
 import {
   isShoeSize,
   II_HEADER, II_WEIGHT, II_WEIGHT_UNIT, II_TAGS, DEFAULT_MARKUP, DEFAULT_PAGE_SIZE, PAGE_SIZES, SIZE_FORMATS, ROW_MODES, COST_SOURCE_LABEL, PRICE_BASIS_LABEL,
@@ -219,7 +221,7 @@ export function IiExport({ onHome, onSignOut }) {
           Every pair we hold that can be sold, as a file in <b>Intelligent Inventory’s</b> own layout, for a bulk upload.
           Shoes only. Sold, shipped, missing, held, no-box, pre-sold, waitlisted and GOAT-only pairs are left out; in-store buys are in. Downloading changes nothing here.
         </p>
-        {error && <div className="error mt">{error} <button type="button" className="btn xs" onClick={load}>Try again</button></div>}
+        {error && <div className="error mt" data-testid="iix-error">{error} <button type="button" className="btn xs" onClick={load}>Try again</button></div>}
 
         <div className="iix-settings">
           <label className="iix-field"><span className="field-label">Markup on the Global Indicator (%)</span>
@@ -241,8 +243,8 @@ export function IiExport({ onHome, onSignOut }) {
             <datalist id="iix-sizes">{PAGE_SIZES.map((n) => <option key={n} value={n} />)}</datalist>
           </label>
         </div>
-        {markup == null && <div className="error mt">The markup must be a number from 0 to 200, like 12 or 12.5.</div>}
-        {per == null && <div className="error mt">Rows on a page must be a whole number, 1 or more. The list shows 1,000 until it is, and “this page” cannot be downloaded.</div>}
+        {markup == null && <div className="error mt" data-testid="iix-markup-bad">The markup must be a number from 0 to 200, like 12 or 12.5.</div>}
+        {per == null && <div className="error mt" data-testid="iix-per-bad">Rows on a page must be a whole number, 1 or more. The list shows 1,000 until it is, and “this page” cannot be downloaded.</div>}
 
         {data && markup != null && (
           <p className="iix-counts" role="status">
@@ -284,10 +286,10 @@ export function IiExport({ onHome, onSignOut }) {
             {busy === 'chunks' ? 'Building…' : `⬇ Every page as its own file (${per ? Math.ceil(lines.length / per) : 0} files)`}</button>
           {picked.size > 0 && <button type="button" className="btn ghost" onClick={() => setPicked(new Set())}>Clear the selection</button>}
         </div>
-        {waiting && !pricing && <p className="muted sm mt"><b>No file can be downloaded yet:</b> pairs with no Global Indicator have to be priced by the rule first (the button above).</p>}
+        {waiting && !pricing && <p className="muted sm mt" data-testid="iix-wait"><b>No file can be downloaded yet:</b> pairs with no Global Indicator have to be priced by the rule first (the button above).</p>}
         <p className="muted sm mt">Uploading in parts? Use <b>Every page as its own file</b>: the pages are cut from one reading, so a pair that sells while you upload cannot push a row from one page into another. “This page” reads the inventory again each time.</p>
-        {done && <div className="ok mt" role="status">{done}</div>}
-        {viewing && <p className="muted sm mt">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
+        {done && <div className="ok mt" role="status" data-testid="iix-done">{done}</div>}
+        {viewing && <p className="muted sm mt" data-testid="iix-leftout">These pairs are <b>not in any file</b>: the size on them is not a shoe size (clothing, socks, or a size typed wrong). Fix the size in Inventory and it joins the list.</p>}
 
         <details className="iix-preview">
           <summary>What the file looks like (the heading and the first rows of this page)</summary>
@@ -296,9 +298,12 @@ export function IiExport({ onHome, onSignOut }) {
         </details>
       </div>
 
-      <div className="card">
-        {!data ? <p className="muted">{error ? 'Not loaded.' : 'Loading every pair…'}</p> : !lines.length ? (
-          <p className="muted">{every.length ? 'Nothing matches.' : 'No pairs to upload.'}</p>
+      <div className="card" data-guide="iix-list">
+        {/* With a markup that is not a number no row is built: the list used to say "No pairs to upload." (page-guide QA, 2026-12-28). */}
+        {!data ? <p className="muted" data-testid="iix-loading">{error ? 'Not loaded.' : 'Loading every pair…'}</p> : markup == null ? (
+          <p className="muted" data-testid="iix-empty">The list is not shown while the markup is not a number. Fix the markup above.</p>
+        ) : !lines.length ? (
+          <p className="muted" data-testid="iix-empty">{every.length ? 'Nothing matches.' : 'No pairs to upload.'}</p>
         ) : (
           <>
             <div className="iix-pager">
@@ -338,6 +343,10 @@ export function IiExport({ onHome, onSignOut }) {
           </>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="II Export" help={II_EXPORT_HELP} tour={iiExportTour}
+        helpKey={iiExportHelpKey({ hasData: !!data, error: !!error, pricing: !!pricing, markupBad: markup == null, perBad: per == null, every: every.length,
+          waiting, viewing, lines: lines.length, done: !!done, picked: picked.size })} />
     </div>
   );
 }

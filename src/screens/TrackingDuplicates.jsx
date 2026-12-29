@@ -12,6 +12,8 @@ import { api } from '../api.js';
 import { TrackingLink } from '../components/TrackingLink.jsx';
 import { TopBar, FormModal } from '../components/common.jsx';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { DUP_TRACKING_HELP, dupTrackingHelpKey, dupTrackingTour } from '../lib/help/dupTracking.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATE, PH_DATETIME } from '../lib/format.js';
 
@@ -50,11 +52,15 @@ export function TrackingDuplicates({ user, onHome, onSignOut }) {
   }, [focus, data]);
 
   async function reopen(row) {
+    // Reopening wipes what was decided (the note, who, when): ask first.
+    if (!window.confirm(`Reopen the entry for ${row.tracking_number}? The note “${row.handled_note || ''}” and who closed it are cleared, and it goes back to Open.`)) return;
     try { await api.setTrackingDuplicate(row.id, false); load(); } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
   }
 
   const rows = data?.rows || [];
   const sup = data?.bySupplier || [];
+  // An alert's link points at one entry: when it is not in the list as filtered, say so.
+  const focusGone = !!focus && !!data && !rows.some((r) => String(r.id) === String(focus));
   return (
     <div className="app dup-page">
       <TopBar title="Duplicate Tracking" onHome={onHome} onSignOut={onSignOut} />
@@ -77,19 +83,26 @@ export function TrackingDuplicates({ user, onHome, onSignOut }) {
           </div>
         )}
         <div className="dup-filters">
-          <div className="seg sm" role="tablist" aria-label="Status">
+          <div className="seg sm" role="tablist" aria-label="Status" data-guide="dup-status">
             {[['open', 'Open'], ['handled', 'Handled'], ['all', 'All']].map(([k, label]) => (
               <button key={k} type="button" role="tab" aria-selected={status === k} className={`seg-btn ${status === k ? 'on' : ''}`} onClick={() => setStatus(k)}>{label}</button>
             ))}
           </div>
           <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tracking #, batch or supplier" aria-label="Search" />
         </div>
-        {error && <div className="error mt">{error}</div>}
+        {/* One read holds 500 entries at most (listTrackingDuplicates). */}
+        {rows.length >= 500 && <div className="error mt" data-testid="dup-capped">This list shows up to 500 entries, the newest first. Older entries may be missing — pick a supplier or type in the search box to find one.</div>}
+        {focusGone && <div className="error mt" data-testid="dup-focus-gone">Entry #{focus} from the link is not in the list as it is filtered now. Press “All” and clear the search to look for it.</div>}
+        {error && <div className="error mt" data-testid="dup-error">{error}</div>}
       </div>
 
       <div className="card">
-        {!data ? <p className="muted">Loading…</p> : !rows.length ? (
-          <p className="muted">{status === 'open' ? 'Nothing open — no duplicate is waiting on a decision.' : 'Nothing here.'}</p>
+        {/* A read that failed is not "Loading…" for ever: it says so, with a way to read again. */}
+        {!data ? (error
+          ? <p className="muted" data-testid="dup-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); load(); }}>↻ Try again</button></p>
+          : <p className="muted" data-testid="dup-loading">Loading…</p>) : !rows.length ? (
+          <p className="muted" data-testid="dup-empty">{q.trim() ? 'Nothing matches the search.' : supplier ? `Nothing for ${supplier} on this tab.`
+            : status === 'open' ? 'Nothing open — no duplicate is waiting on a decision.' : status === 'handled' ? 'Nothing handled yet.' : 'No duplicate has been logged.'}</p>
         ) : (
           <table className="dup-table">
             <thead><tr><th>Received</th><th>Tracking #</th><th>Supplier</th><th>This package</th><th>Already received as</th><th>Status</th></tr></thead>
@@ -111,12 +124,12 @@ export function TrackingDuplicates({ user, onHome, onSignOut }) {
                         <span className="dup-handled">Handled</span>
                         <div className="xs">{r.handled_note}</div>
                         <div className="muted xs">{r.handled_by}{r.handled_at ? `, ${day(r.handled_at)}` : ''}</div>
-                        {isAdmin && <button type="button" className="btn sm ghost" onClick={() => reopen(r)}>Reopen</button>}
+                        {isAdmin && <button type="button" className="btn sm ghost" data-guide="dup-reopen" onClick={() => reopen(r)}>Reopen</button>}
                       </>
                     ) : (
                       <>
                         <span className="dup-open-chip">Open</span>
-                        {isAdmin && <button type="button" className="btn sm ghost" onClick={() => setClosing(r)}>Close…</button>}
+                        {isAdmin && <button type="button" className="btn sm ghost" data-guide="dup-close" onClick={() => setClosing(r)}>Close…</button>}
                       </>
                     )}
                   </td>
@@ -127,6 +140,10 @@ export function TrackingDuplicates({ user, onHome, onSignOut }) {
         )}
       </div>
 
+      {/* The "?" guide (docs/context/page-guide.md). The "Close this duplicate" dialog closes it. */}
+      <PageGuide name="Duplicate Tracking" help={DUP_TRACKING_HELP} tour={dupTrackingTour} fallback="handled" closeSignal={closing ? 1 : 0}
+        helpKey={dupTrackingHelpKey({ loaded: !!data, error: !!error, rows: rows.length, open: rows.filter((r) => r.status !== 'handled').length,
+          status, q: !!q.trim(), supplier: !!supplier, isAdmin, focusGone, capped: rows.length >= 500 })} />
       {closing && (
         <FormModal
           title="Close this duplicate"

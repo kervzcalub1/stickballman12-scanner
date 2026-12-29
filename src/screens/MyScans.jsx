@@ -14,7 +14,7 @@ import { useQueryDateRange, useQueryParam } from '../lib/urlstate.js';
 import { rangeOf, estDate, estTime } from '../lib/format.js';
 import { scanRows, countRows, countTotals, receivedRows, receivedTotals } from '../lib/scanReport.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { MY_SCANS_HELP, myScansHelpKey, myScansTour } from '../lib/help/myScans.js';
+import { myScansHelpFor, myScansHelpKey, myScansTour } from '../lib/help/myScans.js';
 
 
 export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
@@ -209,7 +209,7 @@ export function MyScans({ user, onHome, onSignOut, onStockCheck }) {
         )}
       </div>
       {/* The "?" guide (docs/context/page-guide.md). */}
-      <PageGuide name={everyoneFirst ? 'Scan History' : 'My Scans'} help={MY_SCANS_HELP} tour={myScansTour}
+      <PageGuide name={everyoneFirst ? 'Scan History' : 'My Scans'} help={myScansHelpFor(!!onStockCheck)} tour={myScansTour} fallback="received"
         helpKey={myScansHelpKey({ hasData: !!data, loadError: !!loadError, error: !!error, capped, tab,
           rows: tab === 'received' ? rr.length : tab === 'counts' ? cr.length : sr.length, everyone: data?.who === 'all' })} />
     </div>

@@ -14,7 +14,7 @@
 // Never in the URL: ticked products, the custom-size draft, the preview sheet.
 // 2026-11-17 (stage 3, the owner's three points): every filter that is on is a chip with ✕ + Clear all; the reason
 // filter belongs to Blocked / Error only; "Rejected by SHEIN" is its own tab (SheinListingsRejected.jsx).
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ProgressBar, FormModal } from '../components/common.jsx';
 import { HowItWorks, useSheinNav } from '../components/SheinNav.jsx';
@@ -33,6 +33,8 @@ import { DryRunSheet } from '../components/SheinDryRunSheet.jsx';
 import { SheinListingsSetup } from './SheinListingsSetup.jsx';
 import { useStoreGates, StoreGateBanner } from '../components/SheinPublishBits.jsx';
 import { useCutover, CutoverStripLine } from '../components/SheinCutover.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SHEIN_LISTINGS_HELP_SEND, SHEIN_LISTINGS_HELP_VIEW, sheinListingsHelpKey, sheinListingsTourSend, sheinListingsTourView } from '../lib/help/sheinListings.js';
 
 export const LISTING_TABLES = ['shein_listing_products', 'shein_listing_variants', 'shein_listing_jobs', 'shein_listing_job_items', 'shein_size_map'];
 const PAGE_SIZE = 25;
@@ -81,6 +83,10 @@ export function SheinListings({ onSignOut, visible = true }) {
   const pageFix = useRef(0);                  // the page the server corrected a stale ?p= to — not loaded twice
   const gates = useStoreGates(onSignOut);   // Phase 4: what SHEIN last said about new listings
   const cut = useCutover(onSignOut);         // Phase 5: the 4seller switch-over + go-live checklists
+  // The "?" guide (docs/context/page-guide.md): ONE for the whole section. Each tab reports what it shows
+  // (loaded, failed, rows, ticks, an open sheet) through `onGuide`, so there is never a second "?".
+  const [guide, setGuide] = useState({});
+  const onGuide = useCallback((tabName, facts) => setGuide((g) => (JSON.stringify(g[tabName]) === JSON.stringify(facts) ? g : { ...g, [tabName]: facts })), []);
 
   async function load() {
     const mine = ++seq.current;
@@ -171,7 +177,7 @@ export function SheinListings({ onSignOut, visible = true }) {
       <div className="card shl-strip-card">
         {!d && !err && <div className="shl-skel shl-skel-line" aria-label="Loading" />}
         {d && (
-          <div className="shl-strip">
+          <div className="shl-strip" data-guide="strip">
             {connected ? <span className="ebl-ok">● SHEIN connected</span>
               : <span className="shl-bad-text">● SHEIN not connected</span>}
             <span className="muted sm">
@@ -191,21 +197,21 @@ export function SheinListings({ onSignOut, visible = true }) {
         )}
         {d && !d.configured && !connected && <p className="notice mt">SHEIN’s connection isn’t set up on this server, so nothing can be read from SHEIN here.</p>}
         {d && !connected && (
-          <p className="notice mt">SHEIN isn’t connected. {canWrite ? <>Connect it in <button type="button" className="shl-linkbtn" onClick={() => go('live')}>Automatic sync</button>, then come back and refresh.</> : 'An admin connects it in Automatic sync.'} What was read before still shows below.</p>
+          <p className="notice mt" data-guide="not-connected">SHEIN isn’t connected. {canWrite ? <>Connect it in <button type="button" className="shl-linkbtn" onClick={() => go('live')}>Automatic sync</button>, then come back and refresh.</> : 'An admin connects it in Automatic sync.'} What was read before still shows below.</p>
         )}
-        {err && d && <p className="notice mt" role="status">Couldn’t refresh: {err} — showing what was loaded {when(loadedAt)}.</p>}
+        {err && d && <p className="notice mt" role="status" data-guide="refresh-failed">Couldn’t refresh: {err} — showing what was loaded {when(loadedAt)}.</p>}
         <ActNote where="top" />
       </div>
 
       {!d && err && (
-        <div className="card shl-state">
+        <div className="card shl-state" data-guide="load-failed">
           <h3>Couldn’t load your shoes</h3>
           <p className="muted">{err}</p>
           <button type="button" className="btn primary" onClick={load}>Try again</button>
         </div>
       )}
       {!d && !err && (
-        <div className="card" aria-busy="true">
+        <div className="card" aria-busy="true" data-guide="loading">
           <div className="shl-skel-tiles">{Array.from({ length: 6 }, (_, i) => <span key={i} className="shl-skel shl-skel-tile" />)}</div>
           {Array.from({ length: 4 }, (_, i) => <div key={i} className="shl-skel shl-skel-row" />)}
         </div>
@@ -213,18 +219,20 @@ export function SheinListings({ onSignOut, visible = true }) {
 
       {/* running job */}
       {active && (
-        <div className="shl-banner" role="status">
+        <div className="shl-banner" role="status" data-guide="job-banner">
           <b>Job #{active.id} · {jobLabel(active)}</b>
           <span className="muted sm">{plain(active.phase) || JOB_KIND_WORDS[active.kind]}{active.total ? ` · ${fmt(active.done)} of ${fmt(active.total)}` : ''}{active.current ? ` · now ${active.current}` : ''} · started {when(active.started_at || active.created_at)}{active.started_by ? ` by ${active.started_by}` : ''}</span>
           <div className="shl-banner-bar"><ProgressBar value={active.total ? active.done / active.total : 0} indeterminate={!active.total} /></div>
           <span className="shl-banner-actions">
-            <button type="button" className="btn ghost sm" disabled={!!busy || active.stop_requested} onClick={() => act('stop', { jobId: active.id })}>{active.stop_requested ? 'Stopping after this product…' : 'Stop'}</button>
+            {/* the server refuses to stop a SEND for anyone but an admin / Connect integrations (403): not offered */}
+            <button type="button" className="btn ghost sm" disabled={!!busy || active.stop_requested || (active.kind === 'run' && !canWrite)} title={active.kind === 'run' && !canWrite ? `Stopping a send to SHEIN: ${NEEDS_PRIV}` : undefined}
+              onClick={() => act('stop', { jobId: active.id })}>{active.stop_requested ? 'Stopping after this product…' : 'Stop'}</button>
             <button type="button" className="btn ghost sm" onClick={() => { if (isListingJob(active)) setSheet(active.id); else { setTab('jobs'); setJob(String(active.id)); } }}>View job →</button>
           </span>
         </div>
       )}
       {interrupted && (
-        <div className="shl-banner warn" role="status">
+        <div className="shl-banner warn" role="status" data-guide="interrupted">
           <b>Refresh #{interrupted.id} was interrupted</b>
           <span className="muted sm">The server restarted at {fmt(interrupted.done)} of {fmt(interrupted.total)} SHEIN products. Resume carries on from the first unfinished product.</span>
           <span className="shl-banner-actions">
@@ -294,19 +302,19 @@ export function SheinListings({ onSignOut, visible = true }) {
               <button key={k} type="button" role="tab" className={`seg-btn${tabKey === k ? ' on' : ''}`} aria-selected={tabKey === k} onClick={() => setTab(tabKey === k ? '' : k)}>{l}{n && <span className="seg-n">{n}</span>}</button>
             ))}
           </div>
-          <p className="muted sm shein-adv-line">Shopify product updates: {s?.hooks?.on ? <>on <span className="muted">(since {when(s.hooks.at)})</span></> : 'not connected yet'}{' '}
+          <p className="muted sm shein-adv-line" data-guide="shopify-updates">Shopify product updates: {s?.hooks?.on ? <>on <span className="muted">(since {when(s.hooks.at)})</span></> : 'not connected yet'}{' '}
             {/* Stays on the page once registered: Shopify deletes a subscription after repeated failures, and this creates only what's missing. */}
             <button type="button" className="btn ghost sm" disabled={!canWrite || !!busy}
               title={canWrite ? (s?.hooks?.on ? 'Puts back any Shopify update Shopify has removed. Safe to press again.' : 'Shopify tells us when a product’s price, size or SKU changes') : NEEDS_PRIV}
               onClick={() => act('webhooks', {}, s?.hooks?.on ? 'Shopify product updates checked.' : 'Shopify product updates connected.', 'adv')}>
               {busy === 'webhooks' ? 'Connecting…' : (s?.hooks?.on ? 'Reconnect Shopify updates' : 'Connect Shopify updates')}</button></p>
-          <AutoPrice ap={s?.autoPrice} canWrite={canWrite} busy={busy} onAct={(a, x, done) => act(a, x, done, 'adv')} />
+          <span data-guide="auto-price"><AutoPrice ap={s?.autoPrice} canWrite={canWrite} busy={busy} onAct={(a, x, done) => act(a, x, done, 'adv')} /></span>
           <ActNote where="adv" />
         </div>
       )}
 
       {d && neverRead && tabKey === 'products' && (
-        <div className="card shl-state shl-hero">
+        <div className="card shl-state shl-hero" data-guide="never-read">
           <h3>Nothing read yet</h3>
           <p className="muted">This fills in after the first refresh. It takes a few minutes, changes nothing on SHEIN, and keeps going if you close the tab.</p>
           <button type="button" className="btn primary" disabled={!!busy || !connected || !!active} title={snapTitle} onClick={snapshot}>{busy === 'snapshot' ? 'Starting…' : TERMS.refresh}</button>
@@ -319,27 +327,27 @@ export function SheinListings({ onSignOut, visible = true }) {
           setStatus={pickStatus} setAny={(on) => { setAny(on ? '1' : ''); setP(''); }} clearAll={clearAll}
           q={q} setQ={(v) => { setQ(v); setP(''); }} brand={brand} setBrand={(v) => { setBrand(v); setP(''); }}
           blocker={blocker} setBlocker={(v) => { setBlocker(v); setP(''); }} shop={shop} setShop={(v) => { setShop(v); setP(''); }}
-          page={Number(d.page) || page} setPage={(n) => setP(n > 1 ? String(n) : '')} pageSize={PAGE_SIZE}
+          page={Number(d.page) || page} setPage={(n) => setP(n > 1 ? String(n) : '')} pageSize={PAGE_SIZE} onGuide={onGuide}
           onOpen={openProduct} onAct={act} busy={busy} onSignOut={onSignOut} active={active} onDryRun={dryRun} />
       )}
       {d && tabKey === 'rejected' && (
         <SheinListingsRejected q={q} setQ={(v) => { setQ(v); setP(''); }} brand={brand} setBrand={(v) => { setBrand(v); setP(''); }} brands={s?.brands || []}
-          canWrite={canWrite} active={active} busy={busy} onAct={act} onDryRun={dryRun} onOpen={openProduct} onSignOut={onSignOut} />
+          canWrite={canWrite} active={active} busy={busy} onAct={act} onDryRun={dryRun} onOpen={openProduct} onSignOut={onSignOut} onGuide={onGuide} />
       )}
       {d && tabKey === 'sizes' && (<>
         <ActNote where="sizes" />
         <SheinListingsSizes sz={sz} setSz={setSz} canWrite={canWrite} connected={connected} active={active} onAct={(a, x, done) => act(a, x, done, 'sizes')} busy={busy}
-          goBlocker={(code) => { setStatus('blocked'); setAny(''); setBlocker(code); setP(''); setTab(''); }} onSignOut={onSignOut} />
+          goBlocker={(code) => { setStatus('blocked'); setAny(''); setBlocker(code); setP(''); setTab(''); }} onSignOut={onSignOut} onGuide={onGuide} />
       </>)}
-      {d && tabKey === 'setup' && <SheinListingsSetup canWrite={canWrite} gates={gates} cut={cut} onSignOut={onSignOut}
+      {d && tabKey === 'setup' && <SheinListingsSetup canWrite={canWrite} gates={gates} cut={cut} onSignOut={onSignOut} onGuide={onGuide}
         onOpenProduct={(id) => openProduct(id)} onOpenJob={(id) => { setTab('jobs'); setJob(String(id)); }} />}
       {d && tabKey === 'jobs' && (<>
         <ActNote where="jobs" />
-        <SheinListingsJobs job={job} setJob={setJob} active={active} canWrite={canWrite} isAdmin={!!d?.isAdmin} connected={connected} onAct={(a, x, done) => act(a, x, done, 'jobs')} busy={busy} onSignOut={onSignOut} />
+        <SheinListingsJobs job={job} setJob={setJob} active={active} canWrite={canWrite} isAdmin={!!d?.isAdmin} connected={connected} onAct={(a, x, done) => act(a, x, done, 'jobs')} busy={busy} onSignOut={onSignOut} onGuide={onGuide} />
       </>)}
 
       {d && !neverRead && (
-        <details className="card shl-legend">
+        <details className="card shl-legend" data-guide="legend">
           <summary>What do the statuses mean?</summary>
           <div className="shl-legend-grid">
             {[...TILE_ORDER.filter((c) => c !== 'unknown'), 'excluded'].map((c) => (
@@ -355,6 +363,14 @@ export function SheinListings({ onSignOut, visible = true }) {
         onAct={(a, x, done) => act(a, x, done, 'drawer')} busy={busy} onSignOut={onSignOut}
         active={active} connected={connected} onDryRun={(ids, ops) => dryRun(ids, ops, 'drawer')} onOpenJob={(id) => { setProduct(''); setSheet(id); }} />}
       {sheet && visible && <DryRunSheet jobId={sheet} canWrite={canWrite} isAdmin={!!d?.isAdmin} onClose={() => setSheet(null)} onSignOut={onSignOut} />}
+      {/* The "?" guide. Drawn only while this section is the one on screen (it stays mounted when hidden), and never over
+          a drawer or a sheet: those sit UNDER the "?" (z-index 41-45 against 61) and their own words are their guide. */}
+      {visible && !product && !sheet && !guide[tabKey]?.sheet && (
+        <PageGuide name="Shoes on SHEIN" help={canWrite ? SHEIN_LISTINGS_HELP_SEND : SHEIN_LISTINGS_HELP_VIEW} tour={canWrite ? sheinListingsTourSend : sheinListingsTourView}
+          closeSignal={guide[tabKey]?.dialog ? 1 : 0}
+          helpKey={sheinListingsHelpKey({ loaded: !!d, error: !!err, tab: tabKey, connected, neverRead, active: !!active, interrupted: !!interrupted,
+            refused: note?.kind === 'err', status, ...(guide[tabKey] || {}) })} />
+      )}
     </div>
     </ActNoteContext.Provider>
   );

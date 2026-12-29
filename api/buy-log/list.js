@@ -30,9 +30,11 @@ export default async function handler(req, res) {
     }
     const q = String(p.get('q') || '').trim().slice(0, 80);
     const filtered = q || p.get('from') || p.get('to');
-    const rows = await listBuyLogs({ supplierUserId: scope, q, from: realDate(p.get('from')), to: realDate(p.get('to')), limit: filtered ? 2000 : 500 });
+    const limit = filtered ? 2000 : 500;
+    const rows = await listBuyLogs({ supplierUserId: scope, q, from: realDate(p.get('from')), to: realDate(p.get('to')), limit });
     const suppliers = can.all && can.edit ? (await listBuyLogSuppliers()).map((s) => ({ id: Number(s.id), name: s.name })) : undefined;
-    return send(res, 200, { ok: true, buys: rows.map(shapeBuy), can, suppliers });
+    // `limit` = the most orders one read returns, so the page can say when the list may be cut.
+    return send(res, 200, { ok: true, buys: rows.map(shapeBuy), can, suppliers, limit });
   } catch (e) {
     console.error('[buy-log/list]', e.message);
     return send(res, 500, { ok: false, error: 'Could not load the buy log.' });

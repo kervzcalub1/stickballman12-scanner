@@ -78,3 +78,9 @@ What the Nike barcode holds is read off the email itself (above); scanning the p
   a narrow endpoint: scan → only the matched receipt (store, order number, pairs), never a list of
   emails or their text. `cart/receipt-email` already works that way for buyers. Waits on a real
   Nike receipt scanned on this page.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`) found nothing to fix on this page.
+Added with the guide: a handheld scan made while the guide is open is not searched; the guide
+closes and the red line says "The guide was open, so that scan was not taken. Scan it again."
+A mailbox that could not be searched outranks "No email found." in the guide (`partial`).

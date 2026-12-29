@@ -83,3 +83,10 @@ tabs is `PoizonOrders` in `src/screens/PoizonOrders.jsx`; the home card is "POIZ
 ## Not built
 - Uploading to POIZON (no API in use), and reading the import's result.
 - Raising prices, or going back to `API update`.
+
+## Page-guide QA (2026-12-28 EST)
+The "?" guide is `POIZON_PRICES_HELP` in `src/lib/help/poizon.js` (`page-guide.md`). No defect
+was fixed in this section. It sends nothing to POIZON; the guide never states a markup percent.
+Known, not changed: opening the Orders section forgets the two files and the built result
+without asking (today's fetched prices stay in the browser); the shared price step's red
+message says "press Retry" while its button reads "Retry failed".

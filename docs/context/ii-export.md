@@ -132,3 +132,13 @@ Product ID; whether `10` / `7W` is the size spelling it wants; whether a 0 price
 each excluded state, in-store in, the cost fallbacks); the price endpoint's access and limits; the
 page (1,000-row pages, pricing by the rule with the endpoint stubbed, selected / page / everything
 downloads read back from disk, refreshes, phone width).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`). Fixed:
+- **A markup that is not a number made the list say "No pairs to upload."** No row is built
+  without a markup, so the list card took the empty warehouse's words. It now says "The list is
+  not shown while the markup is not a number. Fix the markup above."
+
+Found, not changed: "Every page as its own file" says "Downloaded n files" when the browser was
+told to save them; a browser that blocks several downloads from one page is not seen by the page.
+The guide tells the reader to allow it and to count the files.

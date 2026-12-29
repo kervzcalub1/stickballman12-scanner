@@ -151,3 +151,31 @@ becoming an admin — its role, and so its dashboard, stays its own:
   token. `requireAuth` stays open so change-password itself works.
 - Env `admin`/`superadmin` have no DB row — not resettable here; their passwords live in
   Railway env.
+
+## Page-guide QA (2026-12-28 EST) — Check Access and Settings
+Fixed before the "?" guide was written (`docs/context/page-guide.md`):
+- **Check Access said "Loading…" for ever after a failed first read** (also what a signed-in
+  account without the privilege saw at `/access`). Now: the red message + "The list was not
+  loaded. ↻ Try again".
+- **A “Manage user access” holder's OWN row showed every button**, and the server refused each
+  one. `locked()` compared the row id with `viewer.uid`, which the stored user never has; it now
+  uses `tokenUid()` (the id signed into the token).
+- **Link Telegram / Unlink were live on rows the holder cannot change** (an admin's, their own),
+  and the "Link to…" box of the waiting list offered those accounts. Both now follow `locked()`.
+- **The note after ticking a privilege a supplier cannot hold was wiped at once** by the re-read
+  (`load()` clears the red line). It is now set after the re-read.
+- **Deleting an account that records point at answered "Could not update the account."**
+  (`purchase_orders.supplier_user_id`, `buy_carts.buyer_user_id`, `payout_presets.supplier_user_id`,
+  `po_lines.entered_by` have no ON DELETE rule). `api/admin/review.js` now answers 409 with the
+  reason and "Press “Reject” instead".
+- A yellow note when the list holds 500 accounts (`listUsers` reads 500 at most).
+- **Settings opened its forms after a FAILED read**, on the built-in margin and a blank address:
+  one press of "Save margin" would have saved that margin and re-priced. Both forms now stay
+  closed, with "The settings were not loaded… ↻ Try again".
+- **An emptied "Margin %" box was saved as 0 %** (`Number('')` is 0). It is refused with the
+  reason, and the preview shows "—".
+- **`/settings` is gated in `App.jsx`** (admin / superadmin, else Home), like `/merge`: any
+  signed-in account may READ `/api/settings`, so a warehouse account got forms whose Save
+  answered 403.
+Not changed: choosing a role saves at once with no question; a role change, a rejection and a
+deletion do not end a running sign-in (stateless token, up to 8 h) — the guide says so.

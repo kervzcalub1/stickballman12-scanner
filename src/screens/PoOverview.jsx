@@ -26,6 +26,8 @@ import { PoOriginChip } from '../components/PoOriginChip.jsx';
 import { PoSearchPreview } from '../components/PoSearchPreview.jsx';
 import { PoDetail } from './PoDetail.jsx';
 import { DeletedPos } from './DeletedPos.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PO_OVERVIEW_HELP, poOverviewHelpKey, poOverviewTour } from '../lib/help/poOverview.js';
 
 export function PoOverview({ onHome, onSignOut }) {
   const [pos, setPos] = useState(null);
@@ -45,9 +47,11 @@ export function PoOverview({ onHome, onSignOut }) {
   const filtering = !!(supplier || from || to || q);
   const clearAll = () => { setSupplier(''); setFrom(''); setTo(''); setQ(''); };
 
+  // A read that works takes an old red message away (it used to stay over a good list),
+  // and a first read that fails says so with a way to read again, not "Loading…" for ever.
   const loadList = () => {
     api.poList()
-      .then((r) => setPos(r.pos || []))
+      .then((r) => { setPos(r.pos || []); setError(''); })
       .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
   };
   useEffect(loadList, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -55,7 +59,7 @@ export function PoOverview({ onHome, onSignOut }) {
   // added, a pair received — the list's chips and counts move without F5. Held while one
   // order is open full screen (PoDetail keeps itself live); it catches up on the way back.
   useLive(['purchase_orders', 'po_boxes', 'po_lines', 'items', 'batches'], () => api.poList()
-    .then((r) => { const n = r.pos || []; setPos((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n)); })
+    .then((r) => { const n = r.pos || []; setPos((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n)); setError(''); })
     .catch((e) => { if (e.unauthorized) onSignOut(); }), { mount: false, minGap: 5000, paused: openId != null });
 
   // The date a filter means: the purchase date the PH team typed on the form, and only
@@ -111,7 +115,10 @@ export function PoOverview({ onHome, onSignOut }) {
           <p className="muted sm">Every batch you opened for a supplier — its status and how far its shipping labels have got. Tap one to open it.</p>
           <button type="button" className="btn ghost sm" onClick={() => setView('deleted')}>🗑 Deleted POs</button>
         </div>
-        {error && <div className="po-err">{error}</div>}
+        {error && <div className="po-err" role="alert" data-testid="po-list-error">{error}</div>}
+        {error && (
+          <p className="muted" data-testid="po-list-load-failed">{pos == null ? 'The list was not loaded.' : 'The list was not read again, so it may be out of date.'} <button type="button" className="btn sm" onClick={() => { setError(''); loadList(); }}>↻ Try again</button></p>
+        )}
 
         {pos != null && pos.length > 0 && (
           <>
@@ -139,17 +146,17 @@ export function PoOverview({ onHome, onSignOut }) {
               )}
             </div>
             {filtering && (
-              <div className="muted sm po-ov-count">
+              <div className="muted sm po-ov-count" data-testid="po-list-count">
                 Showing {shown.length} of {pos.length} order{pos.length === 1 ? '' : 's'}
               </div>
             )}
           </>
         )}
 
-        {pos == null ? <p className="muted">Loading…</p>
-          : pos.length === 0 ? <div className="card empty-state">No purchase orders yet. Open one from <b>New Batch (Purchase Order)</b>.</div>
+        {pos == null ? (error ? null : <p className="muted" data-testid="po-list-loading">Loading…</p>)
+          : pos.length === 0 ? <div className="card empty-state" data-testid="po-list-none">No purchase orders yet. Open one from <b>New Batch (Purchase Order)</b>.</div>
           : shown.length === 0 ? (
-            <div className="card empty-state">
+            <div className="card empty-state" data-testid="po-list-empty">
               {q
                 ? <>Nothing matches <b>{q}</b> — not a shoe, style code, UPC, tracking number, PO code or status on any order. The words of a shoe have to land on the same line, so try fewer. A label the supplier has not created yet has no number to find.</>
                 : 'No purchase order matches these filters.'}
@@ -200,6 +207,13 @@ export function PoOverview({ onHome, onSignOut }) {
             </div>
           )}
       </div>
+      <PageGuide name="Purchase Orders" help={PO_OVERVIEW_HELP} tour={poOverviewTour}
+        helpKey={poOverviewHelpKey({
+          loaded: pos != null, error: !!error, all: (pos || []).length, rows: shown.length,
+          q: !!q, supplier: !!supplier, from, to,
+          labelsWanted: shown.some((p) => p.labels_requested_at && p.status === 'draft'),
+          blind: shown.some((p) => p.unit_count === 0 && p.received_units > 0 && !['reconciled', 'closed'].includes(p.status)),
+        })} />
     </div>
   );
 }

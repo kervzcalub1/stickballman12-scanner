@@ -123,3 +123,12 @@ physical carton could be handed to two different shoes.
 
 Tests: `e2e/boxes-warehouse.spec.js` (7) and `e2e/po-empty-boxes.spec.js` (12).
 Handout: `SOP-EMPTY-BOXES.pdf` (repo root, uncommitted).
+
+## Page-guide QA of Empty Box Stock (2026-12-28 EST)
+Fixed in `src/screens/BoxStock.jsx` before its "?" guide (`src/lib/help/boxStock.js`) was written:
+- **A read that failed left "Loading…" for ever**, and the red message stayed after a later read
+  worked. Now: "The list was not loaded. ↻ Try again", and the message is cleared by the next read.
+- **Every letter typed in SKU / Size is its own read, and a slow answer to "1" could land under
+  "10.5".** Only the latest read counts now, the live re-read included.
+Not fixed (reported to the owner): a line whose boxes are partly put away shows only the recorded
+place(s) next to the full count — the page cannot say how many of the boxes are at that place.

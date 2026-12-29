@@ -10,6 +10,8 @@ import { hasPriv } from '../lib/constants.js';
 import { useLive } from '../hooks.js';
 import { useQueryParam, writeParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { EBAY_SYNC_HELP, EBAY_SYNC_VIEW_HELP, ebaySyncHelpKey, ebaySyncTour } from '../lib/help/ebaySync.js';
 
 const LIVE_TABLES = ['ebay_sync_links', 'ebay_sync_products', 'ebay_sync_log', 'ebay_sync_queue', 'app_settings', 'ebay_sync_overrides'];
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -62,6 +64,15 @@ function Thumb({ src, alt }) {
     ? <img className="ebl-thumb" src={src} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" onError={() => setBad(true)} />
     : <span className="ebl-thumb ebl-thumb-empty" aria-hidden="true" />;
 }
+
+// The "?" guide of the Sync tab (docs/context/page-guide.md). Only one section is on screen at a
+// time, and each section mounts this once with what IT shows. Two readers: an admin / "Connect
+// integrations" account changes things, everyone else on the PH team only reads.
+function SyncGuide({ canEdit, top, s, closeSignal = 0 }) {
+  return <PageGuide name="eBay · Sync" help={canEdit ? EBAY_SYNC_HELP : EBAY_SYNC_VIEW_HELP} fallback="overview" closeSignal={closeSignal}
+    tour={(k) => ebaySyncTour(k, canEdit)} helpKey={ebaySyncHelpKey({ loaded: true, topError: !!top?.error, kill: !!top?.kill, ...s })} />;
+}
+const listGuide = (st, q) => ({ listError: !!st.err && !st.data, listLoading: !st.data && !st.err, rows: st.rows.length, q: !!String(q || '').trim() });
 
 // Desktop: a table. Phone: one card per row (no sideways scrolling). `cols` = [{ h, cell(row), primary }].
 function DataList({ rows, cols, rowKey, narrow, label }) {
@@ -144,12 +155,12 @@ function Pager({ p, label }) {
 
 // loading / error / empty wrapper so every list says the same thing the same way.
 function Body({ st, empty, children }) {
-  if (st.err && !st.data) return <div className="error mt" role="alert">Could not load this: {st.err} <button type="button" className="btn ghost sm" onClick={() => { st.reload(); }}>Try again</button></div>;
-  if (!st.data) return <p className="muted mt">Loading…</p>;
+  if (st.err && !st.data) return <div className="error mt" role="alert" data-testid="esy-list-failed">Could not load this: {st.err} <button type="button" className="btn ghost sm" onClick={() => { st.reload(); }}>Try again</button></div>;
+  if (!st.data) return <p className="muted mt" data-testid="esy-list-loading">Loading…</p>;
   return (
     <>
       {st.err && <div className="error mt" role="alert">Could not refresh: {st.err}</div>}
-      {st.rows.length === 0 ? <p className="muted mt">{empty}</p> : children}
+      {st.rows.length === 0 ? <p className="muted mt" data-testid="esy-empty">{empty}</p> : children}
     </>
   );
 }
@@ -213,7 +224,7 @@ function Overview({ st, canEdit, onRun, busy, onSeeOver }) {
   return (
     <>
       <OversellCard o={st.oversell} stockMode={sw.stock} onSee={onSeeOver} />
-      <div className="card">
+      <div className="card" data-guide="esy-parts">
         <h3 className="er-step-title">Who is writing what today</h3>
         <p className="muted sm">Two systems writing the same thing fight each other, so each part has its own switch. DPL keeps running until a part is proven.</p>
         <p className="sm" data-orders-note><b>Orders:</b> DPL brings eBay orders into Shopify. This page doesn't touch orders.</p>
@@ -244,7 +255,7 @@ function Overview({ st, canEdit, onRun, busy, onSeeOver }) {
         </ul>
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="esy-runs">
         <div className="esy-head">
           <h3 className="er-step-title">Last runs</h3>
         </div>
@@ -281,7 +292,7 @@ function Overview({ st, canEdit, onRun, busy, onSeeOver }) {
         </div>
       )}
 
-      <div className="card">
+      <div className="card" data-guide="esy-handover">
         <h3 className="er-step-title">Ready to hand over from DPL?</h3>
         {handover.length === 0 ? <p className="muted sm">No checks reported yet.</p> : (
           <ul className="esy-list esy-hand">
@@ -520,7 +531,7 @@ function DuplicateModal({ row, onClose, onDone, onSignOut }) {
 const sentTitle = (r) => r.ebay_title || r.title;
 // When eBay gets its own title, show Shopify's smaller underneath.
 const ShopifyTitleNote = ({ r }) => (sentTitle(r) !== r.title ? <span className="muted xs" data-shopify-title style={{ display: 'block', marginTop: 6, overflowWrap: 'anywhere' }}>Shopify title: {r.title}</span> : null);
-function ProductsTab({ st, canEdit, narrow, onSignOut }) {
+function ProductsTab({ st, canEdit, narrow, onSignOut, top }) {
   const [sub, setSub] = useQueryParam('ssub', 'needs_attention');
   const [q, setQ] = useQueryParam('syncq', '');
   const [busy, setBusy] = useState('');
@@ -591,12 +602,15 @@ function ProductsTab({ st, canEdit, narrow, onSignOut }) {
         <SearchBox value={q} onChange={setQ} placeholder="Search title, style or SKU" />
       </div>
       {msg && <div className="notice mt">{msg}</div>}
-      {aerr && <div className="error mt" role="alert">{aerr}</div>}
+      {aerr && <div className="error mt" role="alert" data-testid="esy-action-error">{aerr}</div>}
       {sub === 'needs_attention' && <p className="muted sm">Shoes eBay refused or that we can't list yet, with the fix in plain words. Edit for eBay changes the eBay listing only; Shopify stays as it is.</p>}
-      <Body st={list} empty={sub === 'needs_attention' ? 'Nothing needs attention.' : sub === 'uploaded' ? 'No shoes on eBay match.' : 'No shoes are waiting to be uploaded.'}>
+      {/* A search that finds nothing must not read as "nothing needs attention" (page-guide QA, 2026-12-28). */}
+      <Body st={list} empty={q.trim() ? 'No shoe on this list matches the search.' : sub === 'needs_attention' ? 'Nothing needs attention.' : sub === 'uploaded' ? 'No shoes on eBay match.' : 'No shoes are waiting to be uploaded.'}>
         <DataList rows={list.rows} cols={cols} rowKey={(r) => r.shopify_product_id} narrow={narrow} label="Shopify products" />
       </Body>
       <Pager p={list.pager} label="shoes" />
+      <SyncGuide canEdit={canEdit} top={top} closeSignal={(editing ? 1 : 0) + (dupOf ? 2 : 0) + (listing ? 4 : 0)}
+        s={{ tab: 'products', sub, actionError: !!aerr, ...listGuide(list, q) }} />
       {editing && <EbayEditModal row={editing} onClose={() => setEditing(null)} onDone={() => { list.reload(); }} onSignOut={onSignOut} />}
       {dupOf && <DuplicateModal row={dupOf} onClose={() => setDupOf(null)} onDone={() => { list.reload(); }} onSignOut={onSignOut} />}
       {listing && (
@@ -612,7 +626,7 @@ function ProductsTab({ st, canEdit, narrow, onSignOut }) {
 // ---------- eBay Products ----------
 const RULE_WORDS = { kept_lock: 'Kept: locked', kept_repriced: 'Kept: repriced', kept_manual: 'Kept: set on eBay', follows_shopify: 'Follows Shopify' };
 const ruleWords = (r) => RULE_WORDS[r] || '';
-function ListingsTab({ narrow, onSignOut, onTab }) {
+function ListingsTab({ narrow, onSignOut, onTab, canEdit, top }) {
   const [f, setF] = useQueryParam('sf', 'all');
   const [q, setQ] = useQueryParam('syncq', '');
   const fetcher = useCallback((offset) => api.ebaySyncListings({ filter: f, q, offset }), [f, q]);
@@ -646,12 +660,13 @@ function ListingsTab({ narrow, onSignOut, onTab }) {
         <DataList rows={list.rows} cols={cols} rowKey={(r) => `${r.item_id}|${r.sku}|${r.size}`} narrow={narrow} label="eBay sizes" />
       </Body>
       <Pager p={list.pager} label="sizes" />
+      <SyncGuide canEdit={canEdit} top={top} s={{ tab: 'listings', filter: f, ...listGuide(list, q) }} />
     </div>
   );
 }
 
 // ---------- Linked Inventory ----------
-function InventoryTab({ narrow, onSignOut }) {
+function InventoryTab({ narrow, onSignOut, canEdit, top }) {
   const [q, setQ] = useQueryParam('syncq', '');
   const fetcher = useCallback((offset) => api.ebaySyncInventory({ q, offset }), [q]);
   const list = usePaged(fetcher, [q], onSignOut);
@@ -669,19 +684,20 @@ function InventoryTab({ narrow, onSignOut }) {
         <DataList rows={list.rows} cols={cols} rowKey={(r) => r.sku} narrow={narrow} label="Linked inventory" />
       </Body>
       <Pager p={list.pager} label="SKUs" />
+      <SyncGuide canEdit={canEdit} top={top} s={{ tab: 'inventory', ...listGuide(list, q) }} />
     </div>
   );
 }
 
 // ---------- Profiles ----------
-function ProfileCard({ profile, canEdit, onSaved, onSignOut }) {
+function ProfileCard({ profile, canEdit, onSaved, onSignOut, justSaved, onEdit }) {
   const [name, setName] = useState(profile.name || '');
   const [vals, setVals] = useState(() => Object.fromEntries(Object.entries(profile.config || {}).map(([k, v]) => [k, typeof v === 'object' && v !== null ? JSON.stringify(v, null, 1) : String(v ?? '')])));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [ok, setOk] = useState(false);
   async function save() {
-    setErr(''); setOk(false);
+    setErr(''); setOk(false); onEdit?.();
     const config = {};
     for (const [k, orig] of Object.entries(profile.config || {})) {
       const raw = vals[k];
@@ -704,42 +720,47 @@ function ProfileCard({ profile, canEdit, onSaved, onSignOut }) {
       </div>
       <div className="esy-prof">
         {canEdit && (
-          <label className="esy-field"><span>Name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="esy-field"><span>Name</span><input className="input" value={name} onChange={(e) => { setName(e.target.value); setOk(false); onEdit?.(); }} /></label>
         )}
         {Object.entries(profile.config || {}).map(([k, orig]) => (
           <label className="esy-field" key={k}><span>{human(k)}</span>
             {typeof orig === 'object' && orig !== null
-              ? <textarea className="input" rows={Math.min(8, String(vals[k]).split('\n').length + 1)} value={vals[k]} disabled={!canEdit} onChange={(e) => setVals((s) => ({ ...s, [k]: e.target.value }))} />
-              : <input className="input" value={vals[k]} disabled={!canEdit} inputMode={typeof orig === 'number' ? 'decimal' : undefined} onChange={(e) => setVals((s) => ({ ...s, [k]: e.target.value }))} />}
+              ? <textarea className="input" rows={Math.min(8, String(vals[k]).split('\n').length + 1)} value={vals[k]} disabled={!canEdit} onChange={(e) => { setVals((s) => ({ ...s, [k]: e.target.value })); setOk(false); onEdit?.(); }} />
+              : <input className="input" value={vals[k]} disabled={!canEdit} inputMode={typeof orig === 'number' ? 'decimal' : undefined} onChange={(e) => { setVals((s) => ({ ...s, [k]: e.target.value })); setOk(false); onEdit?.(); }} />}
           </label>
         ))}
       </div>
       {err && <div className="error mt" role="alert">{err}</div>}
-      {ok && <div className="notice mt">Saved.</div>}
+      {(ok || justSaved) && !err && <div className="notice mt" data-testid="esy-prof-saved">Saved.</div>}
       {canEdit
         ? <button type="button" className="btn primary mt" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save profile'}</button>
         : <p className="muted sm">Only an admin, or someone with Connect integrations, can change a profile.</p>}
     </div>
   );
 }
-function ProfilesTab({ canEdit, onSignOut }) {
+function ProfilesTab({ canEdit, onSignOut, top }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
+  // The card is re-made when its saved values change (its key), which used to wipe "Saved." the
+  // moment it appeared. The tab remembers which profile was just saved (page-guide QA, 2026-12-28).
+  const [savedId, setSavedId] = useState(null);
   const load = useCallback(async () => {
     try { setData(await api.ebaySyncProfiles()); setErr(''); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message || 'Could not load.'); }
   }, [onSignOut]);
   useEffect(() => { load(); }, [load]);
   useLive(['ebay_sync_profiles'], load, { mount: false });
-  if (err && !data) return <div className="error mt" role="alert">Could not load profiles: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></div>;
-  if (!data) return <p className="muted mt">Loading…</p>;
-  const profiles = data.profiles || [];
-  if (!profiles.length) return <p className="muted mt">No profile yet.</p>;
-  return <>{profiles.map((p) => <ProfileCard key={`${p.id}-${JSON.stringify(p.config)}`} profile={p} canEdit={canEdit} onSaved={load} onSignOut={onSignOut} />)}</>;
+  const profiles = data?.profiles || [];
+  const guide = <SyncGuide canEdit={canEdit} top={top} s={{ tab: 'profiles', profError: !!err && !data, profLoading: !data && !err, profiles: profiles.length }} />;
+  if (err && !data) return <><div className="error mt" role="alert" data-testid="esy-prof-failed">Could not load profiles: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></div>{guide}</>;
+  if (!data) return <><p className="muted mt" data-testid="esy-prof-loading">Loading…</p>{guide}</>;
+  if (!profiles.length) return <><p className="muted mt" data-testid="esy-prof-none">No profile yet.</p>{guide}</>;
+  return <>{profiles.map((p) => <ProfileCard key={`${p.id}-${JSON.stringify(p.config)}`} profile={p} canEdit={canEdit} onSignOut={onSignOut}
+    justSaved={savedId === p.id} onEdit={() => setSavedId(null)} onSaved={() => { setSavedId(p.id); load(); }} />)}{guide}</>;
 }
 
 // ---------- Settings + Log ----------
-function SettingsTab({ st, canEdit, narrow, onChanged, onSignOut }) {
+function SettingsTab({ st, canEdit, narrow, onChanged, onSignOut, top }) {
   const s = st.settings || {};
   const sw = s.switches || {};
   const [confirm, setConfirm] = useState(null);   // { kind: 'live', part } | { kind: 'killoff' }
@@ -763,25 +784,26 @@ function SettingsTab({ st, canEdit, narrow, onChanged, onSignOut }) {
 
   return (
     <>
-      {err && <div className="error mt" role="alert">{err}</div>}
-      {!canEdit && <div className="notice mt">You can look at the switches but not change them. Only an admin, or someone with Connect integrations, can.</div>}
+      {err && <div className="error mt" role="alert" data-testid="esy-settings-error">{err}</div>}
+      {!canEdit && <div className="notice mt" data-testid="esy-readonly">You can look at the switches but not change them. Only an admin, or someone with Connect integrations, can.</div>}
 
       <div className={`card esy-kill${s.kill ? ' on' : ''}`}>
         <h3 className="er-step-title">Kill switch</h3>
         {s.kill ? (
           <>
-            <p className="error" role="status">The kill switch is ON. Nothing is written to eBay or Shopify by this feature.</p>
+            <p className="error" role="status">The kill switch is ON. The sync starts no new write to eBay. A write already sent to eBay may still finish. The Reprice, Coupons and “Not in Shopify — end” tabs are not stopped by it.</p>
             {canEdit && <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm({ kind: 'killoff' })}>Turn the kill switch off</button>}
           </>
         ) : (
           <>
-            <p className="muted sm">Stops every eBay write from this page at once. It does not touch DPL.</p>
+            {/* The switch stops the SYNC only: api/ebay/reprice.js, coupons.js and end.js never read it (page-guide QA, 2026-12-28). */}
+            <p className="muted sm">Stops every new eBay write of the sync. A write already sent to eBay may still finish. It does not touch DPL, and it does not stop the Reprice, Coupons or “Not in Shopify — end” tabs.</p>
             {canEdit && <button type="button" className="btn danger esy-killbtn" disabled={busy} onClick={() => quiet({ kill: true })}>STOP EVERYTHING NOW</button>}
           </>
         )}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="esy-switches">
         <h3 className="er-step-title">What we write</h3>
         <p className="muted sm">Off does nothing. Test records what we would do and writes nothing. Live writes for real, and DPL writes the same thing too while it is still on.</p>
         {PARTS.map((p) => {
@@ -806,7 +828,7 @@ function SettingsTab({ st, canEdit, narrow, onChanged, onSignOut }) {
         })}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="esy-limits">
         <h3 className="er-step-title">Safety limits</h3>
         <div className="esy-limits">
           <label className="esy-field"><span>Blast limit (% of listings one run may change)</span>
@@ -817,6 +839,7 @@ function SettingsTab({ st, canEdit, narrow, onChanged, onSignOut }) {
       </div>
 
       <LogCard narrow={narrow} onSignOut={onSignOut} />
+      <SyncGuide canEdit={canEdit} top={top} closeSignal={confirm ? 1 : 0} s={{ tab: 'settings', settingsError: !!err }} />
 
       {confirm?.kind === 'live' && (
         <FormModal danger title={`Turn ${confirm.part.label} live?`} submitLabel="Yes, go live"
@@ -851,7 +874,7 @@ function LogCard({ narrow, onSignOut }) {
     { h: 'By', cell: (r) => r.by || '' },
   ];
   return (
-    <div className="card">
+    <div className="card" data-guide="esy-log">
       <h3 className="er-step-title">Log of every write</h3>
       <div className="esy-filters">
         <select className="input esy-select" value={domain} onChange={(e) => setDomain(e.target.value)} aria-label="Filter log by part">
@@ -862,7 +885,7 @@ function LogCard({ narrow, onSignOut }) {
           <option value="">Test and Live</option><option value="shadow">Test only</option><option value="live">Live only</option>
         </select>
       </div>
-      <Body st={list} empty="Nothing logged yet.">
+      <Body st={list} empty={domain || mode ? 'Nothing is logged for this part and mode.' : 'Nothing logged yet.'}>
         <DataList rows={list.rows} cols={cols} rowKey={(r) => r.id} narrow={narrow} label="Sync log" />
       </Body>
       <Pager p={list.pager} label="entries" />
@@ -894,18 +917,20 @@ export function EbaySync({ user, onTab, onSignOut }) {
 
   async function run(pass, extra) {
     setBusy(pass); setNotice(''); setErr('');
-    try { await api.ebaySyncRun(pass, extra); setNotice('Started. The result shows under Last runs.'); await load(); }
+    // The server answers started:false when that check is already running: say that, not "Started" (page-guide QA, 2026-12-28).
+    try { const r = await api.ebaySyncRun(pass, extra); setNotice(r?.started === false ? 'That check is already running, so it was not started again. The result shows under Last runs when it ends.' : 'Started. The result shows under Last runs.'); await load(); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message || 'That did not start.'); }
     finally { setBusy(''); }
   }
   const onChanged = (settings) => { if (settings) setSt((s) => ({ ...s, settings })); load(); };
+  const top = { error: !!err && !!st, kill: !!st?.settings?.kill };
 
   return (
     <div className="esy">
-      {err && !st && <div className="error mt" role="alert">Could not load eBay Sync: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></div>}
-      {err && st && <div className="error mt" role="alert">{err}</div>}
-      {notice && <div className="notice mt">{notice}</div>}
-      {st?.settings?.kill && <div className="error esy-killbanner" role="status">Kill switch is ON. Nothing is being written.</div>}
+      {err && !st && <div className="error mt" role="alert" data-testid="esy-load-failed">Could not load eBay Sync: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></div>}
+      {err && st && <div className="error mt" role="alert" data-testid="esy-error">{err}</div>}
+      {notice && <div className="notice mt" data-testid="esy-notice">{notice}</div>}
+      {st?.settings?.kill && <div className="error esy-killbanner" role="status">Kill switch is ON. The sync starts no new write to eBay. A write already sent may still finish.</div>}
 
       <div className="esy-tabs seg" role="tablist">
         {TABS.map(([k, label]) => (
@@ -913,13 +938,20 @@ export function EbaySync({ user, onTab, onSignOut }) {
         ))}
       </div>
 
-      {!st && !err && <p className="muted mt">Loading…</p>}
+      {!st && !err && <p className="muted mt" data-testid="esy-loading">Loading…</p>}
       {st && tab === 'overview' && <Overview st={st} canEdit={canEdit} onRun={run} busy={busy} onSeeOver={() => { writeParam('sf', 'over'); setTab('listings'); }} />}
-      {st && tab === 'products' && <ProductsTab st={st} canEdit={canEdit} narrow={narrow} onSignOut={onSignOut} />}
-      {st && tab === 'listings' && <ListingsTab narrow={narrow} onSignOut={onSignOut} onTab={onTab} />}
-      {st && tab === 'inventory' && <InventoryTab narrow={narrow} onSignOut={onSignOut} />}
-      {st && tab === 'profiles' && <ProfilesTab canEdit={canEdit} onSignOut={onSignOut} />}
-      {st && tab === 'settings' && <SettingsTab st={st} canEdit={canEdit} narrow={narrow} onChanged={onChanged} onSignOut={onSignOut} />}
+      {st && tab === 'products' && <ProductsTab st={st} canEdit={canEdit} narrow={narrow} onSignOut={onSignOut} top={top} />}
+      {st && tab === 'listings' && <ListingsTab narrow={narrow} onSignOut={onSignOut} onTab={onTab} canEdit={canEdit} top={top} />}
+      {st && tab === 'inventory' && <InventoryTab narrow={narrow} onSignOut={onSignOut} canEdit={canEdit} top={top} />}
+      {st && tab === 'profiles' && <ProfilesTab canEdit={canEdit} onSignOut={onSignOut} top={top} />}
+      {st && tab === 'settings' && <SettingsTab st={st} canEdit={canEdit} narrow={narrow} onChanged={onChanged} onSignOut={onSignOut} top={top} />}
+      {/* Every other section mounts its own "?" (it knows its own list); an unknown ?sync= shows no section and gets this one too. */}
+      {(!st || !['products', 'listings', 'inventory', 'profiles', 'settings'].includes(tab)) && (
+        <PageGuide name="eBay · Sync" help={canEdit ? EBAY_SYNC_HELP : EBAY_SYNC_VIEW_HELP} fallback="overview" tour={(k) => ebaySyncTour(k, canEdit)}
+          helpKey={ebaySyncHelpKey({ loaded: !!st, loadError: !!err && !st, topError: top.error, kill: top.kill, tab: 'overview',
+            aborted: !!st?.passes?.reconcile?.aborted, needPerson: (st?.oversell?.dup_need_person || []).length > 0, over: (st?.oversell?.sizes || 0) > 0,
+            passFailed: Object.values(st?.passes || {}).some((p) => p?.at && p.ok === false) })} />
+      )}
     </div>
   );
 }

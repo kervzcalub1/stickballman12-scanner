@@ -99,3 +99,29 @@ Order: the declaration, then Payments, then Shipped and received (link POs, the 
 - Telegram alerts, an order's history of edits.
 
 Tests: `e2e/buy-log.spec.js`. Needs **`db:setup`** (four tables + the supplier privilege strip).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/buyLog.js`). Fixed in
+`src/screens/BuyLog.jsx` (+ `limit` in the `list` answer), no schema change:
+- **A failed first load said "Loading…" for ever** — the list (also what a supplier without
+  `log_buys` saw) and an open order. Both now say it was not loaded, why, and **↻ Try again**. A
+  list re-read that fails says the list below is the last one that was read.
+- **An older answer could land over a newer one** on the list (numbered reads).
+- **The warehouse (read-only) was told "you can enter either for them" and "Press ＋ New order"**
+  — a button it does not have. The lede and the empty line now follow `can.edit`. `?new=1`
+  opened by hand on a read-only account is no longer an editable form that fails at Save.
+- **The list is cut at 500 orders (2,000 with a filter) and did not say so**: the server now
+  sends `limit`, and at that many rows the page says the list, totals and files may be missing
+  older orders.
+- **A refused payment / screenshot / link was said in the FIRST card**, far above the button
+  that was pressed. The red message is now in the card of the button (`errAt`).
+- **A background re-read that failed left a red "Could not load the buy log." on the order for
+  ever.** It is its own line now ("This order could not be read again… ↻ Try again") and clears
+  when a read works.
+- **Typing thrown away without asking:** "← All orders" asked only for the order's own fields;
+  it now also asks for a payment being typed or a screenshot picked, and so does **← Home**.
+- "+0 more" next to a shoe with one SKU in several sizes is gone.
+Not fixed (reported to the owner): the Pages menu, Sign out and the browser's Back still leave
+an order with unsaved typing without asking; a save error says "Line N" counting only the lines
+with something typed (the guide says so); an order whose total is $0 reads "Unpaid".
+`e2e/buy-log.spec.js` accepts the new question once (a typed payment amount, then "← All orders").

@@ -1320,3 +1320,28 @@ before a hidden bar button at 390 px ×2) and `shein-page.spec.js` (Today's bloc
   server gets `SHEIN_API_HOST` pointing there (`playwright.config.js`). The DB tests skip on a database
   that already holds real SHEIN Listings rows.
 - Go-live: prod `db:setup` → admin `webhooks` → **Ask SHEIN** → **Re-read** (snapshot).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`, `src/lib/help/sheinListings.js`).
+Fixed, all in the page (no schema change, no server change):
+- **"Stop" on a SEND was offered to everybody.** The server refuses to stop a `run` job for anyone but
+  an admin / Connect integrations (403), so a PH person pressed it and got "Didn't go through". The
+  banner's "Stop" and the Jobs card's "Stop after this product" are now greyed out for them on a send,
+  with the reason in the title. A refresh / preview can still be stopped by PH.
+  (The same button inside the preview sheet, `SheinDryRunSheet.jsx`, was NOT touched — see below.)
+- **Sizes, Jobs, one job: a failed first read had no way to read again** (a red line, and a wait of up
+  to a minute for the next automatic read). They now say "The sizes / jobs / job were not loaded: …"
+  with a "Try again" button.
+- **Setup → "SHEIN details per product type" stayed a grey bar for ever when its read failed** (the
+  error was swallowed). It now says "The SHEIN product types were not loaded: …" with "Try again".
+- **Sizes → the "Needs mapping" number could be higher than the list under it**: the number counted
+  every size with a blocker, the list left out the ones a person had already mapped. Both now count
+  the same rows.
+
+Not fixed (reported to the owner):
+- `SheinDryRunSheet.jsx` (the preview sheet, a dialog — not part of this pass): its "Stop after this
+  product" is offered to PH on a send as well, and the server refuses it.
+- Setup → Categories / Brands: a failed first read shows the red line with no button; the page reads
+  again by itself within a minute (the guide says so).
+
+- **Fixed in the review round:** the preview sheet’s “Stop after this product” (`src/components/SheinDryRunSheet.jsx`) is now also off for a reader who cannot send, on a running send — the same gate as the banner and the Jobs card. Any line above that lists it as not fixed is out of date.

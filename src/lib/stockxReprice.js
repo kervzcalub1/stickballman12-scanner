@@ -114,6 +114,25 @@ export function dailyStats(rows, opts = {}) {
   return st;
 }
 
+// ---- Is a pull still running? -------------------------------------------------------------
+// The pull's saved state (app_settings 'stockx_pull') carries `at`: the time of its last write.
+// A running pull writes at least once a minute (its progress, and a heartbeat in between), so
+// "running" with NO write for this long means the pull died with the server. Measured from the
+// LAST SIGN OF LIFE, never from the start: a real pull has taken 40 minutes. One rule for the
+// server's guard (api/stockx/listings.js, daily.js) and for the page. Pure: pass `now` in.
+export const PULL_STALE_MS = 10 * 60 * 1000;
+export const PULL_HEARTBEAT_MS = 60 * 1000;
+// The heartbeat only speaks for a pull that still makes PROGRESS: after this long with no real
+// progress write (an awaited StockX call that never comes back) it stops, so the pull goes
+// silent and the stale rule frees it.
+export const PULL_HEARTBEAT_MAX_MS = 10 * 60 * 1000;
+export function pullRunning(pull, now) {
+  if (pull?.state !== 'running') return false;
+  const last = Date.parse(pull.at || pull.startedAt || '');   // no `at` = a state saved before the heartbeat
+  // A time in the future (a damaged value, a clock that jumped) frees the pull, as in claimStockxPull.
+  return Number.isFinite(last) && now - last < PULL_STALE_MS && last - now <= PULL_STALE_MS;
+}
+
 // How far over the Standard lowest ask our ask sits, as a % of that ask. null = unknown.
 export function gapPct(row) {
   const std = num(row.standard_lowest);

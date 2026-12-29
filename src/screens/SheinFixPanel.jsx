@@ -11,6 +11,7 @@ import { estToday } from '../lib/format.js';
 import { SheinAdvanced, HowItWorks } from '../components/SheinNav.jsx';
 import { XLSX_MIME } from '../lib/xlsx.js';
 import { TERMS, plain } from '../lib/sheinWords.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 import {
   readSheinOrders, readInventoryTemplate, fillInventoryTemplate, verifyInventoryFile, plainInventoryXlsx,
   stockRows, fixListCsv, candidatesFor, verifyAiLink, addLabel, REASONS,
@@ -49,6 +50,7 @@ export function SheinFixPanel({ fix, variants, exportName, orders, setOrders, ai
   const relinks = fix.rows.filter((r) => r.linkTo);
   const toAdd = fix.sizesToAdd.filter((x) => !x.pendingSwap);
   const stamp = estToday();
+  useSheinGuide('fix', { err: !!err, blocked: !!verify && !verify.ok });
 
   // The SHEIN sizes the rules couldn't place and that SHEIN still offers — grouped per
   // SHEIN product, each with the Shopify products most like it.
@@ -133,9 +135,9 @@ export function SheinFixPanel({ fix, variants, exportName, orders, setOrders, ai
       <HowItWorks>
         <p className="muted xs">Every SHEIN size gets the <b>exact Shopify stock</b> of the size its SKU points at, minus SHEIN orders not shipped yet. A SHEIN size whose SKU is <b>another size</b>, gone from Shopify, blank or in EUR/CN gets <b>0</b>, because the warehouse ships whatever SKU the order carries. Those are listed below with the exact change to make on SHEIN, and they sell again on the next fix.</p>
       </HowItWorks>
-      {err && <div className="error mt">{err}</div>}
+      {err && <div className="error mt" data-testid="shf-error">{err}</div>}
 
-      <div className="er-stats mt">
+      <div className="er-stats mt" data-guide="shf-stats">
         <div className="er-stat"><b>{fmt(s.changed)}</b><span>SHEIN sizes change stock</span></div>
         <div className="er-stat bad"><b>{fmt(s.toZero)}</b><span>stop selling (set to 0)</span></div>
         <div className="er-stat"><b>{fmt(s.pairsBefore)} → {fmt(s.pairsAfter)}</b><span>pairs offered on SHEIN</span></div>
@@ -143,12 +145,12 @@ export function SheinFixPanel({ fix, variants, exportName, orders, setOrders, ai
         <div className="er-stat"><b>{fmt(toAdd.length)}</b><span>Shopify sizes to add on SHEIN</span></div>
       </div>
 
-      <div className="er-actions">
+      <div className="er-actions" data-guide="shf-downloads">
         <button type="button" className="btn primary" disabled={!changes.length} onClick={downloadInventory}>⬇ SHEIN inventory file ({fmt(changes.length)} SKU{changes.length === 1 ? '' : 's'})</button>
         <button type="button" className="btn" onClick={() => downloadCSV(`SHEIN fix list (${stamp}).csv`, fixListCsv(fix))}>⬇ Fix list — what to change on SHEIN (CSV)</button>
       </div>
       {!tpl && <p className="muted xs">Without SHEIN’s template you get a plain sheet (SHEIN SKU · new inventory) to copy into SHEIN’s. Load the template once and the file uploads as-is.</p>}
-      {verify && <p className={verify.ok ? 'muted xs' : 'error xs'}>{verify.ok ? `✓ Checked: ${verify.detail}` : `✗ Not downloaded — ${verify.detail}`}</p>}
+      {verify && <p className={verify.ok ? 'muted xs' : 'error xs'} data-testid="shf-verify">{verify.ok ? `✓ Checked: ${verify.detail}` : `✗ Not downloaded — ${verify.detail}`}</p>}
       <SheinAdvanced param="fixadv" label={TERMS.more} hint="Orders file, SHEIN’s template, AI suggestions" force={!!(orders || tpl || ai)}>
         <div className="shf-picks">
         <FilePick label="SHEIN orders export (optional)" hint="Holds back pairs sold on SHEIN but not shipped yet" picked={orders && `${orders.name} · ${fmt(orders.open.length)} open order line${orders.open.length === 1 ? '' : 's'} held back`} onFile={pickOrders} />

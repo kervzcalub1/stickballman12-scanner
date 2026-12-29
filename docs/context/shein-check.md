@@ -43,3 +43,13 @@ Connect (appid/secret → store authorization → openKeyId/secretKey; HMAC sign
 SDK) · pull listings/orders/authorized brands (`query-brand-list`) · SHEIN sale → deduct Shopify ·
 Shopify stock → SHEIN · prices · list from Shopify with this size check as the gate, custom size
 values (`add-custom-attribute-value`). 4seller's sync must be switched off the day ours goes live.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md` → SHEIN). Fixed:
+- **A first Shopify read that failed was a dead end.** "↻ Read Shopify again" was drawn only after a
+  read had worked, so with the file chosen and Shopify not read the only way on was to choose the
+  file once more. The button is now shown as soon as a file is chosen.
+Left as it is: a failed read of the saved matches (`/api/shein/links`) is silent, so "Match sizes"
+then shows already-matched sizes as needing a match (saving them again is harmless); and a warehouse
+account holding "Connect integrations" still sees this section although the Shopify sizes are
+refused to its role (pinned by `e2e/shein-page.spec.js`; its guide text says who to ask).

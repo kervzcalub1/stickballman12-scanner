@@ -13,6 +13,8 @@ import { TopBar } from '../components/common.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME, estToday } from '../lib/format.js';
 import { cleanScan, searchTerms, markTerm } from '../lib/orderEmailFinder.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { ORDER_EMAIL_FINDER_HELP, orderEmailFinderHelpKey, orderEmailFinderTour } from '../lib/help/orderEmailFinder.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const when = (ts) => { const d = new Date(ts); return ts && !Number.isNaN(d.getTime()) ? `${PH_DATETIME.format(d)} EST` : ''; };
@@ -40,6 +42,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
   const [scanned, setScanned] = useState('');        // what the camera read, shown as it is
   const box = useRef(null);
   const asked = useRef(0);
+  const [guideShut, setGuideShut] = useState(0);     // a scan made while the "?" guide is open closes it
 
   async function find(raw, dates = { from, to }) {
     const term = cleanScan(raw);
@@ -107,20 +110,20 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
           </Suspense>
         )}
         {scanned && <div className="oef-scanned">The barcode says: <b>{scanned}</b></div>}
-        {err && <div className="error mt">{err}</div>}
+        {err && <div className="error mt" data-testid="oef-error">{err}</div>}
       </div>
 
-      {busy && !res && <div className="card muted">Searching the mailboxes…</div>}
+      {busy && !res && <div className="card muted" data-testid="oef-searching">Searching the mailboxes…</div>}
 
       {res && res.on === false && (
-        <div className="card">
+        <div className="card" data-testid="oef-off">
           <div className="error">No mailbox is being read by this server right now.</div>
           <p className="muted sm">Connect Gmail or Yahoo in <b>Settings → Mailboxes</b> and switch on “Read mail from this server”, then search again.</p>
         </div>
       )}
 
       {res && res.on !== false && (
-        <div className="card">
+        <div className="card" data-guide="oef-result">
           <div className="oef-summary">
             {emails.length === 0
               ? <>No email found.</>
@@ -134,7 +137,7 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
               </li>
             ))}
           </ul>
-          {(res.errors || []).map((x) => <div key={x.mailbox} className="error sm">{x.mailbox} could not be searched: {x.error}</div>)}
+          {(res.errors || []).map((x) => <div key={x.mailbox} className="error sm" data-testid="oef-mailbox-failed">{x.mailbox} could not be searched: {x.error}</div>)}
           {emails.length === 0 && (
             <p className="muted sm">
               Check the number against the receipt. A store can take a few minutes to send its email, and the search only looks in the folders ticked in Settings → Mailboxes.
@@ -188,6 +191,12 @@ export function OrderEmailFinder({ onHome, onSignOut }) {
           </div>
         </div>
       )}
+      {/* The "?" guide (docs/context/page-guide.md). A handheld scanner is a keyboard: a scan made while
+          the guide is open is not taken, and the page says so. */}
+      <PageGuide name="Order Email Finder" help={ORDER_EMAIL_FINDER_HELP} tour={orderEmailFinderTour} fallback="start" closeSignal={guideShut}
+        helpKey={orderEmailFinderHelpKey({ camera: showCam, busy, error: !!err, hasRes: !!res, off: res?.on === false, mailboxFailed: (res?.errors || []).length > 0,
+          emails: emails.length, dates: !!(res?.from || res?.to), open: !!open, exact: exact.length, receipts: receipts.length })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((x) => x + 1); setErr('The guide was open, so that scan was not taken. Scan it again.'); } }} />
     </div>
   );
 }

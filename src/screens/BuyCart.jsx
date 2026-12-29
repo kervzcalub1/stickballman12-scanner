@@ -29,6 +29,8 @@ import { PLATFORMS } from '../lib/payout.js';
 import { downloadCSV } from '../lib/csv.js';
 import { buyCartCsv, buyCartCsvName } from '../lib/buycartCsv.js';
 import { hasPriv } from '../lib/constants.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { buyCartHelpFor, buyCartHelpKey, buyCartTourFor, buyCartFallback } from '../lib/help/buyCart.js';
 import { notHereLines } from '../lib/notHere.js';
 import { auditTarget, fundingBreakdown, LIST_ADDABLE, decisionsOpen, decisionsClosedBecause, decisionsPendingOnly, buyerCanAdd, buyerCanClose, closeDeclines, buyerCanReopen, reopenRefusedBecause, listOpen, cardsIssuable, nextStep, linesByDecision, pairTally, pairTallyText } from '../lib/buycartRules.js';
 import { qtyChangeOpen, qtyChangeMoney } from '../lib/buycartRules.js';
@@ -1552,11 +1554,26 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
   // button said "← Home" while it went to the list, and the device Back button left the page.
   const back = onHome ? <button type="button" className="btn ghost sm" onClick={onBack}>← Buying requests</button> : null;
 
+  // The "?" guide: ONE help object per reader (src/lib/help/buyCart.js), so nobody can open a
+  // text about a button their account lacks, and a buyer never reaches the desks' words.
+  const reader = { isBuyer, approve: mayDecide, issue: canIssue, audit: canAudit };
+  const guide = (state) => (
+    <PageGuide name="Buying request" help={buyCartHelpFor(reader)} tour={buyCartTourFor(reader)} fallback={buyCartFallback(reader)}
+      closeSignal={asking ? 1 : 0} helpKey={buyCartHelpKey({ ...reader, ...state })} />
+  );
+
   if (!cart) {
     return (
       <div className="app">
         <TopBar title="Buying request" onHome={onHome || onBack} onSignOut={onSignOut} right={back} />
-        {err ? <div className="error mt">{err}</div> : <p className="muted">Loading…</p>}
+        {/* A request that was not read says so, with a way to read it again (page-guide QA, 2026-12-28 EST). */}
+        {err ? (
+          <div className="error mt" data-testid="bc1-load-failed">
+            The request was not loaded: {err}{' '}
+            <button type="button" className="btn sm ghost" onClick={() => { setErr(''); load(); }}>↻ Try again</button>
+          </div>
+        ) : <p className="muted" data-testid="bc1-loading">Loading…</p>}
+        {guide({ loaded: false, loadError: !!err })}
       </div>
     );
   }
@@ -1712,7 +1729,7 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
           )}
           {/* The request's pairs as a spreadsheet: one row per shoe + size, from the copy
               this viewer already holds (a buyer's has no buy call, so no such columns). */}
-          <button type="button" className="btn ghost" disabled={!(cart.lines || []).length}
+          <button type="button" className="btn ghost" data-guide="bc1-csv" disabled={!(cart.lines || []).length}
             title={(cart.lines || []).length ? 'One row per shoe and size on this request' : 'No pairs on this request yet'}
             onClick={() => downloadCSV(buyCartCsvName(cart), buyCartCsv(cart, { buyer: isBuyer }))}>
             Download CSV
@@ -1734,7 +1751,7 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
             );
           })()}
         </div>
-        {err && <div className="error mt">{err}</div>}
+        {err && <div className="error mt" data-testid="bc1-error">{err}</div>}
 
         {asking === 'po' && (
           <FormModal
@@ -1992,6 +2009,16 @@ export function BuyCart({ user, cartId, onBack, onHome = null, onSignOut }) {
 
       <div id="bc-sec-checks" className="bc-sec"><Checks checks={cart.checks} status={cart.status} /></div>
       <Thread cart={cart} onChanged={load} onSignOut={onSignOut} />
+      {guide({
+        loaded: true, error: !!err, status: cart.status, pending: Number(cart.pending_count) || 0, listClosed: !!cart.list_closed_at,
+        hasPo: !!cart.po_id, unpacked: Number(cart.pack?.unpacked) || 0,
+        // A receipt on file whose lines were never saved. A COMPANY-CARD request counts too (`nextStep`
+        // leaves it out): the server refuses the purchase order and the close until the lines exist.
+        receiptUnread: cart.status === 'receipted' && !!cart.receipt_at && cart.receipt_total == null,
+        companyCard: cart.funding_method === 'company_card',
+        short: cart.funding_method !== 'company_card' && fundingBreakdown(cart).target - (Number(cart.gc_total) || 0) > 0.004,
+        heldByOther, allDone: (cart.checks || []).length > 0 && checksDone, goodsDone, goodsAudited: !!cart.goods_audited_at,
+      })}
     </div>
   );
 }

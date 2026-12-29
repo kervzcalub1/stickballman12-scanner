@@ -93,3 +93,25 @@ should update the record." The page no longer reads Shopify on open; it reads th
   BAPE codes ("(1K80191303 WHT)") can't be priced — fix the title from the panel.
 - No undo — `shopify_listing_edits` holds every old value.
 - Whether a Shopify change flows on to GOAT / StockX / eBay is each channel app's setting.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`) fixed:
+- **Edits that were never sent vanished.** When Shopify refused (`denied` / `unauthorized`) the
+  save stops after the first call; the drafts of the later calls (more than 100 sizes) had no
+  answer and were dropped without a word. A draft with no answer stays in the bar now, and the
+  box says "N not sent — the save stopped after Shopify refused (your edits are kept)".
+- **"✓ Saved to Shopify" for a change that was not made.** A size or product that is no longer in
+  Shopify (`missing`), or a skipped one (`conflict`), no longer counts as saved: the box is red
+  ("Some changes did not go through") and has a line for `missing` and for `same` ("Shopify
+  already had that value"). With nothing updated the green title is "Nothing was changed in Shopify".
+- **Changing the Markup box after "Use suggested" made the whole save fail** with "That price
+  isn’t market + markup." (the server re-computes a `source: 'market'` price with the markup of
+  the call). `savePayloads` now sends such a price as a typed one (`manual`); the audit says
+  "market" only when the price still is market + the markup in the box.
+- **A stale red line.** A read that works clears the red line of an earlier one (the quiet, live
+  read too). The "more listings than one load reads" line is its own flag (`truncated`) now, so
+  "Check now" no longer wipes it.
+- An empty store says "No listing was read from Shopify." instead of "No listings match."
+
+Known, not changed: "Discard" drops every draft without asking; a price that is not a number
+(typed letters) fails the whole call of up to 100 sizes with the server's message.

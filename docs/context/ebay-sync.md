@@ -138,3 +138,20 @@ shadow row. No new write path, no schema change.
 - Shown on the Stock row of the eBay Sync screen: "Live for the N listings we created" (`counts.created_stock_live`).
   Also on Settings + Log under the Stock switch while it is on Test ("But Live for the N listings we created"; hidden under the kill switch), so Test doesn't read as "nothing is live" where someone would flip it.
 - Orders stay DPL's; Shopify is never written.
+
+## Page-guide QA (2026-12-28 EST)
+The Sync tab has a "?" guide (`src/lib/help/ebaySync.js`, `page-guide.md`). Fixed while listing its scenarios:
+- **"Run now" on a check that is already running said "Started."** The server answers `started: false, running: true`
+  and starts nothing. The notice now says the check is already running and was not started again.
+- **A search that found nothing on Shopify Products → Needs Attention said "Nothing needs attention."** (and "No shoes
+  are waiting to be uploaded." on Not Uploaded). With words in the search box the empty line is now "No shoe on this
+  list matches the search." The log under Settings says "Nothing is logged for this part and mode." when a filter is set.
+- **The kill switch's words promised more than the code does.** "Stops every eBay write from this page" and "Nothing is
+  being written" read as if the Reprice, Coupons and "Not in Shopify — end" tabs stop too; `api/ebay/reprice.js`,
+  `coupons.js` and `end.js` never read the switch. The card and the banner now say it stops the sync only, that it stops NEW writes, and that a write already sent to eBay may still finish (the server re-reads the switch between writes; it cannot recall a request).
+- **"Saved." on a profile vanished the moment it appeared** when a value had changed: the card is re-made from the
+  saved values (its key), which wiped its own "Saved.". The Profiles section now remembers which profile was just
+  saved, until a box is edited again.
+Not changed (no defect a person acts on, or out of this page's reach): "Save limits" shows no confirmation of its own
+(the change is in the log); a failed LATER read of the profiles is silent (the older values stay); a warehouse account
+holding `connect_integrations` can open `/ebay`, but every `/api/ebay-sync/*` read needs the PH role.

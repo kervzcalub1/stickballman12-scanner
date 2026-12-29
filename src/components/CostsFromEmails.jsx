@@ -8,6 +8,8 @@ import { api } from '../api.js';
 import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estToday } from '../lib/format.js';
 import { useQueryParam } from '../lib/urlstate.js';
+import { PageGuide } from './PageGuide.jsx';
+import { COST_EMAILS_HELP, costEmailsHelpKey, costEmailsTour } from '../lib/help/costs.js';
 
 const money = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
 const when = (ts) => (ts ? `${PH_DATETIME.format(new Date(ts))} EST` : '');
@@ -36,6 +38,8 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
   const run = state?.run || null;
   const running = run?.status === 'running' && !run.stalled;
 
+  const [rowsFailed, setRowsFailed] = useState(0);   // > 0: the preview's pairs were not loaded
+  const [rowsTry, setRowsTry] = useState(0);         // "Try again" for those pairs
   async function load() {
     try { setState(await api.costEmails()); }
     catch (e) { if (e.unauthorized) return onSignOut?.(); setError(e.message); }
@@ -63,10 +67,11 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
     setRows(null);
     if (!run || !['done', 'applied'].includes(run.status)) return;
     let off = false;
-    api.costEmails(run.id, true).then((r) => { if (!off) setRows(r.run?.rows || []); })
-      .catch((e) => { if (e.unauthorized) return onSignOut?.(); if (!off) setError(e.message); });
+    api.costEmails(run.id, true).then((r) => { if (!off) { setRows(r.run?.rows || []); setRowsFailed(0); } })
+      // Without this the table said "Loading the pairs…" for ever and Apply stayed grey.
+      .catch((e) => { if (e.unauthorized) return onSignOut?.(); if (!off) { setError(e.message); setRowsFailed(1); } });
     return () => { off = true; };
-  }, [run?.id, run?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [run?.id, run?.status, rowsTry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function act(body, after) {
     setBusy(true); setError(''); setNotice('');
@@ -106,7 +111,23 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
     downloadCSV(`costs-from-emails-run-${run.id}.csv`, [head, ...body].map((r) => r.map(esc).join(',')).join('\n'));
   }
 
-  if (!state) return <p className="muted">{error || 'Loading…'}</p>;
+  const guide = (
+    <PageGuide name="Costs · From emails" help={COST_EMAILS_HELP} tour={costEmailsTour}
+      helpKey={costEmailsHelpKey({ loaded: !!state, error: !!error, configured: !!state?.configured && !state?.needsSetup, confirming: confirming && run?.status === 'done' && !run?.stale,
+        status: run?.status || '', stalled: !!run?.stalled, stale: !!run?.stale, priced: s?.priced || 0, flags: flags.size, noPairs: scope?.pairs === 0, rowsFailed: rowsFailed > 0 })} />
+  );
+  // A first read that failed used to leave only the grey message, with no way to read again.
+  if (!state) return (
+    <>
+      {error ? (
+        <>
+          <div className="error sm" role="alert" data-testid="cfe-error">{error}</div>
+          <p className="muted" data-testid="cfe-load-failed">The page was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); load(); }}>↻ Try again</button></p>
+        </>
+      ) : <p className="muted" data-testid="cfe-loading">Loading…</p>}
+      {guide}
+    </>
+  );
   return (
     <div className="cfe">
       <p className="muted sm">
@@ -147,7 +168,7 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
         <p className="muted sm">A pair is priced the most exact way available: its <b>tracking number</b> first, then the <b>order number</b> you give,
           then its <b>SKU</b> (only stores whose emails print the code — adidas today). A SKU bought at two prices is shown with both and left blank.</p>
       </div>
-      <div className="cfe-start">
+      <div className="cfe-start" data-guide="cfe-start">
         <div role="status"><span className="muted xs">This run will read</span><br /><b>{scopeLine}</b>
           <div className="sm">
             {scope == null ? <span className="muted">Counting…</span>
@@ -162,7 +183,7 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
           {running ? 'Reading the emails…' : 'Read the emails'}
         </button>
       </div>
-      {error && <div className="error sm mt" role="alert">{error}</div>}
+      {error && <div className="error sm mt" role="alert" data-testid="cfe-error">{error}</div>}
       {notice && <div className="notice mt" role="status">{notice}</div>}
 
       {run && (
@@ -248,7 +269,9 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
                 <button type="button" role="tab" aria-selected={show === 'priced'} className={`seg-btn${show === 'priced' ? ' on' : ''}`} onClick={() => setShow('priced')}>Priced ({priced.length})</button>
                 <button type="button" role="tab" aria-selected={show === 'not'} className={`seg-btn${show === 'not' ? ' on' : ''}`} onClick={() => setShow('not')}>Not priced ({not.length})</button>
               </div>
-              {rows == null ? <p className="muted sm">Loading the pairs…</p> : !list.length ? <p className="muted sm">None.</p> : (
+              {rows == null ? (rowsFailed > 0
+                ? <p className="muted sm" data-testid="cfe-rows-failed">The pairs were not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); setRowsFailed(0); setRowsTry((n) => n + 1); }}>↻ Try again</button></p>
+                : <p className="muted sm">Loading the pairs…</p>) : !list.length ? <p className="muted sm">None.</p> : (
                 <div className="cfe-scroll">
                   <table className="cfe-table">
                     <thead><tr><th>Pair</th><th>Size</th><th>Batch</th><th>Store · order</th>{show === 'priced' ? <><th>Listed</th><th>Paid</th><th>From</th></> : <th>Why not</th>}</tr></thead>
@@ -274,6 +297,7 @@ export function CostsFromEmails({ onSignOut, onApplied }) {
           )}
         </div>
       )}
+      {guide}
     </div>
   );
 }

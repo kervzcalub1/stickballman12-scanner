@@ -352,3 +352,28 @@ Order number, and it **says what they match before anything is read**: "1,194 pa
 supplier filter (picking one keeps the list). No pairs → Read the emails is disabled. Dates are the
 day the pair was received, EST. No db:setup.
 
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md` → "Costs"). Fixed:
+- **"Loading…" for ever after a failed read.** The backlog and the search now say *"The list was
+  not loaded."* / *"The search was not done."* with **↻ Try again** (`loadFailed`). Same on Cost
+  lookup, which used to print *"No purchases on file yet."* under the red message, and on From
+  emails (first read: red message + Try again; a finished run's pairs: *"The pairs were not
+  loaded."* + Try again, where it said "Loading the pairs…" for ever with Apply grey).
+- **Typed costs were thrown away without asking** by a new search, Back to the backlog, another
+  tab, period, supplier, From / To, or Clear filters. Each now asks first (`leaveTyped`, a browser
+  confirm). The reload after a CSV fill or "Fill costs from POs" keeps the costs typed on cards that
+  are still listed (`loadWorklist(tab, true)`). Home / Sign out still do not ask.
+- **A waiting CSV preview could be filled under other filters.** "Fill n pairs" sends the filters
+  of the moment, but its count was made when the file was read: changing supplier, dates or tab
+  (blank ↔ $0!) and then pressing Fill wrote to pairs the preview never showed. A new list now
+  drops the preview (`setUpload(null)` in `loadWorklist`).
+- **A slow read could replace a newer one** (the backlog landing after a search, or the other
+  tab's list): only the latest request lands (`seq`). The live refresh takes the same token
+  without advancing it, so a late live answer is dropped and never cancels a person's read.
+- **The $0 tab, empty, said "every pair in this range has a cost on file".** It now says
+  *"No pair in this range is recorded at $0."* (with a supplier: *"No pair from this supplier…"*).
+- **Export CSV listed pairs just costed on the page** as "without a cost" (they stay on screen by
+  design, `keptVins`). The file and the row count on the button now leave them out (`stillOpen`).
+Not fixed (reported): the pairs count beside the period still includes the pairs costed since the
+list was read; a search holds at most 2,000 pairs and 5 SKUs with no note when it is cut.

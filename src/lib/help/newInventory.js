@@ -18,7 +18,7 @@ export const NEW_INV_HELP = {
     why: 'Something you asked for did not work. The red message says what went wrong. Nothing was saved by that action.',
     steps: ['Read the red message.', 'If it says that another person is editing the line, wait a moment and press Edit again.',
       'If it says that the line changed, the page has read the line again. Open the line and check it before you edit it again.',
-      'If the message is about loading, pick the dates again. If it stays, tell your team lead.'] },
+      'If the list says “The list was not loaded.”, press “↻ Try again”. If the message stays, tell your team lead.'] },
   editing: { tone: 'warn', title: 'You are editing a line. Nothing is saved until you press Submit.',
     why: 'The line is open for you only. Nobody else can edit it while you have it open, and you cannot edit a second line at the same time.',
     steps: ['Type the Global indicator for each size. The Global indicator is the market price of that size on Alias. The Final price fills in by itself, and you can type over it.',
@@ -63,7 +63,7 @@ export const NEW_INV_HELP = {
     tip: 'When a “Still missing” button shows 0, nothing in this view is missing that thing.' },
   view_only: { tone: 'ok', title: 'You can look at this page, but you cannot edit it.',
     why: 'Only the PH team edits prices and listing ticks. Your account can read the page.',
-    steps: ['Pick the dates and the status to choose which lines you see.', 'Press a line to open its sizes.', 'Use the search box and the filters to find a line. Nothing that you press here changes a pair.'] },
+    steps: ['Pick the dates and the status to choose which lines you see.', 'Press a line to open its sizes.', 'Use the search box and the filters to find a line. The dates, the status buttons, the filters and the search box change only what you see.'] },
   waitlist_tab: { tone: 'ok', title: 'These pairs are on the waitlist. They are held off listing.',
     why: 'Somebody put these sizes on hold, usually because the price is too low right now. A held line cannot be edited.',
     steps: ['The line shows the date when the pair comes back.', 'On that date the pair goes back to Pending by itself, and a Telegram message is sent.',
@@ -88,6 +88,36 @@ export const NEW_INV_HELP = {
       'List each size on the stores. Then tick II, AL, SX and SH for that size.', 'Press Submit. The line moves to In-Progress or to Done.',
       'When you finish, use the “Still missing” buttons to check that you missed nothing.'] },
 };
+
+// ---- one help object PER READER -------------------------------------------------------------
+// "Every situation" in the guide lists EVERY key of the object passed to the mount, so a reader
+// can open any text in it. A reader who cannot edit (`canEdit` false in PHGrid) must not be able
+// to open a text that tells them to press Edit, Submit, Rescale, Waitlist, Release or Remove:
+// they get NEW_INV_VIEW_HELP - only the keys `newInvHelpKey` can return for them, with the
+// lines about those buttons reworded. An editor gets every key except `view_only`.
+// (2026-12-28 EST: today only the PH team and a superadmin reach New Inventory, and both can
+// edit - the reader's object is there so that a read-only account never gets the editor's texts.)
+const VIEW_KEYS = ['loading', 'error', 'empty_range', 'no_tab', 'empty_filters', 'empty_search', 'empty_tab', 'pulled', 'cut', 'filtered', 'view_only'];
+const VIEW_TEXT = {
+  error: { tone: 'stop', title: 'The page shows a red message.',
+    why: 'Something that the page asked for did not work. The red message says what went wrong.',
+    steps: ['Read the red message.', 'If the list says “The list was not loaded.”, press “↻ Try again”.', 'If the message stays, tell your team lead what it says.'] },
+  pulled: { tone: 'stop', title: 'Some pairs must be taken off the platforms.',
+    why: 'These pairs were listed, and after that they were removed from inventory or marked not sellable. The platforms still offer them, so a buyer can still order a pair that we cannot ship.',
+    steps: ['Read each line in the red box. It shows the SKU, the size, how many pairs, and the platforms the pair was listed on.',
+      'Taking the pairs off the platforms and marking them as delisted is the job of the PH team. Your account cannot do it on this page.',
+      'Tell a PH team member that the red box has lines.'] },
+  filtered: { tone: 'warn', title: 'A filter is on. You do not see every line.',
+    why: 'A “Still missing” button or a Supplier is picked. The page shows only the lines that match. The other lines are hidden, not lost.',
+    steps: ['A line is shown when at least one of its sizes is missing what you picked.',
+      'When several “Still missing” buttons are on, a line is shown when it is missing any one of them.',
+      'Press “Clear filters” to see every line again.'],
+    tip: 'When a “Still missing” button shows 0, nothing in this view is missing that thing.' },
+};
+export const NEW_INV_VIEW_HELP = Object.fromEntries(VIEW_KEYS.map((k) => [k, VIEW_TEXT[k] || NEW_INV_HELP[k]]));
+export const NEW_INV_EDIT_HELP = Object.fromEntries(Object.entries(NEW_INV_HELP).filter(([k]) => k !== 'view_only'));
+/** The help object for the mount: `canEdit` is PHGrid's own flag. */
+export const newInvHelpFor = (canEdit) => (canEdit ? NEW_INV_EDIT_HELP : NEW_INV_VIEW_HELP);
 
 const only = (tabs, k) => tabs.length === 1 && tabs[0] === k;
 
@@ -192,7 +222,8 @@ const BLOCKING = new Set(['loading', 'error', 'editing']);   // the tour stays o
  * below it. The page passes the key the list would have WITHOUT the box, and its steps follow
  * the box's - so a filter that is on, or an empty list, is still explained.
  */
-export function newInvTour(key, under = '') {
+export function newInvTour(key, under = '', viewer = false) {
+  if (viewer) return viewTour(key, under);
   const k = NEW_INV_HELP[key] ? key : 'ready';
   let own = TOURS[k] || [];
   if (BLOCKING.has(k)) return own;
@@ -201,4 +232,34 @@ export function newInvTour(key, under = '') {
   }
   const seen = new Set(own.map((st) => st.sel));
   return [...own, ...REST.map((p) => P[p]).filter((st) => !seen.has(st.sel))];
+}
+
+// The same walkthrough for a reader who cannot edit: the steps about buttons they do not have
+// are left out or reworded, so nothing in it says "press Edit".
+const VIEW_P = {
+  ...P,
+  pulled: { ...P.pulled, points: ['Each line is a pair that was listed and then removed or marked not sellable.', 'Taking these pairs off the platforms is the job of the PH team. Tell a PH team member that this box has lines.'] },
+  status: { ...P.status, points: ['Pending is not on any store yet. In-Progress is on some stores. Done is on every store, or sold.', 'Rescale is a shelf count from the warehouse that is ready for the PH team. Waitlist is held off listing until a date.', 'You can switch on more than one. The number is how many lines each one has.'] },
+  line: { ...P.line, points: ['Press the line to open its sizes, prices and stores.', 'The small II, AL, SX and SH marks show the stores that every pair of the line is on.'] },
+  refresh: { ...P.refresh, points: ['It reads the Global indicator again for the pairs of these dates and works out the Final price again.', 'It changes the prices that are saved on those pairs, so press it only when you mean to.'] },
+};
+const VIEW_TOURS = {
+  ...TOURS,
+  error: [{ sel: '.app > .error:not([role="alert"])', hl: 'The message', title: 'Read the red message.', points: ['It says what went wrong.', 'If it stays, tell your team lead what it says.'] }],
+  pulled: [VIEW_P.pulled],
+  filtered: [
+    { sel: `${T('ph-miss-filter')}`, hl: 'The filters that are on', title: 'You see only the lines that match.', points: ['A blue button is a filter that is on.', 'A line is shown when at least one of its sizes is missing what you picked.', 'When several buttons are on, a line is shown when it is missing any one of them.'] },
+    P.supplier, P.clear,
+  ],
+};
+const VIEW_REST = REST.filter((p) => p !== 'actions' && p !== 'locked');
+function viewTour(key, under = '') {
+  const k = NEW_INV_VIEW_HELP[key] ? key : 'view_only';
+  let own = VIEW_TOURS[k] || [];
+  if (BLOCKING.has(k)) return own;
+  if (k === 'pulled' && under && under !== 'pulled' && NEW_INV_VIEW_HELP[under] && !BLOCKING.has(under)) {
+    own = [...own, ...(VIEW_TOURS[under] || []).map((st) => ({ title: NEW_INV_VIEW_HELP[under].title, ...st }))];
+  }
+  const seen = new Set(own.map((st) => st.sel));
+  return [...own, ...VIEW_REST.map((p) => VIEW_P[p]).filter((st) => !seen.has(st.sel))];
 }

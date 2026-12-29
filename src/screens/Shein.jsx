@@ -20,6 +20,9 @@ import { SheinCheck } from './SheinCheck.jsx';
 import { SheinReprice } from './SheinReprice.jsx';
 import { SheinLivePanel } from './SheinLivePanel.jsx';
 import { SheinOrders } from './SheinOrders.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SheinGuideContext, useSheinGuide } from '../components/SheinGuide.jsx';
+import { sheinReader, sheinHelpFor, sheinHelpKey, sheinTour } from '../lib/help/shein.js';
 
 // Runs before any section's first render, so each one seeds its URL state from the tidy address.
 // Idempotent. replaceState, so Back skips the old address.
@@ -78,6 +81,12 @@ export function Shein({ user, base, onHome, onSignOut }) {
   }, [onSignOut]);
   useEffect(() => { if (needsStatus) loadStatus(); }, [needsStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The "?" guide: ONE for every section but "Shoes on SHEIN", which mounts its own inside SheinListings.
+  // Each section reports the facts its key needs (components/SheinGuide.jsx); only the shown one is read.
+  const [guide, setGuide] = useState({});
+  const reportGuide = useCallback((part, state) => setGuide((g) => (JSON.stringify(g[part]) === JSON.stringify(state) ? g : { ...g, [part]: state })), []);
+  const reader = sheinReader({ role: user?.role, canConnect });
+
   const body = (k) => {
     if (k === 'today') return <SheinToday onSignOut={onSignOut} />;
     if (k === 'listings') return <SheinListings user={user} visible={section === 'listings'} onSignOut={onSignOut} />;
@@ -96,6 +105,7 @@ export function Shein({ user, base, onHome, onSignOut }) {
             className={`seg-btn${section === k ? ' on' : ''}`} onClick={() => go(k)}>{SECTION_WORDS[k]}</button>
         ))}
       </div>
+      <SheinGuideContext.Provider value={reportGuide}>
       <SheinNavContext.Provider value={go}>
         {allowed.filter((k) => seen.current.has(k)).map((k) => (
           <div key={k} role="tabpanel" hidden={k !== section} data-section={k}>
@@ -103,6 +113,11 @@ export function Shein({ user, base, onHome, onSignOut }) {
           </div>
         ))}
       </SheinNavContext.Provider>
+      </SheinGuideContext.Provider>
+      {section !== 'listings' && (
+        <PageGuide name={`SHEIN · ${SECTION_WORDS[section]}`} help={sheinHelpFor(reader)} tour={(k) => sheinTour(k, reader)} fallback={reader === 'holder' ? 'holder_check' : 'today_clear'}
+          helpKey={sheinHelpKey({ section, reader, ...guide })} />
+      )}
     </div>
   );
 }
@@ -128,6 +143,8 @@ function SheinLiveSection({ status, statusErr, canConnect, onRetry, onSignOut })
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(plain(e.message)); setBusy(false); }
   }
   const refused = statusErr?.code === 403;
+  useSheinGuide('live', { conn: !status && !statusErr ? 'loading' : refused ? 'refused' : statusErr ? 'error' : status.connected ? 'connected' : status.configured ? 'not_connected' : 'not_set_up',
+    connectErr: !!(result.error || err) });
   return (
     <>
       <div className="card shl-strip-card" data-connect="">
@@ -137,7 +154,7 @@ function SheinLiveSection({ status, statusErr, canConnect, onRetry, onSignOut })
         )}
         {statusErr && !refused && (
           <div data-connect-state="error">
-            <p className="error sm">Couldn’t read the SHEIN connection: {plain(statusErr.message)}</p>
+            <p className="error sm" data-testid="shv-status-error">Couldn’t read the SHEIN connection: {plain(statusErr.message)}</p>
             <button type="button" className="btn ghost sm" onClick={onRetry}>Try again</button>
           </div>
         )}

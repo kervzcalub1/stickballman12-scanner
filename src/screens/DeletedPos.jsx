@@ -9,6 +9,10 @@ import { PH_DATETIME } from '../lib/format.js';
 import { downloadCSV } from '../lib/csv.js';
 import { useLive } from '../hooks.js';
 import { TopBar } from '../components/common.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { DELETED_POS_HELP, deletedPosHelpKey, deletedPosTour } from '../lib/help/deletedPos.js';
+
+const LIST_CAP = 300;   // listDeletedPos reads this many at most (api/_lib/db.js)
 
 const when = (v) => (v ? `${PH_DATETIME.format(new Date(v))} EST` : '—');
 
@@ -31,9 +35,13 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
   const [msg, setMsg] = useState('');
   const [confirm, setConfirm] = useState(null); // row to restore
 
+  // The list not arriving is its own line with a way to read again, and a later read that
+  // works clears it (page-guide QA, 2026-12-28: it used to say "Loading…" for ever).
+  const [loadError, setLoadError] = useState('');
+  const [detailError, setDetailError] = useState({});   // id -> why that order did not open
   const load = () => api.poDeletedList()
-    .then((r) => setRows(r.rows || []))
-    .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+    .then((r) => { setRows(r.rows || []); setLoadError(''); })
+    .catch((e) => { if (e.unauthorized) return onSignOut(); setLoadError(e.message || 'The list could not be read.'); });
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['deleted_pos'], load, { mount: false, minGap: 5000 });
 
@@ -44,13 +52,15 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
       .some((v) => String(v || '').toLowerCase().includes(t)));
   }, [rows, q]);
 
+  const readDetail = async (r) => {
+    setDetailError((d) => ({ ...d, [r.id]: '' }));
+    try { const { row } = await api.poDeletedGet(r.id); setDetail((d) => ({ ...d, [r.id]: row })); }
+    catch (e) { if (e.unauthorized) return onSignOut(); setDetailError((d) => ({ ...d, [r.id]: e.message || 'It could not be read.' })); }
+  };
   const toggle = async (r) => {
     if (open === r.id) { setOpen(null); return; }
     setOpen(r.id);
-    if (!detail[r.id]) {
-      try { const { row } = await api.poDeletedGet(r.id); setDetail((d) => ({ ...d, [r.id]: row })); }
-      catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
-    }
+    if (!detail[r.id]) await readDetail(r);
   };
   const labels = async (r) => {
     setBusy(`l${r.id}`); setError('');
@@ -60,13 +70,14 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
   };
   const restore = async () => {
     const r = confirm;
-    setBusy(`r${r.id}`); setError('');
+    setBusy(`r${r.id}`); setError(''); setMsg('');
     try {
       const out = await api.poDeletedRestore(r.id);
       setConfirm(null); setMsg(`${out.poCode} is back on Purchase Orders.`); await load();
     } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); setConfirm(null); }
     finally { setBusy(''); }
   };
+  const openRow = open == null ? null : shown.find((r) => r.id === open) || null;
   const csv = () => {
     const head = ['PO', 'Supplier', 'Tag', 'Status when deleted', 'Boxes', 'Units', 'Created by', 'Created', 'Deleted by', 'Role', 'Deleted', 'Reason', 'Restored'];
     const body = shown.map((r) => [r.po_code, r.supplier_name, r.tag_code, r.status, r.box_count, r.unit_count, r.po_created_by,
@@ -81,13 +92,18 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
       <div className="wrap-narrow">
         <button type="button" className="btn ghost sm po-back" onClick={onBack}>← All purchase orders</button>
         <p className="muted sm">Every purchase order deleted from the system: who raised it, who deleted it, when and why, and everything it had when it went. Tap one to see it.</p>
-        {error && <div className="po-err">{error}</div>}
-        {msg && <div className="dpo-msg">{msg}</div>}
+        {error && <div className="po-err" data-testid="dp-error">{error}</div>}
+        {msg && <div className="dpo-msg" data-testid="dp-msg">{msg}</div>}
         <div className="dpo-tools">
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="PO code, supplier, tag, who deleted it…" aria-label="Search deleted purchase orders" />
           <button type="button" className="btn ghost sm" onClick={csv} disabled={!shown.length}>⬇ CSV</button>
         </div>
-        {rows == null ? <p className="muted">Loading…</p> : !shown.length ? <div className="card empty-state">{rows.length ? 'Nothing matches that search.' : 'No purchase order has been deleted.'}</div> : (
+        {loadError && (
+          <div className="po-err" data-testid="dp-load-failed">{rows == null ? 'The list was not loaded.' : 'The list could not be read again, so it may be out of date.'} {loadError}{' '}
+            <button type="button" className="btn sm ghost" onClick={load}>↻ Try again</button></div>
+        )}
+        {rows != null && rows.length >= LIST_CAP && <div className="notice" data-testid="dp-capped">This list shows up to {LIST_CAP} deleted orders, the newest first. Older ones may be missing, and the search and the CSV only cover the ones shown.</div>}
+        {rows == null ? (loadError ? null : <p className="muted" data-testid="dp-loading">Loading…</p>) : !shown.length ? <div className="card empty-state" data-testid="dp-empty">{rows.length ? 'Nothing matches that search.' : 'No purchase order has been deleted.'}</div> : (
           <ul className="dpo-list">
             {shown.map((r) => {
               const d = detail[r.id];
@@ -112,7 +128,10 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
                   </button>
                   {open === r.id && (
                     <div className="dpo-body">
-                      {!d ? <p className="muted">Loading…</p> : (
+                      {!d ? (detailError[r.id]
+                        ? <p className="po-err" data-testid="dp-detail-failed">This order was not opened. {detailError[r.id]}{' '}
+                          <button type="button" className="btn sm ghost" onClick={() => readDetail(r)}>↻ Try again</button></p>
+                        : <p className="muted">Loading…</p>) : (
                         <>
                           <div className="dpo-acts">
                             {(r.labels_key || rec?.labels_key) && <button type="button" className="btn ghost sm" disabled={busy === `l${r.id}`} onClick={() => labels(r)}>{busy === `l${r.id}` ? 'Downloading…' : '⬇ Labels PDF'}</button>}
@@ -170,6 +189,9 @@ export function DeletedPos({ onBack, onHome, onSignOut, canRestore = false, onOp
           </ul>
         )}
       </div>
+      <PageGuide name="Deleted POs" help={DELETED_POS_HELP} tour={deletedPosTour} closeSignal={confirm ? 1 : 0}
+        helpKey={deletedPosHelpKey({ loaded: rows != null, loadError: !!loadError, error: !!error, restored: !!msg, all: (rows || []).length, rows: shown.length,
+          capped: (rows || []).length >= LIST_CAP, open: openRow ? (detail[openRow.id] ? (openRow.is_recovered ? 'recovered' : openRow.restored_at ? 'restored' : 'archived') : (detailError[openRow.id] ? 'failed' : 'loading')) : '' })} />
       {confirm && (
         <div className="modal-overlay" onClick={() => !busy && setConfirm(null)}>
           <div className="modal confirm" role="dialog" aria-modal="true" aria-label={`Restore ${confirm.po_code}`} onClick={(e) => e.stopPropagation()}>

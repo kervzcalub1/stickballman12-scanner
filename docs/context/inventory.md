@@ -540,3 +540,16 @@ CSV/PDF leave the older lines out.
   the old one).
 - The "VINs only" tick is cleared when a different shoe is checked. The log says it lists the
   newest 30 scans.
+
+## Page-guide QA of the Deleted page (2026-12-28 EST)
+Fixed in `src/screens/DeletedItems.jsx` before its "?" guide (`src/lib/help/deleted.js`) was written:
+- **A read that failed said "0 removed pairs. Nothing has been removed yet."** under the red
+  message (or kept the earlier search's rows under the new search's words). Now no list is
+  shown: "The list was not loaded. ↻ Try again".
+- **A slow answer to an older search could land under a newer one** (one read per change, no
+  order kept). Only the latest read counts now, the live re-read included.
+- **500 rows looked like the total.** The server sends 500 at most; at 500 the page says
+  "This list shows up to 500 removed pairs, the newest first…".
+- **Two dates the wrong way round** read "Nothing has been removed that matches this search";
+  the empty line now says the dates are the wrong way round.
+- **Times had no zone.** The column is "Removed (EST)", and the open history says "Times are in EST."

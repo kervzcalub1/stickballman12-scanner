@@ -7,7 +7,7 @@ import { api } from '../api.js';
 import { useQueryParam, readParam, writeParam } from '../lib/urlstate.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { INVENTORY_HELP, inventoryHelpKey, inventoryTour } from '../lib/help/inventory.js';
+import { inventoryHelpFor, inventoryFallback, inventoryHelpKey, inventoryTourFor } from '../lib/help/inventory.js';
 import { STATUSES, statusLabel, statusPick } from '../statuses.js';
 import { TopBar, StatusPill, SyncBadges, SizesQty, LabelSheet, PreferencesModal, HistoryLine, PhotoLightbox, ShoeThumb, IntakeChip, CopyText, RemoveUnitsModal, Provenance, FormModal } from '../components/common.jsx';
 import { PreSellChip } from '../components/PreSellChip.jsx';
@@ -882,7 +882,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const [guideShut, setGuideShut] = useState(0);
   const guideDialogs = [labels, removing, unsell, shelveFor, bulkOpen, showPrefs, skuEdit, sizeEdit, upcCheck, lightbox].filter(Boolean).length;
   const guide = (
-    <PageGuide name="Inventory" help={INVENTORY_HELP} tour={inventoryTour} closeSignal={guideShut + guideDialogs}
+    <PageGuide name="Inventory" help={inventoryHelpFor(canEditStock)} tour={inventoryTourFor(canEditStock)} fallback={inventoryFallback(canEditStock)} closeSignal={guideShut + guideDialogs}
       onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setNotice('The guide was open, so that scan was not taken. Scan it again.'); } }}
       helpKey={inventoryHelpKey({
         mode, loading, error: !!error, canEdit: canEditStock,

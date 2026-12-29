@@ -2,7 +2,7 @@
 // orders → one 4 x 6 in slip each, in ONE PDF that is saved (never printed from here). The
 // server reads the orders from eBay when the button is pressed — that is where the buyer's
 // address comes from — and the PDF is built in the browser (src/lib/packingSlip.js).
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { FormModal } from './common.jsx';
 import { packingSlipFileName, packingSlipPdf, couponShown, slipPageCounts, slipGaps, applySlipEdits, unprintableEdits, MAX_SLIPS, SLIP_LIMITS } from '../lib/packingSlip.js';
@@ -16,13 +16,16 @@ function save(blob, name) {
 }
 
 // orderIds() is called on click, so it always reads the ticks as they are now.
-export function PackingSlipBar({ picked, orderIds, onSignOut }) {
+export function PackingSlipBar({ picked, orderIds, onSignOut, onDialog }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [settings, setSettings] = useState(null);   // the open settings form
   const [fill, setFill] = useState(null);           // { r, gaps }: shoes with a SKU / size to type before the PDF is made
   const over = picked > MAX_SLIPS;
+  // One of the two forms is open: the page is told, so its "?" guide closes (docs/context/page-guide.md).
+  const dialogOpen = !!fill || !!settings;
+  useEffect(() => { onDialog?.(dialogOpen); }, [dialogOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Step 1: read the orders from eBay. If any shoe has no SKU or no size (or a SKU we are not
   // sure of), stop and ask — the person types what is missing, THEN the PDF is made.

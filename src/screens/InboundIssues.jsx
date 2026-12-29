@@ -29,7 +29,7 @@ import { TrackingLink } from '../components/TrackingLink.jsx';
 import { OrderEmail, OrderSearchDialog } from '../components/IssueOrderSearch.jsx';
 import { useLive } from '../hooks.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { INBOUND_ISSUES_HELP, inboundIssuesHelpKey, inboundIssuesTour } from '../lib/help/inboundIssues.js';
+import { inboundIssuesHelpFor, inboundIssuesFallback, inboundIssuesHelpKey, inboundIssuesTourFor } from '../lib/help/inboundIssues.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
 import {
@@ -409,21 +409,21 @@ function CaseDialogs({ row, ask, canWork, assignees, onClose, onChanged, setNote
           onSubmit={modal(async (v) => { const r = await send('resolve', v, `#${row.id} resolved.`); if (r.pair?.removed) setNote(`#${row.id} resolved — ${r.pair.removed} removed from inventory (Deleted page).`); else if (r.pair?.released) setNote(`#${row.id} resolved — ${r.pair.released} is back in stock.`); else if (r.pair?.unsellable) setNote(`#${row.id} resolved — ${r.pair.unsellable} stays with us as NOT sellable. It will not be listed.`); })} />
       )}
       {ask === 'task' && (
-        <FormModal title={`#${row.id} — a job for the warehouse`} message="The warehouse is told on Telegram, and it shows on their Warehouse to-do tab until they tap Done."
+        <FormModal title={`#${row.id} — a job for the warehouse`} message="It shows on the warehouse’s Warehouse to-do tab until they tap Done, and the warehouse people with Telegram alerts on are told there."
           submitLabel="Send" fields={[{ name: 'task', label: 'What should they do?', type: 'textarea', required: true, value: row.warehouse_done_at ? '' : (row.warehouse_task || ''),
             placeholder: 'e.g. ship the box back to Sunny — return label emailed to warehouse@ · or: keep it, shelve it', maxLength: 500 }]}
           onClose={() => setAsk(null)}
           onSubmit={modal((v) => send('ask_warehouse', v, `Sent to the warehouse.`))} />
       )}
       {ask === 'assign' && (
-        <FormModal title={`Hand #${row.id} to…`} message="They own it from now on and get a Telegram message." submitLabel="Hand over"
+        <FormModal title={`Hand #${row.id} to…`} message="They own it from now on. When their Telegram alerts are on, they are told there." submitLabel="Hand over"
           fields={[{ name: 'toUid', label: 'Who', type: 'select', value: String(assignees[0]?.id || ''), options: assignees.map((p) => ({ value: String(p.id), label: `${p.name}${p.role === 'admin' ? ' (admin)' : ''}` })) }]}
           onClose={() => setAsk(null)}
           onSubmit={modal((v) => send('assign', { toUid: Number(v.toUid) }, `#${row.id} handed over.`))} />
       )}
       {ask === 'unsellable' && row.scope === 'pair' && (
         <FormModal title={`#${row.id} — this pair is NOT sellable`}
-          message={`${row.vin || 'The pair'} will be marked NOT sellable: it stays off listing, and the warehouse is told on Telegram to pull it aside (it shows on their Warehouse to-do tab).`}
+          message={`${row.vin || 'The pair'} will be marked NOT sellable: it stays off listing, and pulling it aside shows on the warehouse’s Warehouse to-do tab. The warehouse people with Telegram alerts on are told there.`}
           submitLabel="Mark not sellable" fields={[{ name: 'note', label: 'Why (optional)', type: 'textarea', maxLength: 300, placeholder: 'e.g. two left shoes — do not shelve' }]}
           onClose={() => setAsk(null)}
           onSubmit={modal((v) => send('not_sellable', { on: true, note: v.note }, `#${row.id} marked NOT sellable — the warehouse was told.`))} />
@@ -881,7 +881,7 @@ export function InboundIssues({ onHome, onSignOut }) {
           return [
             <h3 key={`pile-${k}`} className="ii-pile-h" data-pile-head={k}>{l} <span className="muted">({n})</span></h3>,
             ...(mine.length ? mine.map(card) : [<p key={`none-${k}`} className="muted sm ii-pile-none">{(data?.rows || []).length >= 1500
-              ? `None among the first 1,500 cases shown here — open ${l} above to see that pile by itself.` : 'None on this tab.'}</p>]),
+              ? `None among the cases shown here. This list shows up to 1,500 cases — open ${l} above to see that pile by itself.` : 'None on this tab.'}</p>]),
           ];
         })}
       </div>
@@ -911,8 +911,9 @@ export function InboundIssues({ onHome, onSignOut }) {
             setView('open'); load();
           }} />
       )}
-      {/* The "?" guide (docs/context/page-guide.md). A dialog of the page closes it. */}
-      <PageGuide name="Inbound Issues" help={INBOUND_ISSUES_HELP} tour={inboundIssuesTour} fallback="wh"
+      {/* The "?" guide (docs/context/page-guide.md). A dialog of the page closes it. Its texts are
+          the ones of THIS reader (`canWork`): "Every situation" lists every key it is given. */}
+      <PageGuide name="Inbound Issues" help={inboundIssuesHelpFor(canWork)} tour={inboundIssuesTourFor(canWork)} fallback={inboundIssuesFallback(canWork)}
         closeSignal={(dialog ? dialog.n : 0) + (reporting ? 100000 : 0) + (newOpen === '1' ? 200000 : 0) + (big ? 400000 : 0)}
         helpKey={inboundIssuesHelpKey({ loaded: !!data, error: !!error, claimErr: !!claimErr, focus: !!focus, focusMissing: !!focus && focusMissing === String(focus),
           rows: rows.length, q: !!q.trim(), sup: !!supOn, view, canWork, capped: (data?.rows || []).length >= 1500,

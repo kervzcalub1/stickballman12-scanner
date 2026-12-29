@@ -13,6 +13,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, FormModal } from '../components/common.jsx';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { CANCELLATIONS_HELP, cancellationsHelpKey, cancellationsTour } from '../lib/help/cancellations.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime, estToday } from '../lib/format.js';
 import {
@@ -53,10 +55,21 @@ function Photo({ photoId, onOpen }) {
   );
 }
 
-function copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); }
+// True only when the text really is on the clipboard (no clipboard on plain http, or the
+// browser refused): the green "Copied" line must never be said about nothing.
+async function copy(text) {
+  try { if (!navigator.clipboard?.writeText) return false; await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
 
-function Row({ row, me, onChanged, onOpenPhoto, onError, setNote }) {
+// `onState(id, { editing, failed })` tells the page what this row is doing, for the "?" guide.
+function Row({ row, me, onChanged, onOpenPhoto, onState, setNote }) {
   const [editing, setEditing] = useState(false);
+  // What was refused on THIS row is said ON the row: the top of the page can be far off screen,
+  // and a Save that failed must not look like a Save that is still waiting.
+  const [err, setErr] = useState('');
+  const onError = setErr;
+  useEffect(() => { onState(row.id, { editing, failed: !!err }); }, [editing, err]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onState(row.id, null), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -65,7 +78,7 @@ function Row({ row, me, onChanged, onOpenPhoto, onError, setNote }) {
   const sgRef = row.platform === 'sg' ? refParts(row.platform_ref).ref : null;
   const canRemove = me?.canRemoveAny || (me?.uid != null && Number(me.uid) === Number(row.sent_by_user_id));
   const set = (k) => (e) => setDraft((d) => ({ ...d, [k]: e.target.value }));
-  const open = () => { setDraft(Object.fromEntries(FIELDS.map((k) => [k, row[k] ?? '']))); setEditing(true); };
+  const open = () => { setErr(''); setDraft(Object.fromEntries(FIELDS.map((k) => [k, row[k] ?? '']))); setEditing(true); };
 
   async function save() {
     setBusy(true); onError('');
@@ -100,7 +113,11 @@ function Row({ row, me, onChanged, onOpenPhoto, onError, setNote }) {
                 {/* Stadium Goods tracks a cancellation by our Shopify order AND the slip's number:
                     both are shown, and copied, as one — "#34788 | FAR02077816". */}
                 <code className="cx-num">{shown.startsWith('#') ? '' : '#'}{shown}</code>
-                <button type="button" className="btn xs ghost" onClick={() => { copy(shown); setNote(`Copied ${shown}.`); }}>Copy</button>
+                <button type="button" className="btn xs ghost" onClick={async () => {
+                  setErr('');
+                  if (await copy(shown)) setNote(`Copied ${shown}.`);
+                  else { setNote(''); setErr(`${shown} was NOT copied: this browser did not allow it. Nothing is on the clipboard. Select the number and copy it by hand.`); }
+                }}>Copy</button>
               </span>
             )}
           {sgRef && <span className="muted xs" title="Stadium Goods' own order number, from Shopify">Stadium Goods order {sgRef}</span>}
@@ -152,16 +169,17 @@ function Row({ row, me, onChanged, onOpenPhoto, onError, setNote }) {
             <span className="muted xs">by {row.submitted_by || '—'} · {when(row.submitted_at)}</span>
           </div>
         )}
+        {err && <div className="error mt" role="alert" data-testid="cx-row-error">{err}</div>}
         <div className="cx-actions">
           {editing ? <>
             <button type="button" className="btn sm primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
-            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => { setErr(''); setEditing(false); }}>Cancel</button>
           </> : <>
             {row.submitted_at
               ? <button type="button" className="btn sm ghost" disabled={busy} onClick={() => markSent(false)} title="Marked by mistake — put it back to not sent">Undo sent</button>
-              : <button type="button" className="btn sm primary" disabled={busy || missing} onClick={() => markSent(true)}
+              : <button type="button" className="btn sm primary" data-guide="cx-mark" disabled={busy || missing} onClick={() => markSent(true)}
                   title={missing ? 'Type the order number first' : 'Our own record only — nothing is sent to the platform'}>✓ Mark sent to {plat || 'platform'}</button>}
-            <button type="button" className="btn sm" onClick={open}>✎ {missing ? 'Type the order #' : 'Edit'}</button>
+            <button type="button" className="btn sm" data-guide="cx-edit" onClick={open}>✎ {missing ? 'Type the order #' : 'Edit'}</button>
             {canRemove && <button type="button" className="btn sm ghost" onClick={() => setRemoving(true)}>Remove</button>}
           </>}
         </div>
@@ -190,6 +208,12 @@ export function Cancellations({ onHome, onSignOut }) {
   const [adding, setAdding] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [big, setBig] = useState(null);
+  // What each row is doing (an open edit, a step that was refused), for the "?" guide.
+  const [rowState, setRowState] = useState({});
+  const onRowState = (id, st) => setRowState((m) => {
+    const n = { ...m }; if (st && (st.editing || st.failed)) n[id] = st; else delete n[id];
+    return n;
+  });
 
   // EST days, always — the PH team reads this from Manila, a day ahead.
   const range = useMemo(() => periodDays(period, estToday(), dayA, dayB), [period, dayA, dayB]);
@@ -275,7 +299,7 @@ export function Cancellations({ onHome, onSignOut }) {
           each order and answers once, under your photos, with the order numbers and shoes. Or type it:{' '}
           <code>/alias 206557037 DD1391-100 9.5</code>. Dates are by the EST day the photo was sent.
         </p>
-        <div className="cx-filters">
+        <div className="cx-filters" data-guide="cx-period">
           <select className="input" value={period} onChange={(e) => choosePeriod(e.target.value)} aria-label="Period">
             {CX_PERIODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
@@ -294,7 +318,7 @@ export function Cancellations({ onHome, onSignOut }) {
           <button type="button" className="btn sm" onClick={() => { setNote(''); setAdding(true); }}>+ Add by hand</button>
           <button type="button" className="btn sm" disabled={!rows.length} onClick={downloadCsv}>⬇ CSV</button>
         </div>
-        <div className="cx-filters mt">
+        <div className="cx-filters mt" data-guide="cx-chips">
           <div className="seg sm" role="tablist" aria-label="Platform">
             {chips.map(([k, l]) => (
               <button key={k || 'all'} type="button" role="tab" aria-selected={plat === k} className={`seg-btn ${plat === k ? 'on' : ''}`} onClick={() => setPlat(k)}>
@@ -314,25 +338,39 @@ export function Cancellations({ onHome, onSignOut }) {
             onClick={() => setSent(sent === 'yes' ? '' : 'yes')}>
             ✓ Sent to platform ({counts.sentYes})
           </button>
-          <button type="button" className="btn sm" disabled={!canMark.length || canMark.length > 200}
+          <button type="button" className="btn sm" data-guide="cx-mark-all" disabled={!canMark.length || canMark.length > 200}
             title={canMark.length > 200 ? 'More than 200 shown — narrow it by platform or day first' : 'Our own record only — nothing is sent to the platform'}
             onClick={() => { setNote(''); setMarkingAll(true); }}>
             ✓ Mark all {canMark.length} shown as sent
           </button>
+          {/* A phone has no hover title: the reason the button is off is said on the page. */}
+          {(!canMark.length || canMark.length > 200) && rows.length > 0 && <span className="muted xs" data-testid="cx-mark-all-why">{canMark.length > 200
+            ? 'More than 200 shown — narrow it by platform or day first.'
+            : 'No line that is shown can be marked: each one is already marked as sent, or has no order number.'}</span>}
         </div>
-        {data?.capped && <div className="error mt">Showing the newest {all.length} only — pick a shorter period to see the rest.</div>}
-        {error && <div className="error mt">{error}</div>}
+        {data?.capped && <div className="error mt" data-testid="cx-capped">Showing the newest {all.length} only — pick a shorter period to see the rest.</div>}
+        {error && <div className="error mt" data-testid="cx-error">{error}</div>}
         {note && <div className="ok mt" role="status">{note}</div>}
       </div>
 
-      <div className="card">
-        {!data ? <p className="muted">Loading…</p> : !rows.length ? (
-          <p className="muted">{all.length ? 'Nothing matches these filters.' : 'Nothing recorded in this period.'}</p>
+      <div className="card" data-guide="cx-list">
+        {/* A read that failed is not "Loading…" for ever: it says so, with a way to read again. */}
+        {!data ? (error
+          ? <p className="muted" data-testid="cx-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); load(); }}>↻ Try again</button></p>
+          : <p className="muted" data-testid="cx-loading">Loading…</p>) : !rows.length ? (
+          <p className="muted" data-testid="cx-empty">{all.length ? 'Nothing matches these filters.' : 'Nothing recorded in this period.'}</p>
         ) : rows.map((r) => (
-          <Row key={r.id} row={r} me={data.me} onChanged={load} onOpenPhoto={setBig} onError={setError} setNote={setNote} />
+          <Row key={r.id} row={r} me={data.me} onChanged={load} onOpenPhoto={setBig} onState={onRowState} setNote={setNote} />
         ))}
       </div>
 
+      {/* The "?" guide (docs/context/page-guide.md). A dialog of the page closes it. */}
+      <PageGuide name="Order Cancellations" help={CANCELLATIONS_HELP} tour={cancellationsTour}
+        closeSignal={(big ? 1 : 0) + (markingAll ? 2 : 0) + (adding ? 4 : 0)}
+        helpKey={cancellationsHelpKey({ loaded: !!data, error: !!error, all: all.length, rows: rows.length,
+          editing: Object.values(rowState).some((x) => x.editing), rowFailed: Object.values(rowState).some((x) => x.failed),
+          q: !!q.trim(), filtered: !!plat || !!onlyMissing || !!sent, capped: !!data?.capped,
+          missing: rows.filter((r) => !r.order_number).length, toMark: canMark.length })} />
       {big && (
         <div className="modal-overlay" onClick={() => setBig(null)}>
           <div className="cx-big" role="dialog" aria-modal="true" aria-label="Photo">

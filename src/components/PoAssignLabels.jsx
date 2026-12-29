@@ -11,13 +11,13 @@
 // opposite of `attachPoLabels`, which maps a stored PDF's pages onto labels that already
 // carry numbers and must never use page order (a label pointing at someone else's page is
 // worse than no label at all).
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Icon } from './NavIcons.jsx';
 import { CARRIERS } from '../lib/carriers.js';
 import { saveLabelsSheet } from './PoLabelsFile.jsx';
 
-export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut }) {
+export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut, onOpenChange }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState([]);        // [{ boxId, trackingNumber, carrierKey }]
   const [pdfFile, setPdfFile] = useState(null);
@@ -27,15 +27,20 @@ export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut }) {
   const [error, setError] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [storeSheet, setStoreSheet] = useState(true);
+  // What stays to be read after the form closed: the numbers went on, the PDF did not.
+  // (It was set as the form's error and wiped by close() in the same breath, so nobody saw it.)
+  const [after, setAfter] = useState('');
+  // The page's "?" guide explains the open form (docs/context/page-guide.md).
+  useEffect(() => { onOpenChange?.(open); return () => onOpenChange?.(false); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Only the supplier's own boxes, and only ones that can still take a label: a box the
   // carrier already has is not waiting for a number.
   const open_ = boxes.filter((b) => b.kind !== 'replacement' && ['pending', 'packed'].includes(b.status));
   const unlabelled = open_.filter((b) => !b.tracking_number);
-  if (!open_.length) return null;
+  if (!open_.length) return after ? <div className="po-err" data-testid="po-assign-after">{after}</div> : null;
 
   const start = () => {
-    setOpen(true); setError(''); setStatus('');
+    setOpen(true); setError(''); setStatus(''); setAfter('');
     setRows(open_.map((b) => ({ boxId: Number(b.id), boxNumber: b.box_number, trackingNumber: b.tracking_number || '', carrierKey: b.carrier_key || null,
       // A store order: which store ships this box (and so where its label has to go).
       store: stores.find((st) => Number(st.id) === Number(b.po_store_id))?.name || '' })));
@@ -83,6 +88,7 @@ export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut }) {
       .map((r) => ({ boxId: r.boxId, trackingNumber: r.trackingNumber.trim(), carrierKey: r.carrierKey || null }));
     if (!assignments.length) { setError('Nothing to assign yet.'); return; }
     setBusy(true); setError('');
+    let pdfFailed = '';
     try {
       await api.poAssignLabels(po.id, assignments);
       // The sheet itself, stored against the order so the supplier can print the label for
@@ -94,10 +100,10 @@ export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut }) {
           // Added beside any labels PDF already on the order — nothing is replaced.
           await saveLabelsSheet(po.id, pdfFile, pdfPages);
         } catch (e) {
-          setError(`Labels assigned, but the PDF could not be stored (${e.message}). Attach it from “Shipping labels”.`);
+          pdfFailed = `The labels were assigned, but the PDF could not be stored (${e.message}). Attach it from “Shipping labels”.`;
         }
       }
-      close(); onDone?.();
+      close(); setAfter(pdfFailed); onDone?.();
     } catch (e) {
       if (e.unauthorized) return onSignOut?.();
       setError(e.message);
@@ -106,11 +112,14 @@ export function PoAssignLabels({ po, boxes, stores = [], onDone, onSignOut }) {
 
   if (!open) {
     return (
-      <button type="button" className={`btn sm ${unlabelled.length ? 'primary' : 'ghost'} po-assign-btn`} onClick={start}>
-        <Icon name="tag" /> {unlabelled.length
-          ? `Assign labels to ${unlabelled.length} box${unlabelled.length === 1 ? '' : 'es'}`
-          : 'Reassign labels'}
-      </button>
+      <>
+        {after && <div className="po-err" data-testid="po-assign-after">{after}</div>}
+        <button type="button" className={`btn sm ${unlabelled.length ? 'primary' : 'ghost'} po-assign-btn`} onClick={start}>
+          <Icon name="tag" /> {unlabelled.length
+            ? `Assign labels to ${unlabelled.length} box${unlabelled.length === 1 ? '' : 'es'}`
+            : 'Reassign labels'}
+        </button>
+      </>
     );
   }
   return (

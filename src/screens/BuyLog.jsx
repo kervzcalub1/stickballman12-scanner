@@ -24,6 +24,8 @@ import { downloadCSV } from '../lib/csv.js';
 import { toCsv } from '../lib/manifestCsv.js';
 import { buildXlsx, XLSX_MIME } from '../lib/xlsx.js';
 import { BUY_COLS, buyRows, buyMoney, PAY_LABEL, RECV_LABEL } from '../lib/buyLog.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { buyLogHelpKey, buyLogReader, buyLogHelpFor, buyLogTourFor } from '../lib/help/buyLog.js';
 
 const usd = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const PAY_TONE = { unpaid: 'bad', part: 'warn', paid: 'ok', over: 'warn' };
@@ -43,10 +45,13 @@ export function BuyLog({ user, onHome, onSignOut }) {
   const [isNew, setIsNew] = useQueryParam('new', '');
   const [data, setData] = useState(null);       // { buys, can, suppliers }
   const [error, setError] = useState('');
+  const seq = useRef(0);                         // an older answer never lands over a newer one
+  const unsaved = useRef(false);                 // the open order has typing that is not saved
 
   async function load() {
-    try { const r = await api.buyLogs({ q: q.trim(), from, to }); setData(r); setError(''); }
-    catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    const mine = ++seq.current;
+    try { const r = await api.buyLogs({ q: q.trim(), from, to }); if (mine !== seq.current) return; setData(r); setError(''); }
+    catch (e) { if (e.unauthorized) return onSignOut(); if (mine === seq.current) setError(e.message); }
   }
   useEffect(() => { const t = setTimeout(load, q ? 300 : 0); return () => clearTimeout(t); }, [q, from, to]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['buy_logs', 'buy_log_lines', 'buy_log_payments', 'buy_log_pos', 'po_lines', 'batches'], load, { mount: false });
@@ -67,21 +72,29 @@ export function BuyLog({ user, onHome, onSignOut }) {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  const editing = isNew === '1' || !!openId;
+  // A new order waits for the list's answer: until then nobody knows whether this account may
+  // enter one, so the form is not shown (a read-only account never gets boxes to type in).
+  const editing = !!openId || (isNew === '1' && !!data);
+  const reader = buyLogReader(user?.role === 'supplier', data?.can);
+  const filtered = !!(q || from || to);
+  // The server sends at most `limit` orders per read; at that many, older ones may be missing.
+  const capped = !!data?.limit && buys.length >= data.limit;
   return (
     <div className="app">
-      <TopBar title="Buy Log" onHome={onHome} onSignOut={onSignOut} />
+      {/* Home asks first, like "← All orders": typing on an open order is never thrown away silently. */}
+      <TopBar title="Buy Log" onHome={() => { if (!editing || !unsaved.current || window.confirm('Leave without saving your changes?')) onHome(); }} onSignOut={onSignOut} />
       {editing ? (
         <BuyOrder id={openId ? Number(openId) : null} user={user} suppliers={data?.suppliers || []} canAll={!!can.all}
+          canEdit={!!can.edit} reader={reader} onUnsaved={(on) => { unsaved.current = on; }}
           onSignOut={onSignOut} onClose={() => { setOpenId(''); setIsNew(''); load(); }}
           onSaved={(id) => { setIsNew(''); setOpenId(String(id)); load(); }} />
       ) : (
         <div className="card">
           <p className="muted sm">
             What was bought from a store that gives no receipt: the shoes, what they cost, what was paid and when, and what has
-            arrived. {can.all ? 'A supplier enters their own orders and the payments they sent (with a screenshot); you can enter either for them.' : 'Enter each order here as you place it. Sizes are optional — leave them blank when the store picks them.'}
+            arrived. {!data ? '' : !can.edit ? 'A supplier or the PH team enters the orders and the payments. You can read them here; you cannot change them.' : can.all ? 'A supplier enters their own orders and the payments they sent (with a screenshot); you can enter either for them.' : 'Enter each order here as you place it. Sizes are optional — leave them blank when the store picks them.'}
           </p>
-          <div className="bl-toolbar">
+          <div className="bl-toolbar" data-guide="bl-toolbar">
             <input type="search" className="oo-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="SKU, order # or store…" aria-label="Search the buy log" />
             <label><span className="muted xs">Ordered from</span><input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="From date" /></label>
             <label><span className="muted xs">to</span><input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" /></label>
@@ -91,11 +104,17 @@ export function BuyLog({ user, onHome, onSignOut }) {
             <button type="button" className="btn ghost sm" disabled={!buys.length} onClick={() => download('csv')}>⬇ CSV</button>
             {can.edit && <button type="button" className="btn primary sm" onClick={() => setIsNew('1')}>＋ New order</button>}
           </div>
-          {error && <div className="error mt">{error}</div>}
-          {data == null ? <p className="muted">Loading…</p> : !buys.length ? (
-            <p className="muted">{q || from || to ? 'No orders match.' : 'No orders yet. Press ＋ New order to enter the first one.'}</p>
+          {error && data && <div className="error mt" data-testid="bl-error">{error} The list below is the last one that was read. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></div>}
+          {data == null ? (error ? (
+            <div data-testid="bl-load-failed">
+              <div className="error mt">The list was not loaded. {error}</div>
+              <button type="button" className="btn sm mt" onClick={load}>↻ Try again</button>
+            </div>
+          ) : <p className="muted" data-testid="bl-loading">Loading…</p>) : !buys.length ? (
+            <p className="muted" data-testid="bl-empty">{filtered ? 'No orders match.' : can.edit ? 'No orders yet. Press “＋ New order” to enter the first one.' : 'No orders yet. A supplier or the PH team enters them.'}</p>
           ) : (
             <>
+              {capped && <p className="notice sm" data-testid="bl-capped">This list shows up to {data.limit.toLocaleString('en-US')} orders, newest first; older ones may be missing from the list, the totals and the files. Search, or pick dates, to narrow it.</p>}
               <div className="bl-totals">
                 <span><b>{buys.length}</b> <span className="muted xs">order{buys.length === 1 ? '' : 's'}</span></span>
                 <span><b>{tot.pairs.toLocaleString('en-US')}</b> <span className="muted xs">pairs</span></span>
@@ -104,7 +123,7 @@ export function BuyLog({ user, onHome, onSignOut }) {
                 <span><b>{usd(tot.total - tot.paid)}</b> <span className="muted xs">balance</span></span>
               </div>
               <div className="bl-scroll">
-                <table className="bl-table">
+                <table className="bl-table" data-guide="bl-list">
                   <thead><tr><th>Order</th>{can.all && <th>Bought by</th>}<th>Store · order #</th><th>Shoes</th><th className="num">Pairs</th><th className="num">Total</th><th>Payment</th><th>Receiving</th></tr></thead>
                   <tbody>
                     {buys.map((b) => (
@@ -112,7 +131,7 @@ export function BuyLog({ user, onHome, onSignOut }) {
                         <td data-label="Order"><button type="button" className="bl-link" onClick={(e) => { e.stopPropagation(); setOpenId(String(b.id)); }}>{b.code}</button><div className="muted xs">{b.ordered_on || 'no date'}</div></td>
                         {can.all && <td data-label="Bought by">{b.supplier_name}</td>}
                         <td data-label="Store · order #">{b.store || '—'}{b.order_number ? <div className="muted xs">#{b.order_number}</div> : null}</td>
-                        <td data-label="Shoes"><b>{b.lines[0]?.sku}</b>{b.lines.length > 1 ? <span className="muted sm"> +{new Set(b.lines.map((l) => l.sku)).size - 1} more</span> : null}</td>
+                        <td data-label="Shoes"><b>{b.lines[0]?.sku}</b>{new Set(b.lines.map((l) => l.sku)).size > 1 ? <span className="muted sm"> +{new Set(b.lines.map((l) => l.sku)).size - 1} more</span> : null}</td>
                         <td data-label="Pairs" className="num">{b.money.pairs}</td>
                         <td data-label="Total" className="num">{usd(b.money.total)}</td>
                         <td data-label="Payment"><Chip tone={PAY_TONE[b.money.state]}>{PAY_LABEL[b.money.state]}</Chip>{b.money.state === 'part' ? <div className="muted xs">{usd(b.money.balance)} left</div> : null}</td>
@@ -126,13 +145,16 @@ export function BuyLog({ user, onHome, onSignOut }) {
           )}
         </div>
       )}
+      {/* The "?" guide of the list (docs/context/page-guide.md). An open order mounts its own. */}
+      {!editing && <PageGuide name="Buy Log" help={buyLogHelpFor(reader)} tour={buyLogTourFor(reader)} fallback="loading"
+        helpKey={buyLogHelpKey({ view: 'list', loaded: !!data, error: !!error, rows: buys.length, filtered, capped, canEdit: !!can.edit, canAll: !!can.all })} />}
     </div>
   );
 }
 
 // One order: the declaration (editable), then — once it exists — payments, purchase orders
 // and the ordered / shipped / received comparison.
-function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
+function BuyOrder({ id, suppliers, canAll, canEdit = false, reader: listReader = 'none', onUnsaved = () => {}, onClose, onSaved, onSignOut }) {
   const [buy, setBuy] = useState(null);
   const [can, setCan] = useState({ edit: true, pay: false });
   const [pos, setPos] = useState([]);
@@ -141,6 +163,9 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [errAt, setErrAt] = useState('');              // which card the red message belongs to: '' (the order) · 'pay' · 'po'
+  const [reloadErr, setReloadErr] = useState('');      // a later read failed: what is shown may be old
+  const [guideShut, setGuideShut] = useState(0);
   const [notice, setNotice] = useState('');
   const [pay, setPay] = useState({ paid_on: estToday(), amount: '', method: 'Zelle', paid_by: '', note: '' });
   const [proof, setProof] = useState([]);              // screenshots for the payment being recorded
@@ -157,11 +182,17 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
     if (!id) return;
     try {
       const r = await api.buyLog(id);
-      setBuy(r.buy); setCan(r.can || {}); setPos(r.pos || []);
+      setBuy(r.buy); setCan(r.can || {}); setPos(r.pos || []); setReloadErr('');
       if (!keepForm) fill(r.buy);
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    } catch (e) {
+      if (e.unauthorized) return onSignOut();
+      // The first read failing is why nothing is shown; a later one failing must not sit on
+      // the order as if a step had been refused, and it clears when a read works again.
+      if (buyRef.current) setReloadErr(e.message); else { setErrAt(''); setError(e.message); }
+    }
   }
-  useEffect(() => { setBuy(null); setError(''); setNotice(''); if (id) load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const buyRef = useRef(null); buyRef.current = buy;
+  useEffect(() => { buyRef.current = null; setBuy(null); setError(''); setErrAt(''); setReloadErr(''); setNotice(''); if (id) load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Someone else's payment or a new receive shows up by itself — never over what is being typed.
   useLive(['buy_logs', 'buy_log_lines', 'buy_log_payments', 'buy_log_pos', 'po_lines', 'batches'], () => load({ keepForm: dirty }), { mount: false });
 
@@ -217,10 +248,14 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
   const setL = (key, k, v) => { setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [k]: v } : l))); setDirty(true); };
   const typed = lines.filter((l) => l.sku.trim() || l.qty || l.unit_cost);
   const draft = buyMoney(typed.map((l) => ({ qty: Number(l.qty) || 0, unit_cost: Number(l.unit_cost) || 0 })), buy?.payments || []);
-  const editable = can.edit !== false;
+  // A new order has no order of its own to ask: the list's answer says whether this account may enter one.
+  const editable = id ? can.edit !== false : canEdit;
+  // Typing that a leave would throw away: the order itself, a payment being typed, a screenshot picked.
+  const unsaved = dirty || !!pay.amount || proof.length > 0 || !!addTo?.photos.length;
+  useEffect(() => { onUnsaved(unsaved); return () => onUnsaved(false); }, [unsaved]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true); setError(''); setErrAt(''); setNotice('');
     try {
       const r = await api.buyLogSave({
         id: id || undefined, supplier_user_id: form.supplier_user_id || undefined, store: form.store, order_number: form.order_number,
@@ -234,29 +269,52 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
   }
   async function act(body, done) {
     setBusy(true); setError(''); setNotice('');
+    // The red message goes in the card the button is in, not at the top of a long page.
+    setErrAt(['pay', 'unpay', 'proof'].includes(body.action) ? 'pay' : ['link', 'unlink'].includes(body.action) ? 'po' : '');
     try { await api.buyLogAct({ id, ...body }); done?.(); await load({ keepForm: dirty }); }
     catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); await load({ keepForm: dirty }); }
     finally { setBusy(false); }
   }
   const remove = async () => {
     if (!window.confirm(`Delete ${buy.code}? Its lines, payments and PO links go with it.`)) return;
-    setBusy(true);
+    setBusy(true); setError(''); setErrAt('');
     try { await api.buyLogAct({ id, action: 'delete' }); onClose(); }
     catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); setBusy(false); }
   };
   const linkable = pos.filter((o) => !(buy?.pos || []).some((x) => x.po_id === o.po_id));
 
-  if (id && !buy) return <div className="card"><button type="button" className="btn ghost sm" onClick={onClose}>← All orders</button>{error ? <div className="error mt">{error}</div> : <p className="muted">Loading…</p>}</div>;
-  return (
+  // Who is reading: the list's answer when it has one, else this order's own (a link opened cold).
+  const reader = listReader !== 'none' ? listReader : buy ? buyLogReader(false, can) : 'none';
+  const guide = (state) => (
+    <PageGuide name="Buy Log" help={buyLogHelpFor(reader)} tour={buyLogTourFor(reader)} fallback="order_loading" closeSignal={`${guideShut}|${viewing ? 1 : 0}`}
+      helpKey={buyLogHelpKey({ view: 'order', ...state })}
+      onScanWhileOpen={state.scanBox ? (done) => { if (done) { setGuideShut((n) => n + 1); setScanNote({ tone: 'bad', text: 'The guide was open, so that scan was not taken. Scan it again.' }); } } : undefined} />
+  );
+  if (id && !buy) return (
     <>
       <div className="card">
+        <button type="button" className="btn ghost sm" data-guide="bl-back" onClick={onClose}>← All orders</button>
+        {error ? (
+          <div data-testid="bl-order-failed">
+            <div className="error mt">This order was not loaded. {error}</div>
+            <button type="button" className="btn sm mt" onClick={() => { setError(''); load(); }}>↻ Try again</button>
+          </div>
+        ) : <p className="muted" data-testid="bl-order-loading">Loading…</p>}
+      </div>
+      {guide({ loading: !error, loadFailed: !!error })}
+    </>
+  );
+  return (
+    <>
+      <div className="card" data-guide="bl-order">
         <div className="bl-head">
-          <button type="button" className="btn ghost sm" onClick={() => { if (!dirty || window.confirm('Leave without saving your changes?')) onClose(); }}>← All orders</button>
+          <button type="button" className="btn ghost sm" data-guide="bl-back" onClick={() => { if (!unsaved || window.confirm('Leave without saving your changes?')) onClose(); }}>← All orders</button>
           <h2 className="bl-title">{buy ? buy.code : 'New order'}{buy ? <span className="muted sm"> · {buy.supplier_name}</span> : null}</h2>
           {buy && <span className="bl-chips"><Chip tone={PAY_TONE[buy.money.state]}>{PAY_LABEL[buy.money.state]}</Chip><Chip tone={RECV_TONE[buy.receiving]}>{RECV_LABEL[buy.receiving]}</Chip></span>}
         </div>
         {buy && <p className="muted xs">Entered by {buy.created_by || '—'} {when(buy.created_at)}{buy.updated_by ? ` · last changed by ${buy.updated_by} ${when(buy.updated_at)}` : ''}</p>}
-        <div className="bl-form">
+        {reloadErr && <div className="error mt" data-testid="bl-order-stale">This order could not be read again ({reloadErr}). What is shown may be old. <button type="button" className="btn sm" disabled={busy} onClick={() => load({ keepForm: dirty })}>↻ Try again</button></div>}
+        <div className="bl-form" data-guide="bl-form">
           {!id && canAll && (
             <label><span className="muted xs">Whose order</span>
               <select className="input" value={form.supplier_user_id} onChange={(e) => setF('supplier_user_id', e.target.value)} aria-label="Whose order">
@@ -275,12 +333,12 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
         <h3 className="rows-title">Shoes <span className="muted sm">· SKU, pairs and cost are needed; the size only if you know it</span></h3>
         {editable && (
           <>
-            <form className="searchrow bl-scan" onSubmit={(e) => { e.preventDefault(); resolve(code); }}>
+            <form className="searchrow bl-scan" data-guide="bl-scan" onSubmit={(e) => { e.preventDefault(); resolve(code); }}>
               <input autoCapitalize="characters" autoCorrect="off" placeholder="Scan a box barcode, or type a SKU" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Scan or type a UPC or SKU" />
               <button className="btn primary" disabled={!code.trim()}>{looking ? 'Looking…' : 'Add'}</button>
               <button type="button" className={`btn ${cam ? 'primary' : 'ghost'}`} onClick={() => setCam((v) => !v)} title="Scan with the camera" aria-label="Scan with the camera"><Icon name="camera" /></button>
             </form>
-            {scanNote && <p className={`sm bl-scan-note ${scanNote.tone}`} role="status">{scanNote.text}</p>}
+            {scanNote && <p className={`sm bl-scan-note ${scanNote.tone}`} role="status" data-testid="bl-scan-note">{scanNote.text}</p>}
             {cam && (
               <Suspense fallback={<p className="muted">Loading camera…</p>}>
                 <CameraScanner continuous mode="product" refireAfterGapMs={2500} onDetected={(c) => resolve(c)} onClose={() => setCam(false)} />
@@ -289,7 +347,7 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
           </>
         )}
         <div className="bl-scroll">
-          <table className="bl-table bl-lines">
+          <table className="bl-table bl-lines" data-guide="bl-lines">
             <thead><tr><th>SKU</th><th>Shoe name (optional)</th><th>Size (optional)</th><th className="num">Pairs</th><th className="num">Cost per pair</th><th className="num">Line total</th><th /></tr></thead>
             <tbody>
               {lines.map((l, i) => (
@@ -311,10 +369,10 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
           <span className="bl-grow" />
           <span><b>{draft.pairs}</b> <span className="muted xs">pairs</span> · <b>{usd(draft.total)}</b> <span className="muted xs">order total</span></span>
         </div>
-        {error && <div className="error mt" role="alert">{error}</div>}
+        {error && !errAt && <div className="error mt" role="alert" data-testid="bl-order-error">{error}</div>}
         {notice && <div className="notice mt" role="status">{notice}</div>}
         {editable && (
-          <div className="bl-foot">
+          <div className="bl-foot" data-guide="bl-save">
             <button type="button" className="btn primary" disabled={busy || (!dirty && !!id) || !typed.length} onClick={save}>{busy ? 'Saving…' : id ? 'Save changes' : 'Save the order'}</button>
             {buy && <button type="button" className="btn ghost sm bl-danger" disabled={busy} onClick={remove}>Delete this order</button>}
           </div>
@@ -323,7 +381,7 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
 
       {buy && (
         <>
-          <div className="card">
+          <div className="card" data-guide="bl-payments">
             <h3 className="rows-title">Payments <span className="muted sm">· {usd(buy.money.paid)} paid of {usd(buy.money.total)}{buy.money.balance > 0.005 ? ` · ${usd(buy.money.balance)} still to pay` : buy.money.balance < -0.005 ? ` · ${usd(-buy.money.balance)} over` : ''}</span></h3>
             {!buy.payments.length ? <p className="muted sm">No payment recorded yet.</p> : (
               <div className="bl-scroll">
@@ -348,7 +406,7 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
               </div>
             )}
             {addTo && (
-              <div className="bl-addproof">
+              <div className="bl-addproof" data-guide="bl-addproof">
                 <span className="sm">Add the screenshot{addTo.photos.length === 1 ? '' : 's'} for this payment:</span>
                 <DefectPhotos photos={addTo.photos} max={6} onChange={(photos) => setAddTo({ ...addTo, photos })} onSignOut={onSignOut} sign={(t) => api.buyLogProofSign(id, t)} />
                 <div className="bl-foot">
@@ -358,8 +416,9 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
               </div>
             )}
             {viewing && <PhotoLightbox photos={viewing} onClose={() => setViewing(null)} />}
+            {error && errAt === 'pay' && <div className="error mt" role="alert" data-testid="bl-order-error">{error}</div>}
             {can.pay ? (
-              <div className="bl-form bl-pay">
+              <div className="bl-form bl-pay" data-guide="bl-pay">
                 <label><span className="muted xs">Paid on (EST)</span><input className="input" type="date" value={pay.paid_on} max={estToday()} onChange={(e) => setPay({ ...pay, paid_on: e.target.value })} aria-label="Paid on" /></label>
                 <label><span className="muted xs">Amount</span><input className="input" type="number" min="0" step="0.01" inputMode="decimal" value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} aria-label="Amount paid" /></label>
                 <label><span className="muted xs">How</span><select className="input" value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })} aria-label="Payment method">{METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
@@ -376,10 +435,11 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
             ) : <p className="muted xs">Payments are recorded by the Stickballman12 team or the supplier.</p>}
           </div>
 
-          <div className="card">
+          <div className="card" data-guide="bl-received">
             <h3 className="rows-title">Shipped and received <span className="muted sm">· {buy.counts.received} of {buy.counts.ordered} pairs in</span></h3>
             <p className="muted sm">Link the purchase order(s) this order ships on — the tracking numbers come from their labels. “Shipped” is what those POs’ box lists say; “Received” is what the warehouse scanned in on them.</p>
-            <div className="bl-pos">
+            {error && errAt === 'po' && <div className="error mt" role="alert" data-testid="bl-order-error">{error}</div>}
+            <div className="bl-pos" data-guide="bl-pos">
               {buy.pos.map((o) => (
                 <span key={o.po_id} className="bl-po" title={(o.tracking || []).join('\n')}><b>{o.po_code}</b> <span className="muted xs">{o.status}{o.tag_code ? ` · ${o.tag_code}` : ''}{(o.tracking || []).length ? ` · ${o.tracking.length} label${o.tracking.length === 1 ? '' : 's'}` : ''}</span>
                   {editable && <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Unlink ${o.po_code}`} onClick={() => act({ action: 'unlink', po_id: o.po_id })}>✕</button>}</span>
@@ -411,6 +471,8 @@ function BuyOrder({ id, suppliers, canAll, onClose, onSaved, onSignOut }) {
           </div>
         </>
       )}
+      {guide({ isNew: !id, camera: cam, proofOpen: !!addTo, error: !!error, stale: !!reloadErr, scanBad: scanNote?.tone === 'bad', dirty, editable, scanBox: editable,
+        canAll, payState: buy?.money.state, noProof: !!can.pay && !!buy?.payments.some((p) => !p.proof.length), receiving: buy?.receiving })}
     </>
   );
 }

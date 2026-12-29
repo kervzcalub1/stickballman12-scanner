@@ -35,6 +35,8 @@ import { compareSizes } from '../lib/codes.js';
 import { estDate } from '../lib/format.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive, afterTyping } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PRE_SELL_HELP, preSellHelpKey, preSellTour } from '../lib/help/preSell.js';
 
 // A live re-read waits for whoever is typing a count to leave the box. Those inputs are
 // uncontrolled and KEYED on the server's count, so a re-read landing mid-number would
@@ -44,6 +46,11 @@ import { useLive, afterTyping } from '../hooks.js';
 export function PreSell({ onHome, onSignOut }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
+  // A read of the list that failed, kept apart from the red message about an action: it is
+  // cleared by the next read that works, and a FIRST read that failed is not "Loading…" for
+  // ever (page-guide QA, 2026-12-28 EST).
+  const [loadError, setLoadError] = useState('');
+  const [guideShut, setGuideShut] = useState(0);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState(null);
   const [scan, setScan] = useState('');
@@ -63,8 +70,8 @@ export function PreSell({ onHome, onSignOut }) {
   const [view, setView] = useQueryParam('view', 'work');
 
   const load = () => api.presellList()
-    .then((r) => setRows(r.rows || []))
-    .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+    .then((r) => { setRows(r.rows || []); setLoadError(''); })
+    .catch((e) => { if (e.unauthorized) return onSignOut(); setLoadError(e.message || 'The server did not answer.'); });
   // Wrapped, NOT `useEffect(load, [])`: `load` returns a promise, and React treats
   // anything an effect returns as its cleanup function — "destroy is not a function".
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -76,6 +83,7 @@ export function PreSell({ onHome, onSignOut }) {
     try {
       const n = (await api.presellList()).rows || [];
       setRows((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n));
+      setLoadError('');
     } catch (e) { if (e.unauthorized) onSignOut(); }
   }, { mount: false, paused: busy || !!confirm || !!holdPick || !!idFor });
 
@@ -103,14 +111,21 @@ export function PreSell({ onHome, onSignOut }) {
   const showDone = view === 'done';
   const shown = showDone ? done : toWork;
 
-  async function setSold(row, qty) {
+  // The box is uncontrolled and keyed on the server's count, so it only goes back to the
+  // truth by itself when that count CHANGES. Every path that saves nothing puts the saved
+  // number back by hand — otherwise the box keeps a figure the server never took (a number
+  // over Arrived on a row already full, a save that failed). An EMPTIED box is not "0": it
+  // used to hand every sold pair of the row back the moment the box was left.
+  async function setSold(row, qty, box) {
+    const back = () => { if (box) box.value = String(row.sold); };
+    if (String(qty ?? '').trim() === '') return back();
     const n = Math.max(0, Math.min(Number(row.arrived) || 0, parseInt(qty, 10) || 0));
-    if (n === Number(row.sold)) return;
+    if (n === Number(row.sold)) return back();
     setBusy(true); setError('');
     try {
       await api.presellMarkSold({ batchId: row.batch_id, sku: row.sku, size: row.size, qty: n });
       await load();
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); back(); }
     finally { setBusy(false); }
   }
 
@@ -126,6 +141,8 @@ export function PreSell({ onHome, onSignOut }) {
     } catch (e) {
       if (e.unauthorized) return onSignOut();
       setError(e.message); pulse('err', e.message);
+      // A refused scan leaves a row (scan-failures.md), like a refused sticker further down.
+      api.scanFailure({ code: vin, reason: 'presell_mark_refused', detail: e.message, screen: 'presell' });
     } finally { scanRef.current?.focus(); }
   }
 
@@ -224,17 +241,29 @@ export function PreSell({ onHome, onSignOut }) {
     finally { setBusy(false); }
   }
 
+  // A dialog of the page has no text in the "?" guide: an open guide closes when one opens.
+  const dialogOpen = !!confirm || !!holdPick || !!idFor || !!labels;
+  useEffect(() => { if (dialogOpen) setGuideShut((n) => n + 1); }, [dialogOpen]);
+
   return (
     <div className="app">
       <TopBar title="Pre-sell" onHome={onHome} onSignOut={onSignOut} />
       <div className="wrap-narrow">
-        <p className="muted sm">
+        <p className="muted sm" data-guide="presell-intro">
           Shipments sold <b>before</b> they arrived. Nothing here is listed to II or the stores — it is
           already spoken for. Say how many of each size an order covers, then free the rest: that hands
           them to the PH team on <b>New Inventory</b> to price and list. A shoe that was never pre-sell
           can be freed on its own, and one that was missed can be put back.
         </p>
-        {error && <div className="po-err">{error}</div>}
+        {error && <div className="po-err" data-testid="presell-error">{error}</div>}
+        {/* A read that failed says so, with a way to read again. With rows on screen they
+            may be old; with none, this stands where "Loading…" used to stay for ever. */}
+        {loadError && (
+          <div className="po-err" data-testid="presell-load-failed">
+            {rows == null ? 'The list was not loaded.' : 'The list was not read again, so the numbers below may be old.'} {loadError}{' '}
+            <button type="button" className="btn sm" onClick={load}>↻ Try again</button>
+          </div>
+        )}
         <div className="scan-flash-live" role="status" aria-live="polite">
           {flash && <div className={`scan-flash ${flash.kind === 'err' ? 'dup' : 'added'}`}>{flash.text}</div>}
         </div>
@@ -257,14 +286,14 @@ export function PreSell({ onHome, onSignOut }) {
           </div>
         )}
 
-        {rows == null ? <p className="muted">Loading…</p>
+        {rows == null ? (loadError ? null : <p className="muted" data-testid="presell-loading">Loading…</p>)
           : shipments.length === 0 ? (
-            <div className="card empty-state">
+            <div className="card empty-state" data-testid="presell-empty">
               No pre-sell shipments waiting. A shipment lands here when it is ticked
               <b> Pre-sell</b> at receiving.
             </div>
           ) : shown.length === 0 ? (
-            <div className="card empty-state">
+            <div className="card empty-state" data-testid="presell-empty">
               {showDone
                 ? 'No shipment is fully spoken for yet.'
                 : <>Nothing to work — every pair on a pre-sell shipment is marked sold. Those shipments are under <b>Done</b>.</>}
@@ -293,7 +322,9 @@ export function PreSell({ onHome, onSignOut }) {
                       {/* One shoe out of the hold, which whole-batch release cannot do:
                           freeing the fourteen marked in error would otherwise free the
                           one that is genuinely spoken for with them. */}
-                      <button className="btn ghost sm presell-shoe-act" disabled={busy}
+                      {/* Off when the shoe has no pair left to free (every pair is marked
+                          sold): the dialog used to open on "0 pairs", and the server refused. */}
+                      <button className="btn ghost sm presell-shoe-act" disabled={busy || sh.sizes.every((r) => Number(r.remains) < 1)}
                         onClick={() => setConfirm({ kind: 'not_presell', ship, shoe: sh, n: sh.sizes.reduce((a, r) => a + Number(r.remains), 0), bare: sh.sizes.reduce((a, r) => a + Number(r.no_sticker || 0), 0) })}>
                         Not pre-sell
                       </button>
@@ -320,7 +351,7 @@ export function PreSell({ onHome, onSignOut }) {
                                 by the truth rather than left standing on screen. */}
                             <input type="number" min="0" max={r.arrived} inputMode="numeric"
                               key={String(r.sold)} defaultValue={r.sold} disabled={busy}
-                              onBlur={(e) => setSold(r, e.target.value)}
+                              onBlur={(e) => setSold(r, e.target.value, e.currentTarget)}
                               onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
                           </span>
                           <span className="presell-n">{r.remains}</span>
@@ -341,7 +372,7 @@ export function PreSell({ onHome, onSignOut }) {
                   <button className="btn ghost" disabled={busy} onClick={() => openHoldPick(ship)}>
                     ＋ Hold another shoe
                   </button>
-                  {remaining < 1 && <span className="muted sm">Every pair is spoken for — nothing to send to the PH team. They leave through the normal scan-out; lower a count here if a sale falls through.</span>}
+                  {remaining < 1 && <span className="muted sm" data-guide="presell-done-note">Every pair is spoken for — nothing to send to the PH team. They leave through the normal scan-out; lower a count here if a sale falls through.</span>}
                 </div>
               </div>
             );
@@ -419,6 +450,13 @@ export function PreSell({ onHome, onSignOut }) {
           </Modal>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: while the guide
+          is open a scan is not taken, and the page says so. */}
+      <PageGuide name="Pre-sell" help={PRE_SELL_HELP} tour={preSellTour} closeSignal={guideShut}
+        helpKey={preSellHelpKey({ loaded: rows != null, loadError: !!loadError, error: !!error, shipments: shipments.length,
+          view: showDone ? 'done' : 'work', shown: shown.length,
+          bare: shown.some((s) => [...s.shoes.values()].some((sh) => sh.sizes.some((r) => Number(r.no_sticker) > 0))) })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); pulse('err', 'The guide was open, so that scan was not taken. Scan the pair again.'); } }} />
     </div>
   );
 }

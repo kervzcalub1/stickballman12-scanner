@@ -100,3 +100,19 @@ prompts.
 
 ## Not built
 A pick list printed straight to the printer (download only, by the owner's choice); Telegram alert for late shipments; returns/cases; the eBay "Payouts" report.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/ebay.js`) found and fixed:
+- **Orders: a first read that failed showed "Loading…" for ever** → "The orders were not loaded.
+  ↻ Try again".
+- **Orders: an empty period said "No orders yet — load them from eBay"** even after a sync. That
+  line is now only for "never loaded"; otherwise: "No order was placed in this period, and none
+  is waiting to ship."
+- **Sales report: the numbers of ANOTHER period stayed on screen** under a newly picked period
+  while it loaded, after it failed, or while the custom dates were incomplete — and the three
+  CSVs were then named for the new period with the old period's rows. Only the answer for the
+  period that is picked is shown now (`raw` → `data`), and a failed read has "↻ Try again".
+- `PackingSlipBar` tells the page when one of its two forms is open (`onDialog`), so an open
+  guide closes.
+The unshipped orders the list adds to the period are the ones of the **last 60 days** only
+(`listEbayOrders`); the guide says so, the line on the screen says "every order still waiting to ship".

@@ -367,3 +367,34 @@ order only through the tracking number.
   receiving too.
 - **Needs db:setup** (`batches.online_order_id`, `online_order_linked_by/_at`) BEFORE the code is
   live: batch search and Inbound Issues read the column. E2E: `e2e/batch-link-online-order.spec.js`.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`, `src/lib/help/onlineOrders.js`).
+Fixed, all in `src/screens/OnlineOrders.jsx`, no schema change:
+- **A list that fails to load** said "Loading…" for ever on the first read, and on a later read (another
+  tab, a search) left the PREVIOUS tab's orders under the new tab with only a red line above. Now:
+  "The list was not loaded. ↻ Try again", and no order is shown until a read succeeds.
+- **A search that finds nothing on a tab** said `Nothing matches “…”`, as if the order did not exist. The
+  search reads the picked tab only (the warehouse opens on Expected), so it now says
+  `Nothing on “Expected” matches “…”. Press “All” to search every order.`
+- **The list is cut at the newest 200 orders of a tab** (`listOnlineOrders` limit) and said nothing. A
+  full list now ends with "This list shows up to 200 orders. Type in the search box to find an older one." (the search runs before the cut).
+- **"No tracking yet" had no empty text of its own** (it fell through to "No online orders yet."). Now
+  "No order is waiting for a tracking number."
+- **Delete** was offered on an order with a refund asked for or received, and the server refused it
+  (409). The button is hidden then, as it already was once counted in.
+- **Count it in… on an order with several tracking numbers**: the dialog now adds that the order comes
+  in N parcels, to count it in only when every parcel is here, and that the count cannot be taken back
+  on the page (short pairs become `not_delivered`, which has no undo).
+- **The form's "Back" button** threw typed work away without asking. It asks first once something was
+  typed (`window.confirm`, like Rescale Requests). The browser's own Back still leaves.
+
+Found, NOT fixed (for the owner):
+- **A count cannot be corrected.** There is no "un-count": a wrong count (or one parcel of several counted
+  as the whole order) leaves `not_delivered` lines nobody can undo on the page.
+- **Cancel… with fewer pairs than the line**: "Amount refunded" starts at the WHOLE line's total and does
+  not follow the quantity typed, so cancelling 1 of 3 as refunded saves the amount of 3 unless it is retyped.
+  A cancel "Refunded with the cancellation" also accepts a blank amount, while "Refund received…" requires one.
+- **An order counted in with 0 pairs** reads "Delivered", with "Nothing — every line was cancelled." under
+  "Received (0 pairs)".
+- "Not actually back" and "Undo cancel" act on one tap, with no question.

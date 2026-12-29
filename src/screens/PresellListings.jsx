@@ -22,6 +22,8 @@ import { COMP_MODES, compFloor } from '../lib/presellCompete.js';
 import { shoeFailures, sizeState } from '../lib/presellHistory.js';
 import { assignWhere, pickGroups, fulfillTotals, urgency, timeLeft, labelLink, WHERE, PROGRESS, progressOf } from '../lib/presellFulfill.js';
 import { boxOrder, boxSummary, boxState, shortTrack } from '../lib/presellBoxes.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PRESELL_LISTINGS_HELP, PRESELL_LISTINGS_SUPPLIER_HELP, presellListingsHelpKey, presellListingsTour, presellListingsSupplierTour } from '../lib/help/presellListings.js';
 
 // The cost stack fields a supplier preset carries (payout_presets), in the order the
 // Payout Calculator applies them.
@@ -38,6 +40,22 @@ const OWN = 'own';
 // supplier: their own rows only (the server scopes every read and refuses the rest), no
 // Compete / Fulfill, no box grids, no Make-a-PO, and the supplier name is their account's.
 const SupplierSide = createContext(false);
+// THE "?" GUIDE (docs/context/page-guide.md): ONE guide for the whole page, mounted in
+// PresellListings. Each tab reports the few facts the guide's key needs (loaded, a red
+// message, rows, an open dialog…) through this context; it never mounts a "?" of its own.
+const GuideFacts = createContext(() => {});
+function useGuideFacts(tab, facts) {
+  const report = useContext(GuideFacts);
+  const sig = JSON.stringify(facts);
+  useEffect(() => { report(tab, JSON.parse(sig)); }, [tab, sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => report(tab, null), [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+// A first read that failed: say so, with a way to read again ("Loading…" for ever was false).
+function LoadState({ failed, onRetry, what = 'list' }) {
+  return failed
+    ? <p className="muted" data-testid="pl-load-failed">The {what} was not loaded. <button type="button" className="btn sm" onClick={onRetry}>↻ Try again</button></p>
+    : <p className="muted" data-testid="pl-loading">Loading…</p>;
+}
 const stackFor = (id, presets) => (id === OWN ? stackOf({}) : stackOf(presets.find((x) => String(x.id) === String(id))));
 // The stack as sent: a preset's (named), our own fees, or none (the shelf price is the cost).
 const stackToSend = (stack, id, preset, edited, fallbackName = null) => (!stack ? null : id === OWN
@@ -53,6 +71,10 @@ const money = (cents) => (cents == null ? '—' : `$${(Number(cents) / 100).toLo
 const dollars = (v) => (v == null ? '—' : `$${Math.round(Number(v)).toLocaleString('en-US')}`);
 const when = (ts) => (ts ? `${PH_DATETIME.format(new Date(ts))} EST` : '');
 const lineKey = (sku, size) => `${sku}|${size}`;
+// A list line's key is its SKU + size; a second line for a size whose first line was already
+// sent gets a numbered key. baseKey = the SKU + size either way (what the server answers with).
+const baseKey = (l) => lineKey(l.sku, l.size);
+const freshKey = (ls, base) => { let k = base; for (let n = 2; ls.some((l) => l.key === k); n++) k = `${base}#${n}`; return k; };
 const STILL_IN_STOCK = ' — the pairs are in Stock; retry with “List” there.';
 // A listing call that timed out is "don't know": the platform may have made it.
 const UNSURE = /timed out/i;
@@ -234,8 +256,21 @@ export function PresellListings({ onHome, onSignOut, user = null }) {
   const TABS = [['new', 'List new'], ['stock', 'Stock'], ['listings', 'Listings'], ['compete', '⚔ Compete'], ['sales', 'Sales'], ['fulfill', '📦 Fulfill'], ['history', '🕘 History']]
     .filter(([k]) => !sup || !['compete', 'fulfill'].includes(k));
   const tab = TABS.some(([k]) => k === tabQ) ? tabQ : 'new';
+  // The "?" guide: the facts of the tab on screen, reported by that tab (useGuideFacts).
+  const [facts, setFacts] = useState({});
+  const report = useRef((t, f) => setFacts((cur) => (f == null && cur[t] == null ? cur : { ...cur, [t]: f }))).current;
+  const [guideShut, setGuideShut] = useState(0);
+  const [scanMissed, setScanMissed] = useState(0);
+  const mine = facts[tab] || {};
+  // Leaving "List new" throws its list away: ask first when lines on it were not sent yet.
+  const pickTab = (t) => {
+    if (t === tab) return;
+    if (tab === 'new' && mine.open > 0 && !window.confirm(`The list on “List new” has ${mine.open} line${mine.open === 1 ? '' : 's'} that ${mine.open === 1 ? 'was' : 'were'} not listed yet. Leave this tab and lose ${mine.open === 1 ? 'it' : 'them'}?`)) return;
+    setTab(t);
+  };
   return (
     <SupplierSide.Provider value={sup}>
+    <GuideFacts.Provider value={report}>
     <div className="app">
       <TopBar title="Pre-sell Listings" onHome={onHome} onSignOut={onSignOut} />
       <div className="card">
@@ -252,7 +287,7 @@ export function PresellListings({ onHome, onSignOut, user = null }) {
           the listings left on the other platform come down by themselves. Sales are posted to the pre-sell Telegram group.
           (Not the shipment <b>Pre-sell</b> screen.)
         </p>}
-        <div className="ap-sections"><Seg label="Section" value={tab} onChange={setTab}
+        <div className="ap-sections" data-guide="pl-tabs"><Seg label="Section" value={tab} onChange={pickTab}
           options={TABS} /></div>
       </div>
       {tab === 'stock' ? <StockTab onSignOut={onSignOut} />
@@ -261,14 +296,21 @@ export function PresellListings({ onHome, onSignOut, user = null }) {
           : tab === 'compete' ? <CompeteTab onSignOut={onSignOut} />
           : tab === 'fulfill' ? <FulfillTab onSignOut={onSignOut} />
           : tab === 'history' ? <HistoryTab onSignOut={onSignOut} />
-            : <ListNew onSignOut={onSignOut} onListed={() => setTab('listings')} />}
+            : <ListNew onSignOut={onSignOut} onListed={() => setTab('listings')} scanMissed={scanMissed} />}
+      {/* A supplier gets its own texts: never a word about the team's tabs and buttons. */}
+      <PageGuide name="Pre-sell Listings" help={sup ? PRESELL_LISTINGS_SUPPLIER_HELP : PRESELL_LISTINGS_HELP}
+        tour={sup ? presellListingsSupplierTour : presellListingsTour} fallback="new_start"
+        closeSignal={guideShut + (mine.dialog ? 100000 : 0)}
+        helpKey={presellListingsHelpKey({ ...mine, tab, sup })}
+        onScanWhileOpen={tab === 'new' ? (done) => { if (done) { setGuideShut((n) => n + 1); setScanMissed((n) => n + 1); } } : undefined} />
     </div>
+    </GuideFacts.Provider>
     </SupplierSide.Provider>
   );
 }
 
 /* ------------------------------- List new ------------------------------- */
-function ListNew({ onSignOut, onListed }) {
+function ListNew({ onSignOut, onListed, scanMissed = 0 }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -348,8 +390,11 @@ function ListNew({ onSignOut, onListed }) {
   function addLine(p, size, upc = null) {
     if (!size) return;
     setLines((ls) => {
-      const k = lineKey(p.sku, size);
-      if (ls.some((l) => l.key === k)) return ls.map((l) => (l.key === k ? { ...l, qty: String((Number(l.qty) || 0) + 1) } : l));
+      // Never folded into a line that was already SENT (its pairs would show and not be listed).
+      const base = lineKey(p.sku, size);
+      const open = ls.find((l) => !l.done && baseKey(l) === base);
+      if (open) return ls.map((l) => (l === open ? { ...l, qty: String((Number(l.qty) || 0) + 1) } : l));
+      const k = freshKey(ls, base);
       return [...ls, { key: k, sku: p.sku, name: p.name, image: p.image, upc, size, qty: '1', alias: true, aliasPrice: allAlias, stockx: true, stockxPrice: allStockx }];
     });
   }
@@ -375,16 +420,22 @@ function ListNew({ onSignOut, onListed }) {
   }
 
   const setLine = (key, k, v) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [k]: v } : l)));
-  const pairs = lines.reduce((n, l) => n + (Number(l.qty) || 0), 0);
-  const listings = lines.reduce((n, l) => n + (Number(l.qty) || 0) * ((l.alias ? 1 : 0) + (l.stockx ? 1 : 0)), 0);
+  // Only the lines NOT sent yet count: a line kept from an earlier run (sent, a listing failed) is not listed again.
+  const unsent = lines.filter((l) => !l.done);
+  const pairs = unsent.reduce((n, l) => n + (Number(l.qty) || 0), 0);
+  const listings = unsent.reduce((n, l) => n + (Number(l.qty) || 0) * ((l.alias ? 1 : 0) + (l.stockx ? 1 : 0)), 0);
   // Pairs first (owner, 2026-10-10: "292 listings" read like 292 shoes) — per platform it's
   // one listing per pair, all drawing on the same stock.
-  const onAlias = lines.reduce((n, l) => n + (l.alias ? Number(l.qty) || 0 : 0), 0);
-  const onStockx = lines.reduce((n, l) => n + (l.stockx ? Number(l.qty) || 0 : 0), 0);
+  const onAlias = unsent.reduce((n, l) => n + (l.alias ? Number(l.qty) || 0 : 0), 0);
+  const onStockx = unsent.reduce((n, l) => n + (l.stockx ? Number(l.qty) || 0 : 0), 0);
   const platformsLabel = [onAlias && 'Alias', onStockx && 'StockX'].filter(Boolean).join(' + ');
   const perPlatform = [onAlias && `Alias ${onAlias}`, onStockx && `StockX ${onStockx}`].filter(Boolean).join(' + ');
-  const problem = lines.find((l) => !l.alias && !l.stockx) ? 'Every line needs Alias, StockX or both ticked.'
-    : lines.find((l) => (l.alias && !(Number(l.aliasPrice) >= 1)) || (l.stockx && !(Number(l.stockxPrice) >= 1))) ? 'Every ticked platform needs a price.' : '';
+  // A line with no number of pairs (the box emptied, 0, or not a whole number) is refused here:
+  // the counts below read it as 0 while the request used to send 1 pair (page-guide QA, 2026-12-28).
+  const qtyOk = (l) => Number.isInteger(Number(l.qty)) && Number(l.qty) >= 1;
+  const problem = unsent.find((l) => !qtyOk(l)) ? 'Every line needs a number of pairs: a whole number, 1 or more.'
+    : unsent.find((l) => !l.alias && !l.stockx) ? 'Every line needs Alias, StockX or both ticked.'
+    : unsent.find((l) => (l.alias && !(Number(l.aliasPrice) >= 1)) || (l.stockx && !(Number(l.stockxPrice) >= 1))) ? 'Every ticked platform needs a price.' : '';
 
   // Each create call must finish inside Cloudflare's 100 s, or the browser gets a 524 while the
   // server carries on (2026-10-10: one size of 18 pairs, 36 listings, took 90 s with StockX
@@ -395,13 +446,16 @@ function ListNew({ onSignOut, onListed }) {
   const MAX_PER_CALL = 20;
   const [progress, setProgress] = useState('');
   async function listAll() {
+    // Checked AGAIN at the moment of sending: a number, a tick or a price changed behind the open
+    // confirm box must stop the send with the reason, never drop a line without a word.
+    if (problem) { setConfirm(false); setError(`Nothing was listed. ${problem}`); return; }
     setListing(true); setError('');
     const todo = lines.filter((l) => !l.done);
     const pieces = [];
     for (const l of todo) {
       const plats = (l.alias ? 1 : 0) + (l.stockx ? 1 : 0) || 1;
       const per = Math.max(1, Math.floor(MAX_PER_CALL / plats));
-      for (let left = Number(l.qty) || 1; left > 0; left -= per) pieces.push({ l, qty: Math.min(per, left), n: Math.min(per, left) * plats });
+      for (let left = Number(l.qty); left > 0; left -= per) pieces.push({ l, qty: Math.min(per, left), n: Math.min(per, left) * plats });
     }
     const batches = [];
     for (const p of pieces) {
@@ -411,7 +465,7 @@ function ListNew({ onSignOut, onListed }) {
     const failed = {};
     const sentQty = {};
     const total = { created: 0, failed: 0, warnings: [], fails: [], listedBy: { alias: 0, stockx: 0 }, activate };
-    const priceOf = Object.fromEntries(todo.map((l) => [l.key, { alias: Number(l.aliasPrice), stockx: Number(l.stockxPrice) }]));
+    const priceOf = Object.fromEntries(todo.map((l) => [baseKey(l), { alias: Number(l.aliasPrice), stockx: Number(l.stockxPrice) }]));
     const runStart = new Date().toISOString();
     // One id for the whole run, so the History tab shows a paste sent in batches as ONE entry.
     const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -473,7 +527,8 @@ function ListNew({ onSignOut, onListed }) {
     } finally {
       // Sent pairs leave the cart; a partly sent line keeps only what wasn't sent; failures stay marked.
       setLines((ls) => ls.flatMap((l) => {
-        if (failed[l.key]) return [{ ...l, error: `${failed[l.key]}${STILL_IN_STOCK}`, done: true }];
+        if (l.done) return [l];   // sent on an earlier run: this run did not touch it
+        if (failed[baseKey(l)]) return [{ ...l, error: `${failed[baseKey(l)]}${STILL_IN_STOCK}`, done: true }];
         const left = (Number(l.qty) || 0) - (sentQty[l.key] || 0);
         if (!sentQty[l.key]) return [l];
         return left > 0 ? [{ ...l, qty: String(left) }] : [];
@@ -492,7 +547,7 @@ function ListNew({ onSignOut, onListed }) {
       const touched = new Set(fails.map((f) => f.key));
       const left = {};
       for (const f of fails) if (f.state !== 'ok') (left[f.key] = left[f.key] || []).push(`${PLAT[f.platform]}: ${f.error}`);
-      setLines((ls) => ls.flatMap((l) => (!l.done || !touched.has(l.key) ? [l] : left[l.key] ? [{ ...l, error: `${left[l.key].join(' · ')}${STILL_IN_STOCK}` }] : [])));
+      setLines((ls) => ls.flatMap((l) => (!l.done || !touched.has(baseKey(l)) ? [l] : left[baseKey(l)] ? [{ ...l, error: `${left[baseKey(l)].join(' · ')}${STILL_IN_STOCK}` }] : [])));
     }
     setResult(null);
     if (see) onListed();
@@ -500,6 +555,11 @@ function ListNew({ onSignOut, onListed }) {
 
   // 📋 Paste Alex's message: parsed into shoes × sizes × pairs, previewed, then added.
   const [paste, setPaste] = useState(null);   // null = closed · { text, parsed }
+  // The "?" guide was open when a scan came in: the scan was not taken, and the page says so.
+  useEffect(() => { if (scanMissed) setError('The guide was open, so that scan was not taken. Scan the box again.'); }, [scanMissed]);
+  useGuideFacts('new', { camera: showCam, paste: !!paste, error: !!error, product: !!product, codeCheck: !!product?.codeCheck,
+    lines: lines.length, stuck: lines.filter((l) => l.done).length, open: lines.filter((l) => !l.done).length,
+    problem: !!problem, dialog: confirm || !!result });
   async function addPasted(parsed) {
     setBusy(true); setError('');
     try {
@@ -510,9 +570,11 @@ function ListNew({ onSignOut, onListed }) {
         parsed.shoes.forEach((s, i) => {
           const p = found[i];
           for (const z of s.sizes) {
-            const k = lineKey(s.sku, z.size);
-            const prev = next.find((l) => l.key === k);
-            if (prev) next = next.map((l) => (l.key === k ? { ...l, qty: String((Number(l.qty) || 0) + z.qty) } : l));
+            // A size whose line was already SENT gets a new, unsent line: its pairs are listed on the next run.
+            const base = lineKey(s.sku, z.size);
+            const prev = next.find((l) => !l.done && baseKey(l) === base);
+            const k = prev ? prev.key : freshKey(next, base);
+            if (prev) next = next.map((l) => (l === prev ? { ...l, qty: String((Number(l.qty) || 0) + z.qty) } : l));
             else next.push({ key: k, sku: s.sku, name: s.name || p?.name || '', image: p?.image || null, upc: null, size: z.size, qty: String(z.qty),
               alias: true, aliasPrice: allAlias, stockx: true, stockxPrice: allStockx });
           }
@@ -531,7 +593,7 @@ function ListNew({ onSignOut, onListed }) {
   return (
     <>
       <div className="card">
-        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); find(input); }}>
+        <form className="searchrow" data-guide="pl-scan" onSubmit={(e) => { e.preventDefault(); find(input); }}>
           <input ref={inputRef} autoCapitalize="characters" autoCorrect="off" autoComplete="off"
             placeholder="Scan a box UPC — or type a SKU" aria-label="UPC or SKU"
             value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} />
@@ -574,7 +636,7 @@ function ListNew({ onSignOut, onListed }) {
             <CameraScanner mode="rescale" onDetected={(c) => { setShowCam(false); find(c); }} onClose={() => setShowCam(false)} />
           </Suspense>
         )}
-        {error && <div className="error mt">{error}</div>}
+        {error && <div className="error mt" data-testid="pl-error">{error}</div>}
         {product && (
           <div className="ap-product">
             <ShoeThumb url={product.image} size={64} />
@@ -600,7 +662,7 @@ function ListNew({ onSignOut, onListed }) {
 
       <div className="card">
         <h3 className="rows-title">To list {pairs ? `· ${pairs} pair${pairs === 1 ? '' : 's'} → ${listings} listing${listings === 1 ? '' : 's'}` : ''}</h3>
-        {!lines.length ? <p className="muted">Nothing yet — scan a box or type a SKU, then tap the sizes.</p> : (
+        {!lines.length ? <p className="muted" data-testid="pl-empty">Nothing yet — scan a box or type a SKU, then tap the sizes.</p> : (
           <>
             <div className="ap-cost">
               <div className="ap-cost-row">
@@ -690,13 +752,13 @@ function ListNew({ onSignOut, onListed }) {
             </div>
             {lines.some((l) => !l.done) && (
               <>
-                <label className="ap-activate">
+                <label className="ap-activate" data-guide="pl-go-live">
                   <input type="checkbox" checked={activate} onChange={(e) => setActivate(e.target.checked)} />
                   <span><b>Go live now.</b> Untick to create the listings switched off — switch them on later from “Listings”.</span>
                 </label>
-                <label className="ap-activate">
+                <label className="ap-activate" data-guide="pl-in-transit">
                   <input type="checkbox" checked={inTransit} onChange={(e) => setInTransit(e.target.checked)} />
-                  <span><b>🚚 In transit.</b> These pairs are still on their way. When the warehouse <b>receives</b> this SKU + size, every unsold Alias / StockX listing for it is <b>deleted</b> and the pre-sell group is told — then PH lists the real pairs.</span>
+                  <span><b>🚚 In transit.</b> These pairs are still on their way. When the warehouse <b>receives</b> pairs of this SKU + size, they are counted in, pair by pair. <b>No listing is deleted at receiving</b>: a pre-sell listing comes down on a platform later, each time the team lists an arrived pair there.</span>
                 </label>
                 {inTransit && (
                   <div className="ap-transit">
@@ -706,8 +768,9 @@ function ListNew({ onSignOut, onListed }) {
                       <input className="input" type="date" value={expectedOn} min={estToday()} onChange={(e) => setExpectedOn(e.target.value)} /></label>
                   </div>
                 )}
-                <div className="oo-actions">
-                  <button type="button" className="btn ghost" onClick={() => setLines([])} disabled={listing}>Clear</button>
+                <div className="oo-actions" data-guide="pl-list-go">
+                  <button type="button" className="btn ghost" disabled={listing}
+                    onClick={() => { if (lines.length < 2 || window.confirm(`Remove all ${lines.length} lines from this list? Nothing on it is sent to Alias or StockX.`)) setLines([]); }}>Clear</button>
                   <button type="button" className="btn primary" disabled={listing || !pairs || !!problem} onClick={() => setConfirm(true)}>
                     List {pairs} pair{pairs === 1 ? '' : 's'}{platformsLabel ? ` on ${platformsLabel}` : ''}
                   </button>
@@ -722,7 +785,7 @@ function ListNew({ onSignOut, onListed }) {
 
       {confirm && (
         <Modal type="warn" title={`List ${pairs} pair${pairs === 1 ? '' : 's'}${platformsLabel ? ` on ${platformsLabel}` : ''}?`}
-          message={`${activate ? 'They go LIVE straight away — buyers can purchase them.' : 'They are created switched OFF — nobody can buy them until you switch them on.'} ${pairs} pair${pairs === 1 ? ' is' : 's are'} added to pre-sell stock${perPlatform ? ` — ${perPlatform}` : ''}. Both platforms share that one stock: when a pair sells on either, one listing comes down on the other.${inTransit ? ' 🚚 In transit: when the warehouse receives them, the unsold listings are deleted automatically.' : ''}`}
+          message={`${activate ? 'They go LIVE straight away — buyers can purchase them.' : 'They are created switched OFF — nobody can buy them until you switch them on.'} ${pairs} pair${pairs === 1 ? ' is' : 's are'} added to pre-sell stock${perPlatform ? ` — ${perPlatform}` : ''}. Both platforms share that one stock: when a pair sells on either, one listing comes down on the other.${inTransit ? ' 🚚 In transit: the listings stay up when the pairs are received. One comes down each time the team lists an arrived pair on that platform.' : ''}`}
           onClose={() => !listing && setConfirm(false)}>
           <button type="button" className="btn ghost" onClick={() => setConfirm(false)} disabled={listing}>Cancel</button>
           <button type="button" className="btn primary" onClick={listAll} disabled={listing}>{listing ? (progress || 'Listing…') : activate ? 'List live' : 'Create switched off'}</button>
@@ -836,6 +899,10 @@ function StockTab({ onSignOut }) {
   const noCost = (rows || []).filter((s) => s.unit_cost == null).length;
   const tick = (id) => setTicked((t) => { const n = new Set(t); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const tickedRows = (rows || []).filter((r) => ticked.has(r.id));
+  const shortOf = (s) => ['alias', 'stockx'].some((p) => listableOn(s, p) > s[`${p}_live`] + s[`${p}_other`]);
+  useGuideFacts('stock', { loaded: rows != null, error: !!error, rows: rows?.length || 0, q: !!q.trim(), dates: !!(from || to),
+    ticked: tickedRows.length, short: (rows || []).filter(shortOf).length, noCost, capped: (rows?.length || 0) >= 2000,
+    dialog: !!(qtyFor || listFor || fill || detailsFor || restoreFor || boxesFor || unknownFor) });
   return (
     <>
       <div className="card ap-stockbar">
@@ -844,7 +911,7 @@ function StockTab({ onSignOut }) {
           title="Create the listings a platform is short of — every size shown, one size at a time">＋ Fill missing listings</button>
         <ReportBar kind="stock" from={from} to={to} setFrom={setFrom} setTo={setTo} onSignOut={onSignOut} filtersList />
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="pl-error">{error}</div>}
       <div className="card">
         {tickedRows.length > 0 && (
           <div className="ap-tickbar">
@@ -854,8 +921,8 @@ function StockTab({ onSignOut }) {
             <button type="button" className="linklike xs" onClick={() => setTicked(new Set())}>clear</button>
           </div>
         )}
-        {noCost > 0 && <p className="muted sm">{noCost} size{noCost === 1 ? ' has' : 's have'} <b>no cost</b> yet — tap <b>✎ Cost &amp; shipment</b> to add the shelf price and supplier preset.</p>}
-        {rows == null ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">{from || to ? 'Nothing listed in those dates.' : 'No pre-sell stock yet.'}</p> : (
+        {noCost > 0 && <p className="muted sm" data-guide="pl-no-cost">{noCost} size{noCost === 1 ? ' has' : 's have'} <b>no cost</b> yet — tap <b>✎ Cost &amp; shipment</b> to add the shelf price and supplier preset.</p>}
+        {rows == null ? <LoadState failed={!!error} onRetry={() => { setError(''); load(); }} /> : !rows.length ? <p className="muted" data-testid="pl-empty">{q.trim() ? `Nothing matches “${q.trim()}”${from || to ? ' in those dates' : ''}.` : from || to ? 'Nothing listed in those dates.' : 'No pre-sell stock yet.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table">
               <thead><tr>{!sup && <th aria-label="Tick" />}<th>Shoe</th><th>Size</th><th className="num">Pairs</th><th className="num">Sold</th><th className="num">Left</th><th className="num">Cost</th><th>Alias</th><th>StockX</th><th /></tr></thead>
@@ -940,7 +1007,7 @@ function StockTab({ onSignOut }) {
                           </td>
                         );
                       })}
-                      <td className="ap-row-actions">
+                      <td className="ap-row-actions" data-guide="pl-stock-actions">
                         {['alias', 'stockx'].some((p) => listableOn(s, p) > s[`${p}_live`] + s[`${p}_other`]) && (
                           <button type="button" className="btn sm" onClick={() => setRestoreFor(s.sku)} title="List every size of this shoe that's short, on both platforms, in one go">↺ Restore</button>
                         )}
@@ -1812,10 +1879,13 @@ function ListingsTab({ onSignOut }) {
   const [openGroups, setOpenGroups] = useState(() => new Set());
   const [pricesFor, setPricesFor] = useState(null);   // a size card → bulk price edit
   const toggleGroup = (id) => setOpenGroups((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  useGuideFacts('listings', { loaded: rows != null, error: !!error, rows: groups.length, q: !!q.trim(), view,
+    capped: !q.trim() && (rows?.length || 0) >= 1000, rechecking: !!recheck?.running, problems: (rows || []).filter((l) => l.last_error).length,
+    dialog: !!(editing || pricesFor || deleting) });
   return (
     <>
       <div className="card">
-        <div className="oo-toolbar">
+        <div className="oo-toolbar" data-guide="pl-listings-bar">
           <Seg label="Platform" value={platform} onChange={setPlatform} options={[['', 'Both'], ['alias', 'Alias'], ['stockx', 'StockX']]} />
           <Seg label="Show" value={view} onChange={setView} options={[['all', 'Open', counts.all], ['live', 'Live', counts.live], ['off', 'Not live', counts.off], ['pending', 'Pending', counts.pending], ['sold', 'Sold', counts.sold], ['deleted', 'Deleted', counts.deleted]]} />
           <input type="search" className="oo-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="SKU, name or listing id…" aria-label="Search listings" />
@@ -1829,9 +1899,9 @@ function ListingsTab({ onSignOut }) {
           extra={{ view, platform, q: q.trim() }}
           scope={[platform ? PLAT[platform] : 'Alias + StockX', { all: 'open', live: 'live', off: 'not live', pending: 'pending', sold: 'sold', deleted: 'deleted' }[view] || view, q.trim() ? `search: ${q.trim()}` : ''].filter(Boolean).join(' · ')} />
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="pl-error">{error}</div>}
       <div className="card">
-        {rows == null ? <p className="muted">Loading…</p> : !groups.length ? <p className="muted">{q ? `Nothing matches “${q}”.` : 'Nothing here.'}</p> : (
+        {rows == null ? <LoadState failed={!!error} onRetry={() => { setError(''); load(); }} /> : !groups.length ? <p className="muted" data-testid="pl-empty">{q ? `Nothing matches “${q}”.` : 'Nothing here.'}</p> : (
           <div className="ap-groups">
             {groups.map((g) => {
               const isOpen = openGroups.has(g.stock_id);
@@ -2137,10 +2207,12 @@ function SalesTab({ onSignOut }) {
     return t;
   }, [rows]);
   useLive(['presell_sales'], load, { mount: false });
+  useGuideFacts('sales', { loaded: rows != null, error: !!error, rows: rows?.length || 0, filters: !!(from || to || skuQ),
+    capped: !(from || to || skuQ) && (rows?.length || 0) >= 300, noCost: tot.noCost });
   return (
     <>
       {cfg && (
-        <div className="card">
+        <div className="card" data-guide="pl-sales-alerts">
           {!cfg.groupSet && <p className="error sm">The pre-sell Telegram group isn’t set yet (TELEGRAM_PRESELL_CHAT_ID) — sales are recorded here but not posted.</p>}
           <label className="ap-activate">
             <input type="checkbox" checked={!!cfg.allSalesSince} disabled={!cfg.canEdit || saving} onChange={(e) => toggleAll(e.target.checked)} />
@@ -2173,9 +2245,9 @@ function SalesTab({ onSignOut }) {
         )}
         {tot.fromPo > 0 && <p className="muted xs">{tot.fromPo} sale{tot.fromPo === 1 ? '' : 's'} costed from the shelf price on the purchase order (none was typed on the pre-sell row).</p>}
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="pl-error">{error}</div>}
       <div className="card">
-        {rows == null ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">{from || to || skuQ ? 'No sales match those filters.' : sup ? 'No sales yet — they appear here within a minute of selling.' : 'No pre-sell sales yet — they appear here (and in the Telegram group) within a minute of selling.'}</p> : (
+        {rows == null ? <LoadState failed={!!error} onRetry={() => { setError(''); load(); }} /> : !rows.length ? <p className="muted" data-testid="pl-empty">{from || to || skuQ ? 'No sales match those filters.' : sup ? 'No sales yet — they appear here within a minute of selling.' : 'No pre-sell sales yet — they appear here (and in the Telegram group) within a minute of selling.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table">
               <thead><tr><th>Sold</th><th>Shoe</th><th>Size</th><th>Platform</th><th className="num">Price</th><th className="num">Payout</th><th className="num">Cost</th><th className="num">Net</th><th>Order</th>{!sup && <th>Telegram</th>}</tr></thead>
@@ -2339,6 +2411,9 @@ function HistoryTab({ onSignOut }) {
   const shown = useMemo(() => (rows && by ? rows.filter((r) => r.by === by) : rows), [rows, by]);
   const tot = useMemo(() => ({ runs: shown?.length || 0, pairs: (shown || []).reduce((n, r) => n + r.pairs, 0) }), [shown]);
   const scope = [skuQ && `SKU contains: ${skuQ}`, by && `By: ${by}`].filter(Boolean).join('  |  ');
+  const missing = useMemo(() => (shown || []).filter((r) => r.source === 'entry'
+    && r.shoes.some((s) => shoeFailures(s.sizes).some((f) => f.sizes.some((z) => z.now?.short > 0)))).length, [shown]);
+  useGuideFacts('history', { loaded: rows != null, error: !!error, rows: shown?.length || 0, filters: !!(from || to || skuQ || by), missing });
   return (
     <>
       <div className="card">
@@ -2358,10 +2433,10 @@ function HistoryTab({ onSignOut }) {
           </div>
         )}
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="pl-error">{error}</div>}
       <div className="card">
-        {shown == null ? <p className="muted">Loading…</p> : !shown.length
-          ? <p className="muted">{from || to || skuQ || by ? 'Nothing entered matches those filters.' : 'Nothing entered yet — every List new (and every Pairs… raise on Stock) shows up here.'}</p>
+        {shown == null ? <LoadState failed={!!error} onRetry={() => { setError(''); load(); }} /> : !shown.length
+          ? <p className="muted" data-testid="pl-empty">{from || to || skuQ || by ? 'Nothing entered matches those filters.' : 'Nothing entered yet — every List new (and every Pairs… raise on Stock) shows up here.'}</p>
           : (
             <ul className="ap-hist">
               {shown.map((r) => (
@@ -2525,6 +2600,8 @@ function FulfillTab({ onSignOut }) {
     finally { setBusy(''); }
   }
   const c = d?.counts || {};
+  useGuideFacts('fulfill', { loaded: d != null, error: !!error, rows: shown?.length || 0, view, filters: !!(only || step || q.trim() || plat),
+    late: view === 'to_ship' ? tot.overdue : 0, ticked: pickedN });
   return (
     <>
       <div className="card">
@@ -2593,13 +2670,13 @@ function FulfillTab({ onSignOut }) {
                 {PROGRESS[k]} <b>{n}</b>
               </button>
             ))}
-            <span className="muted xs">Our own notes — nothing is sent to StockX or Alias. Downloading a labels PDF marks its orders printed.</span>
+            <span className="muted xs">“Mark printed” and “Mark packed” are our own notes — they send nothing to StockX or Alias. Downloading a labels PDF marks its orders printed here, and a StockX labels PDF also makes StockX show those orders as Packed.</span>
           </div>
         )}
       </div>
-      {error && <div className="error mt">{error}</div>}
-      {shown == null ? <div className="card"><p className="muted">Loading…</p></div>
-        : !shown.length ? <div className="card"><p className="muted">{view === 'to_ship' ? (only || step || q || plat ? 'Nothing matches.' : 'Nothing to ship — every pre-sell order has gone. 🎉') : 'None.'}</p></div>
+      {error && <div className="error mt" data-testid="pl-error">{error}</div>}
+      {shown == null ? <div className="card"><LoadState failed={!!error} onRetry={() => { setError(''); load(); }} /></div>
+        : !shown.length ? <div className="card"><p className="muted" data-testid="pl-empty">{view === 'to_ship' ? (only || step || q || plat ? 'Nothing matches.' : 'Nothing to ship — every pre-sell order has gone. 🎉') : 'None.'}</p></div>
           : groups.map((g) => (
             <div className="card ff-group" key={g.key}>
               <div className="ff-ghead">
@@ -2701,7 +2778,8 @@ function CompeteTab({ onSignOut }) {
     catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setBusy(false); }
   }
-  if (!d) return <div className="card">{error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>}</div>;
+  useGuideFacts('compete', { loaded: d != null, error: !!error, rows: d?.shoes?.length || 0, master: !!d?.master, lock: !!d?.lock, here: !!d?.here });
+  if (!d) return <div className="card">{error && <div className="error" data-testid="pl-error">{error}</div>}<LoadState failed={!!error} onRetry={() => { setError(''); load(); }} what="page" /></div>;
   const toggle = (sku) => setOpen((o) => { const n = new Set(o); if (n.has(sku)) n.delete(sku); else n.add(sku); return n; });
   const competing = d.shoes.reduce((n, s) => n + s.sizes.filter((z) => z.mode).length, 0);
   return (
@@ -2732,16 +2810,16 @@ function CompeteTab({ onSignOut }) {
           </label>
           <Seg label="Default mode" value={d.all.mode} onChange={(m) => set({ action: 'all', on: d.all.on, mode: m })} options={Object.entries(COMP_MODES)} />
         </div>
-        <div className="oo-actions">
+        <div className="oo-actions" data-guide="pl-comp-run">
           <button type="button" className="btn sm" disabled={busy || !(d.master || d.lock) || d.running || !d.here} onClick={() => set({ action: 'run' })}
             title={d.here ? 'Check every competing size now' : 'Only the live server moves prices'}>▶ Run now</button>
           {!d.here && <span className="muted xs">This server doesn’t move prices — only the live one does (PRESELL_WATCH).</span>}
         </div>
-        {error && <div className="error mt">{error}</div>}
+        {error && <div className="error mt" data-testid="pl-error">{error}</div>}
       </div>
 
       <div className="card">
-        {!d.shoes.length ? <p className="muted">Nothing listed yet.</p> : (
+        {!d.shoes.length ? <p className="muted" data-testid="pl-empty">Nothing listed yet.</p> : (
           <div className="ap-groups">
             {d.shoes.map((sh) => {
               const own = sh.setting;

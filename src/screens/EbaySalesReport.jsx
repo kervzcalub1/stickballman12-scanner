@@ -29,22 +29,26 @@ export function periodFor(preset, today, month, custom) {
   return [`${today.slice(0, 4)}-01-01`, today];
 }
 
-export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
+export function EbaySalesReport({ isAdmin, onSignOut, onConnect, onGuide }) {
   const today = estToday();
   const [preset, setPreset] = useState('ytd');
   const [month, setMonth] = useState(today.slice(0, 7));
   const [custom, setCustom] = useState({ from: `${today.slice(0, 4)}-01-01`, to: today });
-  const [data, setData] = useState(null);
+  const [raw, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [from, to] = periodFor(preset, today, month, custom);
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(from || '') && /^\d{4}-\d{2}-\d{2}$/.test(to || '') && from <= to;
+  // ONLY THE NUMBERS OF THE PERIOD THAT IS PICKED ARE SHOWN (page-guide QA, 2026-12-28 EST). The last
+  // answer used to stay on the screen under a new period while that one loaded, or after it failed
+  // - and the three CSVs were then named for the new period with the old period's rows in them.
+  const data = raw && raw.from === from && raw.to === to ? raw : null;
 
   async function load() {
-    if (!valid) return;
+    if (!valid) { setErr(''); return; }
     setLoading(true); setErr('');
-    try { setData(await api.ebaySalesReport(from, to)); }
+    try { setData({ ...(await api.ebaySalesReport(from, to)), from, to }); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
     finally { setLoading(false); }
   }
@@ -73,10 +77,15 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
   const name = `eBay ${from} to ${to}`;
   const es = data?.ebaySummary;
 
-  if (!isAdmin) return <div className="card"><p className="muted">The sales report is for admins.</p></div>;
+  // What the "?" guide of the eBay page needs to know about this tab (docs/context/page-guide.md).
+  const guideFacts = JSON.stringify({ tab: 'sales', admin: !!isAdmin, valid, error: !!err, loading: loading && !data, hasData: !!data, backfilling: syncing,
+    canFinances: !data || !!data.canFinances, gap: !!gap, moneyError: !!data?.coverage?.financeError, empty: !!data && !data.transactions.length });
+  useEffect(() => { onGuide?.(JSON.parse(guideFacts)); }, [guideFacts]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!isAdmin) return <div className="card" data-testid="ebs-admin-only"><p className="muted">The sales report is for admins.</p></div>;
   return (
     <>
-      <div className="card">
+      <div className="card" data-guide="ebs-period-card">
         <h3 className="er-step-title">Sales report</h3>
         <div className="ebs-period">
           <select className="input" value={preset} onChange={(e) => setPreset(e.target.value)} aria-label="Period">
@@ -96,12 +105,12 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
           )}
           <span className="muted sm">{valid ? `${from} → ${to} (EST)` : 'Pick a from and to date.'}</span>
         </div>
-        {err && <div className="error mt">{err}</div>}
+        {err && <div className="error mt" data-testid="ebs-error">{err}{!data && valid && !loading && <> <button type="button" className="btn sm" onClick={load}>↻ Try again</button></>}</div>}
         {data && !data.canFinances && (
-          <p className="sm mt"><b>Sales & fees need one more eBay permission.</b> {isAdmin && <button type="button" className="btn sm primary" onClick={onConnect}>Connect eBay again</button>}</p>
+          <p className="sm mt" data-testid="ebs-permission"><b>Sales & fees need one more eBay permission.</b> {isAdmin && <button type="button" className="btn sm primary" onClick={onConnect}>Connect eBay again</button>}</p>
         )}
         {data && gap && (
-          <div className="notice mt">
+          <div className="notice mt" data-testid="ebs-gap">
             {covered ? <>Orders and money are loaded from <b>{covered}</b> on — this period starts earlier.</> : <>Nothing is loaded from eBay yet.</>}
             {' '}<button type="button" className="btn sm" disabled={syncing} onClick={backfill}>{syncing ? 'Loading from eBay…' : `Load from ${from}`}</button>
           </div>
@@ -110,10 +119,10 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
         {data?.coverage?.lastSync && <p className="muted xs mt">Data as of {when(data.coverage.lastSync)}.</p>}
       </div>
 
-      {loading && !data && <p className="muted">Loading…</p>}
+      {loading && !data && <p className="muted" data-testid="ebs-loading">Loading…</p>}
       {sum && (
         <>
-          <div className="card">
+          <div className="card" data-guide="ebs-totals">
             <div className="er-stats">
               <div className="er-stat"><b>{fmt(sum.sales)}</b><span>orders sold</span></div>
               <div className="er-stat"><b>{fmt(items)}</b><span>pairs</span></div>
@@ -124,7 +133,7 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
               <div className="er-stat ok"><b>{usd(sum.net)}</b><span>net to you</span></div>
             </div>
             <p className="muted xs">From eBay’s money records (Finances API), by the date eBay booked each one. Sales tax eBay collects and remits is never counted as yours. Payouts to the bank aren’t income, so they’re left out.</p>
-            <div className="er-actions">
+            <div className="er-actions" data-guide="ebs-csv">
               <button type="button" className="btn primary" disabled={!data.orders.length} onClick={() => downloadCSV(`${name} - sales by order.csv`, salesCsv(data.orders, saleByOrder))}>⬇ Sales by order (CSV)</button>
               <button type="button" className="btn" disabled={!data.transactions.length} onClick={() => downloadCSV(`${name} - statement.csv`, transactionsCsv(data.transactions))}>⬇ Statement — every transaction (CSV)</button>
               <button type="button" className="btn" disabled={!data.transactions.length} onClick={() => downloadCSV(`${name} - monthly summary.csv`, summaryCsv(sum))}>⬇ Monthly summary (CSV)</button>
@@ -132,7 +141,7 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
           </div>
 
           {Object.keys(sum.months).length > 0 && (
-            <div className="card">
+            <div className="card" data-guide="ebs-months">
               <h4 className="er-step-title">By month</h4>
               <div className="ap-tablewrap">
                 <table className="table ebl-table">
@@ -148,7 +157,7 @@ export function EbaySalesReport({ isAdmin, onSignOut, onConnect }) {
             </div>
           )}
 
-          <div className="card">
+          <div className="card" data-guide="ebs-types">
             <h4 className="er-step-title">By type</h4>
             <div className="ap-tablewrap">
               <table className="table ebl-table">

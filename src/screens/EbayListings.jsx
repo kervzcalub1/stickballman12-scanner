@@ -2,7 +2,7 @@
 // the listings hub (docs/listings-hub-plan.md): connect the account once, pull, look. The
 // writes live in their own tabs: Reprice (EbayApiReprice.jsx), Coupons (EbayCoupons.jsx)
 // and ending listings that are no longer in Shopify.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar, Modal } from '../components/common.jsx';
 import { api } from '../api.js';
 import { hasPriv } from '../lib/constants.js';
@@ -14,10 +14,17 @@ import { EbayCoupons } from './EbayCoupons.jsx';
 import { EbayOrders } from './EbayOrders.jsx';
 import { EbaySalesReport } from './EbaySalesReport.jsx';
 import { EbaySync } from './EbaySync.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { ebayHelpFor, ebayHelpKey, ebayTourFor } from '../lib/help/ebay.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—');
 const SHOW = 100;   // listings shown before "Show all"
+// A tab tells the shell what its "?" needs as a few plain facts; the same facts are not set twice.
+function useGuideFacts(onGuide, facts) {
+  const json = JSON.stringify(facts);
+  useEffect(() => { onGuide?.(JSON.parse(json)); }, [json]); // eslint-disable-line react-hooks/exhaustive-deps
+}
 
 // One listing (the eBay item) with its sizes under it. Price shown as a range when sizes
 // differ; quantities summed.
@@ -69,7 +76,11 @@ export function EbayListings({ user, onHome, onSignOut }) {
   const [rows, setRows] = useState(null);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [loadErr, setLoadErr] = useState('');   // the page's own read failed (kept apart from a refused button)
   const [notice, setNotice] = useState('');
+  // What the open tab says about itself, for the "?" guide: { tab, ...facts }.
+  const [facts, setFacts] = useState({});
+  const onGuide = useCallback((f) => setFacts((cur) => (JSON.stringify(cur) === JSON.stringify(f) ? cur : f)), []);
   const [q, setQ] = useQueryParam('q', '');
   const [view, setView] = useQueryParam('view', 'all');   // all | out | nostyle
   const [tab, setTab] = useQueryParam('tab', 'all');      // all | orders | sales | reprice | coupons | orphans | ended
@@ -78,8 +89,8 @@ export function EbayListings({ user, onHome, onSignOut }) {
   async function load() {
     try {
       const [s, l] = await Promise.all([api.ebayStatus(), api.ebayListings()]);
-      setSt(s); setRows(l.rows || []);
-    } catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
+      setSt(s); setRows(l.rows || []); setLoadErr('');
+    } catch (e) { if (e.unauthorized) onSignOut(); else setLoadErr(e.message || 'No answer from the server.'); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['ebay_listings', 'app_settings'], load, { mount: false });
@@ -132,18 +143,35 @@ export function EbayListings({ user, onHome, onSignOut }) {
   const toggle = (id) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const pullState = st?.pull;
-  const running = pullState?.state === 'running';
+  // `alive` is the SERVER's word, by its own clock and its one rule (src/lib/ebayPull.js): a pull
+  // whose process died stops being "running" there, so the button is not held off for it.
+  const running = pullState?.state === 'running' && pullState.alive !== false;
+  const pullDied = pullState?.state === 'running' && pullState.alive === false;
+  // The last "End on eBay" run. Kept HERE, not in the tab: the result is still readable after
+  // the person left the tab (which stops the run) and came back.
+  const [endRun, setEndRun] = useState(null);
+  // The "?" guide: one reader kind per set of buttons (docs/context/page-guide.md).
+  const reader = isAdmin ? 'admin' : canConnect ? 'connect' : 'ph';
+  // Reprice and Sync mount their own "?" inside the tab, so the shell's is not drawn with them.
+  const ownGuide = (tab === 'reprice' && !!rows && rows.length > 0) || (tab === 'sync' && !!st?.connected);
+  const tabFacts = facts.tab === tab ? facts : {};
 
   return (
     <div className="app ebay-page">
       <TopBar title="eBay" onHome={onHome} onSignOut={onSignOut} />
-      {err && <div className="error mt">{err}</div>}
-      {notice && <div className="notice mt">{notice}</div>}
+      {loadErr && (
+        <div className="error mt" data-testid="ebay-load-failed">
+          {st ? 'The page could not be read again, so what is shown may be old' : 'The eBay page was not loaded'}: {loadErr}{' '}
+          <button type="button" className="btn sm" onClick={load}>↻ Try again</button>
+        </div>
+      )}
+      {err && <div className="error mt" data-testid="ebay-error">{err}</div>}
+      {notice && <div className="notice mt" data-testid="ebay-notice">{notice}</div>}
 
-      <div className="card">
+      <div className="card" data-guide="ebay-account">
         <h3 className="er-step-title">eBay account</h3>
-        <p className="muted sm">Pulls what’s live on eBay — photos, sizes, Custom labels, prices and quantities — and checks each Custom label against Shopify. From here you can reprice sizes (market + markup), make coupon codes, and end listings that are no longer in Shopify. Quantities are never changed here (DPL, Shopify → eBay, still does that).</p>
-        {!st ? <p className="muted">Loading…</p> : !st.configured ? (
+        <p className="muted sm">Pulls what’s live on eBay — photos, sizes, Custom labels, prices and quantities — and checks each Custom label against Shopify. From here you can reprice sizes (market + markup), make coupon codes, and end listings that are no longer in Shopify. A pull only reads: it changes nothing on eBay. The Sync tab’s Stock part sends Shopify quantities to eBay when it is set to “Live”; set to “Test”, it still sends them for the listings this sync created. Its kill switch stops new sync writes.</p>
+        {!st ? (loadErr ? null : <p className="muted" data-testid="ebay-loading">Loading…</p>) : !st.configured ? (
           <p className="sm">eBay isn’t set up on this server yet{canConnect && st.missing?.length ? <> — missing <b>{st.missing.join(', ')}</b> on Railway</> : ''}.</p>
         ) : st.connected ? (
           <div className="ebl-account">
@@ -161,14 +189,15 @@ export function EbayListings({ user, onHome, onSignOut }) {
       </div>
 
       {st?.connected && (
-        <div className="card">
+        <div className="card" data-guide="ebay-pull">
           <div className="ebl-pullbar">
             <button type="button" className="btn primary" disabled={!!busy || running} onClick={pull}>
               {running ? (pullState.page === 'shopify' ? 'Checking against Shopify…' : `Pulling… page ${pullState.page || 0}${pullState.pages ? ` of ${pullState.pages}` : ''}`) : busy === 'pull' ? 'Starting…' : '↻ Pull listings from eBay'}</button>
             {pullState?.state === 'done' && (
-              <span className="muted sm">Last pulled {when(pullState.finishedAt)}{pullState.by ? ` by ${pullState.by}` : ''} — {fmt(pullState.listings)} listings, {fmt(pullState.rows)} sizes{pullState.removed ? `, ${fmt(pullState.removed)} ended since the pull before` : ''}.{pullState.orphans != null ? ` Shopify check: ${fmt(pullState.orphans)} size${pullState.orphans === 1 ? '' : 's'} not in Shopify.` : pullState.shopifyError ? ` Shopify check skipped: ${pullState.shopifyError}` : ''} The server pulls again by itself every 30 min.</span>
+              <span className="muted sm">Last pulled {when(pullState.finishedAt)}{pullState.by ? ` by ${pullState.by}` : ''} — {fmt(pullState.listings)} listings, {fmt(pullState.rows)} sizes{pullState.removed ? `, ${fmt(pullState.removed)} ended since the pull before` : ''}.{pullState.orphans != null ? ` Shopify check: ${fmt(pullState.orphans)} size${pullState.orphans === 1 ? '' : 's'} not in Shopify.` : pullState.shopifyError ? ` Shopify check skipped: ${pullState.shopifyError}` : ' Shopify check: not done.'} The server pulls again by itself every 30 min.</span>
             )}
-            {pullState?.state === 'failed' && <span className="error xs">Last pull failed {when(pullState.finishedAt)}: {pullState.error}</span>}
+            {pullDied && <span className="error xs" data-testid="ebay-pull-died">The last pull stopped without finishing. Press “↻ Pull listings from eBay” to pull again.</span>}
+            {pullState?.state === 'failed' && <span className="error xs" data-testid="ebay-pull-failed">Last pull failed {when(pullState.finishedAt)}: {pullState.error}</span>}
           </div>
           {pullState?.state === 'done' && pullState.inventoryItems == null && pullState.inventoryError && (
             <p className="muted xs">Listing model: couldn’t tell — eBay answered {pullState.inventoryError}.</p>
@@ -184,7 +213,7 @@ export function EbayListings({ user, onHome, onSignOut }) {
       )}
 
       {st?.connected && rows && (
-        <div className="ebl-tabs seg">
+        <div className="ebl-tabs seg" data-guide="ebay-tabs">
           <button type="button" className={`seg-btn${tab === 'all' ? ' on' : ''}`} onClick={() => setTab('all')}>All listings <span className="seg-n">{fmt(listings.length)}</span></button>
           <button type="button" className={`seg-btn${tab === 'orders' ? ' on' : ''}`} onClick={() => setTab('orders')}>Orders</button>
           {isAdmin && <button type="button" className={`seg-btn${tab === 'sales' ? ' on' : ''}`} onClick={() => setTab('sales')}>Sales report</button>}
@@ -196,15 +225,16 @@ export function EbayListings({ user, onHome, onSignOut }) {
         </div>
       )}
       {tab === 'orphans' && rows && <OrphansTab orphans={orphanListings} checked={rows.some((r) => r.in_shopify != null)} isAdmin={canConnect}
-        onSignOut={onSignOut} onEnded={load} onConnect={connect} />}
+        onSignOut={onSignOut} onEnded={load} onConnect={connect} onGuide={onGuide} run={endRun} setRun={setEndRun} />}
       {tab === 'sync' && st?.connected && <EbaySync user={user} onTab={setTab} onSignOut={onSignOut} />}
-      {tab === 'ended' && <EndedTab onSignOut={onSignOut} />}
-      {tab === 'orders' && st?.connected && <EbayOrders isAdmin={canConnect} onSignOut={onSignOut} onConnect={connect} />}
-      {tab === 'sales' && st?.connected && <EbaySalesReport isAdmin={isAdmin} onSignOut={onSignOut} onConnect={connect} />}
+      {tab === 'ended' && <EndedTab onSignOut={onSignOut} onGuide={onGuide} />}
+      {tab === 'orders' && st?.connected && <EbayOrders isAdmin={canConnect} onSignOut={onSignOut} onConnect={connect} onGuide={onGuide} />}
+      {tab === 'sales' && st?.connected && <EbaySalesReport isAdmin={isAdmin} onSignOut={onSignOut} onConnect={connect} onGuide={onGuide} />}
       {tab === 'reprice' && rows && rows.length > 0 && <EbayApiReprice listings={listings} isAdmin={canConnect} onSignOut={onSignOut} onConnect={connect} onChanged={load} />}
-      {tab === 'coupons' && rows && rows.length > 0 && <EbayCoupons listings={listings} isAdmin={canConnect} onSignOut={onSignOut} onConnect={connect} />}
+      {/* Not connected: no coupon can be read or made, so the tab is not drawn (it used to say a permission was missing). */}
+      {tab === 'coupons' && st?.connected && rows && rows.length > 0 && <EbayCoupons listings={listings} isAdmin={canConnect} onSignOut={onSignOut} onConnect={connect} onGuide={onGuide} />}
       {tab === 'all' && rows && rows.length > 0 && (
-        <div className="card">
+        <div className="card" data-guide="ebay-listings">
           <div className="ebl-filters">
             <input type="search" className="input" value={q} onChange={(e) => { setQ(e.target.value); setMore(false); }}
               placeholder="Search title, style, Custom label (SKU), item #, size…" aria-label="Search eBay listings" />
@@ -262,11 +292,18 @@ export function EbayListings({ user, onHome, onSignOut }) {
               </tbody>
             </table>
           </div>
-          {!more && shown.length > SHOW && <button type="button" className="btn ghost sm mt" onClick={() => setMore(true)}>Show all {fmt(shown.length)}</button>}
-          {!shown.length && <p className="muted">Nothing matches.</p>}
+          {!more && shown.length > SHOW && <button type="button" className="btn ghost sm mt" data-guide="ebay-show-all" onClick={() => setMore(true)}>Show all {fmt(shown.length)}</button>}
+          {!shown.length && <p className="muted" data-testid="ebay-none-match">Nothing matches.</p>}
         </div>
       )}
-      {rows && !rows.length && st?.connected && pullState?.state !== 'running' && <p className="muted mt">No listings yet — press Pull listings from eBay.</p>}
+      {rows && !rows.length && st?.connected && !running && <p className="muted mt" data-testid="ebay-no-listings">No listings yet — press Pull listings from eBay.</p>}
+      {/* The "?" guide (docs/context/page-guide.md). One help object per reader kind. */}
+      {!ownGuide && (
+        <PageGuide name="eBay" help={ebayHelpFor(reader)} tour={ebayTourFor(reader)} fallback="listings" closeSignal={tabFacts.dialog ? 1 : 0}
+          helpKey={ebayHelpKey({ reader, loaded: !!st, loadError: !!loadErr, configured: !!st?.configured, connected: !!st?.connected, error: !!err,
+            tab, rows: rows ? rows.length : 0, running, pullFailed: pullState?.state === 'failed', shown: shown.length,
+            narrowed: !!q.trim() || view !== 'all', t: tabFacts })} />
+      )}
     </div>
   );
 }
@@ -275,11 +312,16 @@ export function EbayListings({ user, onHome, onSignOut }) {
 // Listings whose every size's Custom label is gone from Shopify (checked on each pull). A
 // sale there deducts nothing anywhere, so they're ended here — one at a time, each re-checked
 // in Shopify live by the server first (api/ebay/end.js). Phone-first cards.
-function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect }) {
+function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect, onGuide, run, setRun }) {
   const [sel, setSel] = useState(() => new Set());
   const [confirm, setConfirm] = useState(false);
-  const [run, setRun] = useState(null);   // { done, total, ended, skipped:[], failed:[], running, reconnect }
+  // `run` lives in the shell: { done, total, ended, skipped:[], failed:[], running, reconnect, left }
   const stop = useRef(false);
+  // LEAVING THE TAB STOPS THE RUN (2026-12-28 EST): no further End request is started once this
+  // tab is off the screen; the one in flight finishes. The run used to go on ending live
+  // listings with nobody watching and its result line lost.
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const sorted = useMemo(() => [...orphans].sort((a, b) => b.available - a.available || String(a.title).localeCompare(String(b.title))), [orphans]);
   const units = (list) => list.reduce((n, g) => n + g.available, 0);
   const picked = sorted.filter((g) => sel.has(g.item_id));
@@ -290,7 +332,7 @@ function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect }
     const st = { done: 0, total: picked.length, ended: 0, skipped: [], failed: [], running: true, reconnect: false };
     setRun({ ...st });
     for (const g of picked) {
-      if (stop.current) break;
+      if (stop.current || gone.current) break;
       try {
         const r = await api.ebayEnd([g.item_id]);
         const x = (r.results || [])[0] || {};
@@ -305,13 +347,15 @@ function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect }
       st.done++;
       setRun({ ...st });
     }
-    setRun({ ...st, running: false });
+    setRun({ ...st, running: false, left: gone.current && st.done < st.total });
     setSel(new Set());
     onEnded();
   }
-  if (!checked) return <div className="card"><p className="sm">Not checked against Shopify yet — press <b>Pull listings from eBay</b>; every pull now checks each Custom label against Shopify.</p></div>;
+  useGuideFacts(onGuide, { tab: 'orphans', checked, n: sorted.length, picked: picked.length, running: !!run?.running, done: !!run && !run.running,
+    bad: !!run && (run.failed.length > 0 || run.reconnect), dialog: confirm });
+  if (!checked) return <div className="card" data-testid="ebay-orphans-unchecked"><p className="sm">Not checked against Shopify yet — press <b>Pull listings from eBay</b>; every pull now checks each Custom label against Shopify.</p></div>;
   return (
-    <div className="card">
+    <div className="card" data-guide="ebay-orphans">
       <p className="sm">These eBay listings’ Custom labels (SKUs) are <b>no longer in Shopify</b>, so a sale on eBay deducts nothing — <b>{fmt(units(sorted))} pairs</b> are still offered across {fmt(sorted.length)} listings. Ending one ends every size of it on eBay. Each is re-checked in Shopify right before it’s ended.</p>
       {sorted.length > 0 && (
         <div className="ebl-endbar">
@@ -323,13 +367,14 @@ function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect }
         </div>
       )}
       {run && !run.running && (
-        <div className={run.failed.length || run.reconnect ? 'error mt' : 'notice mt'}>
+        <div className={run.failed.length || run.reconnect ? 'error mt' : 'notice mt'} data-testid="ebay-end-result">
+          {run.left && <b data-testid="ebay-end-left">The run stopped when you left this tab: {run.ended} ended, {run.total - run.done} not sent. </b>}
           Ended {run.ended} of {run.total}{run.skipped.length ? ` · ${run.skipped.length} skipped` : ''}{run.failed.length ? ` · ${run.failed.length} failed` : ''}.
           {run.reconnect && <> eBay refused to end listings with the current approval — {isAdmin ? <button type="button" className="btn sm" onClick={onConnect}>Connect eBay again</button> : 'an admin presses Connect eBay again'} (it now asks for permission to end listings), then retry.</>}
           {[...run.skipped, ...run.failed].slice(0, 8).map((m) => <div key={m} className="xs">{m}</div>)}
         </div>
       )}
-      {!sorted.length ? <p className="muted mt">Nothing to end — every eBay listing’s SKU is in Shopify.</p> : (
+      {!sorted.length ? <p className="muted mt" data-testid="ebay-orphans-none">Nothing to end — every eBay listing’s SKU is in Shopify.</p> : (
         <div className="ebl-orphans">
           {sorted.map((g) => {
             const verdicts = [...new Set(g.sizes.map((s) => s.shopify_verdict))];
@@ -364,12 +409,20 @@ function OrphansTab({ orphans, checked, isAdmin, onSignOut, onEnded, onConnect }
   );
 }
 
-function EndedTab({ onSignOut }) {
+function EndedTab({ onSignOut, onGuide }) {
   const [ends, setEnds] = useState(null);
-  useEffect(() => { api.ebayEnds().then((r) => setEnds(r.ends || [])).catch((e) => { if (e.unauthorized) onSignOut(); else setEnds([]); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [err, setErr] = useState('');
+  // A read that fails says so: it used to show "Nothing ended from here yet", which was not known.
+  const load = () => { setErr(''); api.ebayEnds().then((r) => setEnds(r.ends || [])).catch((e) => { if (e.unauthorized) onSignOut(); else setErr(e.message || 'No answer from the server.'); }); };
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useGuideFacts(onGuide, { tab: 'ended', loaded: !!ends, error: !!err, n: ends ? ends.length : 0 });
+  if (err) return (
+    <div className="card"><div className="error" data-testid="ebay-ended-failed">The list of ended listings was not loaded: {err}{' '}
+      <button type="button" className="btn sm" onClick={load}>↻ Try again</button></div></div>
+  );
   return (
-    <div className="card">
-      {!ends ? <p className="muted">Loading…</p> : !ends.length ? <p className="muted">Nothing ended from here yet.</p> : (
+    <div className="card" data-guide="ebay-ended">
+      {!ends ? <p className="muted" data-testid="ebay-ended-loading">Loading…</p> : !ends.length ? <p className="muted" data-testid="ebay-ended-none">Nothing ended from here yet.</p> : (
         <div className="ebl-orphans">
           {ends.map((e) => (
             <div key={e.id} className="ebl-orphan ebl-ended">

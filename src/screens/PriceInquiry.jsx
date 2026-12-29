@@ -11,6 +11,8 @@ import { TopBar, ShoeThumb } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { markupSuffix } from '../lib/config.js';
 import { fmtPrice } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PRICE_INQUIRY_HELP, priceInquiryHelpKey, priceInquiryTour } from '../lib/help/priceInquiry.js';
 
 // $1,234.56 — or an em dash when the value is missing/zero (Alias reports "0"
 // for a size with no current listing/offer/sale). GI 0 is a genuine low-demand
@@ -144,9 +146,14 @@ export function PriceInquiry({ onHome, onSignOut }) {
   // the table reflects the switch (Consigned ↔ With You). Read-only, nothing saved.
   function changeBasis(next) {
     if (next === basis) return;
+    // A size still being fetched would land on the OLD basis under the new label, so the
+    // switch waits for it (the two buttons are off meanwhile).
+    if (loading.size > 0) return;
     setBasis(next);
     const pricedSizes = Object.keys(priced);
-    if (pricedSizes.length) fetchSizes(pricedSizes, next);
+    // The old basis's rows are taken off first: if the re-fetch fails, the table must not
+    // keep showing the other basis's prices under this one's name.
+    if (pricedSizes.length) { setPriced({}); fetchSizes(pricedSizes, next); }
   }
 
   const sizes = product?.sizes || [];
@@ -182,8 +189,8 @@ export function PriceInquiry({ onHome, onSignOut }) {
           </button>
         </form>
 
-        {error && <div className="error mt">{error}</div>}
-        {notConfigured && <div className="notice mt">Alias pricing isn’t configured on the server, so prices can’t be fetched.</div>}
+        {error && <div className="error mt" data-testid="pi-error">{error}</div>}
+        {notConfigured && <div className="notice mt" data-testid="pi-not-configured">Alias pricing isn’t configured on the server, so prices can’t be fetched.</div>}
 
         {product && (
           <div className="pi-product mt">
@@ -204,8 +211,8 @@ export function PriceInquiry({ onHome, onSignOut }) {
             <div className="pi-basis" role="group" aria-label="Pricing basis">
               <span className="pi-basis-label">Pricing basis</span>
               <div className="seg pi-basis-seg">
-                <button type="button" className={`seg-btn ${basis === 'consigned' ? 'on' : ''}`} aria-pressed={basis === 'consigned'} onClick={() => changeBasis('consigned')}>Consigned</button>
-                <button type="button" className={`seg-btn ${basis === 'with_you' ? 'on' : ''}`} aria-pressed={basis === 'with_you'} onClick={() => changeBasis('with_you')}>With You</button>
+                <button type="button" className={`seg-btn ${basis === 'consigned' ? 'on' : ''}`} aria-pressed={basis === 'consigned'} disabled={loading.size > 0} onClick={() => changeBasis('consigned')}>Consigned</button>
+                <button type="button" className={`seg-btn ${basis === 'with_you' ? 'on' : ''}`} aria-pressed={basis === 'with_you'} disabled={loading.size > 0} onClick={() => changeBasis('with_you')}>With You</button>
               </div>
               <span className="pi-basis-hint">{basis === 'consigned' ? 'Daily-ops pricing (consigned)' : 'Seller “With You” pricing (non-consigned)'}</span>
             </div>
@@ -237,7 +244,7 @@ export function PriceInquiry({ onHome, onSignOut }) {
         )}
 
         {product && sizes.length === 0 && (
-          <p className="muted mt">No size run on file for this SKU.</p>
+          <p className="muted mt" data-testid="pi-no-sizes">No size run on file for this SKU.</p>
         )}
 
         {rows.length > 0 && (
@@ -263,6 +270,10 @@ export function PriceInquiry({ onHome, onSignOut }) {
           </div>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Price Inquiry" help={PRICE_INQUIRY_HELP} tour={priceInquiryTour}
+        helpKey={priceInquiryHelpKey({ product: !!product, error: !!error, notConfigured, sizes: sizes.length, rows: rows.length,
+          blank: rows.some((r) => r._empty), all: allPriced })} />
     </div>
   );
 }

@@ -24,6 +24,8 @@ import {
   costExportRows, costExportCsv, NO_SUPPLIER, readCostImport,
 } from '../lib/costs.js';
 import { useQueryParam, useQueryDateRange } from '../lib/urlstate.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { COSTS_HELP, costsHelpKey, costsTour } from '../lib/help/costs.js';
 
 export function ItemCosts({ onHome, onSignOut }) {
   const [rows, setRows] = useState(null);
@@ -45,6 +47,12 @@ export function ItemCosts({ onHome, onSignOut }) {
   const [cardAmt, setCardAmt] = useState({});
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // A first read that failed: 'list' or 'search'. Without it the page said "Loading…" for
+  // ever under the red message (page-guide QA, 2026-12-28).
+  const [loadFailed, setLoadFailed] = useState('');
+  // Only the LATEST read may land: a slow backlog must not replace the search (or the other
+  // tab) asked for after it.
+  const seq = useRef(0);
   // Month, not Day: this is a backlog. A Day filter would read "all clear" while the
   // home badge still shows dozens waiting — the same reason No Box defaults to Month.
   // In the URL (?dm=&da=) so the refresh after a save lands on the same month.
@@ -73,49 +81,76 @@ export function ItemCosts({ onHome, onSignOut }) {
   const ct = cf && isYmd(ctRaw) && ctRaw >= cf ? ctRaw : '';
   const range = () => (cf ? [cf, ct || null] : rangeOf(dr.mode, dr.anchor));
 
-  async function loadWorklist(nextTab = tab) {
-    setError(''); setRows(null);
+  // `keepTyped`: the reload after a bulk fill (CSV upload, Fill costs from POs) keeps the
+  // costs typed on cards that are still listed, instead of throwing them away unasked.
+  async function loadWorklist(nextTab = tab, keepTyped = false) {
+    const n = ++seq.current;
+    // The upload preview was counted for the filters it was read under: a new list drops it,
+    // so "Fill n pairs" can never write under other filters than the ones it was shown for.
+    setError(''); setRows(null); setLoadFailed(''); setUpload(null);
     try {
       const [from, to] = range();
       const { rows: r, suppliers, total } = await api.costsList(from, to, nextTab === 'zero' ? 'zero' : null, sup);
-      setRows(r); setMeta({ suppliers: suppliers || [], total: total ?? r.length }); setDrafts({}); setSearched('');
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+      if (n !== seq.current) return;
+      setRows(r); setMeta({ suppliers: suppliers || [], total: total ?? r.length }); setSearched('');
+      if (keepTyped) {
+        const keys = new Set(groupCostRows(r).flatMap((g) => g.sizes.map((s) => `${g.key}|${s.size}`)));
+        setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => keys.has(k))));
+      } else setDrafts({});
+    } catch (err) { if (n !== seq.current) return; if (err.unauthorized) return onSignOut(); setError(err.message); setLoadFailed('list'); }
   }
   useEffect(() => {
     if (tab === 'lookup' || tab === 'emails') return;   // these load their own rows
     // Arrived with ?q= (Inventory's "Edit cost", or a refresh mid-search): run it
     // instead of loading the backlog the person didn't ask for.
-    if (!searched && query.trim() && rows === null) { runSearch(); return; }
+    if (!searched && query.trim() && rows === null && !loadFailed) { runSearch(); return; }
     if (!searched) loadWorklist();
   }, [dr, tab, cf, ct, sup]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Costs typed and not saved are never thrown away without asking (page-guide QA,
+  // 2026-12-28): a new search, another tab, supplier or date used to empty every box.
+  function leaveTyped() {
+    if (!allChanged.length) return true;
+    const n = allChanged.length;
+    if (!window.confirm(`${n} size${n === 1 ? ' has' : 's have'} a cost typed that is not saved yet.\n\nPress OK to throw the typed cost${n === 1 ? '' : 's'} away. Press Cancel to stay, then press “Save”.`)) return false;
+    setDrafts({});
+    return true;
+  }
   async function runSearch(e) {
     e?.preventDefault?.();
+    if (e && !leaveTyped()) return;
     const q = query.trim();
-    if (!q) return backToWorklist();
-    setError(''); setNotice(''); setRows(null);
+    if (!q) return backToWorklist(true);
+    const n = ++seq.current;
+    setError(''); setNotice(''); setRows(null); setLoadFailed('');
     try {
       const { rows: r } = await api.costsSearch(q);
+      if (n !== seq.current) return;
       setRows(r); setDrafts({}); setSearched(q); setBulk((b) => ({ ...b, amt: '' })); setCardAmt({});
       if (!r.length) setNotice(`Nothing found for “${q}”.`);
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    } catch (err) { if (n !== seq.current) return; if (err.unauthorized) return onSignOut(); setError(err.message); setLoadFailed('search'); }
   }
-  function backToWorklist() {
+  function backToWorklist(asked = false) {
+    if (!asked && !leaveTyped()) return;
     setQuery(''); setSearched(''); setNotice(''); loadWorklist();
   }
+  const pickTab = (k) => { if (k !== tab && leaveTyped()) setTab(k); };
 
   const groups = rows ? groupCostRows(rows) : null;
   const supplierOptions = searched ? [] : meta.suppliers;
   const capped = !searched && rows != null && meta.total > rows.length;   // more pairs than the page loaded
-  const exportSkus = rows && !searched ? costExportRows(rows).length : 0;
+  // A pair costed on this page stays on screen (see `keptVins`), but it is no longer "without
+  // a cost": it is left out of the file.
+  const stillOpen = (rs) => rs.filter((r) => (tab === 'zero' ? r.cost != null && Number(r.cost) === 0 : r.cost == null));
+  const exportSkus = rows && !searched ? costExportRows(stillOpen(rows)).length : 0;
   // The file is what the filters say, not what the page managed to load: when the range
   // holds more than the page's 5,000 pairs, the whole of it is fetched for the export.
   async function exportCsv() {
-    if (!rows?.length || exporting) return;
+    if (!exportSkus || exporting) return;
     const [from, to] = range();
     setExporting(true); setError('');
     try {
-      let all = rows;
+      let all = stillOpen(rows);
       if (capped) ({ rows: all } = await api.costsList(from, to, tab === 'zero' ? 'zero' : null, sup, true));
       const slug = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
       const name = ['costs', tab === 'zero' ? 'at-0' : 'no-cost', sup ? slug(sup === NO_SUPPLIER ? 'no-supplier' : sup) : '',
@@ -155,7 +190,7 @@ export function ItemCosts({ onHome, onSignOut }) {
       const r = await api.costImport({ ...importBody(upload.plan.matched.map((m) => ({ sku: m.sku, supplier: m.supplier, cost: m.cost })), upload.bySupplier), apply: true });
       setUpload(null);
       setNotice(`Filled ${r.pairs.toLocaleString('en-US')} pair${r.pairs === 1 ? '' : 's'} across ${r.skus} SKU${r.skus === 1 ? '' : 's'} from ${upload.name}. Each pair’s history says “CSV upload”.`);
-      await loadWorklist();
+      await loadWorklist(tab, true);
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setUploadBusy(''); }
   }
@@ -264,12 +299,18 @@ export function ItemCosts({ onHome, onSignOut }) {
   // mid-scroll loses your place and hides what you just typed).
   const keptVins = useRef(new Set());
   useLive(['items', 'batches'], async () => {
+    // The same token as the person's own reads, taken and not advanced: a live answer that
+    // lands after a newer search or list started is dropped, and it never cancels one.
+    const n = seq.current;
     let r;
-    if (searched) ({ rows: r } = await api.costsSearch(searched));
-    else {
+    if (searched) {
+      ({ rows: r } = await api.costsSearch(searched));
+      if (n !== seq.current) return;
+    } else {
       const [from, to] = range();
       let suppliers; let total;
       ({ rows: r, suppliers, total } = await api.costsList(from, to, tab === 'zero' ? 'zero' : null, sup));
+      if (n !== seq.current) return;
       setMeta((m) => {
         const next = { suppliers: suppliers || [], total: total ?? r.length };
         return JSON.stringify(m) === JSON.stringify(next) ? m : next;
@@ -291,19 +332,19 @@ export function ItemCosts({ onHome, onSignOut }) {
   const tabs = (
     <div className="seg cost-tabs" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'blank'}
-        className={`seg-btn${tab === 'blank' ? ' on' : ''}`} onClick={() => setTab('blank')}>
+        className={`seg-btn${tab === 'blank' ? ' on' : ''}`} onClick={() => pickTab('blank')}>
         No cost on file{counts?.missing_cost ? ` (${counts.missing_cost})` : ''}
       </button>
       <button type="button" role="tab" aria-selected={tab === 'zero'}
-        className={`seg-btn${tab === 'zero' ? ' on' : ''}`} onClick={() => setTab('zero')}>
+        className={`seg-btn${tab === 'zero' ? ' on' : ''}`} onClick={() => pickTab('zero')}>
         $0 — check these{counts?.zero_cost ? ` (${counts.zero_cost})` : ''}
       </button>
       <button type="button" role="tab" aria-selected={tab === 'lookup'}
-        className={`seg-btn${tab === 'lookup' ? ' on' : ''}`} onClick={() => setTab('lookup')}>
+        className={`seg-btn${tab === 'lookup' ? ' on' : ''}`} onClick={() => pickTab('lookup')}>
         <Icon name="search" /> Cost lookup
       </button>
       <button type="button" role="tab" aria-selected={tab === 'emails'}
-        className={`seg-btn${tab === 'emails' ? ' on' : ''}`} onClick={() => setTab('emails')}>
+        className={`seg-btn${tab === 'emails' ? ' on' : ''}`} onClick={() => pickTab('emails')}>
         From emails
       </button>
     </div>
@@ -351,7 +392,7 @@ export function ItemCosts({ onHome, onSignOut }) {
             value={query} onChange={(e) => setQuery(e.target.value)}
           />
           <button className="btn sm primary" type="submit"><Icon name="search" /> Find</button>
-          {searched && <button className="btn sm ghost" type="button" onClick={backToWorklist}>← Back to the backlog</button>}
+          {searched && <button className="btn sm ghost" type="button" onClick={() => backToWorklist()}>← Back to the backlog</button>}
         </form>
 
         {searched ? (
@@ -363,7 +404,7 @@ export function ItemCosts({ onHome, onSignOut }) {
           <>
             {tabs}
             {tab === 'zero' && (
-              <p className="cost-zero-note sm">
+              <p className="cost-zero-note sm" data-guide="cost-zero-note">
                 These are recorded as costing <b>$0</b> — a real claim, not a gap, which is why
                 they’re kept out of the backlog and its badge. Most are blanks from before a
                 skipped cost box started saving as “not known”; a few may genuinely be free.
@@ -376,13 +417,13 @@ export function ItemCosts({ onHome, onSignOut }) {
                 <span className="muted">{pairsLine}</span>
               </p>
             ) : (
-              <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(mode, anchor) => setDr({ mode, anchor })}
+              <DateRangeBar mode={dr.mode} anchor={dr.anchor} onChange={(mode, anchor) => { if (leaveTyped()) setDr({ mode, anchor }); }}
                 right={<span className="muted sm">{pairsLine}</span>} />
             )}
             <div className="cost-filters">
               <label className="cost-filter">
                 <span>Supplier</span>
-                <select value={sup} onChange={(e) => setSup(e.target.value)} aria-label="Supplier">
+                <select value={sup} onChange={(e) => { if (leaveTyped()) setSup(e.target.value); }} aria-label="Supplier">
                   <option value="">All suppliers</option>
                   {sup && !supplierOptions.some((o) => o.value === sup) && (
                     <option value={sup}>{sup === NO_SUPPLIER ? 'No supplier' : sup} (0)</option>
@@ -397,16 +438,16 @@ export function ItemCosts({ onHome, onSignOut }) {
               <label className="cost-filter">
                 <span>From</span>
                 <input type="date" value={cf} max={estToday()} aria-label="From date"
-                  onChange={(e) => setCf(e.target.value)} />
+                  onChange={(e) => { if (leaveTyped()) setCf(e.target.value); }} />
               </label>
               <label className="cost-filter">
                 <span>To</span>
                 <input type="date" value={ct} min={cf || undefined} max={estToday()} disabled={!cf}
                   aria-label="To date" title={cf ? 'Leave empty for “until today”' : 'Pick a From date first'}
-                  onChange={(e) => setCt(e.target.value)} />
+                  onChange={(e) => { if (leaveTyped()) setCt(e.target.value); }} />
               </label>
               {(cf || sup) && (
-                <button className="btn sm ghost" type="button" onClick={() => { setCf(''); setCt(''); setSup(''); }}>
+                <button className="btn sm ghost" type="button" onClick={() => { if (leaveTyped()) { setCf(''); setCt(''); setSup(''); } }}>
                   Clear filters
                 </button>
               )}
@@ -461,7 +502,7 @@ export function ItemCosts({ onHome, onSignOut }) {
               </div>
             )}
             {capped && (
-              <p className="cost-zero-note sm">
+              <p className="cost-zero-note sm" data-guide="cost-capped">
                 This range holds <b>{meta.total.toLocaleString('en-US')}</b> pairs; the page shows the newest {rows.length.toLocaleString('en-US')}.
                 Pick a supplier or narrow the dates to see the rest. <b>Export CSV includes all of them.</b>
               </p>
@@ -472,16 +513,20 @@ export function ItemCosts({ onHome, onSignOut }) {
         {/* Admin only: fills blank costs from the PO's shelf price in one go. The
             server re-checks the role; this only decides whether to draw it. */}
         {!searched && ['admin', 'superadmin'].includes(getUser()?.role) && (
-          <CostBackfill onDone={() => loadWorklist()} onSignOut={onSignOut} />
+          <CostBackfill onDone={() => loadWorklist(tab, true)} onSignOut={onSignOut} />
         )}
 
-        {error && <div className="error mt">{error}</div>}
-        {notice && <div className="ok mt">{notice}</div>}
+        {error && <div className="error mt" data-testid="cost-error">{error}</div>}
+        {notice && <div className="ok mt" data-testid="cost-notice">{notice}</div>}
 
-        {!groups ? <p className="muted">Loading…</p>
+        {!groups ? (loadFailed
+          ? <p className="muted" data-testid="cost-load-failed">{loadFailed === 'search' ? 'The search was not done.' : 'The list was not loaded.'}{' '}
+            <button type="button" className="btn sm" onClick={() => (loadFailed === 'search' ? runSearch() : loadWorklist())}>↻ Try again</button></p>
+          : <p className="muted" data-testid="cost-loading">Loading…</p>)
           : !groups.length ? (
-            <p className="ok">
+            <p className="ok" data-testid="cost-empty">
               {searched ? 'No pairs found.'
+                : tab === 'zero' ? (sup ? 'No pair from this supplier is recorded at $0 in this range.' : 'No pair in this range is recorded at $0.')
                 : sup ? 'Nothing for this supplier in this range.'
                 : 'All clear — every pair in this range has a cost on file.'}
             </p>
@@ -505,7 +550,7 @@ export function ItemCosts({ onHome, onSignOut }) {
               </div>
             )}
             {(searched || allChanged.length > 0) && (
-              <div className="cost-bulk-save">
+              <div className="cost-bulk-save" data-guide="cost-save-all">
                 <span className="muted sm">
                   {allChanged.length
                     ? `${allChanged.length} size${allChanged.length === 1 ? '' : 's'} changed · ${allChanged.reduce((n, x) => n + x.s.qty, 0)} pair${allChanged.reduce((n, x) => n + x.s.qty, 0) === 1 ? '' : 's'} · not saved yet`
@@ -588,6 +633,9 @@ export function ItemCosts({ onHome, onSignOut }) {
             </>
           )}
       </div>
+      <PageGuide name="Costs" help={COSTS_HELP} tour={costsTour}
+        helpKey={costsHelpKey({ loaded: rows != null, failed: loadFailed, error: !!error, upload: !!upload, typed: allChanged.length,
+          searching: !!searched, groups: groups ? groups.length : 0, zero: tab === 'zero', sup: !!sup, capped })} />
     </div>
   );
 }

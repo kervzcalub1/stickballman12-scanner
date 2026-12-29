@@ -6520,6 +6520,8 @@ button.ff-step.on { box-shadow: inset 0 0 0 1px currentColor; }
 .ff-o-when { font-size: 13px; }
 /* Six sections: let them wrap on a phone instead of scrolling the page sideways. */
 .ap-sections .seg { flex-wrap: wrap; }
+/* Fulfill's status row grows a 4th button (“Can’t be read”): it wraps on a phone instead of scrolling sideways. */
+.ff-bar .seg { flex-wrap: wrap; }
 
 /* eBay Listings → Reprice (EbayApiReprice.jsx) + Coupons (EbayCoupons.jsx) */
 .ebr-sel-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }

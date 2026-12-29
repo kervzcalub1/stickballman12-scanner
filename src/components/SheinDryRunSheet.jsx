@@ -498,7 +498,8 @@ export function DryRunView({ jobId, canWrite, isAdmin, onSwitch, onClose, onSign
 
   const foot = j && (
     <>
-      {running && <button type="button" className="btn ghost sm" disabled={!!busy || j.stop_requested} onClick={stop}>{j.stop_requested ? 'Stopping after this product…' : 'Stop after this product'}</button>}
+      {/* the server refuses to stop a SEND for anyone but an admin / Connect integrations (403): not offered */}
+      {running && <button type="button" className="btn ghost sm" data-act="stop" disabled={!!busy || j.stop_requested || (kind === 'run' && !canWrite)} title={kind === 'run' && !canWrite ? `Stopping a send to SHEIN: ${NEEDS_PRIV}` : undefined} onClick={stop}>{j.stop_requested ? 'Stopping after this product…' : 'Stop after this product'}</button>}
       {kind === 'run' && nRetry > 1 && <button type="button" className="btn ghost sm" disabled={!canWrite || !!busy} title={canWrite ? undefined : NEEDS_PRIV} onClick={retryAll}>Retry all ({fmt(nRetry)})</button>}
       {onClose && <button type="button" className="btn ghost sm" onClick={onClose}>{confirmable ? 'Not now' : 'Close'}</button>}
       {confirmable && (

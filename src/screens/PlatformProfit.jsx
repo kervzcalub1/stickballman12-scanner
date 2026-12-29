@@ -9,8 +9,9 @@
 // page of styles at a time through api/payout/batch.js (the endpoint batch analysis
 // uses) — one StockX call per size against a shared daily quota, so pricing the whole
 // warehouse on load would spend thousands of calls every time the page opened.
-// Prices live for this visit only; nothing is saved.
-import React, { useEffect, useMemo, useState } from 'react';
+// The table lives for this visit only. The server keeps the prices both platforms answered
+// for (platform_quotes, written by api/payout/batch.js) for the New Inventory platform chip.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { BySizeTable } from '../components/PlatformBySize.jsx';
@@ -19,6 +20,8 @@ import { downloadCSV } from '../lib/csv.js';
 import { estToday } from '../lib/format.js';
 import { compareSizes } from '../lib/codes.js';
 import { platformBySize, DEFAULT_FEE_PCT, PLATFORMS } from '../lib/payout.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PLATFORM_PROFIT_HELP, platformProfitHelpKey, platformProfitTour } from '../lib/help/platformProfit.js';
 
 const money = (v) => `${Number(v) < 0 ? '−' : ''}$${Math.abs(Number(v || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const ask = (v) => (v == null || Number(v) <= 0 ? null : Number(v));
@@ -27,6 +30,9 @@ const LABEL = Object.fromEntries(PLATFORMS.map((p) => [p.key, p.label]));
 // throttled to 6 runs a minute; 15 keeps one tap to well under a minute of waiting.
 const PAGE = 15;
 const MAX_SIZES = 24;
+// The server sends at most this many shoe-and-size lines (listPlatformProfitStock). The page
+// only knows it GOT that many, so it says the list may be cut, never that more exist.
+const STOCK_CAP = 20000;
 
 const FILTERS = [
   ['all', 'All'],
@@ -42,17 +48,28 @@ export function PlatformProfit({ onHome, onSignOut }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');   // the stock list itself was not read
+  // Styles whose Alias or StockX lookup did not answer on the last try: they keep their
+  // table (one side may be missing) and get a "Price again" button.
+  const [retry, setRetry] = useState(() => new Set());
   // sku -> { [size]: { alias, stockx, stockxInexact } } — this visit only.
   const [quotes, setQuotes] = useState({});
   const [q, setQ] = useQueryParam('q', '');
   const [filter, setFilter] = useQueryParam('f', 'all');
 
-  useEffect(() => {
-    let live = true;
+  // A failed first read must not stay "Loading…" or a bare red line with no way on: it says
+  // the list was not loaded and offers to read it again (page-guide QA, 2026-12-28).
+  const liveRef = useRef(true);
+  function loadStock() {
+    setLoadError('');
     api.platformProfitStock()
-      .then(({ rows }) => { if (live) setStock(rows || []); })
-      .catch((e) => { if (e.unauthorized) onSignOut(); else if (live) setError(e.message); });
-    return () => { live = false; };
+      .then(({ rows }) => { if (liveRef.current) setStock(rows || []); })
+      .catch((e) => { if (e.unauthorized) onSignOut(); else if (liveRef.current) setLoadError(e.message || 'The server did not answer.'); });
+  }
+  useEffect(() => {
+    liveRef.current = true;
+    loadStock();
+    return () => { liveRef.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -137,10 +154,14 @@ export function PlatformProfit({ onHome, onSignOut }) {
       const res = await api.payoutBatch(payload, true, { hierarchy: true });
       const next = {};
       let sxDown = false;
+      let alDown = false;
+      const failed = new Set();
       for (const g of list) {
         const r = res.quotes?.[String(g.sku).toUpperCase()];
         if (!r) continue;
-        if (r.stockx?.error) sxDown = true;
+        if (r.stockx?.error) { sxDown = true; failed.add(g.sku); }
+        // "Alias could not be asked" must not read as "no ask on Alias" with nothing said.
+        if (r.alias?.error) { alDown = true; failed.add(g.sku); }
         const a = new Map((r.alias?.results || []).map((x) => [String(x.size), x]));
         const x = new Map((r.stockx?.results || []).map((y) => [String(y.size), y]));
         next[g.sku] = Object.fromEntries(g.sizes.map((s) => [s.size, {
@@ -151,7 +172,8 @@ export function PlatformProfit({ onHome, onSignOut }) {
         }]));
       }
       setQuotes((cur) => ({ ...cur, ...next }));
-      if (sxDown) setNotice('StockX didn’t answer for some styles — those sizes compare on Alias alone. Price them again in a minute.');
+      setRetry((cur) => { const n = new Set(cur); for (const g of list) { if (failed.has(g.sku)) n.add(g.sku); else n.delete(g.sku); } return n; });
+      if (sxDown || alDown) setNotice(`${sxDown && alDown ? 'StockX and Alias' : sxDown ? 'StockX' : 'Alias'} didn’t answer for ${failed.size} style${failed.size === 1 ? '' : 's'}. Their sizes show “no ask” on that side, which is not a real answer. Press “Price again” on those styles in a minute.`);
       if (res.skipped) setNotice(`${res.skipped} style(s) weren’t priced — run them again.`);
     } catch (e) {
       if (e.unauthorized) return onSignOut();
@@ -187,10 +209,16 @@ export function PlatformProfit({ onHome, onSignOut }) {
         <p className="muted sm pp-intro">
           Every size we’re holding, against its landed cost: Alias (priced like the PH grid’s GI: consigned, With You when consigned is empty, then lowest …) vs StockX lowest ask, less each
           platform’s fee ({PLATFORMS.map((p) => `${p.label} ${DEFAULT_FEE_PCT[p.key]}%`).join(', ')}). Prices are
-          fetched a page at a time and kept for this visit only.
+          fetched a page at a time. A refresh empties this table; the server keeps the prices it read for the New Inventory platform chip.
         </p>
-        {error && <div className="error mt">{error}</div>}
-        {!stock && !error && <p className="muted mt">Loading stock…</p>}
+        {error && <div className="error mt" data-testid="pp-error">{error}</div>}
+        {!stock && loadError && (
+          <div className="error mt" data-testid="pp-load-failed">
+            The stock list was not loaded. {loadError}{' '}
+            <button type="button" className="btn sm" onClick={loadStock}>↻ Try again</button>
+          </div>
+        )}
+        {!stock && !loadError && <p className="muted mt" data-testid="pp-loading">Loading stock…</p>}
         {stock && (
           <>
             <div className="pc-stats pp-stats">
@@ -228,9 +256,18 @@ export function PlatformProfit({ onHome, onSignOut }) {
                   aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
               ))}
             </div>
-            {notice && <div className="notice mt">{notice}</div>}
+            {notice && <div className="notice mt" data-testid="pp-notice">{notice}</div>}
+            {stock.length >= STOCK_CAP && (
+              <p className="muted sm mt" data-testid="pp-capped">
+                This list shows up to {STOCK_CAP.toLocaleString()} shoe-and-size lines, in style-code order; styles late in that order may be missing. The totals count only the lines shown.
+              </p>
+            )}
 
-            {!shown.length && <p className="muted mt">Nothing matches.</p>}
+            {!shown.length && (
+              <p className="muted mt" data-testid="pp-empty">
+                {styles.length ? 'Nothing matches.' : 'No pair on hand is in this report right now.'}
+              </p>
+            )}
             <div className="pp-list">
               {shown.slice(0, 200).map((g) => (
                 <div className="pp-style" key={g.sku}>
@@ -246,6 +283,9 @@ export function PlatformProfit({ onHome, onSignOut }) {
                     {!g.rows && (
                       <button type="button" className="btn ghost sm" disabled={busy} onClick={() => price([g])}>Price</button>
                     )}
+                    {g.rows && retry.has(g.sku) && (
+                      <button type="button" className="btn ghost sm" disabled={busy} data-testid="pp-again" onClick={() => price([g])}>Price again</button>
+                    )}
                   </div>
                   {g.rows
                     ? <BySizeTable rows={g.rows} />
@@ -257,10 +297,15 @@ export function PlatformProfit({ onHome, onSignOut }) {
                 </div>
               ))}
             </div>
-            {shown.length > 200 && <p className="muted sm mt">Showing the first 200 of {shown.length} — search or filter to narrow it.</p>}
+            {shown.length > 200 && <p className="muted sm mt" data-testid="pp-cut">Showing the first 200 of {shown.length} — search or filter to narrow it.</p>}
           </>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Platform Profit" help={PLATFORM_PROFIT_HELP} tour={platformProfitTour}
+        helpKey={platformProfitHelpKey({ loaded: !!stock, loadError: !!loadError, error: !!error, styles: styles.length, shown: shown.length,
+          retry: retry.size > 0, capped: !!stock && stock.length >= STOCK_CAP, priced: totals.priced,
+          loss: analysed.some((g) => (g.rows || []).some((r) => Number(r.cost) > 0 && r.best && r.best !== 'tie' && r[r.best].profit < 0)) })} />
     </div>
   );
 }

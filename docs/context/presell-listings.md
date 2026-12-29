@@ -614,3 +614,36 @@ Alias create/read/update price+size/deactivate/delete; StockX create (DIRECT,
 `active:false`), price update, read; a simulated Alias sale → recorded, stock 1/1 sold, the
 StockX copy auto-deleted (StockX: `DELETED`), the same order again ignored.
 **Not exercised: going LIVE** on either platform, a real order, the Telegram post.
+
+## Page-guide QA (2026-12-28 EST)
+The "?" guide for this page is `src/lib/help/presellListings.js` (→ `page-guide.md`). The
+scenario review before it fixed:
+- **The 🚚 In transit words were the OLD rule.** The tick on List new and the confirm box said
+  "when the warehouse receives this SKU + size, every unsold listing is deleted". Since
+  2026-10-11 a receive only counts pairs in; a listing comes down when the team lists an
+  arrived pair on that platform (`presell-arrival.js`). Both texts now say that.
+- **"Loading…" for ever after a failed first read** on Stock, Listings, Sales, History and
+  Fulfill (the red message sat above a line that still said Loading…; only the 60 s live
+  fallback retried). Now "The list was not loaded. ↻ Try again" (`LoadState`); Compete got the
+  same button.
+- **Stock: a search that finds nothing said "No pre-sell stock yet."** Now "Nothing matches “…”."
+- **List new: the list was thrown away without asking** when another tab was pressed (the tab
+  unmounts). Leaving with lines that were not listed now asks first; "Clear" asks when the
+  list has more than one line.
+- **Fulfill: "nothing is sent to StockX or Alias" sat next to "Downloading a labels PDF marks
+  its orders printed".** A StockX labels PDF asks StockX for the shipping document, which
+  shows the order as Packed there (`presell-fulfillment.md`). The line now says so.
+- **Fulfill on a phone scrolled sideways** once the 4th status button (“Can’t be read”) was
+  shown: the status row now wraps (`.ff-bar .seg`, one CSS line; `e2e/presell-fulfill.spec.js`
+  was red on a database that has such orders).
+- **List new: pairs added to a size whose line was already SENT were never listed** (review
+  round, 2026-12-28). A line kept from an earlier run (`done`, a listing failed) took the pairs
+  of a later paste, scan or size tap, and a `done` line is skipped by the next run. Such pairs
+  now get their OWN unsent line (`baseKey` / `freshKey`: a second line of a size has a numbered
+  key; the server's answers are matched by SKU + size). A line not sent yet still takes the
+  pairs and keeps its ticks. The title, the list button and the confirm box now count only the
+  lines not sent yet (they counted the sent ones too).
+Found, not fixed (owner to decide): "take over" is drawn for a warehouse account, which the
+server refuses with a clear message (the page does not get the viewer's role); the Listings
+dates only feed the report, not the cards; Home / the browser's Back still drop an unsent
+List new list without asking.

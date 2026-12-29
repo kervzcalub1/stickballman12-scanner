@@ -393,3 +393,23 @@ The scenario review before the "?" guide (`page-guide.md`) found and fixed:
 - **Told to the owner, not changed:** the list shows only requests MADE in the period picked
   (default Day), so an open request from an earlier day is not on the warehouse's Open tab
   until Week / Month is picked, while the Home badge counts every open one.
+
+## Page-guide QA (2026-12-28 EST) — PH Rescale Stock
+Scenario review before the "?" guide (`src/lib/help/phRescale.js`, `page-guide.md`). Fixed:
+- **A sold / shipped pair could never leave the worklist.** A pair rescaled and then sold before
+  PH pressed ✓ Restocked keeps `restock_pending` (selling does not clear it), and its line showed
+  only "Sold — nothing to list" — no button. The line now also has **✓ Restocked**
+  (`restockedBtn`, `data-guide="line-closed"`). The server never checked the status.
+- **A list that failed to load said "Loading…" for ever**, and a change of dates that failed kept
+  the OLD dates' lines under the new dates. Now the lines go and the page says "The list was not
+  loaded. ↻ Try again" (`ph-load-failed`); a quiet re-read that works clears the red message.
+  (Same component, so New Inventory and Listings & Sync got it too.)
+- Not fixed, by design: ✓ Restocked does not ask first and has no undo on the page (the guide
+  says so). The home "Restock" count is every `restock_pending` pair of every date and status,
+  while the list hides no-box / box-swap / issue / waitlisted pairs and shows one date range —
+  the two numbers can differ (the guide only says the count is for every date).
+- After the reviewer's pass (same day): `markRestocked` writes "Taken off the Rescale list — the
+  pair was already Sold / Shipped" for such a pair (every other pair keeps "Restocked — moved to
+  inventory"); the guide has a `closed` key for a sold / shipped line on the list; changing the
+  dates with a line open asks first (`okToChangeDates`: "Yes" closes the edit as Cancel does).
+  Lock behaviour in `load()` is unchanged - see `ph-report.md`.

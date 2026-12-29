@@ -100,3 +100,17 @@ floating keypad / advisor buttons.
 `p2_total` / `p2_checked` / `p2_last`) and `lost_pkg_orders` (`UNIQUE (run_id, key)`, the Phase 1
 row + `p2_*` answer + `removed_at` / `removed_by`). Not carried over from the original: its debug log bundle (.zip) and changelog
 modal — every answer's raw courier text and error are on the row and in the Phase 2 Excel instead.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`). Fixed:
+- **"Phase 2 isn’t set up on this server yet — missing ." before the server had said.** `carriers`
+  started as "not ready" and was only filled by the list of runs, so the yellow line showed (with
+  nothing after "missing") while that read was under way, and for ever when it failed. `carriers`
+  is now `null` until the server answers: no line, and the Phase 2 buttons stay grey meanwhile.
+- **A read that failed left "Loading…" for ever** under Saved runs, and an open run that was not
+  read showed nothing at all. Each read has its own red line with **↻ Try again** (`runsErr`,
+  `runErr`), cleared when a later read works; the page's shared red line (`err`) is now only
+  about the last thing pressed.
+
+Found, not changed: a run that someone else deletes while it is open closes without a word (the
+404 clears `?run=`); every scan saves a new run, so the same workbook scanned twice is two runs.

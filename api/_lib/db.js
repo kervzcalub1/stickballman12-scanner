@@ -380,6 +380,42 @@ export async function setSetting(key, value, updatedBy) {
   return rows[0] || null;
 }
 
+// START AN eBay LISTINGS PULL: ONE statement, so two requests (the button twice, the button and
+// the every-30-min worker, two servers) cannot both start one. `value` is the new "running"
+// state (src/lib/ebayPull.js `pullValue`: it begins {"state":"running","at":"<ISO>",…). It is
+// written only when the saved state is NOT a live pull by the rule in src/lib/ebayPull.js
+// (`pullAlive`): state running AND a last sign of life (`at`, else `startedAt` for a state
+// saved before 2026-12-28) younger than `staleMs` and not in the future. The sign is read as
+// TEXT (ISO "….000Z" times sort as text), so a damaged value frees the pull instead of failing
+// a cast. -> true when this caller owns the pull.
+export async function claimEbayPull(key, value, by, staleMs, now = Date.now()) {
+  const cutoff = new Date(now - staleMs).toISOString();
+  const ahead = new Date(now + 10 * 60_000).toISOString();
+  const rows = await db()`
+    INSERT INTO app_settings AS s (key, value, updated_by, updated_at)
+    VALUES (${key}, ${String(value)}, ${by || null}, now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()
+     WHERE NOT (
+           s.value ~ '"state":"running"'
+       AND coalesce(substring(s.value from '^[{]"state":"running","at":"([^"]*)"'), substring(s.value from '"startedAt":"([^"]*)"'), '')
+             ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+       AND coalesce(substring(s.value from '^[{]"state":"running","at":"([^"]*)"'), substring(s.value from '"startedAt":"([^"]*)"'), '') > ${cutoff}
+       AND coalesce(substring(s.value from '^[{]"state":"running","at":"([^"]*)"'), substring(s.value from '"startedAt":"([^"]*)"'), '') <= ${ahead})
+    RETURNING s.key`;
+  return rows.length > 0;
+}
+// A progress / heartbeat / final write of a pull lands ONLY while the saved state is still that
+// pull's (same `startedAt`): a pull that was taken for dead and replaced cannot write over its
+// successor. -> true when it was written.
+export async function saveEbayPullState(key, value, startedAt, by) {
+  const mark = `"startedAt":"${String(startedAt)}"`;
+  const rows = await db()`
+    UPDATE app_settings SET value = ${String(value)}, updated_by = ${by || null}, updated_at = now()
+     WHERE key = ${key} AND position(${mark} in value) > 0
+    RETURNING key`;
+  return rows.length > 0;
+}
+
 // Supplier-facing business name for on-behalf attribution ("<name>'s Staff").
 // Configurable via app_settings.business_display_name; defaults when unset/blank.
 const DEFAULT_BUSINESS_NAME = 'Stickballman12 LLC';
@@ -1072,7 +1108,7 @@ export async function listTrackingDuplicates({ status = null, supplier = null, q
   const rows = await sql`
     SELECT * FROM tracking_duplicates
      WHERE (${status}::text IS NULL OR status = ${status})
-       AND (${supplier}::text IS NULL OR supplier_name = ${supplier})
+       AND (${supplier}::text IS NULL OR coalesce(supplier_name, '—') = ${supplier})
        AND (${like}::text IS NULL OR tracking_number ILIKE ${like} OR batch_code ILIKE ${like}
             OR prior_batch_code ILIKE ${like} OR supplier_name ILIKE ${like})
      ORDER BY detected_at DESC, id DESC
@@ -5089,10 +5125,15 @@ export async function markRestocked(vins, createdBy) {
   const queries = list.map((vin) => sql`
     WITH up AS (
       UPDATE items SET restock_pending = false, updated_at = now()
-      WHERE vin = ${vin} AND restock_pending = true RETURNING id
+      WHERE vin = ${vin} AND restock_pending = true RETURNING id, status
     )
     INSERT INTO item_events (item_id, type, details, created_by)
-    SELECT id, 'note', ${JSON.stringify({ text: 'Restocked — moved to inventory' })}::jsonb, ${createdBy || null} FROM up
+    -- A pair that was SOLD or SHIPPED while it waited on the list is only taken off it: it did
+    -- not "move to inventory", and its history must not say so (Codex QA, 2026-12-28 EST).
+    SELECT id, 'note', jsonb_build_object('text', CASE status
+        WHEN 'sold' THEN 'Taken off the Rescale list — the pair was already Sold'
+        WHEN 'shipped' THEN 'Taken off the Rescale list — the pair was already Shipped'
+        ELSE 'Restocked — moved to inventory' END), ${createdBy || null} FROM up
     RETURNING item_id
   `);
   const res = await sql.transaction(queries);
@@ -6752,7 +6793,9 @@ export async function removePoStore(id) {
   if (!st) return { error: 'That store is no longer on the order.' };
   if (st.boxes) return { error: `${st.name} still has ${st.boxes} box(es). Remove its boxes first.` };
   if (st.charges || st.receipts) {
-    return { error: `${st.name} has ${st.charges} charge(s) and ${st.receipts} receipt(s) recorded — that is audit evidence, so the store can't be removed.` };
+    // `evidence`: the caller words this for a SUPPLIER without the counts (a supplier never sees
+    // how many charges our team recorded: po-supplier-view.js).
+    return { evidence: true, error: `${st.name} has ${st.charges} charge(s) and ${st.receipts} receipt(s) recorded — that is audit evidence, so the store can't be removed.` };
   }
   await sql`DELETE FROM po_stores WHERE id = ${id}`;
   return { ok: true, store: st, linesRemoved: st.lines };
@@ -17207,6 +17250,41 @@ export async function listStockxDaily(limit = 14) {
         SELECT count(*) AS gone FROM stockx_listings l WHERE (l.ended_at AT TIME ZONE 'America/New_York')::date = d.day
       ) g ON true
      ORDER BY d.day DESC LIMIT ${limit}`;
+}
+
+// START a pull: ONE statement, so two requests, two servers, or the page's button and the daily
+// run cannot both start one (docs/context/stockx-reprice.md "Page-guide QA"). The saved state
+// (app_settings, a JSON text we always write with JSON.stringify — compact, so the two fields
+// can be read with a pattern and no cast that a damaged value could make fail) is flipped to
+// `state` only when no pull is ALIVE by the rule of `pullRunning` (src/lib/stockxReprice.js):
+// it is not "running", or its last sign of life (`at`, else `startedAt`) is older than
+// `staleMs`, or is not a time we wrote, or lies in the future. -> true when this caller owns
+// the pull. `key` is a parameter so the test can claim a key of its own.
+export async function claimStockxPull(key, state, staleMs, by = null, now = Date.now()) {
+  const cutoff = new Date(now - staleMs).toISOString();
+  const ahead = new Date(now + 10 * 60_000).toISOString();
+  const rows = await db()`
+    INSERT INTO app_settings (key, value, updated_by, updated_at)
+    VALUES (${key}, ${JSON.stringify(state)}, ${by || null}, now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()
+     WHERE coalesce(app_settings.value, '') !~ '"state":"running"'
+        OR coalesce(substring(app_settings.value from '"at":"([^"]*)"'), substring(app_settings.value from '"startedAt":"([^"]*)"'), '')
+             !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+        OR coalesce(substring(app_settings.value from '"at":"([^"]*)"'), substring(app_settings.value from '"startedAt":"([^"]*)"'), '') < ${cutoff}
+        OR coalesce(substring(app_settings.value from '"at":"([^"]*)"'), substring(app_settings.value from '"startedAt":"([^"]*)"'), '') > ${ahead}
+    RETURNING key`;
+  return rows.length > 0;
+}
+// A pull's later writes (progress, heartbeat, done / failed): ONLY while the saved state is still
+// this pull's (same `startedAt`). A pull that went silent, was taken for dead and replaced must
+// not write over its successor. -> false when the state is no longer ours.
+export async function putStockxPullIf(key, startedAt, state, by = null) {
+  const mine = `"startedAt":${JSON.stringify(String(startedAt))}`;
+  const rows = await db()`
+    UPDATE app_settings SET value = ${JSON.stringify(state)}, updated_by = ${by || null}, updated_at = now()
+     WHERE key = ${key} AND position(${mine} in coalesce(value, '')) > 0
+    RETURNING key`;
+  return rows.length > 0;
 }
 
 export async function setStockxLocks(listingIds, { note = null, by = null } = {}) {

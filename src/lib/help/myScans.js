@@ -7,6 +7,14 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22). This page only SHOWS
 // what was scanned: nothing on it changes a pair, a count or a scan.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `myScansHelpFor(canCount)`. The PH team's Scan History has
+// no way to Stock Check, so its texts do not send anybody there. `MY_SCANS_HELP` below is the
+// one source of the texts. The tour names no button of one reader only, so it is shared.
+import { pickHelp, withoutSteps } from './readers.js';
+
+const MAKE_A_COUNT = 'To make a count, open Stock Check, scan a box, and press “Count this size”.';
 
 export const MY_SCANS_HELP = {
   load_error: { tone: 'stop', title: 'The history could not be read.',
@@ -36,11 +44,16 @@ export const MY_SCANS_HELP = {
     steps: ['The number on the right is how many pairs Shopify held for that size at the time of the scan.', 'Use “Order” to read from the first scan or from the newest scan.', 'Press “CSV” or “PDF” to download this tab.'] },
   counts_empty: { tone: 'ok', title: 'No count was made in this period.',
     why: 'The tab “Counts” lists the counts that were run on Stock Check.',
-    steps: ['To make a count, open Stock Check, scan a box, and press “Count this size”.', 'Check the dates and the box “Whose”.'] },
+    steps: [MAKE_A_COUNT, 'Check the dates and the box “Whose”.'] },
   counts: { tone: 'ok', title: 'These are the counts that were run.',
     why: 'One line is one count of one shoe in one size. The line at the top says how many are finished, and how many matched, were short or had extra pairs.',
     steps: ['The large number is the pairs that were counted. The small number under it is what Shopify held.', 'The result line says whether the count matched, was short or had extra pairs.', 'Press “CSV” or “PDF” to download this tab.'] },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+const HELP_NO_COUNT = pickHelp(MY_SCANS_HELP, Object.keys(MY_SCANS_HELP), { counts_empty: withoutSteps(MY_SCANS_HELP.counts_empty, MAKE_A_COUNT) });
+/** The texts ONE reader can open: `canCount` = this reader's page links to Stock Check (the warehouse and admins). */
+export const myScansHelpFor = (canCount) => (canCount ? MY_SCANS_HELP : HELP_NO_COUNT);
 
 /**
  * Which text fits the screen. Order: a history that cannot be read, then a file that could

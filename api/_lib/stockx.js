@@ -100,9 +100,12 @@ async function sxSlot() {
   if (at > now) await new Promise((r) => setTimeout(r, at - now));
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function sxFetch(url, init, timeoutMs) {
+// `beforeAttempt` (optional): asked right before EVERY request, retries included, by a caller that
+// counts them against its own daily budget. It answers false -> nothing is sent, and null comes back.
+async function sxFetch(url, init, timeoutMs, beforeAttempt = null) {
   for (let attempt = 0; ; attempt++) {
     await sxSlot();
+    if (beforeAttempt && !(await beforeAttempt())) return null;
     const r = await fetchWithTimeout(url, init, timeoutMs);
     if (r.status !== 429 || attempt >= 5) return r;
     const ra = Number(r.headers?.get?.('retry-after'));
@@ -365,7 +368,7 @@ export async function stockxPriceForSkuSize(sku, size, { upc } = {}) {
 // operationStatus: 'PENDING' } and the result arrives later — the worker polls
 // GET /selling/listings/{id}/operations/{operationId} (api/_lib/presell-worker.js).
 // We list as DIRECT, like every listing already on the account (checked 2026-10-07).
-async function sxCall(method, path, body = null, { query = {}, retry = true } = {}) {
+async function sxCall(method, path, body = null, { query = {}, retry = true, beforeAttempt = null } = {}) {
   const token = await stockxAccessToken();
   const qs = new URLSearchParams(Object.entries(query).filter(([, v]) => v != null && v !== '')).toString();
   const r = await sxFetch(`${STOCKX_BASE}${path}${qs ? `?${qs}` : ''}`, {
@@ -376,8 +379,9 @@ async function sxCall(method, path, body = null, { query = {}, retry = true } = 
     },
     body: body ? JSON.stringify(body) : undefined,
   // Selling calls answer in ~1 s normally but stall past 20 s at times (seen 2026-10-07).
-  }, 30000);
-  if (r.status === 401 && retry) { clearStockxToken(); return sxCall(method, path, body, { query, retry: false }); }
+  }, 30000, beforeAttempt);
+  if (!r) return { ok: false, status: 0, data: null, capped: true };
+  if (r.status === 401 && retry) { clearStockxToken(); return sxCall(method, path, body, { query, retry: false, beforeAttempt }); }
   const data = await r.json().catch(() => null);
   return { ok: r.ok, status: r.status, data };
 }
@@ -426,7 +430,7 @@ export const stockxDeleteListing = (id) => sxCall('DELETE', `/selling/listings/$
 export const stockxActiveOrders = (pageSize = 100) => sxCall('GET', '/selling/orders/active', null, { query: { pageNumber: 1, pageSize } });
 // ONE order — the detail carries `shipment` (label, tracking, shipByDate) the active list
 // leaves out; /shipping-document = the printable instruction PDFs. Both read-only.
-export const stockxGetOrder = (orderNumber) => sxCall('GET', `/selling/orders/${encodeURIComponent(orderNumber)}`);
+export const stockxGetOrder = (orderNumber, { beforeAttempt = null } = {}) => sxCall('GET', `/selling/orders/${encodeURIComponent(orderNumber)}`, null, { beforeAttempt });
 export const stockxShippingDocument = (orderNumber) => sxCall('GET', `/selling/orders/${encodeURIComponent(orderNumber)}/shipping-document`);
 
 // The DIRECT market for one size, in StockX's own words (we list DIRECT). Falls back to

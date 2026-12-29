@@ -23,6 +23,7 @@ import { statusLabel } from '../statuses.js';
 import { isAdminRole } from '../lib/constants.js';
 import { PageGuide } from '../components/PageGuide.jsx';
 import { SCAN_OUT_HELP, scanOutHelpKey, scanOutTour } from '../lib/help/scanOut.js';
+import { PLATFORM_LABEL } from '../lib/orderLedger.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 const when = (v) => (v ? `${PH_DATETIME.format(new Date(v))} EST` : '');
@@ -41,6 +42,12 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const [flash, setFlash] = useState(null);
   const [showCam, setShowCam] = useState(false);
   const [prefs, setPrefs] = useState(loadPrefs);
+  // Where the order ledger is on (today.ledger): the shipping label scanned before the pair, and
+  // the question "which order is this pair for?" when more than one order fits.
+  const [label, setLabel] = useState(null);   // { raw, order: { platformLabel, order, words, ship_by } }
+  const [pick, setPick] = useState(null);     // { vin, item, choose: [...], scanLabel, text, unit }
+  const labelRef = useRef(null); labelRef.current = label;
+  const ledgerRef = useRef(false);
   const inputRef = useRef(null);
   const recentRef = useRef({});
   const flashTimer = useRef(null);
@@ -50,12 +57,13 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const toggleSound = () => setPrefs((p) => { const n = { ...p, scanSound: !p.scanSound }; savePrefs(n); return n; });
 
   async function load() {
-    try { const d = await api.scanOutToday(admin && everyoneRef.current); setToday(d); setLoadError(''); }
+    try { const d = await api.scanOutToday(admin && everyoneRef.current); ledgerRef.current = !!d.ledger; setToday(d); setLoadError(''); }
     catch (e) { if (e.unauthorized) return leave(); setLoadError(e.message || 'No answer from the server.'); }
   }
   useEffect(() => { load(); }, [everyone]); // eslint-disable-line react-hooks/exhaustive-deps
   // Other scanners' counts and Shopify's order total follow live (docs/context/live-updates.md).
   useLive(['scan_outs', 'shopify_order_index'], load, { mount: false, every: 60_000 });
+  const ledger = !!today?.ledger;
 
   function pulse(kind, text) {
     setFlash({ kind, text });
@@ -100,16 +108,45 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
     setInput(''); setError('');
     enqueue(() => saveScan(c));
   }
-  async function saveScan(c) {
-    if (!isVinCode(c)) return fail(c, `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
+  // Not a sticker. Where the order ledger is on it may be a shipping label: the server says which
+  // order it is for, and the next sticker is tied to that order. Nothing is saved by a label.
+  async function readLabel(c) {
     setBusy(true);
     try {
-      const r = await api.scanOut(c);
-      pulse('ok', `Out · ${shoeWords(r.item)}`);
+      const r = await api.scanOutLabel(c);
+      setPick(null); setLabel({ raw: c, order: r.order });
+      pulse('ok', `Label · ${r.order.platformLabel} ${r.order.order}. Now scan the pair.`);
+    } catch (e) {
+      if (e.unauthorized) return leave();
+      setLabel(null);
+      return fail(c, e.status ? e.message : `No answer came back for the label ${c}. Scan the label again.`, 'label');
+    } finally { setBusy(false); }
+    return undefined;
+  }
+  async function saveScan(c, more = null) {
+    if (!isVinCode(c)) {
+      if (ledgerRef.current) return readLabel(c);
+      return fail(c, `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
+    }
+    setBusy(true);
+    const lab = more ? null : labelRef.current;
+    try {
+      const r = await api.scanOut(c, more || (lab ? { label: lab.raw } : {}));
+      const forOrder = r.order ? ` · ${r.order.platformLabel} ${r.order.order}` : r.orderState === 'no_order' ? ' · no order was found for it' : r.orderState === 'presell' ? ' · a pre-sell pair' : '';
+      pulse('ok', `Out · ${shoeWords(r.item)}${forOrder}`);
+      setPick(null);
+      if (lab && !(r.orderLeft > 0)) setLabel(null);
       await load();
     } catch (e) {
       if (e.unauthorized) return leave();
       const d = e.data || {};
+      // More than one order fits this pair (or its order has a label that was not scanned):
+      // nothing is saved until the person picks the order.
+      if (d.choose) {
+        setPick({ vin: c, item: d.item, choose: d.choose, scanLabel: !!d.scanLabel, text: e.message, unit: '' });
+        return pulse('err', d.scanLabel ? 'Scan the shipping label first.' : 'Choose the order for this pair.');
+      }
+      if (d.labelDone) setLabel(null);
       if (d.already) {
         const a = d.already;
         return fail(c, a.viaScan
@@ -133,6 +170,8 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       return fail(c, e.message || 'The scan could not be saved. Scan the pair once more; if it fails again, set it aside and tell a lead.', d.refused ? 'refused' : 'error');
     } finally { setBusy(false); }
   }
+
+  const pickOrder = () => { const p = pick; if (p?.unit) enqueue(() => saveScan(p.vin, { unit: Number(p.unit) })); };
 
   // A take-back waits its turn behind the scans already made, so it can never race one of them.
   const undo = (row) => enqueue(() => takeBack(row));
@@ -194,13 +233,13 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
             {gap > 0 ? <><b>{gap}</b> pair{gap === 1 ? '' : 's'} ordered today {gap === 1 ? 'has' : 'have'} not been scanned out yet.</>
               : gap < 0 ? <><b>{-gap}</b> more pair{gap === -1 ? '' : 's'} scanned out today than Shopify has orders for today (orders from earlier days, or a sale that did not reach Shopify).</>
                 : <>Every pair ordered today has been scanned out.</>}
-            {' '}These are two totals side by side, in EST. No order is matched to a pair.
+            {' '}These are two totals side by side, in EST.{ledger ? ' Each pair you scan is tied to its order.' : ' No order is matched to a pair.'}
           </p>
         )}
 
         <form className="searchrow" onSubmit={(e) => { e.preventDefault(); scan(input); }}>
           <input ref={inputRef} autoFocus autoCapitalize="characters" autoCorrect="off" aria-label="Scan a sticker"
-            placeholder="Scan the sticker (SBM-…)" value={input} onChange={(e) => setInput(e.target.value)} data-testid="so-input" />
+            placeholder={ledger ? 'Scan the shipping label, then the sticker (SBM-…)' : 'Scan the sticker (SBM-…)'} value={input} onChange={(e) => setInput(e.target.value)} data-testid="so-input" />
           <button className="btn primary">Scan out</button>
           <button type="button" className={`btn ${showCam ? 'primary' : 'ghost'}`} onClick={() => setShowCam((v) => !v)} title="Scan with camera"><Icon name="camera" /> {showCam ? 'Close camera' : 'Camera'}</button>
         </form>
@@ -209,8 +248,34 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
             <CameraScanner continuous mode="vin" onDetected={scan} onClose={() => setShowCam(false)} zoom={prefs.cameraZoom} onZoomChange={setCameraZoom} />
           </Suspense>
         )}
+        {label && (
+          <div className="so-order" data-testid="so-label" role="status">
+            <b>Label: {label.order.platformLabel} order {label.order.order}</b>
+            <span>{label.order.words}</span>
+            {label.order.ship_by && <span className="muted sm">Ship by {when(label.order.ship_by)}.</span>}
+            <span>Now scan the sticker on the pair for this label.</span>
+            <button type="button" className="btn ghost sm" onClick={() => setLabel(null)}>Clear the label</button>
+          </div>
+        )}
+        {pick && (
+          <div className="so-order so-order--ask" data-testid="so-pick" role="alert">
+            <b>{pick.text}</b>
+            <span className="muted sm">{pick.vin} · {shoeWords(pick.item)}. Nothing is saved until you choose.</span>
+            <select className="input" aria-label="Order for this pair" value={pick.unit} onChange={(e) => setPick((p) => (p ? { ...p, unit: e.target.value } : p))}>
+              <option value="">Choose the order…</option>
+              {pick.choose.map((c) => (
+                <option key={c.unit} value={c.unit}>{c.platformLabel} · {c.order}{c.ordered_at ? ` · ordered ${when(c.ordered_at)}` : ''}</option>
+              ))}
+            </select>
+            <div className="so-order-btns">
+              <button type="button" className="btn primary" disabled={!pick.unit || queued > 0} onClick={pickOrder}>Scan out for this order</button>
+              <button type="button" className="btn ghost" onClick={() => setPick(null)}>Not now</button>
+            </div>
+          </div>
+        )}
         {error && <div className="error mt">{error}</div>}
         <p className="muted sm mt">Scan the sticker on <b>every pair that leaves</b>, as you pack it. Each scan is saved at once and the pair is marked <b>Shipped</b>. Scanned the wrong pair? Tap <b>Undo</b>.</p>
+        {ledger && <p className="muted sm">When the parcel has a shipping label, scan the <b>label first</b> and then the pair: the pair is tied to that order. With no label, scan the pair: the system finds its order, or asks you to choose it.</p>}
       </div>
 
       <div className="batch-bar">
@@ -253,7 +318,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
               <div className={`so-row${r.undone_at ? ' so-row--undone' : ''}`} key={r.id}>
                 <span className="vin">{r.vin}</span>
                 <span className="so-row-shoe">{r.name || r.sku || '—'}{r.size ? ` · US ${r.size}` : ''}{r.sku && r.name ? <span className="muted sm"> · {r.sku}</span> : null}</span>
-                <span className="muted sm">{estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.undone_at ? ' · taken back' : ''}</span>
+                <span className="muted sm">{estTime(r.created_at)}{everyone ? ` · ${r.user_name || r.username || '—'}` : ''}{r.order_no ? ` · ${PLATFORM_LABEL[r.order_platform] || r.order_platform || ''} ${r.order_no}` : r.order_state === 'no_order' ? ' · no order found' : r.order_state === 'presell' ? ' · pre-sell pair' : ''}{r.undone_at ? ' · taken back' : ''}</span>
                 {canUndo(r) ? <button className="btn ghost sm" disabled={busy || queued > 0} onClick={() => undo(r)}>Undo</button> : <span />}
               </div>
             ))}

@@ -65,6 +65,8 @@ import { movedManifestUrl } from './lib/manifestReports.js';
 import { Receipts } from './screens/Receipts.jsx';
 import { OrderEmailFinder } from './screens/OrderEmailFinder.jsx';
 import { SoldPairs } from './screens/SoldPairs.jsx';
+import { OrderLedger } from './screens/OrderLedger.jsx';
+import { OrdersToShip } from './screens/OrdersToShip.jsx';
 import { SgDaily } from './screens/SgDaily.jsx';
 import { PresellListings } from './screens/PresellListings.jsx';
 import { AliasCross } from './screens/AliasCross.jsx';
@@ -298,6 +300,12 @@ export default function App() {
   if (view === 'box-labels') return withAdvisor(<BoxLabels navBack={navBack} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'sg-check') return withAdvisor(<SgDaily onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'sold-pairs') return withAdvisor(<SoldPairs onHome={() => go('home')} onSignOut={signOut} />);
+  // Order Ledger — admins only as a page (the API also answers warehouse and PH).
+  if (view === 'order-ledger') return isAdminRole(user.role)
+    ? withAdvisor(<OrderLedger onHome={() => go('home')} onSignOut={signOut} />)
+    : <Home user={user} onPick={go} onSignOut={signOut} />;
+  // Orders to Ship: warehouse + admin (the API refuses everyone else).
+  if (view === 'orders-to-ship') return withAdvisor(<OrdersToShip onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'stock-check') return withAdvisor(<StockCheck onMyScans={() => go('my-scans')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'my-scans') return withAdvisor(<MyScans user={user} onStockCheck={() => go('stock-check')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'box-stock') return withAdvisor(<BoxStock onHome={() => go('home')} onSignOut={signOut} />);

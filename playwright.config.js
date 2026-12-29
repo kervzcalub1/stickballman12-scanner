@@ -101,6 +101,10 @@ export default defineConfig({
       TRACKING_API_KEY: '', MAKE_WEBHOOK_URL: '', MAKE_RECEIPT_PARSER_URL: '', MAKE_ORDER_EMAILS_URL: '', E2E_NO_RATE_LIMIT: '1',
       // Dev and prod share ONE StockX account: the suite must never send a price change.
       STOCKX_REPRICE_WORKER: 'off',
+      // Order ledger: Scan Out ties a pair to its order against rows the specs make themselves
+      // (only while a spec has set the ledger's start). The intake (Shopify) and the platform read
+      // (Alias / StockX) stay off: no spec may read a live order.
+      ORDER_LEDGER_MATCH: 'on', ORDER_LEDGER_PLATFORM: 'off',
       // KicksCrew: one live seller account — the suite must never be able to create a listing.
       CREWSUPPLY_API_KEY: '', KC_SYNC_WORKER: 'off', KC_SEND: '',
       // eBay Sync writes to the real eBay + Shopify when its switches are live.

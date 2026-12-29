@@ -84,7 +84,13 @@ test.describe('Inventory · click-to-copy', () => {
     await page.goto('/inventory');
     const v = await seed(page);
     await page.getByPlaceholder(/Scan a sticker/i).fill(SKU);
-    await page.getByRole('button', { name: 'Go', exact: true }).click();
+    // Wait for the search's own answer: a caret clicked while the first list is still on screen
+    // opens a row that the answer then replaces (collapsed).
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/items/query') && r.url().includes(SKU)),
+      page.getByRole('button', { name: 'Go', exact: true }).click(),
+    ]);
+    await expect(page.locator('.inv-caret, .dcard-main')).toHaveCount(1);
 
     // Expand via the caret — clicking the NAME copies it (that's the point), so
     // the row's expand target is everywhere except the copyable text, same as PH.

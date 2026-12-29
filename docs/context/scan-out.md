@@ -54,10 +54,7 @@ leaves, and record it as out.**
 **Needs `db:setup` on prod before the code deploys.**
 
 ## Not built (next, with the owner)
-- **On hand / Committed / Available** per style code + size, the way Shopify shows stock
-  (owner, 2026-12-17: 10 pairs, 2 sold → 8 available, 2 committed). Committed = pairs on Shopify
-  orders not yet scanned out. Being designed with Codex.
-- A catch-up that guarantees every Shopify order reaches us.
+- On hand / Committed / Available and the order catch-up are built: `order-ledger.md`.
 - Retiring `/sold` and `/shipped` once the floor has moved to Scan Out.
 
 ## 2026-12-17 — Undo says so on the pair's history
@@ -77,3 +74,24 @@ Found in the scenario review before the "?" guide (`page-guide.md`), fixed with 
   that scan's own (`scanOut: true`). If the status was changed after the scan and reads Shipped
   again by another road, undo is refused (409) with the sentence to set it on Inventory.
 Tests: `e2e/floor-undo-guards.spec.js`, `e2e/page-guide-floor.spec.js`.
+
+## 2026-12-29 — a scan is tied to its order (order ledger, part 2)
+Full rules: `order-ledger.md` → "Scan Out ties the pair to its order". **Only where the order
+ledger is on and its start is set** (`GET /api/scan-out` answers `ledger: true`); everywhere else
+this page, `scanOutPair` and the API's answers are exactly as described above (no `ledger` key and
+no order fields on a scan).
+- The scan field also takes a **shipping label**: `POST { label }` names the order (platform,
+  number, shoe, size, ship-by) and the page says to scan the pair; then `POST { vin, label }`.
+  A pair that does not fit the label's order is refused and nothing is saved.
+- A sticker with no label: the one order without a label that fits is taken; two or more → 409
+  `{ choose }` and a dropdown (platform · order number · ordered); orders that have a label →
+  "Scan the shipping label first", with the same dropdown so shipping is never blocked.
+- No order waiting for that shoe + size → the scan is saved as before, `order_state = 'no_order'`.
+- A pre-sell pair (`pre_sold`, or `items.pre_sell`) with no label: never matched by shoe + size, saved as
+  `order_state = 'presell'` (its order is on Alias / StockX directly, not in Shopify).
+- Undo reopens the order unit. The same `scan_outs` row carries `order_unit_id`, `order_state`,
+  `matched_by`, `unit_was`, `note`. **Needs `db:setup` on prod before the code deploys.**
+- Refusals are sentences that say what to do, and each leaves a `scan_failures` row
+  (`screen: 'scan-out'`); a `choose` answer is a question, not a failure.
+- Orders to ship and the Cancelled order button are NOT on this page: `/orders-to-ship`.
+Tests: `e2e/order-ledger-scan.spec.js`; `e2e/scan-out.spec.js` unchanged.

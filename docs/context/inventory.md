@@ -540,3 +540,45 @@ CSV/PDF leave the older lines out.
   the old one).
 - The "VINs only" tick is cleared when a different shoe is checked. The log says it lists the
   newest 30 scans.
+
+## On hand / Committed / Available (order ledger, 2026-12-29)
+Owner: "we need to see what is on hand, committed, and available." 5 pairs on hand, 2 on orders →
+On hand 5 · Committed 2 · Available 3; the 2 scanned out → On hand 3 · Committed 0 · Available 3.
+Tests `e2e/inventory-ledger.spec.js`. Definitions are the ledger's, never repeated here
+(`order-ledger.md`: `ON_HAND_SQL`, `COMMITTED_SQL`, `availability`, `sizeNumberKey`).
+
+- **On only where `orderLedgerMatching()` AND `order_ledger_start` is set.** `GET /api/items/query`
+  then carries `ledger: { on: true, filter, notListed, notListedCount }`; where it is off the answer
+  has no such key, the page asks for nothing more and looks as it always did (no "is it on" request:
+  the list's own answer says it).
+- **One read for the list:** `POST /api/items/stock { skus }` (`api/items/stock.js`; warehouse, PH,
+  admin; a POST only because a list holds hundreds of SKUs) → per SKU `{ sizes: [{ size, on_hand,
+  committed, available, oversold }], on_hand, committed, available, oversold, holds, held }`
+  (`orderLedgerStockMany` + `shoeNumbers`). A two-code SKU is one shoe: its codes are counted together.
+- **The numbers are the SHOE's**, every pair we hold, whatever dates / filters the list shows (a row
+  can say ×2 for this week's pairs and On hand 5). Every row of a shoe (In Stock, Shipped, No box …)
+  shows the shoe's three numbers; **only the In Stock row puts them on its size chips**
+  (`LedgerSizes`), so a shipped or held-back pair is never read as committed. No single pair is ever
+  marked committed: an order reserves a shoe + size, not a sticker.
+- **Available is never negative.** A size with Committed > On hand shows Available 0 and, in red,
+  "Oversold by N in size S: more pairs are on orders than we hold." The shoe's Available = the sum
+  of its sizes' (so it can differ from On hand − Committed when a size is oversold).
+- **Not counted:** pairs we still have that are not on hand (issue, no box, box swap, returned,
+  Probably Sold, pre-sold, pre-sell, GOAT-only, waitlist, any custom tag) keep their own row and
+  label; one line under the numbers says how many and why (`heldWords`).
+- **Committed is a button** (row, or a chip for one size) → `CommittedOrders`: platform, order
+  number, ship-by in EST (late in red), "Shipped without a scan" for that exception.
+- **Filters** (the "Orders" select, `?ledger=committed|oversold`): applied BY THE SERVER, before the
+  2,000-pair cut. `ledgerFilterStyles` turns the filter into style codes and `queryItems({ styles })`
+  keeps only pairs of those shoes (any code of the SKU, or the original GS code). Picking one loads at
+  once and clears the date window like a search (`period=all`), because the question is about every
+  pair we hold. A shoe the filter means that has no pair in the list (an order for a shoe we never
+  received) is NAMED in a notice (`ledger.notListed`), not hidden.
+- **Pair detail:** a Shipped pair whose scan-out was tied to an order shows "This pair left for
+  <platform> order <number> on <date> EST." (`pairLeftFor`, `leftFor` in `items/lookup`; no key otherwise).
+- **Live:** `order_units`, `order_ledger_orders`, `scan_outs`, `items` → the numbers are read again
+  (and the list too, under a ledger filter).
+- **Cost of the read:** style codes are read once per distinct SKU (a regex per pair on every pair we
+  hold took many seconds on a busy machine), then joined back to the pairs.
+- Components `src/components/InventoryLedger.jsx`; `/ph/inventory` is the same component, read-only.
+

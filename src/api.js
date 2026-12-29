@@ -223,6 +223,15 @@ export const api = {
   mailSearch: (q) => get(`/api/mail/search?q=${encodeURIComponent(q)}`),
   // Sold Pairs: a day's Shopify orders, each pair next to our inbound record (read-only).
   soldPairs: (from, to) => get(`/api/sold-pairs?${new URLSearchParams({ from, to }).toString()}`),
+  // Order ledger: reservations from Shopify orders (On hand − Committed = Available).
+  orderLedger: () => get('/api/order-ledger'),
+  orderLedgerSku: (sku) => get(`/api/order-ledger?${new URLSearchParams({ sku }).toString()}`),
+  orderLedgerStart: (start) => post('/api/order-ledger', { start }),
+  orderLedgerDesk: () => get('/api/order-ledger?view=desk'),
+  orderLedgerAct: (body) => post('/api/order-ledger', body),
+  // Orders to ship + the Cancelled order button (warehouse + admin).
+  ordersToShip: () => get('/api/orders-to-ship'),
+  orderToShipCancel: (id, reason) => post('/api/orders-to-ship', { cancel: id, reason }),
   mailOrderFind: (q, { from = '', to = '' } = {}) => get(`/api/mail/order-find?${new URLSearchParams({ q, ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString()}`),
   mailRead: ({ account, folder, uid }) => get(`/api/mail/search?account=${account}&folder=${encodeURIComponent(folder)}&uid=${uid}`),
   // Product search + sheet
@@ -427,6 +436,8 @@ export const api = {
   // The Rescale wizard's Finish: a slice of the scanned list in one request → { done, failed }.
   rescaleBulk: (units, reason) => post('/api/items/rescale-bulk', { units, reason }),
   itemsQuery: (params) => get(`/api/items/query?${new URLSearchParams(params).toString()}`),
+  // On hand / Committed / Available for the shoes on the Inventory list (order ledger), one read.
+  itemsStock: (skus) => post('/api/items/stock', { skus }),
   noBoxList: (from, to) => get(`/api/items/no-box?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString()}`),
   // In-Store Listing worklist + per-store (Alias/StockX/Shopify) flag updates.
   instoreList: (from, to) => get(`/api/items/instore-list?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString()}`),
@@ -790,7 +801,9 @@ export const api = {
   // the audit trail must not be able to slow down the thing it is auditing.
   scanFailure: (payload) => post('/api/items/scan-failure', payload).catch(() => {}),
   scanOutToday: (all = false) => get(`/api/scan-out${all ? '?all=1' : ''}`),
-  scanOut: (vin) => post('/api/scan-out', { vin }),
+  // `more` = { label } (the shipping label scanned before the pair) or { unit } (the order the packer picked).
+  scanOut: (vin, more = {}) => post('/api/scan-out', { vin, ...more }),
+  scanOutLabel: (label) => post('/api/scan-out', { label }),
   scanOutUndo: (id) => post('/api/scan-out', { undo: id }),
   // Move Shoe: carry a pair to another saved location (saved per scan, with Undo).
   moveShoeToday: (all = false) => get(`/api/move-shoe${all ? '?all=1' : ''}`),

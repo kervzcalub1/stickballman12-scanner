@@ -261,6 +261,18 @@ import('./api/_lib/shopify-orders-hook.js')
   .then((m) => m.startShopifyOrdersHook())
   .catch((e) => console.error('[shopify-orders-hook] failed to start:', e.message));
 
+// Order ledger — Shopify orders recorded as reservations, one unit per pair: a durable queue
+// (webhook + 5-minute catch-up) and its drain (docs/context/order-ledger.md). Read-only on Shopify.
+// Production only by default; ORDER_LEDGER=on|off overrides. Records nothing until the start is set.
+import('./api/_lib/order-ledger.js')
+  .then((m) => m.startOrderLedgerWorker())
+  .catch((e) => console.error('[order-ledger] failed to start:', e.message));
+// Its platform read: Alias / StockX orders are asked for status, ship-by and label tracking (two
+// GETs, read-only). ORDER_LEDGER_PLATFORM=on|off; default = where the ledger itself records.
+import('./api/_lib/order-ledger-platform.js')
+  .then((m) => m.startOrderLedgerPlatformWorker())
+  .catch((e) => console.error('[order-ledger] platform read failed to start:', e.message));
+
 // Order cancellations — answers a batch of photos a restart cut off (docs/context/cancellations.md).
 // Production only by default: dev and prod share one Telegram bot.
 import('./api/_lib/cancellations-worker.js')

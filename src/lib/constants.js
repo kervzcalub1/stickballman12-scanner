@@ -5,7 +5,7 @@ import { CARD_WORDS } from './sheinWords.js';
 
 // Top-level pages are reflected in the URL path so a refresh restores the page
 // (and pages are linkable). Sub-state (open item, wizard step) stays in memory.
-export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'scan-out', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs', 'move-shoe', 'sg-check'];
+export const ROUTES = ['receiving', 'inbound', 'expected', 'presell', 'alias-cross', 'rescale', 'instore', 'instore-listing', 'existing-stock', 'batches', 'inventory', 'report', 'access', 'settings', 'nobox', 'box-labels', 'box-stock', 'costs', 'payout', 'buy-carts', 'scan-out', 'sold', 'shipped', 'rescalereq', 'shelve', 'locations', 'reconcile', 'sop', 'deleted', 'vin-stock', 'merge', 'online-orders', 'buy-log', 'undelivered', 'dup-tracking', 'receipts', 'presell-listings', 'ebay', 'stockx-listings', 'poizon', 'kickscrew', 'shein', 'cancellations', 'inbound-issues', 'manifest-reports', 'stock-check', 'my-scans', 'lost-packages', 'ii-export', 'restock', 'recount', 'order-email-finder', 'sold-pairs', 'move-shoe', 'sg-check', 'order-ledger', 'orders-to-ship'];
 // No Box lives at /no-box (and /no-box/box-swap, /no-box/print-box-labels — no-box.md);
 // the old /nobox still opens it.
 const PATH_ALIAS = { nobox: 'no-box' };
@@ -183,6 +183,8 @@ export const HOME_SECTIONS = [
     { key: 'stock-check', icon: '🔢', title: 'Stock Check', sub: 'Scan a box: how many Shopify has in that size. Scan a VIN: is this pair still in inventory. Then count a size' },
     // The day's Shopify orders, each sold pair next to our own record of it (sold-pairs.md).
     { key: 'sold-pairs', icon: '🧭', title: 'Sold Pairs', sub: 'The day’s Shopify orders — each sold pair with when it was inbounded, who inbounded it and its location. CSV' },
+    // What Shopify orders have reserved, per size (order-ledger.md).
+    { key: 'order-ledger', icon: '📒', title: 'Order Ledger', sub: 'Pairs on hand, pairs on orders and pairs available per size; orders to ship, and the orders that need a person', adminOnly: true },
     { key: 'rescale', icon: '♻️', title: 'Rescale Stock', sub: 'Re-scan in-hand stock (no shipment)' },
     { key: 'rescalereq', icon: '📨', title: 'Rescale Requests', sub: 'PH-flagged SKUs to recount / rescan' },
     { key: 'report', icon: '📊', title: 'Listings & Sync', sub: 'Store listings & sync status' },
@@ -199,6 +201,8 @@ export const HOME_SECTIONS = [
     // One page in place of Mark Sold + Mark Shipped (2026-12-17, scan-out.md). Those two
     // pages still open at /sold and /shipped; they are no longer on Home.
     { key: 'scan-out', icon: '📦', title: 'Scan Out', sub: 'Scan the sticker on every pair that leaves — saved at once, with Undo' },
+    // Every order with a pair still to ship, most urgent first, and the Cancelled order button (order-ledger.md).
+    { key: 'orders-to-ship', icon: '🚚', title: 'Orders to Ship', sub: 'Every order waiting for its pair, the most urgent first. Tell the system here when an order was cancelled' },
     { key: 'sg-check', icon: '🧾', title: 'Stadium Goods Check', sub: 'See which Stadium Goods orders share a shoe and size with other platforms before the labels go out.' },
     { key: 'cancellations', icon: '🛑', title: 'Order Cancellations', sub: 'Orders sent to cancel — photo on Telegram, recorded with the shoe, by platform and day' },
   ] },

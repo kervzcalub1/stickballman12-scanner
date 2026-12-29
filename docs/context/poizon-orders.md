@@ -54,3 +54,17 @@ File: `pick-list-poizon-<EST day>.pdf`.
 ## Tests
 `e2e/poizon-orders.spec.js` — pure rules, the sync with a stand-in Shopify (own settings key), the
 real SQL + roles, the page + the PDF with the browser in Manila.
+
+## Page-guide QA (2026-12-28 EST)
+The "?" guide is `POIZON_ORDERS_HELP` in `src/lib/help/poizon.js` (`page-guide.md`). Fixed on the way:
+- **A first read that failed said "No POIZON orders in this period."** under the red message.
+  It now says "The orders were not loaded." with **↻ Try again** (`pzo-load-failed`).
+- **A slow answer for the period picked before could land last** and show its orders under the
+  new period. Only the newest read's answer is shown now (`loadSeq`).
+- The note under the filters said "plus every order still to ship"; the server only adds the
+  ones of the **last 60 days** (`listPoizonOrders`). The note says so now.
+
+Known, not changed: the read's "running" state is judged from its START time (10 minutes) on
+the page and on the server, not from a last sign of life, and starting is not one atomic claim
+(one process de-duplicates with `inFlight`). The list is cut at 3,000 orders by the server with
+no mark; the guide's `capped` key is keyed on receiving exactly that many.

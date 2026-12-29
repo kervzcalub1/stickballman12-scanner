@@ -3,7 +3,7 @@
 // must have a text and a walkthrough, and every line must be a complete sentence.
 import { test, expect } from '@playwright/test';
 import { loginAs } from './helpers/auth.js';
-import { NEW_INV_HELP, newInvHelpKey, newInvTour } from '../src/lib/help/newInventory.js';
+import { NEW_INV_HELP, NEW_INV_VIEW_HELP, NEW_INV_EDIT_HELP, newInvHelpFor, newInvHelpKey, newInvTour } from '../src/lib/help/newInventory.js';
 import { INVENTORY_HELP, inventoryHelpKey, inventoryTour } from '../src/lib/help/inventory.js';
 import { RECEIVING_HELP, receivingHelpKey, receivingTour } from '../src/lib/help/receiving.js';
 
@@ -55,6 +55,37 @@ test('new inventory guide: every text is complete, every step names what it ligh
   expect(newInvTour('pulled', 'editing')).toEqual(newInvTour('pulled'));
   // no part of the page is explained twice in one tour
   for (const k of Object.keys(NEW_INV_HELP)) for (const u of ['', ...Object.keys(NEW_INV_HELP)]) { const sels = newInvTour(k, u).map((s) => s.sel); expect(new Set(sels).size, `${k}/${u}`).toBe(sels.length); }
+});
+
+// "Every situation" lists every key of the object at the mount, so each reader gets their own.
+test('new inventory guide: a reader who cannot edit gets an object with no text about the edit buttons', () => {
+  const sentence = (t) => /[.?!”]$/.test(t);
+  expect(newInvHelpFor(true)).toBe(NEW_INV_EDIT_HELP);
+  expect(newInvHelpFor(false)).toBe(NEW_INV_VIEW_HELP);
+  // The editor keeps every existing key but the "you cannot edit" one, with the same texts.
+  expect(Object.keys(NEW_INV_EDIT_HELP)).toEqual(Object.keys(NEW_INV_HELP).filter((k) => k !== 'view_only'));
+  for (const k of Object.keys(NEW_INV_EDIT_HELP)) expect(NEW_INV_EDIT_HELP[k]).toBe(NEW_INV_HELP[k]);
+  expect(newInvTour('ready', '', false)).toEqual(newInvTour('ready'));
+  // Every key the rule can return for a reader is in the reader's object - and no other key.
+  const states = [{}, { loading: true }, { error: true }, { editing: false, total: 0 }, { total: 0, pulled: 1 }, { total: 5, tabs: [] }, { total: 5, tabs: ['pending'], inTabs: 0 },
+    { total: 5, tabs: ['pending'], inTabs: 3, narrowed: true, afterFilters: 0 }, { total: 5, tabs: ['pending'], inTabs: 3, afterFilters: 3, q: 'kobe' },
+    ...['pending', 'waitlist', 'rescale', 'done', 'in_progress'].flatMap((tab) => [{}, { pulled: 2 }, { cut: true }, { narrowed: true }].map((o) => ({ total: 5, tabs: [tab], inTabs: 3, afterFilters: 3, shown: 3, ...o })))];
+  const reached = new Set(states.map((st) => newInvHelpKey({ ...st, canEdit: false })));
+  for (const k of reached) expect(NEW_INV_VIEW_HELP[k], k).toBeTruthy();
+  expect([...reached].sort()).toEqual(Object.keys(NEW_INV_VIEW_HELP).sort());
+  // None of its texts, and no step of its tours, names a button the reader does not have.
+  const all = JSON.stringify(NEW_INV_VIEW_HELP) + Object.keys(NEW_INV_VIEW_HELP).flatMap((k) => ['', ...Object.keys(NEW_INV_VIEW_HELP)].map((u) => JSON.stringify(newInvTour(k, u, true)))).join('');
+  for (const word of ['Edit', 'Submit', 'Cancel', 'Rescale…', 'Waitlist…', 'Release', 'Remove', 'Delisted', 'Rescale done', 'GOAT only pairs are']) expect(all, word).not.toContain(word);
+  for (const [k, h] of Object.entries(NEW_INV_VIEW_HELP)) {
+    for (const t of [h.title, h.why, ...h.steps, ...(h.tip ? [h.tip] : [])]) expect(sentence(t), `${k}: ${t}`).toBeTruthy();
+    for (const u of ['', ...Object.keys(NEW_INV_VIEW_HELP)]) {
+      const steps = newInvTour(k, u, true);
+      expect(new Set(steps.map((x) => x.sel)).size, `${k}/${u}`).toBe(steps.length);
+      for (const x of steps) for (const t of [x.title, ...x.points]) expect(sentence(t), `${k}: ${t}`).toBeTruthy();
+    }
+  }
+  expect(newInvTour('editing', '', true)).toEqual(newInvTour('view_only', '', true));   // not a reader's key
+  expect(newInvTour('pulled', 'filtered', true).map((st) => st.hl).slice(0, 2)).toEqual(['Take these off the platforms', 'The filters that are on']);
 });
 
 test('the "?" on New Inventory follows the screen: ready → filtered → no line → back', async ({ page }) => {

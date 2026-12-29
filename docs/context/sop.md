@@ -220,3 +220,17 @@ id (or `video:` if it points elsewhere). **26 warehouse flows, ~24 minutes** (56
   no-box pairs that demonstrates on a with-box pair teaches the wrong thing.
 - Smoke coverage in `e2e/smoke.spec.js` asserts the **wiring** (routing, search,
   role filtering, deep links) — the prose is reviewed, not tested.
+
+## Page-guide QA (2026-12-28 EST)
+Scenario review before the "?" guide (`src/lib/help/sop.js`, `page-guide.md`). Fixed in
+`src/screens/Sop.jsx`:
+- **A locked account could open another desk's procedure by a link.** The list and the search
+  were scoped to the role; `?a=<id>` was not, so a supplier (or warehouse / PH) account with a
+  pasted link read a procedure not written for it. The article now opens only when
+  `visibleTo(article, lockedRole)`; otherwise the list shows. The "Full procedure" link of an
+  answer and an article's own questions follow the same rule.
+- **"Nothing matches … switch the role filter to All roles"** was shown to accounts that have no
+  role filter. A locked account now reads "Nothing matches … in the procedures for your role.
+  Try fewer words."; the FAQ foot no longer tells it the search looks "across everything".
+- Two readers, two help objects: `SOP_HELP` (locked roles — a supplier reads it, so no staff
+  words; pure test) and `SOP_ADMIN_HELP` (role buttons).

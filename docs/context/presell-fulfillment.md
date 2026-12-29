@@ -140,3 +140,10 @@ same rows plus the label link, supplier and PO.
 - Scan-to-pack (scan the pair → the order it fills → print its label), à la Mark Shipped.
 - Regular (non-pre-sell) orders — the same reads would work for every Alias/StockX order.
 - Telegram nudge for orders close to their ship-by.
+
+## Page-guide QA (2026-12-28 EST)
+The Fulfill tab is part of the Pre-sell Listings "?" guide (`fulfill_*` keys in
+`src/lib/help/presellListings.js`, team only). Fixed: a failed first read now shows "The list
+was not loaded. ↻ Try again" instead of "Loading…"; the note under the Warehouse row now says
+that a StockX labels PDF also makes StockX show those orders as Packed (it said "nothing is
+sent to StockX or Alias" next to the labels sentence).

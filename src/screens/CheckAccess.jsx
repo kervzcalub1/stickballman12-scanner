@@ -6,17 +6,22 @@
 // member or an admin who ALSO does that, never instead of it, which is why they are
 // checkboxes beside the role rather than more entries inside it.
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, tokenUid } from '../api.js';
 import { TopBar, Modal, CopyText, FormModal } from '../components/common.jsx';
 import { STAFF_PRIVILEGES, BUYER_PRIVILEGES, isAdminRole } from '../lib/constants.js';
 import { useMediaQuery, useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { CHECK_ACCESS_HELP_ADMIN, CHECK_ACCESS_HELP_HOLDER, checkAccessHelpKey, checkAccessTourAdmin, checkAccessTourHolder } from '../lib/help/checkAccess.js';
 
 export function CheckAccess({ user: viewer, onHome, onSignOut }) {
   // An admin, or an account holding "Manage user access" (2026-10-27). The latter works on
   // other people's non-admin accounts only and can't hand out the admin-level privileges —
   // the server refuses all of that (api/_lib/buycart.js accessRefusal); this only draws it.
   const fullAdmin = isAdminRole(viewer?.role);
-  const locked = (u) => !fullAdmin && (isAdminRole(u.role) || String(u.id) === String(viewer?.uid));
+  // "Their own account" is told by the id signed into the token: the stored user has no id
+  // (page-guide QA, 2026-12-28 - the holder's own row used to show buttons the server refuses).
+  const myId = tokenUid();
+  const locked = (u) => !fullAdmin && (isAdminRole(u.role) || (!!myId && String(u.id) === myId));
   const lockWhy = (u) => (isAdminRole(u.role) ? 'Only an admin can change an admin’s account' : 'You can’t change your own account — ask an admin');
   const [users, setUsers] = useState(null);
   const [error, setError] = useState('');
@@ -85,8 +90,8 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
     setBusyId(u.id); setError('');
     try {
       const { note } = await api.adminSetPrivileges(u.id, next);
-      if (note) setError(note);
       await load();
+      if (note) setError(note);   // after the re-read, which clears the red line
     } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
     finally { setBusyId(null); }
   }
@@ -174,11 +179,11 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
         {held ? (
           <>
             <span className="tg-id mono">{held}</span>
-            <button type="button" className="btn sm ghost" disabled={busyId === u.id}
+            <button type="button" className="btn sm ghost" disabled={busyId === u.id || locked(u)} title={locked(u) ? lockWhy(u) : undefined}
               onClick={() => setTelegram(u, '')}>Unlink</button>
           </>
         ) : (
-          <button type="button" className="btn sm ghost" disabled={busyId === u.id}
+          <button type="button" className="btn sm ghost" disabled={busyId === u.id || locked(u)} title={locked(u) ? lockWhy(u) : undefined}
             onClick={() => setLinking(u)}>Link Telegram</button>
         )}
       </div>
@@ -227,13 +232,16 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
   return (
     <div className="app">
       <TopBar title="Check Access" onHome={onHome} onSignOut={onSignOut} />
-      {error && <div className="error mt">{error}</div>}
-      {!users ? <p className="muted">Loading…</p> : (
+      {error && <div className="error mt" data-testid="ca-error">{error}</div>}
+      {!users ? (error
+        ? <p className="muted" data-testid="ca-load-failed">The list was not loaded. <button type="button" className="btn sm ghost" onClick={load}>↻ Try again</button></p>
+        : <p className="muted" data-testid="ca-loading">Loading…</p>) : (
         <div className="card">
-          {users.length === 0 ? <p className="muted">No accounts yet.</p> : isMobile ? (
+          {users.length >= 500 && <p className="notice" data-testid="ca-capped">This list shows up to 500 accounts, the newest first. Older accounts may be missing from it.</p>}
+          {users.length === 0 ? <p className="muted" data-testid="ca-empty">No accounts yet.</p> : isMobile ? (
             <div className="access-cards">
               {users.map((u) => (
-                <div className="dcard" key={u.id}>
+                <div className="dcard" key={u.id} data-status={u.status}>
                   <div className="dcard-top">
                     <span><b>{u.name}</b> <span className="muted sm">{u.username}</span></span>
                     <span className="dcard-pills">
@@ -255,7 +263,7 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
                 <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Privileges</th><th>Telegram</th><th>Status</th><th aria-label="actions" /></tr></thead>
                 <tbody>
                   {users.map((u) => (
-                    <tr key={u.id}>
+                    <tr key={u.id} data-status={u.status}>
                       <td>{u.name}</td>
                       <td>{u.username}</td>
                       <td><RoleSelect u={u} /></td>
@@ -309,7 +317,7 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
                     if (u) setTelegram(u, String(w.telegram_user_id));
                   }}>
                   <option value="" disabled>Link to…</option>
-                  {(users || []).filter((u) => u.role !== 'supplier' && !u.telegram_user_id)
+                  {(users || []).filter((u) => u.role !== 'supplier' && !u.telegram_user_id && !locked(u))
                     .map((u) => <option key={u.id} value={u.id}>{u.name} ({u.username})</option>)}
                 </select>
               </li>
@@ -392,6 +400,12 @@ export function CheckAccess({ user: viewer, onHome, onSignOut }) {
           <button className="btn primary" onClick={() => setTempPw(null)}>Done</button>
         </Modal>
       )}
+      <PageGuide name="Check Access" help={fullAdmin ? CHECK_ACCESS_HELP_ADMIN : CHECK_ACCESS_HELP_HOLDER}
+        tour={fullAdmin ? checkAccessTourAdmin : checkAccessTourHolder}
+        closeSignal={(confirm ? 1 : 0) + (tempPw ? 2 : 0) + (linking ? 4 : 0) + (premiumFor ? 8 : 0) + (buyingFor ? 16 : 0)}
+        helpKey={checkAccessHelpKey({ loaded: !!users, error: !!error, rows: (users || []).length,
+          pending: (users || []).some((u) => u.status === 'pending'), resetAsked: (users || []).some((u) => !!u.reset_requested_at),
+          waiting: waiting.length > 0, capped: (users || []).length >= 500 })} />
     </div>
   );
 }

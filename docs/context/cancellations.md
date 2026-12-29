@@ -710,3 +710,17 @@ kept 149. The samples carry customer addresses and are NOT in the repo.
 - Alias orders that are NOT pre-sell are not in our tables, so most Alias numbers can't be
   confirmed — they are recorded as read.
 - No auto-cancel on any platform; no in-app photo upload (photos come through Telegram).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`src/lib/help/cancellations.js`, `page-guide.md`) fixed:
+- **A read that failed showed "Loading…" for ever** (every period change empties the list
+  first). Now "The list was not loaded. ↻ Try again" (`cx-load-failed`).
+- **"Copy" said "Copied …" when nothing was copied** (no clipboard on plain http, or the
+  browser refused). `copy()` now answers true only when the text is on the clipboard;
+  otherwise a red line on the row says it was NOT copied.
+- **A Save / Mark sent that was refused said so only at the top of the page**, which is off
+  screen for a row further down, and any live refresh of the list wiped the message. The
+  message is now ON the row (`cx-row-error`) and stays until the next step on that row. The
+  top red line is for the list only.
+- **“✓ Mark all … shown as sent” is off above 200 lines, and only a hover title said why.** A
+  small line next to the button now says it (`cx-mark-all-why`), for phones.

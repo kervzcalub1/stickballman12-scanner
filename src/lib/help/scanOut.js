@@ -7,6 +7,14 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the pair and to its 1ID sticker. tone: 'ok' | 'warn' | 'stop'.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `scanOutHelpFor(admin)` and `scanOutTourFor(admin)`. Only an
+// admin has the “Everyone” button, so only an admin gets the text about it. `SCAN_OUT_HELP`
+// below is the one source of the texts.
+import { pickHelp, withoutPoints, tourFor } from './readers.js';
+
+const ADMIN_EVERYONE = 'An admin sees an “Everyone” button that lists the scans of all people.';
 
 export const SCAN_OUT_HELP = {
   camera: { tone: 'ok', title: 'The camera is open.',
@@ -55,6 +63,11 @@ export const SCAN_OUT_HELP = {
     tip: 'You do not have to wait between scans. Scans made quickly are saved one after another, in order.' },
 };
 
+// ---- one object per reader ------------------------------------------------------------------
+const HELP_FLOOR = pickHelp(SCAN_OUT_HELP, Object.keys(SCAN_OUT_HELP).filter((k) => k !== 'everyone'));
+/** The texts ONE reader can open: an admin gets all of them, the warehouse all but “Everyone”. */
+export const scanOutHelpFor = (admin) => (admin ? SCAN_OUT_HELP : HELP_FLOOR);
+
 /**
  * Which text fits the screen. Order: what is open (camera), then a take-back that failed, then
  * a list that could not be read, then scans that were not saved, then the ordinary states.
@@ -81,7 +94,7 @@ const P = {
   undoLast: { sel: T('so-undo-last'), hl: '↶ Undo last', title: 'This button takes back your newest scan.', points: ['When the take-back works, the pair goes back to the status it had before the scan, and its listing ticks come back.', 'It works on your own scans for 30 minutes. It is grey when you have no scan that new, and while a scan is being saved.'] },
   fails: { sel: T('so-fails'), hl: 'Scans not saved', title: 'These scans did not go through.', points: ['The card shows the newest 25 and counts the older ones. Each line has the sticker number, the reason and the time in EST.', 'A scan that the server refused did not mark its pair Shipped. When the reason says no answer came back, look at today’s list to see whether the pair is in it.', '“Clear” empties the card. It changes no pair.'] },
   loadError: { sel: T('so-load-error'), hl: 'The list did not load', title: 'The page could not read today’s list.', points: ['Press “Try again” to load it.', 'Scans are still saved while the list is missing.'] },
-  list: { sel: T('so-list'), hl: 'Scanned out today', title: 'These are the pairs scanned out today.', points: ['The newest scan is at the top, with its time in EST.', 'Press Undo on a line to take that scan back. A line shows Undo only while you may take it back.', 'A line marked “taken back” is a scan that was undone. That pair is not Shipped by that scan.', 'An admin sees an “Everyone” button that lists the scans of all people.'] },
+  list: { sel: T('so-list'), hl: 'Scanned out today', title: 'These are the pairs scanned out today.', points: ['The newest scan is at the top, with its time in EST.', 'Press Undo on a line to take that scan back. A line shows Undo only while you may take it back.', 'A line marked “taken back” is a scan that was undone. That pair is not Shipped by that scan.', ADMIN_EVERYONE] },
   sound: { sel: '[data-guide="sound"]', hl: 'Sound', title: 'This button turns the scan tones on or off.', points: ['A saved scan and a scan that was not saved have different tones.', 'Keep the sound on when you watch the box and not the screen.'] },
 };
 const ORDER = ['error', 'loadError', 'fails', 'scan', 'undoLast', 'stats', 'gap', 'list', 'sound'];
@@ -93,3 +106,7 @@ export function scanOutTour(key) {
   const first = FIRST[k] || [];
   return [...first, ...ORDER.filter((p) => !first.includes(p))].map((p) => P[p]);
 }
+
+const TOUR_FLOOR = tourFor(scanOutTour, new Map([[P.list, withoutPoints(P.list, ADMIN_EVERYONE)]]));
+/** The walkthrough ONE reader gets (see `scanOutHelpFor`). */
+export const scanOutTourFor = (admin) => (admin ? scanOutTour : TOUR_FLOOR);

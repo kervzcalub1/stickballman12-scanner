@@ -9,6 +9,7 @@ import { useQueryParam } from '../lib/urlstate.js';
 import { estToday, PH_DATETIME } from '../lib/format.js';
 import { sheinOrdersFromUnits, sheinPickEntries, sheinUnitShoe, sheinLiveUnit, SHEIN_ORDER_STATES, SHEIN_UNIT_WORDS, SHEIN_AWAITING, SHEIN_ORDER_RANK } from '../lib/pickList.js';
 import { PickListBar } from '../components/PickListBar.jsx';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—');
@@ -56,11 +57,12 @@ export function SheinOrders({ onSignOut }) {
   const setMany = (list, on) => setPicked((cur) => { const n = new Set(cur); for (const o of list) { if (on) n.add(o.order_no); else n.delete(o.order_no); } return n; });
 
   const syncOff = data && data.sync?.orders !== 'on';
+  useSheinGuide('orders', { loaded: !!data, err: !!err, orders: orders.length, shown: shown.length, picked: pickedOrders.length, syncOff: !!syncOff });
   return (
     <>
-      {err && <div className="error mt" role="alert">Couldn’t read SHEIN orders: {err}</div>}
+      {err && <div className="error mt" role="alert" data-testid="sho-error">Couldn’t read SHEIN orders: {err}{data ? ' The list below is from the last read that worked.' : ''} <button type="button" className="btn ghost sm" onClick={load}>↻ Try again</button></div>}
       <div className="card" data-shein-orders="">
-        {syncOff && <p className="notice sm">Automatic sync is off, so new SHEIN orders aren’t being recorded here. Turn it on under Automatic sync.</p>}
+        {syncOff && <p className="notice sm" data-testid="sho-sync-off">Automatic sync is off, so new SHEIN orders aren’t being recorded here. Turn it on under Automatic sync.</p>}
         <div className="ebl-filters">
           <input type="search" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search order #, shoe, SKU, size…" aria-label="Search SHEIN orders" />
           <select className="input ebo-range" value={range} onChange={(e) => setRange(e.target.value)} aria-label="Orders from">
@@ -78,7 +80,10 @@ export function SheinOrders({ onSignOut }) {
           <PickListBar platform="shein" picked={pickedOrders.length} pairs={pickedPairs} awaiting={awaiting.length}
             onSelectAwaiting={() => setMany(awaiting, true)} onClear={() => setPicked(new Set())} entries={() => sheinPickEntries(pickedOrders)} />
         )}
-        {!data && !err ? <p className="muted">Loading…</p> : !shown.length ? <p className="muted">{orders.length ? 'Nothing matches.' : 'No SHEIN orders recorded in this period.'}</p> : (
+        {/* A read that failed is not "no orders" (page-guide QA, 2026-12-28): it says so, with a way to read again. */}
+        {!data && !err ? <p className="muted" data-testid="sho-loading">Loading…</p>
+          : !data ? <p className="muted" data-testid="sho-load-failed">The orders were not loaded.</p>
+          : !shown.length ? <p className="muted" data-testid="sho-empty">{orders.length ? 'Nothing matches.' : 'No SHEIN orders recorded in this period.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table ebo-table sho-table">
               <thead><tr><th className="pk-cell"><input type="checkbox" className="pk-check" aria-label="Select every order shown" checked={allShownPicked}

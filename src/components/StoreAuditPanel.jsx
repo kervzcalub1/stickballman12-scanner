@@ -23,7 +23,7 @@ const money = (n) => (n == null ? '—' : `$${Number(n).toLocaleString('en-US', 
 const signed = (n) => (n == null ? '—' : `${n > 0 ? '+' : ''}${money(n)}`);
 const MAX_RECEIPT_BYTES = 15 * 1024 * 1024;   // R2's presign can't enforce a size; this does
 
-export function StoreAuditPanel({ detail, onChanged, onSignOut }) {
+export function StoreAuditPanel({ detail, onChanged, onSignOut, onState }) {
   const { po } = detail;
   const [data, setData] = useState(null);       // { variance, charges, receipts, can }
   const [error, setError] = useState('');
@@ -45,7 +45,25 @@ export function StoreAuditPanel({ detail, onChanged, onSignOut }) {
   };
   const quiet = (p) => p.catch(() => { /* shown in the panel */ });
 
-  if (!data) return <div className="card po-box store-audit">{error ? <div className="po-err">{error}</div> : <span className="muted sm">Loading the audit…</span>}</div>;
+  // What the page's "?" guide needs to know of this panel (docs/context/page-guide.md): who
+  // may do what (false until the server answered), and where the audit stands.
+  const gv = data ? (po.audited_at && po.audit_snapshot ? po.audit_snapshot : data.variance) : null;
+  const gState = JSON.stringify({
+    loaded: !!data, failed: !data && !!error, error: !!data && !!error,
+    canAudit: !!data?.can?.audit, canUnaudit: !!data?.can?.unaudit,
+    landed: !!gv?.landed?.landed, called: !!gv?.landed?.override, untied: Number(gv?.untied_units) > 0,
+  });
+  useEffect(() => { onState?.(JSON.parse(gState)); }, [gState]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A failed first read used to leave only the red line, with no way to read again short
+  // of reloading the whole page.
+  if (!data) return (
+    <div className="card po-box store-audit" data-guide="po-audit">
+      {error
+        ? <><div className="po-err" role="alert">{error}</div><p className="muted sm" data-testid="po-audit-load-failed">The audit was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p></>
+        : <span className="muted sm">Loading the audit…</span>}
+    </div>
+  );
 
   const audited = !!po.audited_at;
   const v = audited && po.audit_snapshot ? po.audit_snapshot : data.variance;
@@ -174,7 +192,7 @@ export function StoreAuditPanel({ detail, onChanged, onSignOut }) {
   });
 
   return (
-    <div className="card po-box store-audit">
+    <div className="card po-box store-audit" data-guide="po-audit">
       <div className="po-card-top">
         <div>
           <b>Audit — by store</b>
@@ -352,7 +370,7 @@ export function StoreAuditPanel({ detail, onChanged, onSignOut }) {
         </table>
       </div>
 
-      <div className="po-box-actions">
+      <div className="po-box-actions" data-guide="po-audit-actions">
         {!audited && !landed.all_in && !landed.override && (
           <button type="button" className="btn sm ghost" disabled={busy} onClick={callLanded}>Call it landed…</button>
         )}

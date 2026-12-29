@@ -350,3 +350,22 @@ QA finding (runs `2026-11-29-kickscrew`, `2026-12-01-kickscrew-send`). The RUNNE
 `CREWSUPPLY_API_KEY` (`playwright.config.js`), and the HTTP test asserts the server reports
 "not configured" before any request that could send. dev and prod share the ONE KicksCrew
 account: a send from localhost is a real send.
+
+## Page-guide QA (2026-12-28 EST)
+The "?" guide is `src/lib/help/kickscrew.js` (`page-guide.md`): `KICKSCREW_HELP` for an account
+that can write to KicksCrew, `KICKSCREW_HELP_READ` for one that cannot. Fixed on the way:
+- **A first read that failed left "Loading…" twice, for ever.** The list now says "The list
+  was not loaded." with **↻ Try again** (`kc-load-failed`), and the sync line is empty.
+- **An emptied (or out-of-range) Price box only greyed Preview out.** A red line now gives the
+  reason: a number from 50 to 300 (`data-kc-pct-bad`).
+- **A preview that failed put its reason in the page's top message, which every background
+  re-read clears.** It has its own line now (`data-kc-plan-error`, "The preview was not made.
+  … Nothing was sent.") until Dismiss or the next preview.
+- **The result of a send could not be dismissed** and went on saying "KicksCrew is being
+  re-read" until the next preview. It has a **Dismiss** now.
+
+Known, not changed: the re-read's "running" state is judged from its START time (10 minutes),
+not from a last sign of life. A send is ONE request that the server works through, so leaving
+the page does not leave a loop sending from the browser; a refresh while it is out loses the
+answer (the guide says not to). A “✎ Code / size” save to Shopify that only partly worked is
+reported in the green message ("… n could not be changed").

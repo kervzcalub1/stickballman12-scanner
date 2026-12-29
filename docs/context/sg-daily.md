@@ -118,3 +118,15 @@ Needs `db:setup` BEFORE the deploy (`shopify_stock_log`): the webhook's insert i
 (logged, never thrown), but the page's read fails without the table.
 Tests: `e2e/sg-daily-pure.spec.js` (rules, no DB; in `playwright.pure.config.js`),
 `e2e/sg-daily.spec.js` (endpoints, access, the page).
+
+## Page-guide QA (2026-12-28 EST)
+Fixed in `src/screens/SgDaily.jsx` before its "?" guide (`src/lib/help/sgDaily.js`) was written:
+- **A read that failed over an earlier list** (a To before From, more than 14 days, a server
+  error) left the earlier orders on the screen under two boxes showing the time just asked for,
+  and nothing said which time the list was. A grey line under the red message now says "The list
+  below was not changed. It still shows the Stadium Goods orders from … to …" (not shown when it
+  was only the Excel file that failed).
+- **A first read that failed** showed the red message alone; it now adds "The list was not
+  loaded. Check the two times, then press “Show”."
+Not changed: pressing "Show" after a read keeps the "until" time of that read (the boxes are
+filled from the answer), so new orders need "Since the last file". The guide says so.

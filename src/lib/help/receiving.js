@@ -12,6 +12,17 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the pair and to its 1ID sticker. tone: 'ok' | 'warn' | 'stop'.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given. The three jobs are three kinds of reader, each with its own buttons, so the
+// page passes `receivingHelpFor(mode)` and `receivingTourFor(mode)` (mode = 'receiving' |
+// 'instore' | 'rescale'). `RECEIVING_HELP` below is the one source of the texts.
+import { pickHelp, withoutPoints, tourFor } from './readers.js';
+
+// Sentences only some of the three jobs get (kept here so each is written once).
+const PROBLEM_WITH_ONE_PAIR = 'If a pair has a problem, type or scan its 1ID under “Problem with one pair?” and describe it.';
+const AFTER_THE_BUTTON = 'Then press “Yes, commit”. The pairs are saved, and each pair keeps the 1ID that is on it.';
+const TICK_THE_PAIRS = 'If it is about certain pairs, tick them. Only ticked pairs are held off listing.';
 
 export const RECEIVING_HELP = {
   recent: { tone: 'ok', title: 'These are the batches that were received before.',
@@ -181,9 +192,37 @@ export const RECEIVING_HELP = {
     steps: ['Pick “No lid”, “Box damaged” or “Box missing”.', 'Type a short note. The note is required.'] },
   issues_ready: { tone: 'ok', title: 'Report any problem, then save.',
     why: 'This is the last step. Problems you record here go to the PH team as cases. A pair that you tick on a problem is held off listing until its case is solved.',
-    steps: ['If a pair has a problem, type or scan its 1ID under “Problem with one pair?” and describe it.', 'If the whole shipment has a problem, press “+ Add issue”.',
-      'If nothing is wrong, leave the issues empty.', 'Press the button at the bottom. It reads “Submit box”, “Save trip” or “Finish batch”. Then press “Yes, commit”. The pairs are saved, and each pair keeps the 1ID that is on it.'] },
+    steps: [PROBLEM_WITH_ONE_PAIR, 'If the whole shipment has a problem, press “+ Add issue”.',
+      'If nothing is wrong, leave the issues empty.', `Press the button at the bottom. It reads “Submit box” or “Finish batch”. ${AFTER_THE_BUTTON}`] },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+const ALL_KEYS = Object.keys(RECEIVING_HELP);
+// Rescale Stock has two steps (Details, Items) and its own scan order: box, then sticker.
+const RESCALE_KEYS = ['recent', ...ALL_KEYS.filter((k) => k.startsWith('rescale_'))];
+// In-Store Buying has the four steps, but no purchase order, no boxes of a batch, no pre-sell,
+// no claim photos and no "which pair" on an issue (an in-store problem opens no case).
+const INSTORE_KEYS = ['recent', 'instore_trip', 'missed_stickers', 'sticker_mode_off', 'line_code_check', 'line_pick_style', 'line_not_found', 'line_needs_size',
+  'sticker_waiting', 'items_no_box_mode', 'items_empty', 'items_ready', 'review_blocked', 'review', 'issues_box_swap', 'issues_ready'];
+// Receiving a shipment: everything that is not one of the two other jobs' own.
+const SHIPMENT_KEYS = ALL_KEYS.filter((k) => !k.startsWith('rescale_') && k !== 'instore_trip');
+const INSTORE_SWAP = {
+  issues_ready: { tone: 'ok', title: RECEIVING_HELP.issues_ready.title,
+    why: 'This is the last step. A problem you record here is saved with this trip.',
+    steps: ['If something is wrong with what you bought, press “+ Add issue” and describe it.', RECEIVING_HELP.issues_ready.steps[2], `Press “Save trip” at the bottom. ${AFTER_THE_BUTTON}`] },
+};
+const HELP = {
+  receiving: pickHelp(RECEIVING_HELP, SHIPMENT_KEYS),
+  instore: pickHelp(RECEIVING_HELP, INSTORE_KEYS, INSTORE_SWAP),
+  rescale: pickHelp(RECEIVING_HELP, RESCALE_KEYS),
+};
+const FALLBACK = { receiving: 'shipment_start', instore: 'instore_trip', rescale: 'rescale_details' };
+const modeOf = (mode) => (HELP[mode] ? mode : 'receiving');
+
+/** The texts ONE reader can open: the job the page was opened for ('receiving' | 'instore' | 'rescale'). */
+export const receivingHelpFor = (mode) => HELP[modeOf(mode)];
+/** The text used when the key is not one of this reader's (it never should be): that job's first step. */
+export const receivingFallback = (mode) => FALLBACK[modeOf(mode)];
 
 /**
  * What the screen shows -> one key of RECEIVING_HELP. First match wins.
@@ -298,7 +337,7 @@ const P = {
   claim: { sel: '[data-claim-left]', hl: 'Photos for the claim', title: 'Take these photos before you save.', points: ['Take a photo of the shipping label with the tracking number.', 'Take a photo of the shoe boxes that arrived.', 'Take a photo of the packing slip. Tick “There was no packing slip in the parcel” if there was none.'] },
   boxIssue: { sel: '#box-issue', hl: 'What is wrong with the box', title: 'Describe the box of the box-swap pairs.', points: ['Pick “No lid”, “Box damaged” or “Box missing”.', 'Type a short note. It is required.'] },
   pairIssue: { sel: '[data-issue-vin-add]', hl: 'Problem with one pair?', title: 'Report a pair that has a problem.', points: ['Type or scan the 1ID of the pair and press “＋ Issue on this pair”.', 'Then pick the problem and describe it.'] },
-  issueRow: { sel: '[data-issue-key]', hl: 'An issue', title: 'This is a problem you recorded.', points: ['Pick the type and describe it.', 'If it is about certain pairs, tick them. Only ticked pairs are held off listing.', '“×” removes the issue.'] },
+  issueRow: { sel: '[data-issue-key]', hl: 'An issue', title: 'This is a problem you recorded.', points: ['Pick the type and describe it.', TICK_THE_PAIRS, '“×” removes the issue.'] },
   notes: { sel: '.key-notes', hl: 'Key notes', title: 'Write anything else that is unusual.', points: ['The note is saved with the shipment.'] },
   tabs: { sel: '.auth-tabs', hl: 'New and Recent', title: 'These two tabs switch the view.', points: ['The first tab is what you are receiving now.', '“Recent” shows the batches that were received before.'] },
   recent: { sel: '.batch-item', hl: 'A batch', title: 'Press a batch to see its pairs.', points: ['“Print labels” inside it prints its labels again.'] },
@@ -373,3 +412,14 @@ export function receivingTour(key) {
   const seen = new Set(own.map((st) => st.sel));
   return [...own, ...REST[STEP_OF(k)].map((p) => P[p]).filter((st) => !seen.has(st.sel))];
 }
+
+// A job's tour leaves out the parts that job never shows. The page skips a part that is not on
+// the screen anyway; this keeps another job's words out of the tour altogether.
+const TOUR = {
+  receiving: receivingTour,
+  instore: tourFor(receivingTour, new Map([[P.existing, null], [P.presellTally, null], [P.summary, null], [P.claim, null], [P.pairIssue, null],
+    [P.issueRow, withoutPoints(P.issueRow, TICK_THE_PAIRS)]])),
+  rescale: tourFor(receivingTour, new Map([[P.missed, null], [P.existing, null], [P.mode, null]])),
+};
+/** The walkthrough ONE reader gets (see `receivingHelpFor`). */
+export const receivingTourFor = (mode) => TOUR[modeOf(mode)];

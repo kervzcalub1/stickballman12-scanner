@@ -8,6 +8,7 @@ import { useLive } from '../hooks.js';
 import { useSheinNav } from '../components/SheinNav.jsx';
 import { fmt, when, TONE } from '../components/SheinListingsBits.jsx';
 import { TERMS, plain } from '../lib/sheinWords.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 
 // One line of the list: the count, what it is, what's behind it, and the button.
 function Row({ tone, n, what, why, button, onGo, state }) {   // `why` may hold links (a blocked row's reasons)
@@ -68,6 +69,9 @@ export function SheinToday({ onSignOut }) {
   // opens the shoes that HAVE such a size (any=1 — their own status may be worse); a reason lands on Blocked with it.
   const open = (status, { any = false, blocker = '' } = {}) => go('listings', { status, any: any ? '1' : '', blocker, tab: '', p: '', q: '', brand: '', shop: '', sort: '' });
   const nothing = s && l && !neverRead && !failing && !count('not_on_shein', 'sizes') && !count('blocked', 'products') && !count('out_of_date', 'sizes') && !count('error', 'products');
+
+  const todo = !!s && !neverRead && (count('not_on_shein', 'sizes') > 0 || count('blocked', 'products') > 0 || count('out_of_date', 'sizes') > 0 || count('error', 'products') > 0);
+  useSheinGuide('today', { listLoaded: !!list, liveLoaded: !!live, listErr: !!listErr, liveErr: !!liveErr, failing: !!l && failing > 0, bad: health?.[0] === 'bad', neverRead, todo });
 
   return (
     <div className="card shein-today">

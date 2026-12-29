@@ -137,7 +137,13 @@ export function savePayloads(drafts, variantsById, productsById, pctH) {
   const vs = Object.entries(drafts.variants).map(([id, d]) => {
     const v = variantsById.get(id);
     const row = { variantId: id, oldPrice: v.price, oldCompareAt: v.compareAt, productTitle: v.productTitle, style: v.style, size: v.size };
-    if ('price' in d) Object.assign(row, { price: d.price, source: d.source || 'manual', marketCents: d.marketCents ?? null });
+    if ('price' in d) {
+      // "market" is only claimed while the price still IS market + the markup in the box. A price
+      // staged at one markup and saved after the box was changed goes as a typed price: the server
+      // refuses a "market" price that does not add up, and it refused the whole group with it.
+      const market = d.source === 'market' && d.marketCents != null && pctH != null && priceCents(d.price) === repriceDollars(d.marketCents, pctH) * 100;
+      Object.assign(row, { price: d.price, source: market ? 'market' : 'manual', marketCents: market ? d.marketCents : null });
+    }
     if ('compareAt' in d) row.compareAt = d.compareAt === '' ? null : d.compareAt;
     return row;
   });

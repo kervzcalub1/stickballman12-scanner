@@ -96,3 +96,21 @@ transaction** (the shim's `sql.transaction` takes a list of queries, and the loo
 needs an id returned mid-sequence). A raced double-apply was tested and lost no stock; a
 mid-statement connection failure is **untested**. The compare-and-swap bounds the damage to
 "rows moved, tombstone unset", which re-running the merge resolves.
+
+## Page-guide QA (2026-12-28 EST)
+Fixed before the "?" guide was written (`docs/context/page-guide.md`):
+- The supplier names not arriving is its own red line with "↻ Try again" (it was a message over
+  two empty dropdowns).
+- A failed batch search has its own line with "↻ Search again", is cleared by the next search
+  that works, and no longer leaves the previous results on screen.
+- The results are cut at 8: the page now says "Only the first 8 batches are shown…".
+- A failed batch merge **closes the last question** (the red message was behind the dialog).
+- The merge sends the two batches **the preview names** (`preview.source.id / target.id`), a
+  pick is ignored while a check or a merge runs, letting the first batch go clears the second,
+  and "Reset" / choosing a name again clears the old red line.
+Not changed, said in the guide: neither merge has an undo; the supplier merge has no second
+question (the preview's button does it). Found, not changed: `mergeSuppliers` rewrites
+`batches`, `purchase_orders` and `payout_presets.supplier_name` only — other tables that hold a
+supplier name as text are not renamed; `mergeBatches` moves boxes, items and `shipment_issues`
+only. The on-screen "Left untouched" sentence says a preset does not follow a name, while a
+preset LINKED by `supplier_name` does follow (the guide says both).

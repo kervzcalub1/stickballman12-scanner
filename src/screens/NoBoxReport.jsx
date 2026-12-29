@@ -11,7 +11,7 @@ import { rangeOf, estDate } from '../lib/format.js';
 import { useQueryDateRange, useQueryParam } from '../lib/urlstate.js';
 import { upcDigits, sizeLabel } from '../lib/codes.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { NO_BOX_HELP, noBoxHelpKey, noBoxTour } from '../lib/help/noBox.js';
+import { noBoxHelpFor, noBoxFallback, noBoxHelpKey, noBoxTourFor } from '../lib/help/noBox.js';
 
 export function NoBoxReport({ user, onHome, onSignOut }) {
   const canEdit = user.role === 'admin' || user.role === 'superadmin' || user.role === 'warehouse';
@@ -206,7 +206,7 @@ export function NoBoxReport({ user, onHome, onSignOut }) {
             <button type="button" className="btn ghost sm" onClick={() => setAllRaw('1')}>Show all dates</button>
           </div>
         )}
-        {rows && rows.length >= 2000 && <div className="notice" data-testid="nobox-capped">The list shows the newest 2,000 pairs. Pick shorter dates to see the others.</div>}
+        {rows && rows.length >= 2000 && <div className="notice" data-testid="nobox-capped">This list shows up to 2,000 pairs, the newest first, so older ones may be missing. Pick shorter dates to see them.</div>}
         {canEdit && rows?.length > 0 && (
           <div className="nobox-actions" data-guide="nobox-print-all">
             <button className="btn sm primary" onClick={() => setLabels(rows)}><Icon name="print" /> Print box labels (all {rows.length})</button>
@@ -267,7 +267,7 @@ export function NoBoxReport({ user, onHome, onSignOut }) {
       </div>
       {labels && <LabelSheet items={labels} mode="upc" onClose={() => setLabels(null)} />}
       {/* The "?" guide (docs/context/page-guide.md). The three dialogs explain themselves: no key. */}
-      <PageGuide name="No Box" help={NO_BOX_HELP} tour={noBoxTour} closeSignal={(labels ? 1 : 0) + (upcPrompt ? 2 : 0) + (boxPick ? 4 : 0)}
+      <PageGuide name="No Box" help={noBoxHelpFor(canEdit)} tour={noBoxTourFor(canEdit)} fallback={noBoxFallback(canEdit)} closeSignal={(labels ? 1 : 0) + (upcPrompt ? 2 : 0) + (boxPick ? 4 : 0)}
         helpKey={noBoxHelpKey({ error: !!error && !upcPrompt, hasRows: !!rows, loadError: !!loadError, count: rows ? rows.length : 0, canEdit,
           allDates, queueEmpty: allDates || queueTotal === 0, hidden: !allDates && rows && queueTotal != null ? Math.max(0, queueTotal - rows.length) : 0 })} />
 

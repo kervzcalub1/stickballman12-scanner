@@ -13,6 +13,8 @@ import { SopShot, hasShot } from '../components/SopShot.jsx';
 import { SopVideo, hasVideo } from '../components/SopVideo.jsx';
 import { useMediaQuery } from '../hooks.js';
 import { readParam, writeParam } from '../lib/urlstate.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { sopHelpFor, sopHelpKey, sopTour } from '../lib/help/sop.js';
 import {
   SOP_ROLES, SOP_AREAS, SOP_ARTICLES, FAQ, SOP_KEYWORDS,
   areaLabel, areaAccent, roleLabelSop, articleById, visibleTo, searchSop, SOP_LOCKED_ROLES,
@@ -64,7 +66,11 @@ export function Sop({ user, navBack, onHome, onSignOut }) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const article = openId ? articleById(openId) : null;
+  // A locked account opens only ITS OWN procedures - by a pasted ?a= link too (page-guide QA,
+  // 2026-12-28 EST: the list and the search were scoped, the link was not, so a supplier
+  // account could read a staff procedure). Such a link falls back to the list.
+  const found = openId ? articleById(openId) : null;
+  const article = found && (!lockedRole || visibleTo(found, lockedRole)) ? found : null;
   useEffect(() => { if (article && topRef.current) topRef.current.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const results = useMemo(() => (query.trim().length >= 2 ? searchSop(query, role) : []), [query, role]);
@@ -153,19 +159,23 @@ export function Sop({ user, navBack, onHome, onSignOut }) {
       )}
 
       {searching ? (
-        <SearchResults query={query} results={results} onOpen={open} />
+        <SearchResults query={query} results={results} onOpen={open} role={role} locked={!!lockedRole} />
       ) : article ? (
         <Article a={article} onOpen={open} onBack={() => setOpenId('')} role={role} />
       ) : (
-        <Index byArea={byArea} faq={faqForRole} onOpen={open} role={role} />
+        <Index byArea={byArea} faq={faqForRole} onOpen={open} role={role} locked={!!lockedRole} />
       )}
+      {/* The "?" guide (src/lib/help/sop.js). An account locked to its role has no role
+          buttons, so it gets the texts that never mention them. */}
+      <PageGuide name="SOP & Help" help={sopHelpFor(!lockedRole)} tour={(k) => sopTour(k, !lockedRole)} fallback="index"
+        helpKey={sopHelpKey({ searching, results: results.length, article: !!article })} />
     </div>
   );
 }
 
 // --- index ------------------------------------------------------------------
 
-function Index({ byArea, faq, onOpen, role }) {
+function Index({ byArea, faq, onOpen, role, locked = false }) {
   return (
     <>
       {byArea.map((a) => (
@@ -190,14 +200,18 @@ function Index({ byArea, faq, onOpen, role }) {
 
       <section className="home-section sop-area" data-accent="requests">
         <h2 className="home-section-title">Frequently asked</h2>
-        <FaqList items={faq} onOpen={onOpen} />
-        <p className="sop-faq-foot">Filtered to <strong>{roleLabelSop(role)}</strong>. Use the search box above to look across everything.</p>
+        <FaqList items={faq} onOpen={onOpen} role={role} />
+        {/* A locked account's search is scoped to its role too, so it is not told "everything". */}
+        <p className="sop-faq-foot">{locked
+          ? <>These are the answers for your role, <strong>{roleLabelSop(role)}</strong>. The search box above looks through them and through your procedures.</>
+          : <>Filtered to <strong>{roleLabelSop(role)}</strong>. Use the search box above to look across everything{role === 'all' ? '' : ' for this role'}.</>}</p>
       </section>
     </>
   );
 }
 
-function FaqList({ items, onOpen }) {
+// `role`: the "Full procedure" link is drawn only for a procedure this role can open.
+function FaqList({ items, onOpen, role = 'all' }) {
   return (
     <div className="sop-faq">
       {items.map((f) => (
@@ -205,7 +219,7 @@ function FaqList({ items, onOpen }) {
           <summary>{f.q}</summary>
           <div className="sop-a">
             <p>{f.a}</p>
-            {f.see && articleById(f.see) && (
+            {f.see && articleById(f.see) && visibleTo(articleById(f.see), role) && (
               <button className="link-btn" onClick={() => onOpen(f.see)}>Full procedure: {articleById(f.see).title} →</button>
             )}
           </div>
@@ -217,14 +231,15 @@ function FaqList({ items, onOpen }) {
 
 // --- search results ---------------------------------------------------------
 
-function SearchResults({ query, results, onOpen }) {
+function SearchResults({ query, results, onOpen, role = 'all', locked = false }) {
   const articles = results.filter((r) => r.kind === 'article');
   const faqs = results.filter((r) => r.kind === 'faq');
   if (!results.length) {
     return (
-      <div className="card empty-state sop-empty">
-        Nothing matches <strong>“{query}”</strong> for this role.
-        <div className="muted mt">Try fewer words, or switch the role filter to <strong>All roles</strong>.</div>
+      <div className="card empty-state sop-empty" data-testid="sop-empty">
+        Nothing matches <strong>“{query}”</strong> {locked ? 'in the procedures for your role' : role === 'all' ? 'in any procedure or answer' : 'for this role'}.
+        {/* Only an account with the role buttons is told to use them. */}
+        <div className="muted mt">{!locked && role !== 'all' ? <>Try fewer words, or switch the role filter to <strong>All roles</strong>.</> : 'Try fewer words.'}</div>
       </div>
     );
   }
@@ -251,7 +266,7 @@ function SearchResults({ query, results, onOpen }) {
       {faqs.length > 0 && (
         <section className="home-section sop-area" data-accent="requests">
           <h2 className="home-section-title">Answers</h2>
-          <FaqList items={faqs.map((r) => r.ref)} onOpen={onOpen} />
+          <FaqList items={faqs.map((r) => r.ref)} onOpen={onOpen} role={role} />
         </section>
       )}
     </>
@@ -262,7 +277,7 @@ function SearchResults({ query, results, onOpen }) {
 
 function Article({ a, onOpen, onBack, role }) {
   const related = (a.related || []).map(articleById).filter(Boolean).filter((x) => visibleTo(x, role));
-  const faqs = FAQ.filter((f) => f.see === a.id);
+  const faqs = FAQ.filter((f) => f.see === a.id && visibleTo(f, role));
   return (
     <article className="sop-article" data-accent={areaAccent(a.area)}>
       <button className="btn ghost sm sop-back" onClick={onBack}>← All procedures</button>
@@ -318,7 +333,7 @@ function Article({ a, onOpen, onBack, role }) {
       {faqs.length > 0 && (
         <>
           <h2 className="sop-h2">Questions people ask about this</h2>
-          <FaqList items={faqs} onOpen={onOpen} />
+          <FaqList items={faqs} onOpen={onOpen} role={role} />
         </>
       )}
 

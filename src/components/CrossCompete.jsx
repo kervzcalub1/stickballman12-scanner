@@ -24,7 +24,7 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-export function CrossCompete({ canSettings }) {
+export function CrossCompete({ canSettings, onGuide }) {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,23 +42,28 @@ export function CrossCompete({ canSettings }) {
     catch (err) { if (err?.unauthorized) return; setError(err.message); }
     finally { setBusy(false); }
   }
-  if (!d) return <div className="card">{error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>}</div>;
+  // For the page's "?" guide (docs/context/page-guide.md).
+  useEffect(() => {
+    onGuide?.({ loaded: !!d, error: !!error, here: !!d?.here, master: !!d?.master, lock: !!d?.lock, groups: d?.groups.length || 0 });
+  }, [d, error]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A read that failed used to leave its message with no way to read again (page-guide QA, 2026-12-28).
+  if (!d) return <div className="card" data-testid="xc-wait">{error ? <div className="error">The switches were not loaded. {error} <button type="button" className="btn xs" onClick={load}>↻ Try again</button></div> : <p className="muted">Loading…</p>}</div>;
   const toggle = (id) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const competing = d.groups.reduce((n, g) => n + g.sizes.filter((z) => z.mode).length, 0);
   return (
     <>
       <div className="card ap-comp">
-        <label className="ap-comp-master">
+        <label className="ap-comp-master" data-guide="xc-master">
           <input type="checkbox" checked={d.master} disabled={busy} onChange={(e) => set({ action: 'master', on: e.target.checked })} />
           <span><b>⚔ Price compete is {d.master ? 'ON' : 'OFF'}</b>
             <span className="muted xs"> · {competing} size{competing === 1 ? '' : 's'} {d.master ? 'taking part' : 'set to take part (paused)'} · checks every {d.everyMin} min{d.lastRun ? ` · last ${when(d.lastRun)}` : ''}{d.running ? ' · running now…' : ''}</span></span>
         </label>
-        <label className="ap-comp-master">
+        <label className="ap-comp-master" data-guide="xc-lock">
           <input type="checkbox" checked={d.lock} disabled={busy} onChange={(e) => set({ action: 'lock', on: e.target.checked })} />
           <span><b>🔒 Lock cross-listing prices is {d.lock ? 'ON' : 'OFF'}</b>
             <span className="muted xs"> · a price changed outside this app (e.g. an Alias bulk reprice) is put back at the next check — every live size, competing or not. Change prices on the Listed tab instead.</span></span>
         </label>
-        {!d.alertChat && <p className="error xs">No Telegram chat is set for cross-listing — price changes are logged below but not posted.{canSettings ? ' Set one under Settings.' : ''}</p>}
+        {!d.alertChat && <p className="error xs" data-guide="xc-nochat">No Telegram chat is set for cross-listing — price changes are logged below but not posted.{canSettings ? ' Set one under Settings.' : ''}</p>}
         <p className="muted xs ap-comp-rules">
           Every check, per size and <b>per SKU</b> — each SKU has its own market on Alias, so each one is priced against its own lowest ask.
           If someone is <b>under</b> us, we go to their price (<b>Match</b>) or $1 under it (<b>Undercut $1</b>) — but never more than
@@ -73,15 +78,15 @@ export function CrossCompete({ canSettings }) {
           </label>
           <Seg label="Default mode" value={d.all.mode} onChange={(m) => set({ action: 'all', on: d.all.on, mode: m })} options={Object.entries(COMP_MODES)} />
         </div>
-        <div className="oo-actions">
+        <div className="oo-actions" data-guide="xc-run">
           <button type="button" className="btn sm" disabled={busy || !(d.master || d.lock) || d.running || !d.here} onClick={() => set({ action: 'run' })}
             title={d.here ? 'Check every competing size now' : 'Only the live server moves prices'}>▶ Run now</button>
           {!d.here && <span className="muted xs">This server doesn’t move prices — only the live one does (PRESELL_WATCH).</span>}
         </div>
-        {error && <div className="error mt">{error}</div>}
+        {error && <div className="error mt" data-testid="xc-error">{error}</div>}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="xc-groups">
         {!d.groups.length ? <p className="muted">Nothing cross-listed yet.</p> : (
           <div className="ap-groups">
             {d.groups.map((g) => {
@@ -144,7 +149,7 @@ export function CrossCompete({ canSettings }) {
         )}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="xc-log">
         <button type="button" className="btn sm ghost" onClick={() => setShowLog((v) => !v)}>{showLog ? '▾' : '▸'} Price changes ({d.log.length})</button>
         {showLog && (!d.log.length ? <p className="muted">No changes yet.</p> : (
           <div className="ap-comp-log">

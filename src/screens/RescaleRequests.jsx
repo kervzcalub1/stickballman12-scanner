@@ -16,7 +16,7 @@ import { normalizeSize } from '../lib/codes.js';
 import { loadPrefs, savePrefs } from '../prefs.js';
 import { NudgeButton } from '../components/NudgeButton.jsx';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { RESCALE_REQ_HELP, rescaleReqHelpKey, rescaleReqTour } from '../lib/help/rescaleRequests.js';
+import { rescaleReqHelpFor, rescaleReqHelpKey, rescaleReqTourFor } from '../lib/help/rescaleRequests.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -40,6 +40,9 @@ function mergeSizes(rows) {
 
 // PH form: flag a SKU (sizes/qty, current price, reason) for the warehouse to
 // recount / rescan. Lands in the warehouse Rescale Requests inbox.
+// The "?" guide gets the texts of ONE reader (page-guide.md): the form is PH's.
+const PH_READER = { canCreate: true };
+
 function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
   const [sku, setSku] = useState('');
   // Every style code the lookup matched. `sku` is the SELECTION out of this set.
@@ -58,7 +61,7 @@ function RescaleRequestForm({ onHome, onSignOut, backLabel = '← Home' }) {
   useUnsavedGuard(!!dirty);
   // Going back with a half-typed request asks first (page-guide QA, 2026-12-28).
   const back = () => { if (!dirty || window.confirm('This request is not sent yet. Leave it? Press OK to leave, or Cancel to stay and press “Submit request”.')) onHome(); };
-  const guide = <PageGuide name="Request Rescale" help={RESCALE_REQ_HELP} tour={rescaleReqTour} helpKey={rescaleReqHelpKey({ form: done ? 'done' : 'new', formError: !!error })} />;
+  const guide = <PageGuide name="Request Rescale" help={rescaleReqHelpFor(PH_READER)} tour={rescaleReqTourFor(PH_READER)} fallback="form" helpKey={rescaleReqHelpKey({ form: done ? 'done' : 'new', formError: !!error })} />;
 
   // Look the SKU up and auto-fill the shoe name (Alias catalog).
   async function lookupSku() {
@@ -559,7 +562,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
         {error && <div className="error mt" data-testid="rc-error">{error}</div>}
         {/* A first read that failed is not "Loading…" for ever: it says so, with a way to read again. */}
         {!requests && error && <p className="muted" data-testid="rc-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>}
-        {capped && <p className="muted sm" data-testid="rc-capped">Only the newest 500 requests of this period are shown. Pick a shorter period (Day or Week) to see the others.</p>}
+        {capped && <p className="muted sm" data-testid="rc-capped">This list shows up to 500 requests of this period, the newest first, so older ones may be missing. Pick a shorter period (Day or Week) to see them.</p>}
         {!requests ? (error ? null : <p className="muted" data-testid="rc-loading">Loading…</p>) : !requests.length ? <p className="muted" data-testid="rc-empty">No requests in this range.</p> : (
           <div className="rc-list">
             {requests.map((r) => (
@@ -853,7 +856,7 @@ export function RescaleRequestsReport({ canAudit, canCreate, showPricing = true,
       </div>
       {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: while the guide is
           open over a count, a scan is not taken, and the page says so. */}
-      <PageGuide name="Rescale Requests" help={RESCALE_REQ_HELP} tour={rescaleReqTour} closeSignal={guideShut}
+      <PageGuide name="Rescale Requests" help={rescaleReqHelpFor({ canAudit, canCreate })} tour={rescaleReqTourFor({ canAudit, canCreate })} closeSignal={guideShut}
         helpKey={rescaleReqHelpKey({ auditing: auditId != null, auditMode, auditCam, refused: auditFails.some((f) => !f.counted),
           editing: editId != null, cancelling: cancelId != null, loaded: !!requests, error: !!error, rows: (requests || []).length, capped,
           dirty: listDirty, canAudit, canCreate, open: (requests || []).some((x) => x.status === 'open'), audited: (requests || []).some((x) => x.status === 'audited'),

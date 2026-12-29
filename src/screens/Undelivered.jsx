@@ -20,6 +20,8 @@ import { api } from '../api.js';
 import { TopBar, FormModal } from '../components/common.jsx';
 import { TrackingLink } from '../components/TrackingLink.jsx';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { UNDELIVERED_HELP, undeliveredHelpKey, undeliveredTour } from '../lib/help/undelivered.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime, estToday, PH_DATETIME } from '../lib/format.js';
 import { orderCode } from '../lib/onlineOrders.js';
@@ -129,6 +131,11 @@ export function Undelivered({ onHome, onSignOut }) {
     setBusy('');
   }
 
+  // A read that failed is not "Loading…" for ever: it says so, with a way to read again.
+  const notRead = error
+    ? <p className="muted" data-testid="und-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); load(); }}>↻ Try again</button></p>
+    : <p className="muted" data-testid="und-loading">Loading…</p>;
+
   return (
     <div className="app und-page">
       <TopBar title="Undelivered Tracking" onHome={onHome} onSignOut={onSignOut} />
@@ -146,17 +153,17 @@ export function Undelivered({ onHome, onSignOut }) {
           <select className="input" value={skip} onChange={(e) => setSkip(e.target.value)} aria-label="Skip the newest">
             {SKIP.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
-          <div className="seg sm" role="tablist" aria-label="Sort">
+          <div className="seg sm" role="tablist" aria-label="Sort" data-guide="und-sort">
             {[['new', 'Newest first'], ['old', 'Oldest first']].map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={sort === k} className={`seg-btn ${sort === k ? 'on' : ''}`} onClick={() => setSort(k)}>{l}</button>
             ))}
           </div>
-          <div className="seg sm" role="tablist" aria-label="Source">
+          <div className="seg sm" role="tablist" aria-label="Source" data-guide="und-source">
             {[['all', 'All'], ['po', 'PO labels'], ['online', 'Online orders']].map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={source === k} className={`seg-btn ${source === k ? 'on' : ''}`} onClick={() => setSource(k)}>{l}</button>
             ))}
           </div>
- <div className="seg sm" role="tablist" aria-label="View">
+          <div className="seg sm" role="tablist" aria-label="View" data-guide="und-view">
             {[['open', 'Not delivered'], ['marked', `Marked delivered${marked.length ? ` (${marked.length})` : ''}`]].map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={view === k} className={`seg-btn ${view === k ? 'on' : ''}`} onClick={() => setView(k)}>{l}</button>
             ))}
@@ -180,7 +187,7 @@ export function Undelivered({ onHome, onSignOut }) {
           {auto?.error && <> Last run {PH_DATETIME.format(new Date(auto.at))} EST failed: {auto.error}</>}
         </div>
         {recheck && (
-          <div className="ok mt und-recheck-result" role="status">
+          <div className="ok mt und-recheck-result" role="status" data-testid="und-recheck-result">
             {recheck.stalled === 0 ? <>Nothing has gone {recheck.days ?? stallN} days without movement.</> : (
               <>
                 <b>{recheck.checked}</b> of {recheck.stalled} stalled number{recheck.stalled === 1 ? '' : 's'} re-checked:
@@ -193,13 +200,15 @@ export function Undelivered({ onHome, onSignOut }) {
             )}
           </div>
         )}
-        {error && <div className="error mt">{error}</div>}
+        {/* One read holds 2,000 numbers at most (listUndeliveredTracking): say so, or the list reads as complete. */}
+        {(rows || []).length >= 2000 && <div className="error mt" data-testid="und-capped">This list shows up to 2,000 numbers, the newest first. Older numbers of this period may be missing — pick a shorter period to be sure you see them all.</div>}
+        {error && <div className="error mt" data-testid="und-error">{error}</div>}
         {note && <div className="ok mt" role="status">{note}</div>}
       </div>
 
       {view === 'marked' ? (
-        <div className="card">
-          {!marked.length ? <p className="muted">Nothing marked delivered by hand in this period.</p> : (
+        <div className="card" data-guide="und-marked">
+          {!rows ? notRead : !marked.length ? <p className="muted" data-testid="und-marked-empty">Nothing marked delivered by hand in this period.</p> : (
             <table className="und-table">
               <thead>
                 <tr><th>Tracking #</th><th>Order</th><th>Supplier / store</th><th>Delivered on</th><th>Marked by</th><th /></tr>
@@ -222,8 +231,8 @@ export function Undelivered({ onHome, onSignOut }) {
       ) : (
 
       <div className="card">
-        {!rows ? <p className="muted">Loading…</p> : !shown.length ? (
-          <p className="muted">{rows.length ? 'Nothing matches these filters.' : 'Nothing undelivered — every tracking number in this period has landed.'}</p>
+        {!rows ? notRead : !shown.length ? (
+          <p className="muted" data-testid="und-empty">{rows.length ? 'Nothing matches these filters.' : 'Nothing undelivered — every tracking number in this period has landed.'}</p>
         ) : (
           <>
             <div className="und-bar">
@@ -242,7 +251,7 @@ export function Undelivered({ onHome, onSignOut }) {
                 ))}
               </div>
             )}
-            <table className="und-table">
+            <table className="und-table" data-guide="und-list">
               <thead>
                 <tr>
                   <th className="und-tick"><input type="checkbox" checked={allOn} onChange={(e) => setAll(e.target.checked)} aria-label="Tick all shown" /></th>
@@ -285,6 +294,11 @@ export function Undelivered({ onHome, onSignOut }) {
       </div>
       )}
 
+      {/* The "?" guide (docs/context/page-guide.md). The "Mark delivered" dialog closes it. */}
+      <PageGuide name="Undelivered Tracking" help={UNDELIVERED_HELP} tour={undeliveredTour} closeSignal={marking ? 1 : 0}
+        helpKey={undeliveredHelpKey({ loaded: !!rows, error: !!error, view, all: (rows || []).length, shown: shown.length, marked: marked.length,
+          q: !!q.trim(), skip: Number(skip) > 0, source: source !== 'all', capped: (rows || []).length >= 2000,
+          rechecking: busy === 'recheck', rechecked: !!recheck, picked: picked.length })} />
       {marking && (
         <FormModal
           title="Mark delivered"

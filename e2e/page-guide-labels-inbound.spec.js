@@ -82,6 +82,8 @@ test('the "?" on Inbound follows the screen, and a bad link no longer breaks the
   // The two dates the wrong way round: said in words.
   await page.goto('/inbound?from=2026-12-20&to=2026-12-01');
   if (await page.locator('.inbound-filters').count()) {
+    // Let the "?" settle on this address before reading it: it is one of these two here.
+    await expect.poll(() => fab.getAttribute('data-help')).toMatch(/^(nothing|dates_backwards)$/);
     const key = await fab.getAttribute('data-help');
     if (key !== 'nothing') {
       await expect(page.getByTestId('inbound-dates-backwards')).toBeVisible();

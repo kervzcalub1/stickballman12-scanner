@@ -15,6 +15,8 @@ const REASONS = ['box_swap_sticker_first', 'box_swap_no_match', 'not_a_vin', 'no
   // Pre-sell pairs take no 1ID (pre-sell.md): a sticker with no pair to go on, one scanned
   // before its shoe resolved, one whose row changed under it, one refused on the Pre-sell page.
   'presell_no_pair', 'presell_sticker_early', 'sticker_row_changed', 'presell_sticker_refused',
+  // The Pre-sell page's scan box: a 1ID that could not be marked sold (not found, not pre-sell, already sold).
+  'presell_mark_refused',
   // Recount: refusals the SCREEN decides (no location picked, half a sticker, a pair still waiting for its answer).
   'recount_no_location', 'partial_code', 'recount_answer_first', 'recount_finish_card', 'recount_refused',
   // Rescale Stock: a 1ID that can't be rescaled (sold, shipped, an empty box), refused at the scan;

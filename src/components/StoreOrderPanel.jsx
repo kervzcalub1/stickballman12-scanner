@@ -215,7 +215,7 @@ export function StoreOrderPanel({ detail, staff = false, onChanged, onPatchLine,
   const unpriced = stores.reduce((n, s) => n + (Number(s.unpriced_lines) || 0), 0);
 
   return (
-    <div className="card po-box store-order">
+    <div className="card po-box store-order" data-guide="po-store-list">
       <div className="po-card-top">
         <div>
           <b>Order list — by store</b>
@@ -345,7 +345,7 @@ export function StoreOrderPanel({ detail, staff = false, onChanged, onPatchLine,
         );
       })}
 
-      <div className="po-box-actions">
+      <div className="po-box-actions" data-guide="po-store-actions">
         {canEdit && (
           <button type="button" className="btn sm" disabled={busy} onClick={() => setPasting(true)}>
             📋 {stores.length ? 'Paste more to the store list' : 'Paste the store list'}

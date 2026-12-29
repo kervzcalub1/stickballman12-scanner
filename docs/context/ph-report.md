@@ -622,3 +622,75 @@ source, no schema change — so found images behave exactly like hand-edited upl
    `ph_edited`; the UI now uses Brand & Fill instead.
 - Rate-limited (search 40/min, import 20/min, brand 12/min). Degrades gracefully when
   `KICKSDB_KEY`/R2 are unset (503 + clear message).
+
+## Page-guide QA (2026-12-28 EST) — Price Inquiry, Find Image Listings, Listing photos
+The scenario review before the "?" guides (`page-guide.md`, tests `e2e/page-guide-ph-tools.spec.js`).
+
+**Price Inquiry**
+- **A basis switch could leave the OTHER basis's prices on screen.** (a) Switching while a size (or a
+  "Price all" run) was still being read: the remaining answers arrived on the old basis under the new
+  label. The two basis buttons are now off while any size is loading. (b) The re-fetch after a switch
+  failing: the old rows stayed under the new basis with only a red line. The rows are now taken off
+  before the re-fetch, so a failure leaves an empty table and the error.
+
+**Find Image Listings (build view)**
+- **"Only a hero image is available" was shown for a full Nike / adidas gallery** (`product.source !==
+  'goat'`). The note now shows only for the two thin sources (`stockx_360`, `hero`).
+- **A preview not uploaded yet was cleared without asking** by Load SKU, ← Back to photos, a gallery
+  photo, Skip, Upload on a slot and the two tick boxes — each cut-out in it had been paid for. They
+  ask first now (`okToDrop`); an uploaded preview is cleared without a question. Tapping the photo a
+  slot already holds clears nothing.
+- **A part-failed upload said "try Upload again" with the button off** ("Uploaded ✓" was set as soon
+  as ONE slide saved). `committed` is now true only when every slide saved; the red line names the
+  slides that failed.
+- **A failed re-cut ("Cutout") dropped the shoe's size adjustment while the slide still showed it**,
+  so Upload would have saved the default placement. The adjustment (and the upload state) now change
+  only when the new cut-out is on screen; a slide that had already failed keeps its place in the red
+  list with the new reason.
+- A message about slides that are gone is cleared with them (a change to the picks, Back).
+
+**Listing photos (`EditedPhotosPanel`)**
+- **A failed load looked like a SKU with no photos** (seven empty slots, the drop zone open, a red
+  line above). It now shows "The photos of {sku} were not loaded. ↻ Try again" and no slots.
+- **"×" removed a saved edited photo at one tap.** It asks first.
+- **Staged photos were cleared without asking** by loading another SKU or by "Build from template" /
+  "Auto-search Images". The panel reports its staged count (`onStagedChange`) and the page asks first.
+
+**Found, not changed:** the "Marketplace image search isn’t configured" notice can never show
+(`api/images/search.js` always answers `configured: true`); the panel's "Photo storage isn’t set up
+yet — add the R2 env vars" and the button "Upload N to R2" are written for a developer; a refresh in
+the build view comes back to the manage view (by design: the preview is not URL-restorable).
+
+
+## Page-guide QA (2026-12-28 EST) — Listings & Sync, and the grid's readers
+Scenario review before the "?" guides (`src/lib/help/listingsSync.js`, `phRescale.js`,
+`page-guide.md`). Fixed in `src/screens/PHTeam.jsx`:
+- **Failed load**: "Loading…" for ever / the old dates' lines kept on screen → "The list was not
+  loaded. ↻ Try again", lines cleared, the red message cleared when a later read works
+  (`loadFailed`; all three grids).
+- **`/ph/access` without "Manage user access"** fell through to `PHGrid kind='access'`: a page
+  titled "Listings & Sync" inside the PH app with every pair editable (the server reads an
+  unknown kind as the all-pairs report, no-box and held pairs included). `PHTeamApp` now draws
+  the grid only for `receiving` and `rescale`; anything else is the PH home.
+- **One "?" per grid, per reader** — see `page-guide.md`. On `/report` admin and warehouse are
+  read-only (`canEdit`), superadmin edits. The admin's "Refresh prices" writes prices
+  (`ph/refresh-gi` allows admin; refuses more than 2,000 pairs) — the reader's guide says so.
+- Found, NOT fixed (New Inventory, outside this pass): the desktop table has no **Remove…**
+  button (phone cards only), yet the audited-rescale note on desktop says "use Remove… on this
+  row". Owner to decide: add the button to the desktop Action column, or reword the note.
+- **Date controls with a line open** ask first (`okToChangeDates`); "Yes" closes the edit through
+  `closeEdit` (the Cancel path), then the dates change. **Loads are numbered** (`loadSeqRef`):
+  only the newest load's answer is used, so an older date range answering late cannot replace a
+  newer one. The "not loaded / ↻ Try again" line and the cleared lines apply only when no line is
+  open; with a line open after a failed read (Back / Forward / an edited address) the screen is
+  as before and the red message says the list was not read.
+- **KNOWN AND NOT CHANGED (pre-existing, owner to decide)** - the edit locks behave exactly as
+  before this pass:
+  - `load()` releases the edit locks BEFORE the outcome of the fetch is known (and a failed load
+    leaves the open edit and its draft on screen with the lock already released).
+  - `startEdit` can record a lock claim after the page was left; that lease then runs until its
+    30 s expiry (no heartbeat keeps it).
+  - `releaseAll()` does not wait for the release, so a quick re-claim can be undone by the late
+    release.
+  - Submit is protected against a newer SAVED row by the `last_edit_at` check, but it does not
+    verify that the session still owns the lock.

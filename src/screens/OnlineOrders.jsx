@@ -17,6 +17,8 @@ import { TopBar, Modal, FormModal, NumField } from '../components/common.jsx';
 import { ReceiptDetail } from './Receipts.jsx';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { ONLINE_ORDERS_HELP, onlineOrdersHelpKey, onlineOrdersTour, LIST_CAP } from '../lib/help/onlineOrders.js';
 import { estToday, estCivilFromYmd, PH_DATE, PH_DATETIME } from '../lib/format.js';
 import {
   orderCosts, orderCode, orderStage, STAGE_LABEL, CANCEL_REASONS, REASON_LABEL, REFUND_STATES, needsFollowUp, isCancelled,
@@ -37,6 +39,8 @@ const VIEWS = [
   ['partial', 'Partly cancelled'],
   ['cancelled', 'Cancelled'],
 ];
+
+const VIEW_LABEL = Object.fromEntries(VIEWS.map(([k, label]) => [k, label]));
 
 const blankLine = () => ({ key: Math.random().toString(36).slice(2), sku: '', name: '', size: '', qty: '1', unit_price: '' });
 
@@ -66,7 +70,7 @@ export function OnlineOrders({ user, onHome, onSignOut }) {
     const r = await api.onlineOrders({ q: q.trim(), view });
     const next = r.orders || [];
     setOrders((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
-    setCounts(r.counts || {});
+    setCounts(r.counts || {}); setError('');
   }, { mount: false, paused: !!editing });
 
   if (editing && canEdit) {
@@ -114,24 +118,40 @@ export function OnlineOrders({ user, onHome, onSignOut }) {
           </div>
           <input type="search" className="oo-search" value={q} onChange={(e) => setQ(e.target.value)}
             placeholder="Store, order #, tracking #, SKU…" aria-label="Search online orders" />
-          {canEdit && <button type="button" className="btn primary" onClick={() => openEditor('new')}>+ New order</button>}
+          {canEdit && <button type="button" className="btn primary" data-guide="oo-new" onClick={() => openEditor('new')}>+ New order</button>}
         </div>
         {view === 'followup' && followUps > 0 && (
-          <p className="muted sm">
+          <p className="muted sm" data-guide="oo-followup-sum">
             <b>{counts.needs_request || 0}</b> not asked for yet · <b>{counts.requested || 0}</b> asked and waiting — oldest first inside each order.
           </p>
         )}
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="oo-error">{error}</div>}
       <div className="card">
-        {orders == null ? <p className="muted">Loading…</p> : !orders.length ? (
-          <p className="muted">{q ? `Nothing matches “${q}”.` : view === 'expected' ? 'Nothing on its way right now.' : view === 'followup' ? 'No refunds waiting — every cancelled pair is settled.' : view === 'partial' ? 'No partly cancelled orders.' : view === 'cancelled' ? 'No fully cancelled orders.' : 'No online orders yet.'}</p>
+        {/* A read that failed is not "Loading…" for ever, and never leaves the list of
+            another tab or search under this one: it says so, with a way to read again. */}
+        {error ? (
+          <p className="muted" data-testid="oo-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => { setError(''); setOrders(null); load(); }}>↻ Try again</button></p>
+        ) : orders == null ? <p className="muted" data-testid="oo-loading">Loading…</p> : !orders.length ? (
+          <p className="muted" data-testid="oo-empty">{q.trim()
+            // The search reads the picked tab only: say so, or an order on another tab reads as "does not exist".
+            ? (view === 'all' ? `Nothing matches “${q}”.` : `Nothing on “${VIEW_LABEL[view] || view}” matches “${q}”. Press “All” to search every order.`)
+            : view === 'expected' ? 'Nothing on its way right now.' : view === 'ordered' ? 'No order is waiting for a tracking number.' : view === 'followup' ? 'No refunds waiting — every cancelled pair is settled.' : view === 'partial' ? 'No partly cancelled orders.' : view === 'cancelled' ? 'No fully cancelled orders.' : 'No online orders yet.'}</p>
         ) : (
-          <div className="oo-list">
-            {orders.map((o) => <OrderRow key={o.id} o={o} onOpen={() => setOpenId(String(o.id), { replace: false })} />)}
-          </div>
+          <>
+            <div className="oo-list">
+              {orders.map((o) => <OrderRow key={o.id} o={o} onOpen={() => setOpenId(String(o.id), { replace: false })} />)}
+            </div>
+            {orders.length >= LIST_CAP && (
+              <p className="muted sm mt" data-testid="oo-capped">This list shows up to {LIST_CAP} orders. Type in the search box to find an older one.</p>
+            )}
+          </>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Online Orders" help={ONLINE_ORDERS_HELP} tour={onlineOrdersTour} fallback="ph_all"
+        helpKey={onlineOrdersHelpKey({ screen: 'list', canEdit, loaded: orders != null, error: !!error, rows: (orders || []).length, q: !!q.trim(), view,
+          capped: (orders || []).length >= LIST_CAP, followUps })} />
     </div>
   );
 }
@@ -189,11 +209,19 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
     setData((cur) => (JSON.stringify(cur) === JSON.stringify(d) ? cur : d));
   }, { mount: false, paused: !!dialog });
 
-  if (error && !data) return <div className="card"><div className="error">{error}</div><button className="btn ghost sm mt" onClick={onBack}>← Online orders</button></div>;
-  if (!data) return <div className="card"><p className="muted">Loading…</p></div>;
+  const guide = (state) => (
+    <PageGuide name="Online Orders" help={ONLINE_ORDERS_HELP} tour={onlineOrdersTour} fallback="ph_all" closeSignal={dialog ? dialog.kind : ''}
+      helpKey={onlineOrdersHelpKey({ screen: 'order', canEdit, ...state })} />
+  );
+  if (error && !data) return <><div className="card"><div className="error" data-testid="oo-order-error">{error}</div><button className="btn ghost sm mt" onClick={onBack}>← Online orders</button></div>{guide({ error: true })}</>;
+  if (!data) return <><div className="card"><p className="muted" data-testid="oo-order-loading">Loading…</p></div>{guide({})}</>;
   const o = data.order;
   const active = o.lines.filter((l) => !isCancelled(l));
   const gone = o.lines.filter(isCancelled);
+  // The server refuses to delete an order with a refund asked for or received (it is part
+  // of the money trail), so the button is not offered then.
+  const refundTraced = o.lines.some((l) => l.refund === 'requested' || l.refund === 'refunded');
+  const parcelCount = splitTracking(o.tracking_number).length;
   // Dialogs show a failure inside themselves (FormModal catches the throw); the one-tap
   // buttons on a cancelled line have no dialog, so they say it on the page (QA).
   const act = async (body) => { await api.onlineOrderLine(body); setDialog(null); load(); };
@@ -223,17 +251,17 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
         {o.note && <p className="oo-note">{o.note}</p>}
         <ReceiptLink o={o} canEdit={canEdit} onOpen={() => setDialog({ kind: 'receipt' })} onOpenOrder={onOpenOrder} onSignOut={onSignOut} onChanged={load} />
         <Parcels o={o} parcels={data.parcels || []} canEdit={canEdit} onOpenOrder={onOpenOrder} onSignOut={onSignOut} onChanged={load} />
-        <div className="oo-actions">
+        <div className="oo-actions" data-guide="oo-order-actions">
           {canEdit && <button type="button" className="btn sm" onClick={() => onEdit(o)}>{o.tracking_number ? 'Edit order' : 'Edit · add tracking #'}</button>}
           {/* Ordered too: a parcel that turns up before anyone typed its tracking number
               still gets counted in (QA). */}
           {canReceive && (o.stage === 'shipped' || o.stage === 'ordered') && <button type="button" className="btn sm primary" onClick={() => setDialog({ kind: 'receive' })}>Count it in…</button>}
-          {canEdit && !o.received_at && <button type="button" className="btn sm ghost oo-danger" onClick={() => setDialog({ kind: 'delete' })}>Delete</button>}
+          {canEdit && !o.received_at && !refundTraced && <button type="button" className="btn sm ghost oo-danger" onClick={() => setDialog({ kind: 'delete' })}>Delete</button>}
         </div>
-        {error && <div className="error mt">{error}</div>}
+        {error && <div className="error mt" data-testid="oo-order-error">{error}</div>}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="oo-pairs">
         <h3 className="rows-title">{o.received_at ? 'Received' : 'Coming'} <span className="muted">({active.reduce((n, l) => n + l.qty, 0)} pair{active.reduce((n, l) => n + l.qty, 0) === 1 ? '' : 's'})</span></h3>
         {!active.length ? <p className="muted">Nothing — every line was cancelled.</p> : (
           <table className="oo-lines">
@@ -266,7 +294,7 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
       </div>
 
       {gone.length > 0 && (
-        <div className="card">
+        <div className="card" data-guide="oo-gone">
           <h3 className="rows-title">Cancelled &amp; not delivered <span className="muted">— the refund is tracked until it is back</span></h3>
           <div className="oo-gone">
             {gone.map((l) => <CancelledLine key={l.id} l={l} canEdit={canEdit && !o.received_at} canChase={canEdit} onDialog={setDialog} onAct={actNow} />)}
@@ -274,7 +302,7 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
         </div>
       )}
 
-      <div className="card">
+      <div className="card" data-guide="oo-history">
         <h3 className="rows-title">History</h3>
         <ol className="oo-history">
           {data.events.map((e) => (
@@ -313,7 +341,7 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
       )}
       {dialog?.kind === 'receive' && (
         <FormModal title={`Count in ${orderCode(o.id)}`}
-          message="How many of each actually arrived? Anything short is recorded as not delivered, with its refund to follow up."
+          message={`How many of each actually arrived? Anything short is recorded as not delivered, with its refund to follow up.${parcelCount > 1 ? ` This order comes in ${parcelCount} parcels. Count it in only when every parcel is here: the count is recorded once and cannot be taken back on this page.` : ''}`}
           fields={active.map((l) => ({ name: `l${l.id}`, label: `${l.sku} US ${l.size} — ordered ${l.qty}`, type: 'number', min: 0, max: l.qty, value: String(l.qty), required: true }))}
           submitLabel="Record the count" onClose={() => setDialog(null)}
           onSubmit={async (v) => {
@@ -334,6 +362,9 @@ function OrderDetail({ id, canEdit, canReceive, isAdmin, onSignOut, onBack, onEd
           <button className="btn ghost" onClick={() => setDialog(null)}>Keep it</button>
         </Modal>
       )}
+      {guide({ loaded: true, error: !!error, stage: o.stage, chase: gone.some(needsFollowUp),
+        receiptDiffers: o.receipt_link?.state === 'linked' && o.receipt_link.agrees === false,
+        parcelLoose: (data.parcels || []).some((p) => p.order_id == null) })}
     </>
   );
 }
@@ -358,7 +389,7 @@ function ReceiptLink({ o, canEdit, onOpen, onOpenOrder, onSignOut, onChanged }) 
   }
   const findBtn = (label) => canEdit && <button type="button" className="btn sm" onClick={find} disabled={busy}>{busy ? 'Searching the mailbox…' : label}</button>;
   return (
-    <div className={`oo-receipt ${k.state}${k.agrees === false ? ' differs' : ''}`} data-receipt-state={k.state}>
+    <div className={`oo-receipt ${k.state}${k.agrees === false ? ' differs' : ''}`} data-receipt-state={k.state} data-guide="oo-receipt">
       <span className="oo-receipt-label">Receipt</span>
       {k.state === 'linked' ? (
         <div className="oo-receipt-body">
@@ -426,7 +457,7 @@ function Parcels({ o, parcels, canEdit, onOpenOrder, onSignOut, onChanged }) {
     setBusy(false);
   }
   return (
-    <div className="oo-receipt oo-parcels" data-parcels={parcels.length}>
+    <div className="oo-receipt oo-parcels" data-parcels={parcels.length} data-guide="oo-parcels">
       <span className="oo-receipt-label">Parcels</span>
       <div className="oo-receipt-body">
         {parcels.length ? (
@@ -498,8 +529,12 @@ function EditLoader({ id, onCancel, onSaved, onSignOut }) {
     if (!id) { setOrder(false); return; }
     api.onlineOrder(id).then((r) => setOrder(r.order)).catch((err) => { if (err.unauthorized) return onSignOut(); setError(err.message); });
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error) return <div className="card"><div className="error">{error}</div><button className="btn ghost sm mt" onClick={onCancel}>Back</button></div>;
-  if (order === null) return <div className="card"><p className="muted">Loading…</p></div>;
+  const guide = (state) => (
+    <PageGuide name="Online Orders" help={ONLINE_ORDERS_HELP} tour={onlineOrdersTour} fallback="ph_all"
+      helpKey={onlineOrdersHelpKey({ screen: 'form', canEdit: true, ...state })} />
+  );
+  if (error) return <><div className="card"><div className="error" data-testid="oo-form-load-error">{error}</div><button className="btn ghost sm mt" onClick={onCancel}>Back</button></div>{guide({ error: true })}</>;
+  if (order === null) return <><div className="card"><p className="muted" data-testid="oo-form-loading">Loading…</p></div>{guide({})}</>;
   return <OrderForm key={id || 'new'} initial={order || null} onCancel={onCancel} onSaved={onSaved} onSignOut={onSignOut} />;
 }
 
@@ -520,8 +555,12 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [dup, setDup] = useState(null);
-  const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
-  const setLine = (key, k, v) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [k]: v } : l)));
+  // Typed work is not thrown away without asking (the "Back" button; the browser's own Back
+  // still leaves, as it does everywhere).
+  const [dirty, setDirty] = useState(false);
+  const set = (k) => (v) => { setDirty(true); setF((s) => ({ ...s, [k]: v })); };
+  const setLine = (key, k, v) => { setDirty(true); setLines((ls) => ls.map((l) => (l.key === key ? { ...l, [k]: v } : l))); };
+  const back = () => { if (!dirty || window.confirm('This order is not saved yet. Leave it? Press OK to leave, or Cancel to stay and press “Save order”.')) onCancel(); };
   // The same function the server applies — what's shown while typing is what gets saved.
   const cost = useMemo(() => orderCosts(f, lines.filter((l) => l.sku || l.unit_price).map((l) => ({ ...l, qty: Number(l.qty) || 0 }))), [f, lines]);
   const cancelledCount = (initial?.lines || []).filter(isCancelled).length;
@@ -545,10 +584,10 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
   return (
     <div className="card oo-form">
       <h2 className="oo-title">{initial ? `Edit ${orderCode(initial.id)}` : 'New online order'}</h2>
-      <div className="oo-form-grid">
+      <div className="oo-form-grid" data-guide="oo-form-top">
         <label><span className="muted xs">Store *</span><input value={f.store} onChange={(e) => set('store')(e.target.value)} placeholder="Nike.com, Foot Locker…" maxLength={120} /></label>
         <label><span className="muted xs">Order #</span><input value={f.order_number} onChange={(e) => set('order_number')(e.target.value)} maxLength={80} /></label>
-        <label><span className="muted xs">Tracking #</span><input value={f.tracking_number} onChange={(e) => set('tracking_number')(e.target.value)} placeholder="Add it once the order ships" maxLength={400} onBlur={(e) => set('tracking_number')(formatTracking(e.target.value))} /></label>
+        <label><span className="muted xs">Tracking #</span><input value={f.tracking_number} onChange={(e) => set('tracking_number')(e.target.value)} placeholder="Add it once the order ships" maxLength={400} onBlur={(e) => { const v = formatTracking(e.target.value); if (v !== f.tracking_number) set('tracking_number')(v); }} /></label>
         <label><span className="muted xs">Ordered on</span><input type="date" value={f.ordered_on} onChange={(e) => set('ordered_on')(e.target.value)} /></label>
       </div>
       <p className="muted sm">The store’s emailed receipt is found by the <b>order #</b> and linked by itself. So is the <b>tracking #</b>, when the store emails it: an order shipped in several parcels is split into one entry per parcel, each with its own tracking # and pairs.</p>
@@ -556,7 +595,7 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
       {!f.tracking_number.trim() && <p className="muted sm">No tracking number yet — the order is saved as <b>Ordered</b> and reaches the warehouse’s “Expected” list once one is added.</p>}
 
       <h3 className="rows-title">Shoes</h3>
-      <table className="oo-lines oo-lines-edit">
+      <table className="oo-lines oo-lines-edit" data-guide="oo-form-lines">
         <thead><tr><th>SKU *</th><th>Name</th><th>Size *</th><th>Qty</th><th>Price ea *</th><th>Actual ea</th><th /></tr></thead>
         <tbody>
           {lines.map((l, i) => {
@@ -569,17 +608,17 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
                 <td><input className="oo-qty" type="number" min="1" inputMode="numeric" value={l.qty} onChange={(e) => setLine(l.key, 'qty', e.target.value)} aria-label={`Line ${i + 1} quantity`} /></td>
                 <td><input className="oo-price" type="number" min="0" step="0.01" inputMode="decimal" value={l.unit_price} onChange={(e) => setLine(l.key, 'unit_price', e.target.value)} aria-label={`Line ${i + 1} price`} /></td>
                 <td className="oo-each">{c?.each != null && l.unit_price !== '' ? money(c.each) : '—'}</td>
-                <td>{lines.length > 1 && <button type="button" className="btn icon ghost remove sm" title="Remove line" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>×</button>}</td>
+                <td>{lines.length > 1 && <button type="button" className="btn icon ghost remove sm" title="Remove line" onClick={() => { setDirty(true); setLines((ls) => ls.filter((x) => x.key !== l.key)); }}>×</button>}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      <button type="button" className="btn sm ghost" onClick={() => setLines((ls) => [...ls, blankLine()])}>+ Add a shoe</button>
+      <button type="button" className="btn sm ghost" onClick={() => { setDirty(true); setLines((ls) => [...ls, blankLine()]); }}>+ Add a shoe</button>
       {cancelledCount > 0 && <p className="muted sm">{cancelledCount} cancelled line{cancelledCount === 1 ? '' : 's'} are kept as they are — their refunds are tracked on the order.</p>}
 
       <h3 className="rows-title">The order’s money</h3>
-      <div className="oo-money-fields">
+      <div className="oo-money-fields" data-guide="oo-form-money">
         <NumField label="Coupon" prefix="$" value={f.coupon} onChange={set('coupon')} hint="Split evenly per pair" />
         <NumField label="Tax" prefix="$" value={f.tax} onChange={set('tax')} hint="Split by price" />
         <NumField label="Shipping" prefix="$" value={f.shipping} onChange={set('shipping')} hint="Split by price" />
@@ -595,9 +634,9 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
       </div>
       <label className="oo-note-field"><span className="muted xs">Note</span>
         <textarea rows={2} value={f.note} onChange={(e) => set('note')(e.target.value)} maxLength={1000} placeholder="Anything the audit should know" /></label>
-      {error && <div className="error mt">{error}</div>}
-      <div className="oo-actions">
-        <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>Back</button>
+      {error && <div className="error mt" data-testid="oo-form-error">{error}</div>}
+      <div className="oo-actions" data-guide="oo-form-actions">
+        <button type="button" className="btn ghost" onClick={back} disabled={busy}>Back</button>
         <button type="button" className="btn primary" onClick={() => save(false)} disabled={busy}>{busy ? 'Saving…' : 'Save order'}</button>
       </div>
       {dup && (
@@ -608,6 +647,8 @@ function OrderForm({ initial, onCancel, onSaved, onSignOut }) {
           <button className="btn ghost" onClick={() => setDup(null)}>Fix the number</button>
         </Modal>
       )}
+      <PageGuide name="Online Orders" help={ONLINE_ORDERS_HELP} tour={onlineOrdersTour} fallback="ph_all" closeSignal={dup ? 1 : 0}
+        helpKey={onlineOrdersHelpKey({ screen: 'form', canEdit: true, loaded: true, error: !!error, editing: !!initial })} />
     </div>
   );
 }

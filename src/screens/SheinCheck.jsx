@@ -13,6 +13,7 @@ import { HowItWorks, useSheinNav } from '../components/SheinNav.jsx';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { plain } from '../lib/sheinWords.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 import { buildFix } from '../lib/sheinFix.js';
 import { readSheinExport, checkRows, tally, groupByProduct, issuesCsv, exportDate, ISSUES, ISSUE_ORDER } from '../lib/sheinCheck.js';
 
@@ -95,10 +96,12 @@ export function SheinCheck({ sheinApi, onSignOut }) {
   const sizesShown = products.reduce((n, g) => n + g.rows.length, 0);
   const age = file && exportDate(file.name);
   const stale = age && age < estToday();
+  useSheinGuide('check', { file: !!file, busy: !!busy, err: !!err, checked: !!t, tab, lost: !file && !!(lostFile || tab !== 'check'),
+    products: products.length, filter, q: !!q.trim() });
 
   return (
     <>
-      <div className="card">
+      <div className="card" data-guide="chk-file">
         {!file && <>
           <p className="sm">Upload SHEIN’s <b>Export Products</b> file to find wrong sizes, wrong age groups, SKUs gone from Shopify, and more stock on SHEIN than in Shopify. This only checks: nothing on SHEIN or Shopify changes.</p>
           <p className="muted xs">Get the file in SHEIN Seller Center: Products → Export.</p>
@@ -110,7 +113,8 @@ export function SheinCheck({ sheinApi, onSignOut }) {
               onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ''; }} />
           </label>
           {file && <span className="sm"><b>{file.name}</b> · {fmt(file.rows.length)} SHEIN size{file.rows.length === 1 ? '' : 's'}</span>}
-          {variants && <button type="button" className="btn ghost sm" disabled={!!busy} onClick={loadShopify}>{busy === 'shopify' ? 'Reading Shopify…' : '↻ Read Shopify again'}</button>}
+          {/* Also after a FIRST Shopify read that failed (page-guide QA, 2026-12-28): there was no way to read again but to choose the file once more. */}
+          {(variants || (file && busy !== 'file')) && <button type="button" className="btn ghost sm" disabled={!!busy} onClick={loadShopify}>{busy === 'shopify' ? 'Reading Shopify…' : '↻ Read Shopify again'}</button>}
           {busy === 'shopify' && !variants && <span className="muted sm">Reading every Shopify size…</span>}
         </div>
         {!file && (lostFile || tab !== 'check') && (
@@ -118,7 +122,7 @@ export function SheinCheck({ sheinApi, onSignOut }) {
         )}
         {variants && <p className="muted xs">Shopify read {PH_DATETIME.format(new Date(loadedAt))} EST · {fmt(variants.length)} size{variants.length === 1 ? '' : 's'}.</p>}
         {stale && <p className="notice xs">This export is from <b>{age}</b>. Sizes don’t change with time, but the stock columns do — export again for an exact stock check.</p>}
-        {err && <div className="error mt">{err}</div>}
+        {err && <div className="error mt" data-testid="chk-error">{err}</div>}
         <HowItWorks>
           <p className="muted xs">In SHEIN Seller Center: Products → Export. Every SHEIN size is matched to the Shopify size with the same <b>SKU</b> and checked for the wrong size, the wrong age group, a SKU that’s gone from Shopify, and more stock on SHEIN than in Shopify.</p>
           {sheinApi?.connected && <p className="muted xs">This is the old way: <button type="button" className="shl-linkbtn" onClick={() => go('live')}>Automatic sync</button> does the same without a file.</p>}
@@ -126,7 +130,7 @@ export function SheinCheck({ sheinApi, onSignOut }) {
       </div>
 
       {t && (
-        <div className="ebl-tabs seg shein-subtabs">
+        <div className="ebl-tabs seg shein-subtabs" data-guide="chk-tabs">
           {CHK_TABS.map(([k, l]) => (
             <button key={k} type="button" className={`seg-btn${tab === k ? ' on' : ''}`} aria-pressed={tab === k} onClick={() => setChk(k === 'check' ? '' : k)}>{l}</button>
           ))}
@@ -137,7 +141,7 @@ export function SheinCheck({ sheinApi, onSignOut }) {
       {t && tab === 'check' && (
         <>
           <div className="card">
-            <div className="shc-tiles">
+            <div className="shc-tiles" data-guide="chk-tiles">
               {ISSUE_ORDER.filter((k) => t[k] > 0 || ISSUES[k].tone === 'bad').map((k) => (
                 <button key={k} type="button" className={`shc-tile ${ISSUES[k].tone}${filter === k ? ' on' : ''}`} aria-pressed={filter === k}
                   onClick={() => { setFilter(filter === k ? 'problems' : k); setShown(SHOW); }} title={ISSUES[k].help}>
@@ -152,7 +156,7 @@ export function SheinCheck({ sheinApi, onSignOut }) {
             </div>
           </div>
 
-          <div className="card">
+          <div className="card" data-guide="chk-list">
             <div className="ebl-filters">
               <input type="search" className="input" value={q} onChange={(e) => { setQ(e.target.value); setShown(SHOW); }} placeholder="Search product, SKU, size…" aria-label="Search SHEIN sizes" />
               <div className="seg sm">
@@ -162,7 +166,7 @@ export function SheinCheck({ sheinApi, onSignOut }) {
               </div>
             </div>
             <p className="muted xs">{fmt(products.length)} product{products.length === 1 ? '' : 's'} · {fmt(sizesShown)} size{sizesShown === 1 ? '' : 's'} — worst first.</p>
-            {!products.length ? <p className="muted">{filter === 'problems' ? 'No problems found.' : 'Nothing matches.'}</p> : products.slice(0, shown).map((g) => (
+            {!products.length ? <p className="muted" data-testid="chk-empty">{filter === 'problems' ? 'No problems found.' : 'Nothing matches.'}</p> : products.slice(0, shown).map((g) => (
               <div key={g.key} className="shc-product">
                 <div className="shc-head">
                   <Thumb src={g.image} />

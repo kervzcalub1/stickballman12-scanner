@@ -15,6 +15,8 @@ import { api } from '../api.js';
 import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { ALIAS_CROSS_HELP, ALIAS_CROSS_HELP_SETTINGS, aliasCrossHelpKey, aliasCrossTour, SALES_CAP } from '../lib/help/aliasCross.js';
 import { bySize, pairsLeft, priceCents, costValue, saleMoney, money, MAX_SKUS, MAX_PAIRS, MAX_NEW_LISTINGS } from '../lib/crossListing.js';
 
 const TABS = [['new', 'New'], ['listed', 'Listed'], ['compete', '⚔ Compete'], ['sales', 'Sales'], ['settings', 'Settings']];
@@ -27,7 +29,7 @@ function Thumb({ src, alt = '' }) {
 
 /* ---------------------------------- New ---------------------------------- */
 
-function NewTab({ seed, onSeedUsed, onListed }) {
+function NewTab({ seed, onSeedUsed, onListed, onGuide }) {
   const [q, setQ] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState(null);
@@ -60,7 +62,8 @@ function NewTab({ seed, onSeedUsed, onListed }) {
   }
   const isPicked = (c) => picked.some((p) => p.catalogId === c.catalogId);
   function toggle(c) {
-    setError('');
+    // A ninth tick used to do nothing at all (page-guide QA, 2026-12-28): it now says why.
+    setError(!isPicked(c) && picked.length >= MAX_SKUS ? `A group holds at most ${MAX_SKUS} SKUs. Take one off the picked list first.` : '');
     setPicked((cur) => (cur.some((p) => p.catalogId === c.catalogId) ? cur.filter((p) => p.catalogId !== c.catalogId)
       : cur.length >= MAX_SKUS ? cur : [...cur, c]));
   }
@@ -152,6 +155,13 @@ function NewTab({ seed, onSeedUsed, onListed }) {
     setRows((curRows) => Object.fromEntries(Object.entries(curRows).filter(([label]) => !sent.has(label))));
   }
 
+  // What the "?" guide needs to know about this tab (docs/context/page-guide.md).
+  const doneKind = !done ? '' : done.failure ? 'failed' : done.lines.some((l) => l.skus.some((k) => k.errors.length)) ? 'short' : 'ok';
+  const pricesFailed = picked.some((p) => prices[p.catalogId] === 'error');
+  useEffect(() => {
+    onGuide?.({ step, searchError: !!error, results: results ? results.length : null, picked: picked.length, busy: !!busy, done: doneKind, pricesFailed, adding: !!group, ready: !plan.problem });
+  }, [step, error, results, picked.length, busy, doneKind, pricesFailed, group, plan.problem]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function startOver() { setPicked([]); setGroup(null); setRows({}); setPrices({}); setName(''); setDone(null); setResults(null); setQ(''); setStep('pick'); }
 
   if (step === 'pick') {
@@ -160,12 +170,12 @@ function NewTab({ seed, onSeedUsed, onListed }) {
         <div className="card">
           <h3 className="xl-h">1 · Find the shoe on Alias</h3>
           <p className="muted sm">Search by name, then tick every entry that is the <b>same shoe</b> under a different SKU. Check each photo and SKU yourself — Alias verifies the pair against the SKU it sells under.</p>
-          <form className="xl-search" onSubmit={search}>
+          <form className="xl-search" data-guide="xl-find" onSubmit={search}>
             <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="e.g. Nike Dunk Low Light Carbon" aria-label="Shoe name or SKU" />
             <button type="submit" className="btn primary" disabled={searching}>{searching ? 'Searching…' : 'Search Alias'}</button>
           </form>
-          {error && <div className="error sm mt">{error}</div>}
-          {results && !results.length && <p className="muted sm mt">Alias found nothing for that. Try fewer words.</p>}
+          {error && <div className="error sm mt" data-testid="xl-search-error">{error}</div>}
+          {results && !results.length && <p className="muted sm mt" data-testid="xl-none">Alias found nothing for that. Try fewer words.</p>}
           {results && results.length > 0 && (
             <div className="xl-results">
               {results.map((c) => (
@@ -209,8 +219,8 @@ function NewTab({ seed, onSeedUsed, onListed }) {
         {!group && <button type="button" className="btn sm" onClick={() => setStep('pick')}>← Change the SKUs</button>}
         {group && <button type="button" className="btn sm" onClick={startOver}>Start a new group</button>}
       </div>
-      {group ? <p className="sm">Adding pairs to <b>{group.name}</b>.</p> : (
-        <label className="xl-field"><span className="muted xs">Name of this shoe group</span>
+      {group ? <p className="sm" data-guide="xl-name">Adding pairs to <b>{group.name}</b>.</p> : (
+        <label className="xl-field" data-guide="xl-name"><span className="muted xs">Name of this shoe group</span>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} aria-label="Group name" /></label>
       )}
       <p className="muted sm">Pairs is how many you really have of that size — every priced SKU gets that many Alias listings. When one sells, one comes down on each of the others. Market = Alias lowest ask (shipped by us){loading ? ' — still loading…' : ''}.</p>
@@ -254,13 +264,15 @@ function NewTab({ seed, onSeedUsed, onListed }) {
           </tbody>
         </table>
       </div>
-      <div className="xl-actions">
+      <div className="xl-actions" data-guide="xl-submit">
         <span className="sm">{plan.problem ? <span className="muted">{plan.problem}</span> : <><b>{plan.pairs}</b> pair{plan.pairs === 1 ? '' : 's'} → <b>{plan.listings}</b> Alias listings</>}</span>
         <button type="button" className="btn primary" disabled={!!plan.problem || !!busy} onClick={submit}>{busy || `List on Alias${plan.listings ? ` (${plan.listings})` : ''}`}</button>
       </div>
       {done && (
         <div className={`xl-done${done.failure || done.lines.some((l) => l.skus.some((k) => k.errors.length)) ? ' warn' : ''}`} role="status">
           {done.failure && <div className="error sm">{done.failure}</div>}
+          {/* A run that stopped may have listed some sizes: pressing again adds those pairs a second time. */}
+          {done.failure && <div className="sm">Open the Listed tab and check what went through before you list again. Pairs that are already there would be added a second time.</div>}
           {done.lines.map((l) => (
             <div key={l.size} className="sm">Size {l.size}: {l.skus.map((k) => `${k.sku} ${k.created}/${k.wanted} listed${k.errors.length ? ` — ${k.errors[0]}` : ''}`).join(' · ')}</div>
           ))}
@@ -321,17 +333,24 @@ function PoolEditor({ group, pool, onDone }) {
   );
 }
 
-function ListedTab({ data, reload, onAdd }) {
+function ListedTab({ data, failed, reload, onAdd, onGuide }) {
   const [open, setOpen] = useQueryParam('size', '');
   const [q, setQ] = useQueryParam('q', '');
   const groups = (data?.groups || []).filter((g) => !q || `${g.name} ${g.skus.map((k) => k.sku).join(' ')}`.toLowerCase().includes(q.toLowerCase()));
-  if (!data) return <div className="card muted">Loading…</div>;
+  const shownPools = groups.flatMap((g) => g.pools);
+  const editing = !!open && shownPools.some((p) => String(p.id) === open);
+  const problem = shownPools.some((p) => p.listings.some((l) => l.last_error));
+  const short = groups.some((g) => g.pools.some((p) => g.skus.some((k) => p.listings.filter((l) => l.groupSkuId === k.id).length < pairsLeft(p))));
+  useEffect(() => {
+    onGuide?.({ all: data?.groups.length || 0, rows: groups.length, editing, problem, short });
+  }, [data, groups.length, editing, problem, short]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!data) return <div className="card muted" data-testid="xl-loading">{failed ? 'The list was not loaded. Press “↻ Try again” above.' : 'Loading…'}</div>;
   return (
     <>
       <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a group or SKU" aria-label="Search cross-listed shoes" />
-      {!groups.length && <div className="card muted mt">{data.groups.length ? 'Nothing matches.' : 'Nothing cross-listed yet. Start on the New tab.'}</div>}
+      {!groups.length && <div className="card muted mt" data-testid="xl-listed-empty">{data.groups.length ? 'Nothing matches.' : 'Nothing cross-listed yet. Start on the New tab.'}</div>}
       {groups.map((g) => (
-        <div className="card mt" key={g.id}>
+        <div className="card mt" key={g.id} data-guide="xl-group">
           <div className="xl-head">
             <h3 className="xl-h">{g.name}</h3>
             <button type="button" className="btn sm" onClick={() => onAdd(g)}>＋ Add pairs</button>
@@ -358,6 +377,8 @@ function ListedTab({ data, reload, onAdd }) {
                               {mine.length ? <>{live} live{mine.length - live ? ` · ${mine.length - live} off` : ''} <span className="muted">@ {pr.length > 1 ? `${money(pr[0] / 100)}–${money(pr[pr.length - 1] / 100)}` : money(pr[0] / 100)}</span></> : <span className="muted">none</span>}
                               {mine.length < left && <div className="xs">short by {left - mine.length}</div>}
                               {err && <div className="error xs" title={err.last_error}>⚠ problem</div>}
+                              {/* The reason was only in the hover text, so a phone could not read it (page-guide QA, 2026-12-28). */}
+                              {err && <div className="muted xs" data-testid="xl-problem-why">{err.last_error}</div>}
                             </td>
                           );
                         })}
@@ -378,11 +399,11 @@ function ListedTab({ data, reload, onAdd }) {
 
 /* ---------------------------------- Sales -------------------------------- */
 
-function SalesTab({ data }) {
-  if (!data) return <div className="card muted">Loading…</div>;
-  if (!data.sales.length) return <div className="card muted">No sale yet. Each one shows here and posts to the Telegram chat.</div>;
+function SalesTab({ data, failed }) {
+  if (!data) return <div className="card muted" data-testid="xl-loading">{failed ? 'The list was not loaded. Press “↻ Try again” above.' : 'Loading…'}</div>;
+  if (!data.sales.length) return <div className="card muted" data-testid="xl-sales-empty">No sale yet. Each one shows here and posts to the Telegram chat.</div>;
   return (
-    <div className="card">
+    <div className="card" data-guide="xl-sales">
       <div className="ap-tablewrap">
         <table className="table xl-table">
           <thead><tr><th>Sold</th><th>Shoe</th><th>Sold as</th><th>Size</th><th>Price</th><th>Payout</th><th>Cost</th><th>Net</th><th>Order</th><th>Telegram</th></tr></thead>
@@ -396,7 +417,8 @@ function SalesTab({ data }) {
                   <td>{m.cost == null ? <span className="muted">—</span> : money(m.cost)}</td>
                   <td className={m.net == null ? '' : m.net < 0 ? 'error' : 'xl-good'}>{m.net == null ? <span className="muted">—</span> : `${m.net < 0 ? '−' : ''}${money(Math.abs(m.net))}`}</td>
                   <td className="xs">{s.order_id}</td>
-                  <td>{s.notified_at ? '✓' : <span className="error xs" title={s.notify_error || ''}>not sent</span>}</td>
+                  <td>{s.notified_at ? '✓' : <span className="error xs" title={s.notify_error || ''}>not sent</span>}
+                    {!s.notified_at && s.notify_error && <div className="muted xs" data-testid="xl-notsent-why">{s.notify_error}</div>}</td>
                 </tr>
               );
             })}
@@ -409,22 +431,27 @@ function SalesTab({ data }) {
 
 /* -------------------------------- Settings ------------------------------- */
 
-function SettingsTab({ onSaved }) {
+function SettingsTab({ onSaved, onGuide }) {
   const [s, setS] = useState(null);
   const [chat, setChat] = useState('');
   const [priceChat, setPriceChat] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.crossSettings().then((r) => { setS(r); setChat(r.chatId || ''); setPriceChat(r.priceChatId || ''); }).catch((x) => setMsg(`⚠ ${errText(x)}`)); }, []);
+  const read = () => { setMsg(''); api.crossSettings().then((r) => { setS(r); setChat(r.chatId || ''); setPriceChat(r.priceChatId || ''); }).catch((x) => setMsg(`⚠ ${errText(x)}`)); };
+  useEffect(read, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    onGuide?.({ loaded: !!s, failed: msg.startsWith('⚠'), canEdit: !!s?.canEdit, chat: !!s?.chatId });
+  }, [s, msg]); // eslint-disable-line react-hooks/exhaustive-deps
   async function go(body, ok) {
     setBusy(true); setMsg('');
     try { const r = await api.crossSettingsSave(body); if (body.chatId !== undefined) setS((c) => ({ ...c, chatId: r.chatId })); if (body.priceChatId !== undefined) setS((c) => ({ ...c, priceChatId: r.priceChatId })); setMsg(ok); onSaved(); }
     catch (x) { setMsg(`⚠ ${errText(x)}`); } finally { setBusy(false); }
   }
-  if (!s) return <div className="card muted">{msg || 'Loading…'}</div>;
-  if (!s.canEdit) return <div className="card muted">Only an admin, or someone with Check Access, can set the Telegram chat.</div>;
+  // A read that failed used to leave its message here with no way to read again (page-guide QA, 2026-12-28).
+  if (!s) return <div className="card muted" data-testid="xl-settings-wait">{msg ? <>The settings were not loaded. {msg} <button type="button" className="btn xs" onClick={read}>↻ Try again</button></> : 'Loading…'}</div>;
+  if (!s.canEdit) return <div className="card muted" data-testid="xl-settings-denied">Only an admin, or someone with Check Access, can set the Telegram chat.</div>;
   return (
-    <div className="card">
+    <div className="card" data-guide="xl-settings">
       <h3 className="xl-h">Telegram chat for cross-listing sales</h3>
       <p className="muted sm">Every sale of a cross-listed pair posts here: which SKU it sold under, the money, and what came down on the other SKUs. This is its own chat, separate from the pre-sell group.</p>
       <ol className="muted sm xl-steps">
@@ -444,7 +471,7 @@ function SettingsTab({ onSaved }) {
         <button type="button" className="btn primary" disabled={busy || priceChat.trim() === (s.priceChatId || '')} onClick={() => go({ priceChatId: priceChat.trim() }, priceChat.trim() ? 'Saved.' : 'Removed — price changes post in the sales chat.')}>Save</button>
         <button type="button" className="btn" disabled={busy || !(s.priceChatId || s.chatId)} onClick={() => go({ testPrice: true }, 'Test sent — check the group.')}>Send a test</button>
       </div>
-      {msg && <div className={`sm mt${msg.startsWith('⚠') ? ' error' : ''}`} role="status">{msg}</div>}
+      {msg && <div className={`sm mt${msg.startsWith('⚠') ? ' error' : ''}`} role="status" data-testid="xl-settings-msg">{msg}</div>}
     </div>
   );
 }
@@ -456,6 +483,13 @@ export function AliasCross({ onHome, onSignOut }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [seed, setSeed] = useState(null);
+  // What each tab reports for the "?" guide: { new, listed, compete, settings }.
+  const [guide, setGuide] = useState({});
+  const tell = useCallback((part) => (st) => setGuide((c) => ({ ...c, [part]: st })), []);
+  const tellNew = useMemo(() => tell('new'), [tell]);
+  const tellListed = useMemo(() => tell('listed'), [tell]);
+  const tellCompete = useMemo(() => tell('compete'), [tell]);
+  const tellSettings = useMemo(() => tell('settings'), [tell]);
   const load = useCallback(async () => {
     try { setData(await api.crossList()); setError(''); }
     catch (x) { if (x?.unauthorized) return; setError(errText(x)); }
@@ -474,14 +508,19 @@ export function AliasCross({ onHome, onSignOut }) {
           </button>
         ))}
       </div>
-      {error && <div className="error sm">{error}</div>}
-      {data && !data.chatSet && <div className="notice">No Telegram chat is set for cross-listing sales yet — sales are still recorded and listings still come down, but nobody is told.{data.canSettings ? ' Set it under Settings.' : ' Ask an admin to set it under Settings.'}</div>}
+      {/* A read that failed used to leave "Loading…" on the Listed and Sales tabs for ever (page-guide QA, 2026-12-28). */}
+      {error && <div className="error sm" data-testid="xl-error">{error} <button type="button" className="btn xs" onClick={load}>↻ Try again</button></div>}
+      {data && !data.chatSet && <div className="notice" data-testid="xl-nochat">No Telegram chat is set for cross-listing sales yet — sales are still recorded and listings still come down, but nobody is told.{data.canSettings ? ' Set it under Settings.' : ' Ask an admin to set it under Settings.'}</div>}
       {/* New stays mounted so a half-filled size table survives a look at another tab. */}
-      <div hidden={cur !== 'new'}><NewTab seed={seed} onSeedUsed={() => setSeed(null)} onListed={load} /></div>
-      {cur === 'listed' && <ListedTab data={data} reload={load} onAdd={(g) => { setSeed(g); setTab('new'); }} />}
-      {cur === 'compete' && <CrossCompete canSettings={!!data?.canSettings} />}
-      {cur === 'sales' && <SalesTab data={data} />}
-      {cur === 'settings' && <SettingsTab onSaved={load} />}
+      <div hidden={cur !== 'new'}><NewTab seed={seed} onSeedUsed={() => setSeed(null)} onListed={load} onGuide={tellNew} /></div>
+      {cur === 'listed' && <ListedTab data={data} failed={!!error} reload={load} onAdd={(g) => { setSeed(g); setTab('new'); }} onGuide={tellListed} />}
+      {cur === 'compete' && <CrossCompete canSettings={!!data?.canSettings} onGuide={tellCompete} />}
+      {cur === 'sales' && <SalesTab data={data} failed={!!error} />}
+      {cur === 'settings' && <SettingsTab onSaved={load} onGuide={tellSettings} />}
+      {/* The "?" guide (docs/context/page-guide.md). Someone with no Settings tab gets the texts without it. */}
+      <PageGuide name="Alias Cross-Listing" help={data?.canSettings ? ALIAS_CROSS_HELP_SETTINGS : ALIAS_CROSS_HELP} tour={aliasCrossTour} fallback="new_start"
+        helpKey={aliasCrossHelpKey({ tab: cur, loaded: !!data, error: !!error, sales: data?.sales.length || 0, notSent: !!data?.sales.some((x) => !x.notified_at), salesCap: SALES_CAP,
+          n: guide.new, listed: guide.listed, compete: guide.compete, settings: guide.settings })} />
     </div>
   );
 }

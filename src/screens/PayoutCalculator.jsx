@@ -28,6 +28,8 @@ import { useAdvisorContext } from '../lib/advisorContext.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { estDate } from '../lib/format.js';
 import { hasPriv } from '../lib/constants.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PAYOUT_HELP, PAYOUT_SUPPLIER_HELP, payoutHelpKey, payoutTour, payoutSupplierTour } from '../lib/help/payout.js';
 
 // The camera is only loaded when someone opens it (it pulls the barcode decoder in with it).
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -359,6 +361,10 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // to the shoe. It also matches the numbers the floor already quotes each other. The
   // toggle is there because a consignment buy is still a real case.
   const [basis, setBasis] = useQueryParam('basis', 'with_you');
+  // A refresh keeps `?size=` but the shoe is not looked up again, so that size has no chip, no
+  // prices and no sales behind it: the card went on saying "reading our stock…" for a size nobody
+  // can see (page-guide QA, 2026-12-28 EST). Dropped on open; the style code stays in the box.
+  useEffect(() => { if (size) setSize(''); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
   const [product, setProduct] = useState(null);
   const [market, setMarket] = useState(null);     // Alias row for `size`, or { _empty: true }
   const [sx, setSx] = useState(null);            // { configured, row, error } for `size`
@@ -417,9 +423,16 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   // another screen re-judges the pair on this one.
   const [criteria, criteriaInfo, setCriteriaNow, criteriaReady] = useCriteria({ onSignOut });
   const [editCriteria, setEditCriteria] = useState(false);
+  // The "?" guide: where the pasted list stands ('' · 'review' · 'results'), and a counter that
+  // closes the guide when a scan arrives under it.
+  const [listStage, setListStage] = useState('');
+  const [guideShut, setGuideShut] = useState(0);
   // Each size tap / lookup / clear takes the next number; an answer that comes back for an older
   // one is dropped. Without it a slow reply for size 9 lands under "size 10" — and now decides a buy.
   const quoteSeq = useRef(0);
+  // The size whose last price read FAILED. A tap on it reads again: without this the tap took the
+  // "un-pick" branch, while the red line says "tap the size again" (Codex QA, 2026-12-28 EST).
+  const failedSize = useRef('');
   const criteriaReadyRef = useRef(false);
   criteriaReadyRef.current = criteriaReady;
 
@@ -431,23 +444,39 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
   const [presets, setPresets] = useState([]);
   const [presetId, setPresetId] = useState(null);
   const [manageOpen, setManageOpen] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    api.payoutPresets()
-      .then(({ presets: list }) => {
-        if (!live) return;
-        setPresets(list || []);
-        // A supplier's list is their own stack. Nobody should have to tap their own
-        // name to get the numbers they always buy at — so it applies itself, once, on
-        // load. Still fully editable afterwards: the coupon and the shelf price change
-        // per pair, and a one-off promo shouldn't need a call to the office.
-        if (isSupplier && (list || []).length === 1) applyPreset(list[0], { toggle: false });
-      })
+  // 'loading' | 'ok' | 'failed'. A list that was NOT read is not an empty list (page-guide QA,
+  // 2026-12-28 EST): a supplier was told "No cost stack set up for you yet", and staff were
+  // offered "＋ Add a supplier", when the read had simply failed.
+  const [presetsState, setPresetsState] = useState('loading');
+  const presetsAlive = useRef(true);
+  // What the stack's boxes held when a read failed. A supplier who typed their numbers since then
+  // keeps them: "↻ Try again" loads the list and does not put the saved stack over their typing.
+  const stackAtFail = useRef(null);
+  const stackNow = () => JSON.stringify([tipAmt, shippingAmt, ...RATE_KEYS.map((k) => String(rates[k] ?? ''))]);
+  async function loadPresets({ retry = false } = {}) {
+    const untouched = !retry || stackAtFail.current === null || stackAtFail.current === stackNow();
+    setPresetsState('loading');
+    try {
+      const { presets: list } = await api.payoutPresets();
+      if (!presetsAlive.current) return;
+      setPresets(list || []);
+      setPresetsState('ok');
+      // A supplier's list is their own stack. Nobody should have to tap their own
+      // name to get the numbers they always buy at — so it applies itself, once, on
+      // load. Still fully editable afterwards: the coupon and the shelf price change
+      // per pair, and a one-off promo shouldn't need a call to the office.
+      if (isSupplier && (list || []).length === 1 && untouched) applyPreset(list[0], { toggle: false });
+    } catch (e) {
       // A preset list that won't load must not break the calculator: every number it
       // fills is typeable by hand, which is how this screen worked before presets existed.
-      .catch((e) => { if (e.unauthorized) onSignOut(); });
-    return () => { live = false; };
+      if (e.unauthorized) return onSignOut();
+      if (presetsAlive.current) { if (stackAtFail.current === null || untouched) stackAtFail.current = stackNow(); setPresetsState('failed'); }
+    }
+  }
+  useEffect(() => {
+    presetsAlive.current = true;
+    loadPresets();
+    return () => { presetsAlive.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // Live (docs/context/live-updates.md): the office changing a supplier's stack updates the
@@ -458,6 +487,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     const { presets: list } = await api.payoutPresets();
     const next = list || [];
     setPresets((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
+    setPresetsState('ok');
   }, { mount: false, paused: manageOpen });
 
   const activePreset = presets.find((p) => p.id === presetId) || null;
@@ -595,11 +625,14 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     if (!typed) return;
     const upc = upcOf(typed);
     setLooking(true); setError(''); setNotConfigured(false); setProduct(null); setMarket(null);
-    quoteSeq.current++; setPricing(false);
+    quoteSeq.current++; setPricing(false); failedSize.current = '';
     setVelocity(null); setLiquidityTouched(false); setMktSales(undefined); setScanned(null);
     // Drop the selected size too. It belonged to the previous shoe: leaving it set left a
     // chip highlighted with no market behind it, and tapping that chip DESELECTED it
     // instead of pricing it — the one action a highlighted size invites.
+    // …and the sale prices that size filled in (page-guide QA, 2026-12-28 EST): left in the boxes
+    // they went on judging the NEXT shoe, under its name. Prices typed with no size picked stay.
+    if (size) setSale({ alias: '', stockx: '' });
     setSize(''); setSx(null);
     const mine = quoteSeq.current;
     try {
@@ -648,8 +681,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     const nextBasis = basisOverride || basis;
     const seq = ++quoteSeq.current;
     if (salesOnly) return readAgain(sz, nextBasis, seq);
-    if (!basisOverride && !force && String(sz) === String(size)) { setSize(''); setMarket(null); setSx(null); setMktSales(undefined); return; }
+    if (!basisOverride && !force && String(sz) === String(size) && failedSize.current !== String(sz)) { setSize(''); setMarket(null); setSx(null); setMktSales(undefined); return; }
     setSize(String(sz)); setMarket(null); setSx(null); setMktSales(undefined); setError(''); setNotConfigured(false);
+    failedSize.current = '';
     if (!shoe?.sku) return;
     setPricing(true);
     try {
@@ -695,14 +729,16 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
       setMarket(aliasHit || { size: String(sz), _empty: true });
     } catch (err) {
       if (err.unauthorized) return onSignOut();
-      if (seq === quoteSeq.current) setError(err.message);
+      // The prices in the boxes belong to the size (or the basis) that was on screen before: left
+      // there, they judged THIS size after a read that failed (page-guide QA, 2026-12-28 EST).
+      if (seq === quoteSeq.current) { failedSize.current = String(sz); setSale({ alias: '', stockx: '' }); setError(`${err.message} The prices of size ${sz} were not read. Tap the size again, or type the sale price below.`); }
     } finally { if (seq === quoteSeq.current) setPricing(false); }
   }
 
   // The demand alone, for the size already on screen (the unreadable-sales "Try again").
   async function readAgain(sz, nextBasis, seq) {
     if (!product?.sku) return;
-    setPricing(true);
+    setPricing(true); setError('');   // a red line from the last try does not stay over a read that works
     try {
       const res = await api.payoutQuote(product.sku, [String(sz)], nextBasis === 'consigned');
       if (seq !== quoteSeq.current) return;
@@ -726,7 +762,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
     setShelfPrice(''); setCouponAmt(''); setTipAmt(''); setShippingAmt('');
     setSale({ alias: '', stockx: '' }); setFeeOverride({ alias: '', stockx: '' });
     setMarkup({ alias: '', stockx: '' }); setMarkupOn(false);
-    quoteSeq.current++; setPricing(false);
+    quoteSeq.current++; setPricing(false); failedSize.current = '';
     setLiquidity(''); setLiquidityTouched(false); setVelocity(null); setMktSales(undefined);
     setMarket(null); setSx(null); setSize(''); setProduct(null); setSkuInput(''); setScanned(null); setShowCam(false);
     setError(''); setNotConfigured(false);
@@ -839,8 +875,8 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           </p>
         )}
 
-        {error && <div className="error mt">{error}</div>}
-        {notConfigured && <div className="notice mt">Alias pricing isn’t configured on the server, so live prices can’t be fetched. Type the sale price instead.</div>}
+        {error && <div className="error mt" role="alert" data-testid="pc-error">{error}</div>}
+        {notConfigured && <div className="notice mt" data-testid="pc-no-alias">Alias pricing isn’t configured on the server, so live prices can’t be fetched. Type the sale price instead.</div>}
 
         {product && (
           <div className="pi-product mt">
@@ -904,13 +940,21 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             ))}
             {/* Suppliers don't get Manage: their stack is what WE buy at through them,
                 so it's the floor's number to change, not theirs. */}
-            {!isSupplier && (
+            {!isSupplier && presetsState === 'ok' && (
               <button type="button" className="btn ghost sm" onClick={() => setManageOpen(true)}>
                 {presets.length ? 'Manage' : '＋ Add a supplier'}
               </button>
             )}
           </div>
-          <span className="muted sm pc-preset-why">
+          {presetsState === 'failed' && (
+            <span className="muted sm pc-preset-why" data-testid="pc-presets-error">
+              {isSupplier ? 'Your cost stack was not loaded.' : 'The supplier list was not loaded.'}{' '}
+              <button type="button" className="btn sm" onClick={() => loadPresets({ retry: true })}>↻ Try again</button>{' '}
+              You can still type the numbers below.
+            </span>
+          )}
+          {presetsState === 'loading' && <span className="muted sm pc-preset-why">{isSupplier ? 'Loading your cost stack…' : 'Loading the suppliers…'}</span>}
+          {presetsState === 'ok' && <span className="muted sm pc-preset-why">
             {isSupplier && !presets.length
               ? 'No cost stack set up for you yet — ask the Stickballman12 team, or just type the numbers below.'
               : !activePreset
@@ -919,8 +963,9 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
                 : presetEdited
                   ? `${activePreset.name}’s stack, edited below — the numbers on screen are the ones being used.`
                   : `${activePreset.name}: tip ${money(activePreset.tipAmt)} · shipping ${money(activePreset.shippingAmt)} · tax ${ratePct(activePreset.taxPct)} · gift card ${ratePct(activePreset.giftPct)}${activePreset.note ? ` · ${activePreset.note}` : ''}`}
-          </span>
+          </span>}
         </div>
+        <div data-guide="pc-cost">
         <div className="pc-grid">
           <NumField label="Shelf price" prefix="$" value={shelfPrice} onChange={setShelfPrice} placeholder="0.00" />
           <NumField label="Tax" suffix="%" value={rates.taxPct ?? ''} onChange={(v) => setRate('taxPct', v)} />
@@ -938,13 +983,14 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           <NumField label="Tip" prefix="$" value={tipAmt} onChange={setTipAmt} placeholder="0.00" />
           <NumField label="Shipping" prefix="$" value={shippingAmt} onChange={setShippingAmt} placeholder="0.00" />
         </div>
+        </div>
         <p className="pc-note muted sm">
           The three percentages compound — each comes off what’s left, not off the shelf price — then the coupon, then tax.
           Rates stick on this device; the shelf price, coupon, tip and shipping clear with every pair.
           A supplier preset fills all of it at once and is shared with the whole team.
         </p>
 
-        <div className="pc-stats">
+        <div className="pc-stats" data-guide="pc-final">
           <div className="pc-stat">
             <span className="pc-stat-label">Final cost</span>
             <span className="pc-stat-val">{money(breakdown.finalCost)}</span>
@@ -1069,7 +1115,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             )}
           </div>
         ) : (
-          <p className="muted mt">Enter a shelf price above and tap a size (or type a sale price below) to get a call.</p>
+          <p className="muted mt" data-testid="pc-no-call">Enter a shelf price above and tap a size (or type a sale price below) to get a call.</p>
         )}
         <p className="pc-note muted sm" data-criteria="">
           <b>Purchasing criteria:</b> {criteriaSentence(criteria)}. “Buy” (the green light) needs all of them{criteria.minSalesMonth > 0 ? '; making the money without the market sales — or before they are read — is a “Watch”' : ''}.
@@ -1288,6 +1334,7 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
             feeOverride={feeOverride}
             basis={basis}
             onSignOut={onSignOut}
+            onStage={setListStage}
           />
         </div>
 
@@ -1315,6 +1362,14 @@ export function PayoutCalculator({ user, onHome, onSignOut }) {
           }}
         />
       )}
+      {/* The "?" guide (docs/context/page-guide.md). A supplier gets a help object of their own:
+          it holds no staff button, no staff page and no privilege name. A dialog closes it. */}
+      <PageGuide name="Payout Calculator" help={isSupplier ? PAYOUT_SUPPLIER_HELP : PAYOUT_HELP} tour={isSupplier ? payoutSupplierTour : payoutTour} fallback="start"
+        closeSignal={guideShut + (manageOpen ? 100000 : 0) + (editCriteria ? 200000 : 0)}
+        helpKey={payoutHelpKey({ supplier: isSupplier, camera: showCam, looking, pricing, error: !!error, presets: presetsState, presetCount: presets.length,
+          noAlias: notConfigured, product: !!product, sizes: sizes.length, size: !!size, call: verdict?.call || '', markupMoved: markupMovedCall,
+          criteriaReady, salesUnread: !!size && mktSales === null, hasPrice: payouts.some((p) => p.salePrice > 0), hasCost: breakdown.finalCost > 0, list: listStage })}
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setError('The guide was open, so that scan was not taken. Scan it again.'); } }} />
     </div>
   );
 }

@@ -63,3 +63,15 @@ SOME listings, reprice the rest. **Whole listing** (every size), hand-picked —
 - The CSV tool (`/ph/ebay-reprice`) does NOT read locks — it works off an uploaded file.
 - Tests: `e2e/ebay-coupons-reprice.spec.js` § "Keep price locks" (UI with eBay mocked, and the
   real `reprice` handler refusing a locked listing) + Only raise in the main tab test.
+
+## Page-guide QA (2026-12-28 EST)
+The Reprice tab has a "?" guide (`src/lib/help/ebayApiReprice.js`, `page-guide.md`). Fixed while listing its scenarios:
+- **Leaving the tab in the middle of a run let it go on sending prices to eBay with nothing on screen.** The tab is
+  unmounted by the eBay page, the loop was not. Now leaving stops the run after the group being sent (the same as the
+  Stop button); the sizes not sent keep their price. `e2e/page-guide-ebay-reprice-sync.spec.js` pins it.
+- **A run cut short still read "✓ Repriced on eBay".** After Stop, or after eBay refused the approval, the box now says
+  "Stopped before the end" (when nothing failed) and always "N sizes were not sent and keep the price they had".
+- **A log that failed to load said "Nothing repriced from here yet."** It now says the price changes were not loaded,
+  with "↻ Try again".
+Good to know: the log holds the newest 300 changes (`recentEbayPriceEdits`); a picked size stays picked when the search
+or a filter hides its listing (the count and the question still include it); "🔓 Unlock" on one listing asks nothing.

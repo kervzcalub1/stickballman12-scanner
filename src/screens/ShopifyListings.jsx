@@ -17,6 +17,8 @@ import {
   groupProducts, productMatches, jobsFor, suggestion, inStock, priceable, STATUSES, BIG_SWING,
   emptyDrafts, setVariantDraft, setProductDraft, draftSuggested, summarizeDrafts, savePayloads, centsToPrice,
 } from '../lib/shopifyListings.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SHOPIFY_LISTINGS_HELP, shopifyListingsHelpKey, shopifyListingsTour } from '../lib/help/shopifyListings.js';
 
 const PAGE = 50;
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -179,6 +181,7 @@ export function ShopifyListings({ onHome, onSignOut }) {
   const [adminStore, setAdminStore] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [truncated, setTruncated] = useState(false);   // Shopify holds more than one read takes
   // The server's copy (docs/context/shopify-listings.md "Kept fresh by the server"): when it was
   // last checked, and the market prices it already looked up ("STYLE|size" → answer).
   const [check, setCheck] = useState(null);
@@ -212,8 +215,9 @@ export function ShopifyListings({ onHome, onSignOut }) {
       setAdminStore(r.adminStore || '');
       setCheck(r.check || null); setSource(r.source || ''); setMarketInfo(r.marketPass || null);
       setServerMarket(Object.fromEntries((r.market || []).map((m) => [`${m.sku}|${m.size}`, { status: m.status, valueCents: m.valueCents, label: m.label, name: m.name }])));
-      if (r.truncated) setLoadError('Shopify has more listings than one load reads (20,000) — the rest are not shown.');
-      else if (!quiet) setLoadError('');
+      // A read that worked clears the red line of an earlier one that did not (the quiet, live one too).
+      setTruncated(!!r.truncated);
+      setLoadError('');
     } catch (err) { if (err.unauthorized) return onSignOut(); if (!quiet) setLoadError(err.message); } finally { if (!quiet) setLoading(false); }
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -292,18 +296,23 @@ export function ShopifyListings({ onHome, onSignOut }) {
       if (px && (px.status === 'updated' || px.status === 'conflict' || px.status === 'same')) next = { ...next, productTitle: px.title ?? next.productTitle, status: px.statusValue ?? next.status };
       return next;
     }));
+    // An edit with NO answer was never sent (Shopify refused an earlier group and the save stopped):
+    // it stays in the bar too. Only an edit Shopify answered "updated / same / gone" leaves it.
     setDrafts((d) => ({
-      variants: Object.fromEntries(Object.entries(d.variants).filter(([id]) => { const x = vBy.get(id); return x && (x.status === 'failed' || x.status === 'conflict'); })),
-      products: Object.fromEntries(Object.entries(d.products).filter(([id]) => { const x = pBy.get(id); return x && (x.status === 'failed' || x.status === 'conflict'); })),
+      variants: Object.fromEntries(Object.entries(d.variants).filter(([id]) => { const x = vBy.get(id); return !x || x.status === 'failed' || x.status === 'conflict'; })),
+      products: Object.fromEntries(Object.entries(d.products).filter(([id]) => { const x = pBy.get(id); return !x || x.status === 'failed' || x.status === 'conflict'; })),
     }));
     setErrors(Object.fromEntries([...vRes, ...pRes].filter((x) => x.error).map((x) => [x.variantId || x.productId, x.error])));
     const all = [...vRes, ...pRes];
-    setSaved({ code, n: all.reduce((t, x) => ({ ...t, [x.status]: (t[x.status] || 0) + 1 }), {}), firstError: all.find((x) => x.status === 'failed')?.error });
+    setSaved({ code, n: all.reduce((t, x) => ({ ...t, [x.status]: (t[x.status] || 0) + 1 }), {}), firstError: all.find((x) => x.status === 'failed')?.error, notSent: total - all.length });
     setSaving(null);
     setStamp((n) => n + 1);
   }
 
   const totalInView = filtered.length;
+  // "Saved" is only said when every change went through: one that failed, was skipped, is gone
+  // from Shopify or was never sent makes the box red.
+  const saveFailed = !!saved && !!(saved.code || saved.n.failed || saved.n.conflict || saved.n.missing || saved.notSent > 0);
   return (
     <div className="app">
       <TopBar title="Shopify Listings" onHome={onHome} onSignOut={onSignOut} />
@@ -315,7 +324,7 @@ export function ShopifyListings({ onHome, onSignOut }) {
           <button type="button" className="btn ghost sm" onClick={() => load()} disabled={loading || !!saving || dirty} title={dirty ? 'Save or discard your edits first' : 'Show the latest'}>{loading ? 'Loading…' : '↻ Reload'}</button>
         </div>
         <CheckLine check={check} source={source} marketInfo={marketInfo} checking={checking} onCheck={checkNow} />
-        <div className="sl-filters">
+        <div className="sl-filters" data-guide="sl-filters">
           <div className="seg sm" role="group" aria-label="Status">
             {[['ACTIVE', 'Active'], ['DRAFT', 'Draft'], ['ARCHIVED', 'Archived'], ['ALL', 'All']].map(([k, l]) => (
               <button key={k} type="button" className={`seg-btn${statusF === k ? ' on' : ''}`} aria-pressed={statusF === k} onClick={() => { setStatusF(k); setShown(PAGE); }}>{l}</button>
@@ -342,15 +351,19 @@ export function ShopifyListings({ onHome, onSignOut }) {
             </>
           )}
         </div>
-        {mp.state.unresolved.length > 0 && !pricing && <div className="error xs mt">{fmt(mp.state.unresolved.length)} market lookups failed after retries ({mp.state.unresolved[0].error}) — press Get market prices again.</div>}
-        {loadError && <div className="error mt">{loadError}</div>}
+        {mp.state.unresolved.length > 0 && !pricing && <div className="error xs mt" data-testid="sl-market-failed">{fmt(mp.state.unresolved.length)} market lookups failed after retries ({mp.state.unresolved[0].error}) — press Get market prices again.</div>}
+        {truncated && <div className="error mt" data-testid="sl-truncated">Shopify has more listings than one load reads (20,000) — the rest are not shown.</div>}
+        {loadError && <div className="error mt" data-testid="sl-error">{loadError}</div>}
       </div>
 
       {saved && (
-        <div className={`er-verify ${saved.code || saved.n.failed ? 'fail' : 'pass'}`}>
-          <b>{saved.code || saved.n.failed ? '✗ Some changes did not go through' : '✓ Saved to Shopify'}</b>
+        <div className={`er-verify ${saveFailed ? 'fail' : 'pass'}`} data-testid="sl-saved">
+          <b>{saveFailed ? '✗ Some changes did not go through' : saved.n.updated ? '✓ Saved to Shopify' : 'Nothing was changed in Shopify'}</b>
           <ul>
             <li>{fmt(saved.n.updated || 0)} updated</li>
+            {saved.n.same ? <li>{fmt(saved.n.same)} not sent — Shopify already had that value</li> : null}
+            {saved.n.missing ? <li>{fmt(saved.n.missing)} not changed — no longer in Shopify (the edit was dropped)</li> : null}
+            {saved.notSent > 0 ? <li>{fmt(saved.notSent)} not sent — the save stopped after Shopify refused (your edits are kept)</li> : null}
             {saved.n.conflict ? <li>{fmt(saved.n.conflict)} skipped — changed in Shopify since you loaded it (now showing Shopify’s value; your edit is kept to review)</li> : null}
             {saved.n.failed ? <li>{fmt(saved.n.failed)} failed — {saved.firstError}</li> : null}
           </ul>
@@ -359,7 +372,7 @@ export function ShopifyListings({ onHome, onSignOut }) {
       )}
 
       <div className="card sl-list">
-        {!variants ? <p className="muted">{loading ? 'Loading listings from Shopify…' : 'Couldn’t load the listings.'}</p> : !filtered.length ? <p className="muted">No listings match.</p> : (
+        {!variants ? <p className="muted" data-testid="sl-list-state">{loading ? 'Loading listings from Shopify…' : 'Couldn’t load the listings.'}</p> : !filtered.length ? <p className="muted" data-testid="sl-empty">{variants.length ? 'No listings match.' : 'No listing was read from Shopify.'}</p> : (
           <>
             {filtered.slice(0, shown).map((p) => {
               const sizes = sizesOf(p);
@@ -404,10 +417,10 @@ export function ShopifyListings({ onHome, onSignOut }) {
         )}
       </div>
 
-      <RecentEdits stamp={stamp} onSignOut={onSignOut} />
+      <div data-guide="sl-recent"><RecentEdits stamp={stamp} onSignOut={onSignOut} /></div>
 
       {(dirty || saving) && (
-        <div className="sl-savebar">
+        <div className="sl-savebar" data-guide="sl-savebar">
           {saving ? <ProgressBar value={saving.total ? saving.done / saving.total : 0} label={`Saving to Shopify… ${fmt(saving.done)} of ${fmt(saving.total)}`} /> : (
             <>
               <span className="sm"><b>{fmt(sum.total)} change{sum.total === 1 ? '' : 's'}</b>
@@ -436,6 +449,14 @@ export function ShopifyListings({ onHome, onSignOut }) {
           <button type="button" className="btn primary" onClick={save}>Save {fmt(sum.total)}</button>
         </Modal>
       )}
+      {/* The "?" guide (docs/context/page-guide.md). The save question closes it. A lookup of a
+          product that was just opened is over in a moment and has no text of its own: only a
+          run of more than one batch (20 sizes) counts as "getting market prices". */}
+      <PageGuide name="Shopify Listings" help={SHOPIFY_LISTINGS_HELP} tour={shopifyListingsTour} closeSignal={confirm ? 1 : 0}
+        helpKey={shopifyListingsHelpKey({ saving: !!saving, saved: !!saved, saveCode: saved?.code, saveFailed, dirty, loaded: !!variants, loading,
+          error: !!loadError, truncated, pricing: pricing && (mp.state.queued || 0) > 20, marketFailed: mp.state.unresolved.length > 0 && !pricing,
+          checkFailed: check?.state === 'failed', variants: (variants || []).length, shown: filtered.length, q: !!q.trim(), changesOnly,
+          open: filtered.slice(0, shown).some((p) => open.has(p.productId)), live: source === 'live' })} />
     </div>
   );
 }

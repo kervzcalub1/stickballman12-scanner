@@ -14,6 +14,8 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
 import { XLSX_MIME } from '../lib/xlsx.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { LOST_PACKAGES_HELP, lostPackagesHelpKey, lostPackagesTour } from '../lib/help/lostPackages.js';
 import { scanWorkbookBytes, monthFromFileName, phase1Book, phase2Book, CLASSES, P2_LABEL, excelIdText } from '../lib/lostPackage.js';
 
 const CHUNK = 400;
@@ -32,7 +34,12 @@ const fileSafe = (s) => String(s || 'run').replace(/[^A-Za-z0-9 _-]+/g, '').trim
 
 export function LostPackages({ onHome, onSignOut }) {
   const [runs, setRuns] = useState(null);
-  const [carriers, setCarriers] = useState({ ready: false, missing: [] });
+  // null until the server has said whether Phase 2 is set up: the page used to say "isn’t set up" before it knew (page-guide QA, 2026-12-28).
+  const [carriers, setCarriers] = useState(null);
+  // A read that failed has its own line with "↻ Try again", and is cleared when a later read works.
+  const [runsErr, setRunsErr] = useState('');
+  const [runErr, setRunErr] = useState('');
+  const [view, setView] = useState({});              // what the open run shows, for the "?" guide
   const [runParam, setRunParam] = useQueryParam('run', '');
   const runId = Number(runParam) || null;
   const [detail, setDetail] = useState(null);       // { run, orders } for the open run
@@ -49,13 +56,13 @@ export function LostPackages({ onHome, onSignOut }) {
   const fail = useCallback((e) => { if (e?.unauthorized) return onSignOut(); setErr(e?.message || String(e)); }, [onSignOut]);
 
   const loadRuns = useCallback(async () => {
-    try { const r = await api.lostRuns(); setRuns(r.runs || []); setCarriers(r.carriers || { ready: false, missing: [] }); }
-    catch (e) { fail(e); }
+    try { const r = await api.lostRuns(); setRuns(r.runs || []); setCarriers(r.carriers || { ready: false, missing: [] }); setRunsErr(''); }
+    catch (e) { if (e?.unauthorized) return fail(e); setRunsErr(e?.message || String(e)); }
   }, [fail]);
   const loadRun = useCallback(async () => {
-    if (!runId) { setDetail(null); return; }
-    try { setDetail(await api.lostRun(runId)); }
-    catch (e) { if (e?.status === 404) { setDetail(null); setRunParam(''); } else fail(e); }
+    if (!runId) { setDetail(null); setRunErr(''); return; }
+    try { setDetail(await api.lostRun(runId)); setRunErr(''); }
+    catch (e) { if (e?.status === 404) { setDetail(null); setRunErr(''); setRunParam(''); } else if (e?.unauthorized) fail(e); else setRunErr(e?.message || String(e)); }
   }, [runId, fail, setRunParam]);
 
   useEffect(() => { loadRuns(); }, [loadRuns]);
@@ -130,7 +137,7 @@ export function LostPackages({ onHome, onSignOut }) {
           DHL, Canada Post) about the Lost ones. Phase 2 runs on the server: you can close this page and come back.
         </p>
       </div>
-      {err && <p className="error mt" role="alert">{err}</p>}
+      {err && <p className="error mt" role="alert" data-testid="lp-error">{err}</p>}
 
       <section className="card lp-p1">
         <h3 className="lp-h">Phase 1 — scan a month’s workbook</h3>
@@ -155,12 +162,14 @@ export function LostPackages({ onHome, onSignOut }) {
         {progress && <p className="muted sm" role="status">{progress}</p>}
       </section>
 
-      {runId && !detail && !err && <div className="card muted sm">Loading the run…</div>}
-      {detail && <RunView detail={detail} carriers={carriers} busy={busy} onAction={phase2} onRemove={setRemoved} />}
+      {runId && runErr && <div className="card error sm" data-testid="lp-run-failed">The run was not read. {runErr} <button type="button" className="btn xs" onClick={loadRun}>↻ Try again</button></div>}
+      {runId && !detail && !runErr && <div className="card muted sm" data-testid="lp-run-wait">Loading the run…</div>}
+      {detail && <RunView detail={detail} carriers={carriers} busy={busy} onAction={phase2} onRemove={setRemoved} onGuide={setView} />}
 
-      <section className="card">
+      <section className="card" data-guide="lp-saved">
         <h3 className="lp-h">Saved runs <span className="muted sm">{runs ? `${runs.length}` : ''}</span></h3>
-        {!runs && <p className="muted sm">Loading…</p>}
+        {runsErr && <p className="error sm" data-testid="lp-runs-failed">The saved runs were not read. {runsErr} <button type="button" className="btn xs" onClick={loadRuns}>↻ Try again</button></p>}
+        {!runs && !runsErr && <p className="muted sm" data-testid="lp-runs-wait">Loading…</p>}
         {runs && !runs.length && <p className="muted sm">Nothing scanned yet. Start with Phase 1 above.</p>}
         {runs && runs.length > 0 && (
           <div className="lp-scroll">
@@ -185,11 +194,17 @@ export function LostPackages({ onHome, onSignOut }) {
           </div>
         )}
       </section>
+      {/* The "?" guide (docs/context/page-guide.md). The two questions of the page (delete, check again) are browser dialogs. */}
+      <PageGuide name="Lost Package Tracker Tool" help={LOST_PACKAGES_HELP} tour={lostPackagesTour}
+        helpKey={lostPackagesHelpKey({ scanning: busy === 'scan', error: !!err, file: !!file, runId: !!runId, run: !!detail, runError: !!runErr,
+          incomplete: !!detail && Number(detail.run.uploaded) < Number(detail.run.order_count), p2: detail?.run.p2_status || 'none',
+          removedView: !!view.inRemoved, lost: view.lost || 0, setupKnown: !!carriers, setup: !!carriers?.ready,
+          runsLoaded: !!runs, runsError: !!runsErr, runs: runs ? runs.length : 0 })} />
     </div>
   );
 }
 
-function RunView({ detail, carriers, busy, onAction, onRemove }) {
+function RunView({ detail, carriers, busy, onAction, onRemove, onGuide }) {
   const { run } = detail;
   const [cls, setCls] = useQueryParam('show', 'Lost');
   const [q, setQ] = useQueryParam('q', '');
@@ -219,6 +234,8 @@ function RunView({ detail, carriers, busy, onAction, onRemove }) {
   const p1Download = () => saveBytes(`lost-packages-phase1-${fileSafe(run.month_label)}.xlsx`, phase1Book(run, orders));
   const p2Download = () => saveBytes(`lost-packages-phase2-${fileSafe(run.month_label)}.xlsx`, phase2Book(run, lost, removedLost));
 
+  useEffect(() => { onGuide?.({ inRemoved, lost: lost.length }); }, [inRemoved, lost.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ready = !!carriers?.ready;                  // false while the server has not said yet
   const tickedShown = shown.filter((o) => ticked.has(o.id));
   const toggle = (id) => setTicked((t) => { const x = new Set(t); if (x.has(id)) x.delete(id); else x.add(id); return x; });
   async function move(ids, toRemoved) {
@@ -240,7 +257,7 @@ function RunView({ detail, carriers, busy, onAction, onRemove }) {
           </div>
         </div>
         {incomplete && (
-          <p className="notice">Only {n(run.uploaded)} of {n(run.order_count)} orders were saved (the scan was interrupted). Scan the workbook again.</p>
+          <p className="notice" data-testid="lp-incomplete">Only {n(run.uploaded)} of {n(run.order_count)} orders were saved (the scan was interrupted). Scan the workbook again.</p>
         )}
         <div className="lp-tiles">
           {CLASSES.map((c) => (
@@ -257,8 +274,8 @@ function RunView({ detail, carriers, busy, onAction, onRemove }) {
           <h3 className="lp-h">Phase 2 — ask the couriers about the {n(lost.length)} Lost</h3>
           {checked && <button type="button" className="btn sm" onClick={p2Download}>⬇ Phase 2 Excel</button>}
         </div>
-        {!carriers.ready && (
-          <p className="notice">Phase 2 isn’t set up on this server yet — missing {carriers.missing.join(', ')}. Phase 1 works without it.</p>
+        {carriers && !carriers.ready && (
+          <p className="notice" data-testid="lp-nosetup">Phase 2 isn’t set up on this server yet — missing {carriers.missing.join(', ')}. Phase 1 works without it.</p>
         )}
         {run.p2_status !== 'none' && (
           <>
@@ -280,15 +297,15 @@ function RunView({ detail, carriers, busy, onAction, onRemove }) {
         )}
         <div className="lp-p2-actions">
           {run.p2_status === 'none' && (
-            <button type="button" className="btn primary" disabled={!carriers.ready || !lost.length || incomplete || !!busy}
+            <button type="button" className="btn primary" disabled={!ready || !lost.length || incomplete || !!busy}
               onClick={() => onAction('start')}>{busy === 'start' ? 'Starting…' : 'Run Phase 2 on these results →'}</button>
           )}
           {run.p2_status === 'running' && <button type="button" className="btn" disabled={!!busy} onClick={() => onAction('pause')}>Pause</button>}
-          {run.p2_status === 'paused' && <button type="button" className="btn primary" disabled={!!busy || !carriers.ready} onClick={() => onAction('resume')}>Resume</button>}
+          {run.p2_status === 'paused' && <button type="button" className="btn primary" disabled={!!busy || !ready} onClick={() => onAction('resume')}>Resume</button>}
           {['running', 'paused'].includes(run.p2_status) && <button type="button" className="btn ghost" disabled={!!busy} onClick={() => onAction('stop')}>Stop</button>}
-          {run.p2_status === 'stopped' && <button type="button" className="btn primary" disabled={!!busy || !carriers.ready} onClick={() => onAction('resume')}>Resume</button>}
+          {run.p2_status === 'stopped' && <button type="button" className="btn primary" disabled={!!busy || !ready} onClick={() => onAction('resume')}>Resume</button>}
           {['stopped', 'done'].includes(run.p2_status) && (
-            <button type="button" className="btn ghost" disabled={!!busy || !carriers.ready} onClick={() => onAction('recheck')}>Check them all again</button>
+            <button type="button" className="btn ghost" disabled={!!busy || !ready} onClick={() => onAction('recheck')}>Check them all again</button>
           )}
         </div>
         <p className="muted xs">
@@ -297,7 +314,7 @@ function RunView({ detail, carriers, busy, onAction, onRemove }) {
         </p>
       </section>
 
-      <section className="card">
+      <section className="card" data-guide="lp-orders">
         <div className="lp-filter">
           <select className="input" value={cls} onChange={(e) => setCls(e.target.value)} aria-label="Which orders">
             <option value="all">All orders ({n(orders.length)})</option>

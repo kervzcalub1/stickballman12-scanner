@@ -734,3 +734,62 @@ size also."* The Shoe box on the calculator takes a **UPC as well as a style cod
 - Nothing is saved, as everywhere on this page (no `scan_failures` row: that table is the warehouse
   floor's sticker scans). Camera needs HTTPS or localhost.
 - Tests: `e2e/payout-calculator.spec.js` → "Payout Calculator — scanning a box UPC".
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`docs/context/page-guide.md`, `src/lib/help/payout.js`,
+`e2e/page-guide-payout.spec.js`). Fixed:
+- **A supplier list that was not read looked like an empty one.** The first read of
+  `/api/payout/presets` failing was swallowed: a supplier read *"No cost stack set up for you
+  yet — ask the Stickballman12 team"*, and staff were offered “＋ Add a supplier” over an empty
+  manager. Now `presetsState` ('loading' · 'ok' · 'failed'): a failed read says *"The supplier list
+  was not loaded."* / *"Your cost stack was not loaded."* with **↻ Try again**, and “Manage” /
+  “＋ Add a supplier” only show once the list is read. A supplier's retry applies their one stack,
+  as the first load does — unless they changed a cost box (tip, shipping or a rate) since the failed
+  read: then their numbers stay and the name is left un-marked (Codex QA). The live re-read still
+  applies nothing.
+- **A size whose prices were not read kept the last size's prices.** `tapSize` only replaced the
+  two “Sale price” boxes when the quote answered, so after a failed read (or a failed basis
+  switch) the call under the new size was the old size's. On a failed read the two boxes are now
+  emptied, and the red line adds *"The prices of size N were not read. Tap the size again, or type
+  the sale price below."*
+  A tap on that same size then READS AGAIN (`failedSize`) instead of un-picking it (Codex QA).
+- **A new shoe kept the last shoe's prices.** `lookUp` dropped the size and left its prices in the
+  boxes, judging the next shoe under its name. When a size was picked, a look-up now empties the
+  two boxes too. Prices typed with no size picked are left alone.
+- **A refresh kept `?size=` with no shoe behind it** (the shoe is not looked up again on open):
+  the card said "Suggested buy · size N — reading our stock…" for ever once prices were typed. The
+  size is dropped on open; the style code stays in the box.
+- **A stale red line.** “Try again” in the Market sales box now clears the red message before it
+  reads, so a failure from the last try does not stay over a read that worked.
+- A scan while the guide is open is refused out loud (see page-guide.md).
+
+Found, not changed (owner's call):
+- A supplier's Quick view and call card show **our** stock of each size (“Shopify”, “In transit”,
+  “We have · size”): `api/payout/batch.js` answers `stock: true` for the supplier role too. The
+  supplier guide does not mention those columns.
+- On-screen words a supplier also reads: "Alias holds your stock (the basis the PH pages use)",
+  "A supplier preset fills all of it at once and is shared with the whole team", and
+  "Set by <name>" on the criteria line.
+- In the pasted list, pressing “Read the list” a second time replaces the rows, with any fix typed
+  in them, without asking (the guide says so).
+- While the saved purchasing criteria cannot be read the line says "(Loading the saved
+  criteria…)" for as long as it fails (it retries by itself, and a Buy is held at Watch meanwhile);
+  it does not say that a read failed.
+
+## Page-guide QA (2026-12-28 EST) — Platform Profit
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/platformProfit.js`, tests
+`e2e/page-guide-ph-tools.spec.js`).
+- **A stock list that failed to load left a bare red line and no way on.** It now says "The stock list
+  was not loaded." with **↻ Try again** (`loadError`, apart from the pricing `error`).
+- **"Price them again in a minute" could not be done** — a priced style has no Price button — and an
+  **Alias** lookup that failed said nothing at all (the style read "no ask" on Alias). A style whose
+  Alias or StockX lookup did not answer now gets a **Price again** button (`retry`), and the notice
+  names the platform and the number of styles for both.
+- **No stock at all said "Nothing matches."** It now says "No pair on hand is in this report right now."
+- **The 20,000-line cap of `listPlatformProfitStock` was silent.** When the page receives exactly
+  20,000 lines it says the list shows up to that many and that styles late in style-code order may be
+  missing (it never says more exist).
+- **Found, not changed:** a style with more than 24 sizes on hand has only its first 24 priced
+  (`MAX_SIZES`); the others read "no ask". The batch endpoint is limited to 20 runs a minute in code
+  (the comment in the screen says 6).
+

@@ -7,6 +7,22 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the batch, its boxes and its pairs. tone: 'ok' | 'warn' | 'stop'.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `batchesHelpFor({ readOnly, canAudit })` and
+// `batchesTourFor(...)`. `BATCHES_HELP` below is the one source of the texts.
+import { pickHelp, withoutSteps, withoutPoints, tourFor } from './readers.js';
+
+// Sentences only some readers get (kept here so each is written once).
+const RECEIVE_IT = 'If the parcel is in your hand and no batch has it, it was not received yet. Receive it on Receiving.';
+const STILL_LINK = 'You can still link a batch to its order';
+const EXPECTED_PENCIL = 'The pencil changes how many boxes are expected. Lowering it removes only empty pending boxes above the new number.';
+const AUDIT_BUTTONS = 'While the audit waits, it says what to check the contents against, and it has the buttons “Take it” and “Mark audited” for an account that may audit.';
+const DELETE_BATCH = 'An account that may change stock also has “Delete batch…”. It removes the batch and all its pairs after you give a reason.';
+const BOX_BUTTONS = 'The pencil changes the box number. “Add items” or “Edit box” opens the box for scanning.';
+const SIZE_PENCIL = 'The pencil corrects the size when your account may change stock.';
+const BAR_BUTTONS = 'An open batch has “Finish batch” and “+ Add box”. A finished batch has “Reopen”.';
+const BAR_READ_ONLY = 'An account that can only read sees “← Back” only.';
 
 export const BATCHES_HELP = {
   // ---- the list ----
@@ -31,7 +47,7 @@ export const BATCHES_HELP = {
   search_none: { tone: 'warn', title: 'No batch matches the search.',
     why: 'No batch that fits the search and the filters above was found.',
     steps: ['Check the digits. For a tracking number the last few digits are enough.', 'A style code, a purchase order or an online order needs at least 3 characters.',
-      'If filters are set above the search box, press “Clear filters”. The search only looks inside them.', 'If the parcel is in your hand and no batch has it, it was not received yet. Receive it on Receiving.'] },
+      'If filters are set above the search box, press “Clear filters”. The search only looks inside them.', RECEIVE_IT] },
   search: { tone: 'ok', title: 'These batches match the search.',
     why: 'The search looked through every batch, also old ones, inside the filters that are set. A small line on a row says why it matched, for example by a style code or a purchase order.',
     steps: ['Press a row to open that batch.', 'Press “Clear search” to see the open and the recent batches again.'] },
@@ -44,7 +60,7 @@ export const BATCHES_HELP = {
       'Open the batch to check it and to sign it off with “Mark audited”.', 'If the row shows another name, that person has it.'] },
   list_view_only: { tone: 'ok', title: 'You can look up batches here.',
     why: 'This page shows which batch a parcel became and what was in it. Adding boxes, finishing and reopening are done by the warehouse.',
-    steps: ['Type a tracking number, a batch code, a style code, a purchase order or an online order in the search box.', 'Press a row to open the batch.', 'You can still link a batch to its order, and sign off an audit, inside the batch.'] },
+    steps: ['Type a tracking number, a batch code, a style code, a purchase order or an online order in the search box.', 'Press a row to open the batch.', `${STILL_LINK}, and sign off an audit, inside the batch.`] },
   list: { tone: 'ok', title: 'Find a batch, or carry on with an open one.',
     why: '“Open batches” are shipments that are still being received. “Recent batches” are finished ones.',
     steps: ['Press an open batch to add a box to it or to finish it.', 'To find the batch of a parcel, type its tracking number in the search box. The last few digits are enough.',
@@ -92,6 +108,34 @@ export const BATCHES_HELP = {
       'Press the pencil next to a pair’s size to correct the size. Print its label again afterwards.', 'Press “PDF” or “CSV” under “Manifest report” to download the list of pairs.',
       '“Delete batch…” removes the batch and every pair in it. It asks for a reason, and it is refused while a pair is Sold or Shipped.'] },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+// Keys every reader can get: what cannot be read, a red message, the search, the filters.
+const SHARED_KEYS = ['list_error', 'list_loading', 'error', 'dates_backwards', 'search_error', 'search_busy', 'search_none', 'search', 'filtered',
+  'batch_loading', 'batch_error', 'batch_merged', 'batch_link_hint'];
+// The warehouse and admins change boxes and pairs; the PH team (`readOnly`) only reads.
+const EDIT_KEYS = ['list', 'batch_open_pending', 'batch_open', 'batch_done'];
+const READ_KEYS = ['list_view_only', 'batch_view_only'];
+// An account that may audit (`canAudit`) takes and signs an audit; any other only reads it.
+const AUDIT_KEYS = ['audit_waiting', 'batch_audit', 'batch_audit_held'];
+const NO_AUDIT_KEYS = ['batch_audit_view'];
+function build(readOnly, canAudit) {
+  const swap = {};
+  // A reader who cannot receive is not sent to Receiving, and one who cannot audit is not told to sign.
+  if (readOnly) swap.search_none = withoutSteps(BATCHES_HELP.search_none, RECEIVE_IT);
+  if (readOnly && !canAudit) swap.list_view_only = { ...BATCHES_HELP.list_view_only, steps: [...BATCHES_HELP.list_view_only.steps.slice(0, 2), `${STILL_LINK}, inside the batch.`] };
+  return pickHelp(BATCHES_HELP, [...SHARED_KEYS, ...(readOnly ? READ_KEYS : EDIT_KEYS), ...(canAudit ? AUDIT_KEYS : NO_AUDIT_KEYS)], swap);
+}
+const HELP = { edit: build(false, true), edit_no_audit: build(false, false), read: build(true, true), read_no_audit: build(true, false) };
+const reader = ({ readOnly = false, canAudit = !readOnly } = {}) => `${readOnly ? 'read' : 'edit'}${canAudit ? '' : '_no_audit'}`;
+
+/**
+ * The texts ONE reader can open. `readOnly` = the PH team's view, `canAudit` = may take and
+ * sign a no-manifest audit (the same two props the page itself takes, with the same defaults).
+ */
+export const batchesHelpFor = (r) => HELP[reader(r)];
+/** The text used when the key is not one of this reader's (it never should be). */
+export const batchesFallback = ({ readOnly = false } = {}, view = 'list') => (view === 'batch' ? (readOnly ? 'batch_view_only' : 'batch_done') : readOnly ? 'list_view_only' : 'list');
 
 /**
  * Which text fits the screen. On the list: what cannot be read, then a red message, then the
@@ -145,13 +189,13 @@ const ONE = {
   head: { sel: '.batch-page-code', hl: 'The batch', title: 'This line names the batch.', points: ['“Open” means boxes can still be added. “Done” means it is finished.', 'A tag says when the shipment is pre-sell, or waits for an audit.'] },
   po: { sel: '.batch-po', hl: 'The order', title: 'This line says which order the batch belongs to.', points: ['It names the purchase order or the online order, and how the batch was tied to it.', 'When it says the batch was not received against an order, the buttons under it can link one.'] },
   link: { sel: '.batch-po-link', hl: 'Link to an order', title: 'These buttons tie the batch to its order.', points: ['A purchase order then counts the pairs of this batch as received.', 'An online order fills the cost of pairs that have none.', '“Remove the link” takes an online order off again. The pairs and their costs stay.'] },
-  progress: { sel: '.batch-progress', hl: 'The count', title: 'This is how much of the batch is in.', points: ['It shows the boxes received out of the boxes expected, or the number of items when the batch has no boxes.', 'The pencil changes how many boxes are expected. Lowering it removes only empty pending boxes above the new number.'] },
-  audit: { sel: '.batch-audit', hl: 'The audit', title: 'This box is about the missing packing list.', points: ['While the audit waits, it says what to check the contents against, and it has the buttons “Take it” and “Mark audited” for an account that may audit.', 'After the audit it shows who signed and on which day, in EST, and has no buttons.'] },
+  progress: { sel: '.batch-progress', hl: 'The count', title: 'This is how much of the batch is in.', points: ['It shows the boxes received out of the boxes expected, or the number of items when the batch has no boxes.', EXPECTED_PENCIL] },
+  audit: { sel: '.batch-audit', hl: 'The audit', title: 'This box is about the missing packing list.', points: [AUDIT_BUTTONS, 'After the audit it shows who signed and on which day, in EST, and has no buttons.'] },
   issues: { sel: '.batch-issues', hl: 'Issues and notes', title: 'This is what the receiver wrote down.', points: ['It lists the problems recorded at receiving, the notes and the special rules.'] },
-  report: { sel: '.batch-report', hl: 'Manifest report', title: 'These buttons download the batch on paper.', points: ['“PDF” and “CSV” hold every pair counted into this batch, with the dates and the order.', 'An account that may change stock also has “Delete batch…”. It removes the batch and all its pairs after you give a reason.'] },
-  boxes: { sel: '.box-list', hl: 'The boxes', title: 'One line is one box of the shipment.', points: ['It shows where the parcel is, the box number, its tracking number, the items in it, and whether it is received, reopened or pending.', 'Press the line to see the pairs in the box.', 'The pencil changes the box number. “Add items” or “Edit box” opens the box for scanning.'] },
-  items: { sel: '.box-items', hl: 'The pairs', title: 'One line is one pair.', points: ['It shows the 1ID number, the shoe, the style code, the size and the status.', 'Press the 1ID number to open the pair.', 'The pencil corrects the size when your account may change stock.'] },
-  bar: { sel: '.batch-bar', hl: 'The buttons at the bottom', title: 'These buttons work on the whole batch.', points: ['“← Back” goes to the list.', 'An open batch has “Finish batch” and “+ Add box”. A finished batch has “Reopen”.', 'An account that can only read sees “← Back” only.'] },
+  report: { sel: '.batch-report', hl: 'Manifest report', title: 'These buttons download the batch on paper.', points: ['“PDF” and “CSV” hold every pair counted into this batch, with the dates and the order.', DELETE_BATCH] },
+  boxes: { sel: '.box-list', hl: 'The boxes', title: 'One line is one box of the shipment.', points: ['It shows where the parcel is, the box number, its tracking number, the items in it, and whether it is received, reopened or pending.', 'Press the line to see the pairs in the box.', BOX_BUTTONS] },
+  items: { sel: '.box-items', hl: 'The pairs', title: 'One line is one pair.', points: ['It shows the 1ID number, the shoe, the style code, the size and the status.', 'Press the 1ID number to open the pair.', SIZE_PENCIL] },
+  bar: { sel: '.batch-bar', hl: 'The buttons at the bottom', title: 'These buttons work on the whole batch.', points: ['“← Back” goes to the list.', BAR_BUTTONS, BAR_READ_ONLY] },
 };
 const LIST_ORDER = ['listError', 'error', 'search', 'filters', 'take', 'open'];
 const ONE_ORDER = ['error', 'loadError', 'merged', 'head', 'po', 'link', 'progress', 'audit', 'issues', 'report', 'boxes', 'items', 'bar'];
@@ -166,3 +210,21 @@ export function batchesTour(key) {
   // "error" is used on both views: its step exists in both sets under the same selector.
   return [...first, ...order.filter((p) => !first.includes(p))].map((p) => parts[p]);
 }
+
+// A reader's tour names only that reader's buttons: no pencils, "Edit box", "Delete batch…" or
+// "Finish batch" for a reader who only reads, and no "Take it" for one who cannot audit.
+function buildTour(readOnly, canAudit) {
+  const swap = new Map();
+  if (readOnly) {
+    swap.set(ONE.progress, withoutPoints(ONE.progress, EXPECTED_PENCIL));
+    swap.set(ONE.report, withoutPoints(ONE.report, DELETE_BATCH));
+    swap.set(ONE.boxes, withoutPoints(ONE.boxes, BOX_BUTTONS));
+    swap.set(ONE.items, withoutPoints(ONE.items, SIZE_PENCIL));
+    swap.set(ONE.bar, withoutPoints(ONE.bar, BAR_BUTTONS, BAR_READ_ONLY));
+  }
+  if (!canAudit) { swap.set(ONE.audit, withoutPoints(ONE.audit, AUDIT_BUTTONS)); swap.set(LIST.take, null); }
+  return swap.size ? tourFor(batchesTour, swap) : batchesTour;
+}
+const TOUR = { edit: buildTour(false, true), edit_no_audit: buildTour(false, false), read: buildTour(true, true), read_no_audit: buildTour(true, false) };
+/** The walkthrough ONE reader gets (see `batchesHelpFor`). */
+export const batchesTourFor = (r) => TOUR[reader(r)];

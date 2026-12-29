@@ -11,16 +11,21 @@ import { useLive } from '../hooks.js';
 import { compressImage } from '../lib/image.js';
 import { ImageZoomModal, ProgressBar } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { PH_EDITED_PHOTOS_HELP, phEditedPhotosHelpKey, phEditedPhotosTour } from '../lib/help/phEditedPhotos.js';
 
 const ANGLE_SLOTS = [['side', 'Side'], ['diagonal', 'Diagonal'], ['outsole', 'Outsole'], ['top', 'Top'], ['rear', 'Rear']];
 const EXTRA_SLOTS = [['extra1', 'Extra 1'], ['extra2', 'Extra 2']];
 const ALL_SLOTS = [...ANGLE_SLOTS, ...EXTRA_SLOTS];
 
-export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTemplate, buildBusy }) {
+export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTemplate, buildBusy, onStagedChange, searchError = false }) {
   const [edited, setEdited] = useState({});      // angle -> url (source='ph_edited')
   const [originals, setOriginals] = useState([]); // [{ angle, url }] (source='warehouse')
   const [configured, setConfigured] = useState(true);
   const [loading, setLoading] = useState(false);
+  // The photos were NOT read. Kept apart from `error` so a failed load never looks like a
+  // SKU with no photos (seven empty slots and an open drop zone) - page-guide QA, 2026-12-28.
+  const [loadFailed, setLoadFailed] = useState('');
   const [busySlot, setBusySlot] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -41,6 +46,9 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
   const [stageAnimRef] = useAutoAnimate({ duration: 180 });
   const stagedRef = useRef([]);
   useEffect(() => { stagedRef.current = staged; }, [staged]);
+  // The parent asks before it loads another SKU or opens the build view over staged photos.
+  useEffect(() => { onStagedChange?.(staged.length); }, [staged.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onStagedChange?.(0), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => stagedRef.current.forEach((s) => URL.revokeObjectURL(s.url)), []);
 
   function clearStaged() { staged.forEach((s) => URL.revokeObjectURL(s.url)); setStaged([]); }
@@ -48,7 +56,7 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
   async function load() {
     const s = String(sku || '').trim();
     if (!s) return;
-    setLoading(true); setError(''); setNotice(''); clearStaged(); setReplacing(false);
+    setLoading(true); setError(''); setNotice(''); setLoadFailed(''); clearStaged(); setReplacing(false);
     try {
       const { photos, configured: cfg } = await api.photoList(s);
       setConfigured(cfg);
@@ -58,7 +66,7 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
         else og.push(p);
       }
       setEdited(ed); setOriginals(og);
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
+    } catch (err) { if (err.unauthorized) return onSignOut(); setEdited({}); setOriginals([]); setLoadFailed(err.message || 'The server did not answer.'); }
     finally { setLoading(false); }
   }
   // Reload whenever the parent's SKU changes or asks for a refresh (e.g. after Brand & Fill saves).
@@ -148,6 +156,10 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
 
   async function remove(angle) {
     if (!sku) return;
+    // One tap on a small × took a finished listing photo off our records, with no way back
+    // on this page. It asks first (page-guide QA, 2026-12-28).
+    const label = ALL_SLOTS.find(([a]) => a === angle)?.[1] || angle;
+    if (!window.confirm(`Remove the edited ${label} photo of ${sku}? It comes off this SKU’s edited set. The warehouse photos stay.`)) return;
     setBusySlot(angle); setError('');
     try {
       await api.photoRemove(sku, angle, 'ph_edited');
@@ -175,13 +187,30 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
   const anyImages = editedCount > 0 || originals.length > 0;
   const showBulk = !hasEdited || replacing || staged.length > 0;
 
-  if (!configured) return <p className="muted mt">Photo storage isn’t set up yet — add the R2 env vars to enable uploads.</p>;
-  if (loading) return <div className="mt"><ProgressBar indeterminate label="Loading photos…" /></div>;
+  // The "?" guide of this panel (docs/context/page-guide.md). The panel is the whole "manage"
+  // view of Find Image Listings, so it carries the guide for that view in every state it can
+  // return. The zoomed photo is a dialog: it closes the guide.
+  const guide = (
+    <PageGuide name="Listing photos" help={PH_EDITED_PHOTOS_HELP} tour={phEditedPhotosTour} closeSignal={preview ? 1 : 0}
+      helpKey={phEditedPhotosHelpKey({ configured, loading, loadFailed: !!loadFailed, staged: staged.length, error: !!error,
+        searchError, replacing: hasEdited && showBulk, edited: editedCount })} />
+  );
+  if (!configured) return <><p className="muted mt" data-testid="pe-not-configured">Photo storage isn’t set up yet — add the R2 env vars to enable uploads.</p>{guide}</>;
+  if (loading) return <><div className="mt" data-testid="pe-loading"><ProgressBar indeterminate label="Loading photos…" /></div>{guide}</>;
+  if (loadFailed) return (
+    <>
+      <div className="error mt" data-testid="pe-load-failed">
+        The photos of {sku} were not loaded. {loadFailed}{' '}
+        <button type="button" className="btn sm" onClick={load}>↻ Try again</button>
+      </div>
+      {guide}
+    </>
+  );
 
   return (
     <div className="pe-panel">
-      {error && <div className="error mt">{error}</div>}
-      {notice && <div className="ok mt">{notice}</div>}
+      {error && <div className="error mt" data-testid="pe-error">{error}</div>}
+      {notice && <div className="ok mt" data-testid="pe-notice">{notice}</div>}
 
       <div className="pe-head">
         <span className="pe-title">Edited listing set</span>
@@ -337,6 +366,7 @@ export function EditedPhotosPanel({ sku, onSignOut, reloadKey, onBuildFromTempla
           onNext={preview.idx < preview.list.length - 1 ? () => setPreview((p) => ({ ...p, idx: p.idx + 1 })) : undefined}
         />
       )}
+      {guide}
     </div>
   );
 }

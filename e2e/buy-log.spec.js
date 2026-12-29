@@ -230,6 +230,8 @@ test('the supplier’s portal: the card and the page only with the privilege, an
       : route.fulfill({ json: { ok: true, product: { sku, name: `E2E Shoe ${sku}` } } });
   });
   await joey.page.route('**/api/upc-search', (route) => route.fulfill({ json: { ok: true, product: { sku: `${SKU}-U`, name: 'E2E Scanned Shoe', scannedSize: '9.5' } } }));
+  // A payment amount is typed and not recorded: leaving asks first (page-guide QA, 2026-12-28).
+  joey.page.once('dialog', (d) => d.accept());
   await joey.page.getByRole('button', { name: '← All orders' }).click();
   await joey.page.getByRole('button', { name: '＋ New order' }).click();
   // There is no tracking field: the tracking numbers are the linked PO's labels.

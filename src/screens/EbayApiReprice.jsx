@@ -15,6 +15,8 @@ import { useMarketPrices } from '../components/MarketPrices.jsx';
 import { parseMarkup } from '../lib/ebayReprice.js';
 import { jobsFor, suggestion, priceable, centsToPrice, BIG_SWING } from '../lib/shopifyListings.js';
 import { PH_DATETIME } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { EBAY_API_REPRICE_HELP, EBAY_API_REPRICE_NO_CONNECT_HELP, ebayApiRepriceHelpKey, ebayApiRepriceTour } from '../lib/help/ebayApiReprice.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const usd = (c) => `$${(c / 100).toFixed(2).replace(/\.00$/, '')}`;
@@ -75,6 +77,10 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
   const mp = useMarketPrices([], onSignOut);
   const pctH = parseMarkup(markup);
   useUnsavedGuard(!!run?.running);
+  // Leaving the tab takes this screen away, and the run used to go on sending prices to eBay with
+  // nothing on screen to say so. Now it stops after the group being sent, like the Stop button
+  // (page-guide QA, 2026-12-28).
+  useEffect(() => () => { stop.current = true; }, []);
 
   const sizesOf = (g) => (stockOnly ? g.sizes.filter((s) => Number(s.qty_available) > 0) : g.sizes);
   const lockedItem = useMemo(() => new Set(listings.filter((g) => g.locked).map((g) => g.item_id)), [listings]);
@@ -185,7 +191,8 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
       setRun({ ...st });
       if (st.reconnect) break;
     }
-    setRun({ ...st, running: false });
+    // Stopped (the button, or eBay refusing the approval): what was never sent is said, not hidden.
+    setRun({ ...st, running: false, notSent: Math.max(0, st.total - st.done) });
     setSel(new Set());
     onChanged();
   }
@@ -198,7 +205,7 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
           <input type="search" className="sl-search" value={q} onChange={(e) => { setQ(e.target.value); setShown(PAGE); }}
             placeholder="Search title, style code, Custom label, item #…" aria-label="Search eBay listings" />
         </div>
-        <div className="sl-filters">
+        <div className="sl-filters" data-guide="ebr-filters">
           <label className="sl-markup"><span className="muted xs">Markup</span>
             <input type="text" inputMode="decimal" value={markup} aria-label="Markup percent" onChange={(e) => setMarkup(e.target.value)} /> %
             {pctH == null && <span className="error xs"> 0–100</span>}
@@ -243,20 +250,21 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
           )}
         </div>
         <p className="muted xs">🔒 <b>Keep price</b> locks a listing out of every reprice run, any direction — for the exceptions (say $120 on a $60 market, kept on purpose). Lock them, then reprice the rest.</p>
-        {lockErr && <div className="error xs mt">{lockErr}</div>}
-        {mp.state.unresolved.length > 0 && !pricing && <div className="error xs mt">{fmt(mp.state.unresolved.length)} market lookups failed after retries ({mp.state.unresolved[0].error}) — press Get market prices again.</div>}
+        {lockErr && <div className="error xs mt" data-testid="ebr-lock-error">{lockErr}</div>}
+        {mp.state.unresolved.length > 0 && !pricing && <div className="error xs mt" data-testid="ebr-lookups-failed">{fmt(mp.state.unresolved.length)} market lookups failed after retries ({mp.state.unresolved[0].error}) — press Get market prices again.</div>}
       </div>
 
       {run && (
-        <div className={`er-verify ${run.running ? '' : run.failed.length || run.reconnect ? 'fail' : 'pass'}`}>
+        <div className={`er-verify ${run.running ? '' : run.failed.length || run.reconnect ? 'fail' : run.notSent > 0 ? '' : 'pass'}`} data-testid="ebr-run">
           {run.running
             ? <><ProgressBar value={run.total ? run.done / run.total : 0} label={`Repricing on eBay… ${fmt(run.done)} of ${fmt(run.total)}`} /> <button type="button" className="btn xs" onClick={() => { stop.current = true; }}>Stop</button></>
-            : <b>{run.failed.length || run.reconnect ? '✗ Some prices did not go through' : '✓ Repriced on eBay'}</b>}
+            : <b>{run.failed.length || run.reconnect ? '✗ Some prices did not go through' : run.notSent > 0 ? 'Stopped before the end' : '✓ Repriced on eBay'}</b>}
           {!run.running && (
             <ul>
               <li>{fmt(run.updated)} size{run.updated === 1 ? '' : 's'} updated on eBay</li>
               {run.skipped.length > 0 && <li>{fmt(run.skipped.length)} skipped</li>}
               {run.failed.length > 0 && <li>{fmt(run.failed.length)} failed</li>}
+              {run.notSent > 0 && <li data-testid="ebr-not-sent">{fmt(run.notSent)} size{run.notSent === 1 ? ' was' : 's were'} not sent and keep{run.notSent === 1 ? 's' : ''} the price {run.notSent === 1 ? 'it' : 'they'} had</li>}
               {run.reconnect && <li>eBay refused the current approval — {isAdmin ? <button type="button" className="btn xs" onClick={onConnect}>Connect eBay again</button> : 'an admin presses Connect eBay again'}, then retry.</li>}
               {[...run.skipped, ...run.failed].slice(0, 10).map((m) => <li key={m} className="xs">{m}</li>)}
             </ul>
@@ -298,7 +306,7 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
             {selJobs.length ? ` · ${fmt(selJobs.length)} still need a market price` : ''}
             {selPlans.filter(([, p]) => p.state !== 'change' && p.state !== 'not_priced').length ? ` · ${fmt(selPlans.filter(([, p]) => p.state !== 'change' && p.state !== 'not_priced').length)} stay as they are` : ''}</p>
         )}
-        {!filtered.length ? <p className="muted">No listings match.</p> : filtered.slice(0, shown).map((g) => {
+        {!filtered.length ? <p className="muted" data-testid="ebr-none">No listings match.</p> : filtered.slice(0, shown).map((g) => {
           const sizes = sizesOf(g);
           const ok = sizes.filter(selectable);
           const picked = ok.filter((s) => sel.has(keyOf(s))).length;
@@ -361,7 +369,7 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
         {filtered.length > shown && <button type="button" className="btn ghost sm mt" onClick={() => setShown((n) => n + PAGE * 4)}>Show more ({fmt(filtered.length - shown)} left)</button>}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="ebr-log">
         <button type="button" className="btn ghost sm" onClick={() => setShowLog((v) => !v)}>{showLog ? '▾' : '▸'} Price changes sent from here</button>
         {showLog && <PriceLog onSignOut={onSignOut} stamp={run?.running ? 0 : run?.done} />}
       </div>
@@ -394,19 +402,31 @@ export function EbayApiReprice({ listings, isAdmin, onSignOut, onConnect, onChan
           <button type="button" className="btn primary" onClick={go}>Reprice {fmt(toSend.length)} on eBay</button>
         </Modal>
       )}
+      {/* The reader who cannot connect eBay never gets the text that tells them to press "Connect eBay again". */}
+      <PageGuide name="eBay · Reprice" help={isAdmin ? EBAY_API_REPRICE_HELP : EBAY_API_REPRICE_NO_CONNECT_HELP} tour={ebayApiRepriceTour}
+        closeSignal={(confirm ? 1 : 0) + (locking ? 2 : 0) + (bulk ? 4 : 0)}
+        helpKey={ebayApiRepriceHelpKey({ running: !!run?.running, run: run && !run.running ? { reconnect: !!run.reconnect, failed: run.failed.length, notSent: run.notSent || 0 } : null,
+          lockError: !!lockErr, pricing, lookupsFailed: mp.state.unresolved.length > 0, markupBad: pctH == null, listings: filtered.length,
+          picked: sel.size, needPrices: selJobs.length, willChange: toSend.length, lockedOnly })} />
     </>
   );
 }
 
 function PriceLog({ onSignOut, stamp }) {
   const [edits, setEdits] = useState(null);
+  const [failed, setFailed] = useState('');
+  const [again, setAgain] = useState(0);
+  // A read that failed used to say "Nothing repriced from here yet." (page-guide QA, 2026-12-28).
   useEffect(() => {
-    api.ebayPriceEdits().then((r) => setEdits(r.edits || [])).catch((e) => { if (e.unauthorized) onSignOut(); else setEdits([]); });
-  }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+    api.ebayPriceEdits().then((r) => { setEdits(r.edits || []); setFailed(''); })
+      .catch((e) => { if (e.unauthorized) onSignOut(); else setFailed(e.message || 'Could not load.'); });
+  }, [stamp, again]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (failed && !edits) return <div className="error xs mt" role="alert" data-testid="ebr-log-failed">The price changes were not loaded: {failed} <button type="button" className="btn ghost sm" onClick={() => { setFailed(''); setAgain((n) => n + 1); }}>↻ Try again</button></div>;
   if (!edits) return <p className="muted">Loading…</p>;
   if (!edits.length) return <p className="muted mt">Nothing repriced from here yet.</p>;
   return (
     <div className="ap-tablewrap mt">
+      {failed && <div className="error xs" role="alert">The price changes could not be read again: {failed}</div>}
       <table className="table ebl-table">
         <thead><tr><th>When</th><th>Listing</th><th>Size</th><th className="num">Was</th><th className="num">Now</th><th>Market</th><th>By</th><th /></tr></thead>
         <tbody>

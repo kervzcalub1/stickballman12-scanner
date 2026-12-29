@@ -7,6 +7,21 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the pair and to its 1ID sticker. tone: 'ok' | 'warn' | 'stop'.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `inventoryHelpFor(canEditStock)` and
+// `inventoryTourFor(canEditStock)`. `INVENTORY_HELP` below is the one source of the texts.
+// The PH team's view (`canEditStock` false) has no status controls, no note box and no pencils
+// next to SKU and Size. It DOES have the Remove and Not sellable buttons (the server allows both).
+import { pickHelp, withoutSteps, withoutPoints, tourFor } from './readers.js';
+
+// Sentences only the reader who can change stock gets (kept here so each is written once).
+const EDIT_STATUS_STEP = '“Edit status” changes the status of every ticked pair at once.';
+const EDIT_STATUS_POINT = '“Edit status” changes the status of every ticked pair.';
+const SET_RETURNED = 'If the pair is in your hand, it may have been returned. Pick the status Returned and press Save.';
+const STATUS_BOX = 'If your account can change stock, a Status box and a Save button are here. Save changes the status of every pair that is shown.';
+const PENCIL_FIX = 'A pencil next to SKU or Size opens a box to correct it.';
+const PENCIL_COST = 'A pencil next to Cost opens the Costs page.';
 
 export const INVENTORY_HELP = {
   // ---- the list ----
@@ -39,7 +54,7 @@ export const INVENTORY_HELP = {
     tip: 'When a pair becomes Sold or Shipped, its listing ticks (II, AL, SX, SH) are cleared.' },
   selection: { tone: 'warn', title: 'Some pairs are ticked.',
     why: 'The buttons above the list work on the ticked pairs. The number on each button is how many pairs it will change.',
-    steps: ['“Edit status” changes the status of every ticked pair at once.', '“Print labels” prints one label for each ticked pair.',
+    steps: [EDIT_STATUS_STEP, '“Print labels” prints one label for each ticked pair.',
       '“Remove ticked…” deletes exactly the ticked pairs. A removed pair leaves inventory and is filed under Deleted. Its 1ID number is never used again.',
       'Untick a pair to leave it out. The tick box in the header ticks or unticks every pair in the list.'] },
   open_line: { tone: 'ok', title: 'A line is open. You see its pairs.',
@@ -49,8 +64,8 @@ export const INVENTORY_HELP = {
       'Tick a pair in the Units list to choose it for “Remove ticked” or for “Not sellable”.',
       'With no pair ticked, “Remove pairs…” asks how many pairs to remove. With pairs ticked, the button reads “Remove ticked” and deletes exactly those pairs. A removed pair is filed under Deleted.',
       'The “🚫 Not sellable” button keeps the ticked pairs in inventory, holds them off listing, and opens a case for the PH team. On a line with more than one pair, tick the pairs first.'] },
-  view_only: { tone: 'ok', title: 'You can look up pairs here. You cannot change them.',
-    why: 'Your account can search, open pairs, print labels and export the list. It cannot change a status or remove a pair.',
+  view_only: { tone: 'ok', title: 'You can look up pairs here. You cannot change their status.',
+    why: 'Your account can search, open pairs, print labels and export the list. It cannot change the status of a pair.',
     steps: ['Type a shoe name, a SKU or a UPC and press Go. Or scan a 1ID sticker to open that pair.', 'Pick dates and filters, then press “Apply filters”.',
       'Press a shoe row to open its pairs. Press “Export CSV” to download the pairs that are shown.'] },
   ready: { tone: 'ok', title: 'This page finds any pair that we hold.',
@@ -85,9 +100,9 @@ export const INVENTORY_HELP = {
     tip: 'When a pair becomes Sold or Shipped, its listing ticks (II, AL, SX, SH) are cleared.' },
   detail_closed: { tone: 'ok', title: 'This pair was sold or shipped.',
     why: 'Our record says the pair left the warehouse. So this page does not show “Remove this pair…” or “Not sellable” for it.',
-    steps: ['Read History at the bottom to see who changed the pair and when.', 'If the pair is in your hand, it may have been returned. Pick the status Returned and press Save.', 'Press “← Back to list” to keep working.'] },
-  detail_view_only: { tone: 'ok', title: 'This is one pair. You can read it, but you cannot change it.',
-    why: 'Only the warehouse changes a status or removes a pair.',
+    steps: ['Read History at the bottom to see who changed the pair and when.', SET_RETURNED, 'Press “← Back to list” to keep working.'] },
+  detail_view_only: { tone: 'ok', title: 'This is one pair. You can read it, but you cannot change its status.',
+    why: 'Only the warehouse changes the status of a pair.',
     steps: ['The top part shows the shoe, the size, the status and the location.', 'History at the bottom shows every change to this pair.', 'Press “← Back to list” to keep working.'] },
   detail: { tone: 'ok', title: 'This is one pair.',
     why: 'You opened the pair that has this 1ID sticker. Everything on this page is about this one pair.',
@@ -96,6 +111,27 @@ export const INVENTORY_HELP = {
       '“Remove this pair…” deletes the pair and files it under Deleted. Its 1ID number is never used again.',
       'For a pair from a supplier delivery, “🚫 Not sellable…” keeps the pair in inventory, holds it off listing, and opens a case for the PH team.'] },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+// Keys both readers can get.
+const SHARED_KEYS = ['loading', 'error', 'rapid', 'camera', 'capped', 'empty', 'selection',
+  'detail_loading', 'detail_missing', 'sticker_free', 'sticker_used', 'sticker_gone', 'sticker_void', 'sticker_unknown', 'detail_closed'];
+// The warehouse and admins change statuses; a picked status that is not saved is theirs only.
+const EDIT_KEYS = [...SHARED_KEYS, 'staged', 'open_line', 'ready', 'detail_staged', 'detail'];
+const VIEW_KEYS = [...SHARED_KEYS, 'view_only', 'detail_view_only'];
+// The PH team's view has no status controls, so its shared texts leave the status steps out.
+// (It can still remove a pair: `view_only` and `detail_view_only` say only that it cannot change a status.)
+const VIEW_SWAP = {
+  selection: withoutSteps(INVENTORY_HELP.selection, EDIT_STATUS_STEP),
+  detail_closed: withoutSteps(INVENTORY_HELP.detail_closed, SET_RETURNED),
+};
+const HELP_EDIT = pickHelp(INVENTORY_HELP, EDIT_KEYS);
+const HELP_VIEW = pickHelp(INVENTORY_HELP, VIEW_KEYS, VIEW_SWAP);
+
+/** The texts ONE reader can open: `canEdit` = the warehouse and admins, else the PH team's view. */
+export const inventoryHelpFor = (canEdit) => (canEdit ? HELP_EDIT : HELP_VIEW);
+/** The text used when the key is not one of this reader's (it never should be). */
+export const inventoryFallback = (canEdit) => (canEdit ? 'ready' : 'view_only');
 
 const STICKER_KEYS = { available: 'sticker_free', void: 'sticker_void', unknown: 'sticker_unknown' };
 
@@ -144,13 +180,13 @@ const P = {
   filters: { sel: '.report-filters', hl: 'The filters', title: 'These boxes make the list shorter.', points: ['Pick a Supplier, a Status, a Location or an Intake. Then press “Apply filters”. Nothing changes until you press it.', 'The status “In Stock” does not show pairs that are held for a pre-sell order. Pick “Pre-sell (held for an order)” to see those.'] },
   capped: { sel: '[data-inv-capped]', hl: 'The yellow message', title: 'More pairs match than are shown.', points: ['The totals count only the pairs that are shown.', 'Search or filter to make the list shorter.'] },
   totals: { sel: '.batch-totals', hl: 'The totals', title: 'These numbers count the pairs in the list.', points: ['The first number is how many pairs are shown. The amount is what they cost in total.', 'After that comes the number of pairs in each status.'] },
-  bar: { sel: '.report-actions', hl: 'The buttons for ticked pairs', title: 'These buttons work on the ticked pairs.', points: ['Tick pairs first. The buttons are grey while nothing is ticked.', '“Edit status” changes the status of every ticked pair.', '“Print labels” prints a label for each ticked pair.', '“Remove ticked…” deletes the ticked pairs and files them under Deleted.', '“Export CSV” downloads the pairs that are shown in the list as a file. It does not need a tick. When the yellow message is shown, the file holds only the pairs that are shown.'] },
+  bar: { sel: '.report-actions', hl: 'The buttons for ticked pairs', title: 'These buttons work on the ticked pairs.', points: ['Tick pairs first. The buttons are grey while nothing is ticked.', EDIT_STATUS_POINT, '“Print labels” prints a label for each ticked pair.', '“Remove ticked…” deletes the ticked pairs and files them under Deleted.', '“Export CSV” downloads the pairs that are shown in the list as a file. It does not need a tick. When the yellow message is shown, the file holds only the pairs that are shown.'] },
   line: { sel: LINE, hl: 'One line', title: 'One line is one shoe with one status.', points: ['Press the line to open its pairs.', 'Tick the box to pick every pair of the line.', 'Press a size to open the line with only that size.', 'Press the shoe name to copy the name. Press the SKU to copy the SKU.'] },
   open: { sel: '.inv-detail', hl: 'The open line', title: 'These are the details of this shoe.', points: ['The top part shows the dates, the location, the cost, the supplier and the batches of the pairs that are shown.', 'The buttons under it change or print the pairs that are shown.', 'The Units list has one row for each pair, with its 1ID number.'] },
-  openActions: { sel: '.inv-detail .inv-actions', hl: 'The buttons of the open line', title: 'These buttons work on the pairs that are shown.', points: ['If your account can change stock, a Status box and a Save button are here. Save changes the status of every pair that is shown.', 'The “Print labels” button prints a label for each pair that is shown.', 'With no pair ticked, “Remove pairs…” asks how many pairs to remove. Tick pairs in the Units list first to remove exactly those.', 'The “🚫 Not sellable” button keeps the ticked pairs, holds them off listing, and opens a case for the PH team. It is grey until you tick the pairs, unless the line has one pair.'] },
+  openActions: { sel: '.inv-detail .inv-actions', hl: 'The buttons of the open line', title: 'These buttons work on the pairs that are shown.', points: [STATUS_BOX, 'The “Print labels” button prints a label for each pair that is shown.', 'With no pair ticked, “Remove pairs…” asks how many pairs to remove. Tick pairs in the Units list first to remove exactly those.', 'The “🚫 Not sellable” button keeps the ticked pairs, holds them off listing, and opens a case for the PH team. It is grey until you tick the pairs, unless the line has one pair.'] },
   empty: { sel: '.inv-empty', hl: 'The message', title: 'No pair matches.', points: ['Press “Try this month” or “Show all dates” to look at more days.', 'Or scan the 1ID sticker of the pair.'] },
   // one pair
-  pair: { sel: '.card.result .details', hl: 'The pair', title: 'This is the record of the pair.', points: ['Check the shoe, the SKU and the size against the pair in your hand.', 'A pencil next to SKU or Size opens a box to correct it. A pencil next to Cost opens the Costs page.', 'Location is the place where the pair was last received or counted.'] },
+  pair: { sel: '.card.result .details', hl: 'The pair', title: 'This is the record of the pair.', points: ['Check the shoe, the SKU and the size against the pair in your hand.', `${PENCIL_FIX} ${PENCIL_COST}`, 'Location is the place where the pair was last received or counted.'] },
   status: { sel: '.status-actions', hl: 'Set status / tag', title: 'Press a status to pick it.', points: ['The status is not saved yet. A “Pending change” line appears with a Save button.', 'You can type your own tag in the box under the buttons and press “Use tag”.'] },
   save: { sel: '.status-save-row', hl: 'Pending change', title: 'Press Save to change the status.', points: ['Save changes the status of this pair and writes it in History.', 'Cancel keeps the old status.'] },
   pairActions: { sel: '.detail-pair-actions', hl: 'Remove, or Not sellable', title: 'These two buttons are different.', points: ['“Remove this pair…” deletes the pair. It is filed under Deleted, and its 1ID number is never used again.', 'For a pair from a supplier delivery, “🚫 Not sellable…” keeps the pair in inventory. It is held off listing, and the PH team gets a case.', 'For any other pair the button is grey and reads “🚫 Not sellable — supplier deliveries only”.'] },
@@ -185,3 +221,13 @@ export function inventoryTour(key) {
   const seen = new Set(own.map((st) => st.sel));
   return [...own, ...REST.map((p) => P[p]).filter((st) => !seen.has(st.sel))];
 }
+
+// The PH team's view: the same tour without the status controls and the SKU / Size pencils.
+const PAIR_VIEW = { ...P.pair, points: P.pair.points.map((t) => (t === `${PENCIL_FIX} ${PENCIL_COST}` ? PENCIL_COST : t)) };
+const TOUR_VIEW = tourFor(inventoryTour, new Map([
+  [P.bar, withoutPoints(P.bar, EDIT_STATUS_POINT)],
+  [P.openActions, withoutPoints(P.openActions, STATUS_BOX)],
+  [P.pair, PAIR_VIEW],
+]));
+/** The walkthrough ONE reader gets (see `inventoryHelpFor`). */
+export const inventoryTourFor = (canEdit) => (canEdit ? inventoryTour : TOUR_VIEW);

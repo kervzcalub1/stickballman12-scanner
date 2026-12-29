@@ -155,6 +155,13 @@ export const RECOUNT_HELP = {
       'Discard is only for a test count. A discard cannot be undone.'] },
 };
 
+// ONE HELP OBJECT PER READER (2026-12-29, page-guide.md): "Every situation" lists every key of
+// the object the guide is given. Only an admin has the “Close the count” tab, so only an admin
+// gets its text. Wording and keys only: nothing about the count itself changes here.
+const HELP_COUNTER = Object.fromEntries(Object.entries(RECOUNT_HELP).filter(([k]) => k !== 'close'));
+/** The texts ONE reader can open: an admin gets all of them, a counter all but the Close tab. */
+export const recountHelpFor = (admin) => (admin ? RECOUNT_HELP : HELP_COUNTER);
+
 const LAST_FROM = { recount_no_location: 'pick_location', partial_code: 'partial', recount_answer_first: 'finish_first', recount_finish_card: 'finish_first', recount_box_first: 'sticker_first' };
 /** The help key for a refusal decided on the screen (`reason` + its text). */
 export function refusalHelpKey(reason, text = '') {

@@ -5,7 +5,7 @@
 // with its pairs and where it stands (to ship · shipped · cancelled), and a pick list — tick the
 // orders, Download a 4 x 6 in PDF (src/lib/pickList.js), the same label eBay and SHEIN print.
 // Read-only: nothing here changes Shopify or POIZON.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { TrackingLink } from '../components/TrackingLink.jsx';
@@ -15,6 +15,8 @@ import { estToday, PH_DATETIME } from '../lib/format.js';
 import { poizonOrdersSorted, poizonPickEntries, poizonLineShoe, poizonToShip, POIZON_ORDER_STATES, POIZON_AWAITING, POIZON_ORDER_RANK } from '../lib/pickList.js';
 import { PickListBar } from '../components/PickListBar.jsx';
 import { PoizonReprice } from './PoizonReprice.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { POIZON_ORDERS_HELP, poizonOrdersHelpKey, poizonOrdersTour, POIZON_ORDERS_CAP } from '../lib/help/poizon.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const when = (iso) => (iso ? `${PH_DATETIME.format(new Date(iso))} EST` : '—');
@@ -34,9 +36,13 @@ function OrdersSection({ onSignOut }) {
   const today = estToday();
   const from = addDays(today, -Number(range || 30));
 
+  // Only the answer to the NEWEST read is shown: a slow answer for the period picked before
+  // would otherwise put its orders under the new period's name.
+  const loadSeq = useRef(0);
   async function load() {
-    try { setData(await api.poizonOrders(from, today)); setErr(''); }
-    catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
+    const seq = ++loadSeq.current;
+    try { const d = await api.poizonOrders(from, today); if (seq === loadSeq.current) { setData(d); setErr(''); } }
+    catch (e) { if (e.unauthorized) onSignOut(); else if (seq === loadSeq.current) setErr(e.message); }
   }
   useEffect(() => { load(); }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['poizon_orders', 'app_settings'], load, { mount: false });
@@ -74,10 +80,10 @@ function OrdersSection({ onSignOut }) {
   const never = data && !sync?.lastAt && !running;
   return (
     <>
-      {err && <div className="error mt" role="alert">Couldn’t read POIZON orders: {err}</div>}
+      {err && <div className="error mt" role="alert" data-testid="pzo-error">Couldn’t read POIZON orders: {err}</div>}
       <div className="card" data-poizon-orders="">
         <p className="muted sm">Every POIZON order, read from Shopify (the orders made by the POIZON app). Tick the ones to pick and download the pick list. This page only watches: nothing here changes Shopify or POIZON.</p>
-        <div className="pzo-sync">
+        <div className="pzo-sync" data-guide="pzo-sync">
           <button type="button" className="btn sm" disabled={busy || running || data?.configured === false} onClick={checkNow}>{running ? 'Reading Shopify…' : '↻ Check now'}</button>
           <span className="muted xs" data-poizon-sync="">
             {data?.configured === false ? 'Shopify isn’t set up on this server.'
@@ -87,25 +93,28 @@ function OrdersSection({ onSignOut }) {
               : data ? 'Not read yet. Press Check now: the first read covers the last 30 days and takes a minute or two.' : ''}
           </span>
         </div>
-        <div className="ebl-filters">
+        <div className="ebl-filters" data-guide="pzo-filters">
           <input type="search" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search order #, shoe, SKU, size, tracking…" aria-label="Search POIZON orders" />
           <select className="input ebo-range" value={range} onChange={(e) => setRange(e.target.value)} aria-label="Orders from">
             {RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </div>
-        <div className="seg sm ebo-filters">
+        <div className="seg sm ebo-filters" data-guide="pzo-states">
           {FILTERS.map((k) => (
             <button key={k} type="button" className={`seg-btn${filter === k ? ' on' : ''}`} aria-pressed={filter === k}
               onClick={() => setFilter(k)}>{k === 'all' ? 'All' : POIZON_ORDER_STATES[k][0]} <span className="seg-n">{fmt(counts[k] || 0)}</span></button>
           ))}
         </div>
-        <p className="muted xs">Orders sold in the period, plus every order still to ship. “Shipped” means the order is marked fulfilled in Shopify.</p>
+        <p className="muted xs">Orders sold in the period, plus every order of the last 60 days still to ship. One list shows up to 3,000 orders. “Shipped” means the order is marked fulfilled in Shopify.</p>
         {!!orders.length && (
           <PickListBar platform="poizon" picked={pickedOrders.length} pairs={pickedPairs} awaiting={awaiting.length}
             onSelectAwaiting={() => setMany(awaiting, true)} onClear={() => setPicked(new Set())} entries={() => poizonPickEntries(pickedOrders)} />
         )}
-        {!data && !err ? <p className="muted">Loading…</p> : !shown.length ? (
-          <p className="muted">{never ? 'No POIZON orders read yet.' : !orders.length ? 'No POIZON orders in this period.' : filter === 'to_ship' && !q.trim() ? 'Nothing to ship right now.' : 'Nothing matches.'}</p>
+        {!data && !err ? <p className="muted" data-testid="pzo-loading">Loading…</p> : !data ? (
+          // A first read that failed is not "no orders": say so, with a way to read again.
+          <p className="muted" data-testid="pzo-load-failed">The orders were not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>
+        ) : !shown.length ? (
+          <p className="muted" data-testid="pzo-empty">{never ? 'No POIZON orders read yet.' : !orders.length ? 'No POIZON orders in this period.' : filter === 'to_ship' && !q.trim() ? 'Nothing to ship right now.' : 'Nothing matches.'}</p>
         ) : (
           <div className="ap-tablewrap">
             <table className="table ebo-table sho-table">
@@ -158,6 +167,10 @@ function OrdersSection({ onSignOut }) {
           </div>
         )}
       </div>
+      <PageGuide name="POIZON · Orders" help={POIZON_ORDERS_HELP} tour={poizonOrdersTour}
+        helpKey={poizonOrdersHelpKey({ loaded: !!data, error: !!err, configured: data?.configured !== false, reading: running,
+          syncError: sync?.state === 'error', never, more: !!sync?.more && !!sync?.lastAt, orders: orders.length, shown: shown.length,
+          filter, searching: !!q.trim(), picked: pickedOrders.length, capped: orders.length >= POIZON_ORDERS_CAP })} />
     </>
   );
 }
@@ -172,7 +185,7 @@ export function PoizonOrders({ onHome, onSignOut }) {
   return (
     <div className="app">
       <TopBar title="POIZON" onHome={onHome} onSignOut={onSignOut} />
-      <div className="tabs" role="tablist" aria-label="POIZON">
+      <div className="tabs" role="tablist" aria-label="POIZON" data-guide="pz-sections">
         {SECTIONS.map(([k, label]) => (
           <button key={k} type="button" role="tab" aria-selected={cur === k} className={`tab${cur === k ? ' active' : ''}`} onClick={() => setSection(k)}>{label}</button>
         ))}

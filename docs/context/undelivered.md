@@ -120,3 +120,20 @@ and the worker.
   "Last run …" line under the button.
 - Delivery alerts for parcels found delivered go out at about midnight EST.
 
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`src/lib/help/undelivered.js`, `page-guide.md`) fixed:
+- **A first read that failed showed "Loading…" for ever** under the red message. It now says
+  "The list was not loaded. ↻ Try again" (`und-load-failed`).
+- **The "Marked delivered" tab said "Nothing marked delivered by hand in this period" before
+  the list was read** (and after a read that failed). It now shows Loading… / the same
+  Try-again line until there is a list.
+- **A full list of 2,000 numbers said nothing** (`listUndeliveredTracking` LIMIT 2000). A red
+  line now says the list shows up to 2,000 numbers and older ones may be missing (`und-capped`,
+  when exactly 2,000 rows came back — it does not claim more exist).
+
+Known, not changed: the search, sort, source and skip controls do not act on the "Marked
+delivered" tab (only the period does) — the guide says so. A number also leaves the list as
+soon as a **receiving batch holds it**, which includes a PO batch opened with its labels as
+box slots that are still waiting (`batch_boxes` rows not yet received) — so a box of an opened
+PO that never arrives is not listed here. Owner to decide whether waiting slots should count.

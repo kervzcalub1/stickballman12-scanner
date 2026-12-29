@@ -15,10 +15,12 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, Modal } from '../components/common.jsx';
 import { useLive } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { MERGE_TOOLS_HELP, mergeToolsHelpKey, mergeToolsTour } from '../lib/help/mergeTools.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function SupplierMerge({ onSignOut }) {
+function SupplierMerge({ onSignOut, onState }) {
   const [names, setNames] = useState([]);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -27,10 +29,14 @@ function SupplierMerge({ onSignOut }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
 
-  const load = () => api.suppliers()
+  // The names not arriving is its own line with a way to read again (page-guide QA, 2026-12-28):
+  // it used to be a red message over two empty dropdowns, with no way forward but a reload.
+  const [namesError, setNamesError] = useState('');
+  const load = () => { setNamesError(''); return api.suppliers()
     .then((r) => setNames(r.suppliers || []))
-    .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+    .catch((e) => { if (e.unauthorized) return onSignOut(); setNamesError(e.message || 'The names could not be read.'); }); };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onState?.({ namesError: !!namesError, error: !!error, preview: !!preview, done: !!done }); }, [namesError, error, preview, done]); // eslint-disable-line react-hooks/exhaustive-deps
   // Live (docs/context/live-updates.md): a name added or merged elsewhere shows up in the
   // dropdowns. Held while a preview is on screen or a merge is running — the preview is
   // what the person is about to confirm, and the choices under it must not move.
@@ -55,27 +61,31 @@ function SupplierMerge({ onSignOut }) {
   }
 
   return (
-    <div className="card settings-card">
+    <div className="card settings-card" data-guide="merge-suppliers">
       <h3 className="settings-h">Merge suppliers</h3>
       <p className="muted sm">One person entered twice — <b>Erick</b> and <b>Erick lujano</b>. The losing
         name is rewritten on every batch and purchase order, then dropped from the dropdown.</p>
       <div className="merge-row">
         <label>Merge this name
-          <select value={from} onChange={(e) => { setFrom(e.target.value); setPreview(null); setDone(null); }}>
+          <select value={from} onChange={(e) => { setFrom(e.target.value); setPreview(null); setDone(null); setError(''); }}>
             <option value="">Choose…</option>
             {names.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <span className="merge-arrow" aria-hidden="true">→</span>
         <label>into this one
-          <select value={to} onChange={(e) => { setTo(e.target.value); setPreview(null); setDone(null); }}>
+          <select value={to} onChange={(e) => { setTo(e.target.value); setPreview(null); setDone(null); setError(''); }}>
             <option value="">Choose…</option>
             {names.filter((n) => n !== from).map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <button className="btn ghost" disabled={!from || !to || busy} onClick={check}>Check</button>
       </div>
-      {error && <div className="error mt">{error}</div>}
+      {namesError && (
+        <div className="error mt" data-testid="mg-names-failed">The supplier names were not loaded. {namesError}{' '}
+          <button type="button" className="btn sm ghost" onClick={load}>↻ Try again</button></div>
+      )}
+      {error && <div className="error mt" data-testid="mg-sup-error">{error}</div>}
       {done && (
         <div className="merge-done">
           <b>{done.from}</b> is now <b>{done.to}</b> — {plural(done.batches, 'batch', 'batches')} and{' '}
@@ -98,7 +108,7 @@ function SupplierMerge({ onSignOut }) {
               {preview.accounts.map((a) => `the login “${a.username}”`).join(', ')}
               {preview.accounts.length && preview.presets.length ? ' and ' : ''}
               {preview.presets.map((p) => `the payout preset “${p.name}”`).join(', ')}.
-              A login is a credential and a preset is scoped to an account, so neither follows a name.
+              A login is a credential and a preset keeps its own name, so neither is renamed. A cost preset that is linked to “{preview.from}” as its supplier is moved to the kept name.
             </p>
           )}
           {preview.batches === 0 && preview.pos === 0 && (
@@ -113,7 +123,7 @@ function SupplierMerge({ onSignOut }) {
   );
 }
 
-function BatchMerge({ onSignOut }) {
+function BatchMerge({ onSignOut, onState }) {
   const [q, setQ] = useState('');
   const [hits, setHits] = useState(null);
   const [source, setSource] = useState(null);
@@ -123,6 +133,8 @@ function BatchMerge({ onSignOut }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
+  const [searchError, setSearchError] = useState('');
+  const [searchTick, setSearchTick] = useState(0);
 
   // The same search the Batches page uses — a batch code OR the tracking number on any of
   // its boxes, which is what someone holding two duplicate parcels actually has.
@@ -131,11 +143,17 @@ function BatchMerge({ onSignOut }) {
     if (!query) { setHits(null); return undefined; }
     const t = setTimeout(() => {
       api.batchList({ kind: 'receiving', q: query })
-        .then((r) => setHits(r.batches || []))
-        .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+        .then((r) => { setHits(r.batches || []); setSearchError(''); })
+        // Its own line, cleared by the next search that works; the old results are not left
+        // on screen as if they were the answer (page-guide QA, 2026-12-28).
+        .catch((e) => { if (e.unauthorized) return onSignOut(); setHits(null); setSearchError(e.message || 'The search failed.'); });
     }, 250);
     return () => clearTimeout(t);
-  }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, searchTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    onState?.({ searchError: !!searchError, error: !!error, preview: !!preview, confirm, done: !!done, source: !!source,
+      hits: hits == null ? -1 : hits.length });
+  }, [searchError, error, preview, confirm, done, source, hits]); // eslint-disable-line react-hooks/exhaustive-deps
   // Live: the search results re-read when a batch changes (a box added, a merge done at
   // another desk). Held while a pair is being previewed or confirmed, for the same reason.
   useLive(['batches', 'batch_boxes'], () => {
@@ -155,22 +173,24 @@ function BatchMerge({ onSignOut }) {
   async function apply() {
     setBusy(true); setError('');
     try {
-      const r = await api.mergeBatches(source.id, target.id);
+      // Exactly the two batches the preview on screen names.
+      const r = await api.mergeBatches(preview.source.id, preview.target.id);
       setDone(r.result); setPreview(null); setConfirm(false);
       setSource(null); setTarget(null); setQ(''); setHits(null);
-    } catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
+    } catch (e) { if (e.unauthorized) return onSignOut(); setConfirm(false); setError(e.message); }   // the question closes: the red line was behind it
     finally { setBusy(false); }
   }
 
   const pick = (b) => {
-    if (!source) { setSource(b); return; }
-    if (source.id === b.id) { setSource(null); setPreview(null); return; }
+    if (busy) return;   // a check or a merge is running: the two batches must not change under it
+    if (!source) { setSource(b); setTarget(null); setPreview(null); setError(''); return; }
+    if (source.id === b.id) { setSource(null); setTarget(null); setPreview(null); return; }
     setTarget(b); check(source, b);
   };
   const line = (b) => `${b.batch_code} · ${b.item_count} item${b.item_count === 1 ? '' : 's'} · ${b.status}${b.tracking_number ? ` · ${b.tracking_number}` : ''}`;
 
   return (
-    <div className="card settings-card">
+    <div className="card settings-card" data-guide="merge-batches">
       <h3 className="settings-h">Merge batches</h3>
       <p className="muted sm">Two batches that are really one inbound — a parcel received on its own
         beside the rest of its shipment. Boxes and pairs move to the batch you keep; the other is
@@ -181,26 +201,31 @@ function BatchMerge({ onSignOut }) {
           aria-label="Find a batch by code or tracking number" /></label>
       <p className="muted sm">Pick the batch to <b>merge away</b> first, then the one to <b>keep</b>.</p>
 
-      <div className="merge-picked">
+      <div className="merge-picked" data-guide="merge-picked">
         <span>Merge away: <b>{source ? source.batch_code : '—'}</b></span>
         <span className="merge-arrow" aria-hidden="true">→</span>
         <span>Keep: <b>{target ? target.batch_code : '—'}</b></span>
         {(source || target) && (
-          <button className="btn ghost sm" onClick={() => { setSource(null); setTarget(null); setPreview(null); }}>Reset</button>
+          <button className="btn ghost sm" onClick={() => { setSource(null); setTarget(null); setPreview(null); setError(''); }}>Reset</button>
         )}
       </div>
 
       {hits != null && (
         <div className="merge-hits">
-          {!hits.length ? <p className="muted sm">No batch matches that.</p> : hits.slice(0, 8).map((b) => (
+          {!hits.length ? <p className="muted sm" data-testid="mg-no-hit">No batch matches that.</p> : hits.slice(0, 8).map((b) => (
             <button key={b.id} className={`merge-hit ${source?.id === b.id ? 'picked' : ''}`} onClick={() => pick(b)}>
               {line(b)}
             </button>
           ))}
+          {hits.length > 8 && <p className="muted sm" data-testid="mg-more-hits">Only the first 8 batches are shown. Type more of the batch code or the tracking number.</p>}
         </div>
       )}
+      {searchError && (
+        <div className="error mt" data-testid="mg-search-failed">The search did not work. {searchError}{' '}
+          <button type="button" className="btn sm ghost" onClick={() => setSearchTick((n) => n + 1)}>↻ Search again</button></div>
+      )}
 
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="mg-bat-error">{error}</div>}
       {done && (
         <div className="merge-done">
           <b>{done.source}</b> was merged into <b>{done.target}</b> — {plural(done.items, 'pair')} and{' '}
@@ -244,14 +269,18 @@ function BatchMerge({ onSignOut }) {
 }
 
 export function MergeTools({ onHome, onSignOut }) {
+  const [sup, setSup] = useState({});
+  const [bat, setBat] = useState({});
   return (
     <div className="app">
       <TopBar title="Merge duplicates" onHome={onHome} onSignOut={onSignOut} />
       <div className="wrap-narrow">
         <p className="muted sm">Superadmin only. Both tools show you what would move before anything moves.</p>
-        <SupplierMerge onSignOut={onSignOut} />
-        <BatchMerge onSignOut={onSignOut} />
+        <SupplierMerge onSignOut={onSignOut} onState={setSup} />
+        <BatchMerge onSignOut={onSignOut} onState={setBat} />
       </div>
+      <PageGuide name="Merge duplicates" help={MERGE_TOOLS_HELP} tour={mergeToolsTour} closeSignal={bat.confirm ? 1 : 0}
+        helpKey={mergeToolsHelpKey({ sup, bat })} />
     </div>
   );
 }

@@ -34,6 +34,10 @@ import { isBoxesOrder, hasLeftSupplier, isSupplierRaised, declaresPerBox, hasOrd
 import { hasPriv } from '../lib/constants.js';
 import { RestockGallery } from './RestockGallery.jsx';
 import { useLive, afterTyping } from '../hooks.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { SUPPLIER_HOME_HELP, supplierHomeHelpKey, supplierHomeTour,
+  SUPPLIER_LIST_HELP, supplierListHelpKey, supplierListTour,
+  SUPPLIER_ORDER_HELP, supplierOrderHelpKey, supplierOrderTour } from '../lib/help/supplierPortal.js';
 
 const PO_STATUS = {
   draft:      { label: 'Filling',     cls: 'draft' },
@@ -58,6 +62,8 @@ function poChipOf(po, boxes) {
   // right by hand while the staff list counted `pre_transit` as shipped, so the supplier
   // and the team were reading different answers off the same order.
   const gone = own.length ? own.filter(hasLeftSupplier).length : Number(po.shipped_count) || 0;
+  // Once the warehouse has started on it, "On its way to us" is no longer true.
+  if (total > 0 && gone === total && po.status === 'receiving') return PO_STATUS.receiving;
   if (total > 0 && gone === total && po.status !== 'draft') return { label: 'On its way to us', cls: 'shipped' };
   if (total > 0 && gone === total) return PO_STATUS.shipped;
   if (gone > 0) return { label: `${gone} of ${total} shipped`, cls: 'shipped' };
@@ -112,17 +118,17 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
   return (
     <div className="app">
       <TopBar onSignOut={onSignOut}
-        right={<button className="btn ghost sm" onClick={onHelp}>How-to</button>} />
+        right={<button className="btn ghost sm" data-guide="sup-howto" onClick={onHelp}>How-to</button>} />
       <div className="home-greeting">Hi {user.name || user.username} <span className="role-badge">Supplier</span></div>
       <section className="home-section" data-accent="orders">
         <h2 className="home-section-title">Your work</h2>
         <div className="home-grid">
-          <button className="home-card" onClick={() => onPick('orders')}>
+          <button className="home-card" data-guide="sup-card-orders" onClick={() => onPick('orders')}>
             <span className="home-card-icon"><NavIcon name="shipped" /></span>
             <span className="home-card-title">Purchase Orders</span>
             <span className="home-card-sub">The batches Stickballman12 opened for you — scan each box and ship its label.</span>
           </button>
-          <button className="home-card" onClick={() => onPick('payout')}>
+          <button className="home-card" data-guide="sup-card-payout" onClick={() => onPick('payout')}>
             <span className="home-card-icon"><NavIcon name="payout" /></span>
             <span className="home-card-title">Payout Calculator</span>
             <span className="home-card-sub">Standing in the store: what a pair pays out, and whether to buy it.</span>
@@ -133,7 +139,7 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
               switched on for it (`request_buying`, set on Check Access): most suppliers
               only ship us boxes, and a card that answers 403 is worse than no card. */}
           {hasPriv(user, 'request_buying') && (
-            <button className="home-card" onClick={() => onPick('buying')}>
+            <button className="home-card" data-guide="sup-card-buying" onClick={() => onPick('buying')}>
               <span className="home-card-icon"><NavIcon name="buy-carts" /></span>
               <span className="home-card-title">Buying Requests</span>
               <span className="home-card-sub">Ask for gift cards: list what you want to buy, get it approved, then send the receipt back.</span>
@@ -142,7 +148,7 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
           {/* The supplier's own record of a buy from a store that gives no receipt (buy-log.md).
               Switched on per account (`log_buys`), like the card above. */}
           {hasPriv(user, 'log_buys') && (
-            <button className="home-card" onClick={() => onPick('buylog')}>
+            <button className="home-card" data-guide="sup-card-buylog" onClick={() => onPick('buylog')}>
               <span className="home-card-icon"><NavIcon name="receipts" /></span>
               <span className="home-card-title">Buy Log</span>
               <span className="home-card-sub">Enter what you bought for us: SKU, pairs and cost — then link the order you ship it on.</span>
@@ -151,7 +157,7 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
           {/* The Low Stock gallery (restock.md → "Low Stock gallery for suppliers"): the shoes we
               need, as photos. Switched on per account (`see_restock`). */}
           {hasPriv(user, 'see_restock') && (
-            <button className="home-card" onClick={() => onPick('lowstock')}>
+            <button className="home-card" data-guide="sup-card-lowstock" onClick={() => onPick('lowstock')}>
               <span className="home-card-icon"><NavIcon name="image" /></span>
               <span className="home-card-title">Low Stock</span>
               <span className="home-card-sub">See photos of our best-selling shoes that are low or sold out, so you know what to look for in a store.</span>
@@ -160,7 +166,7 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
           {/* Pre-sell Listings (presell-listings.md → "Supplier side"): list their own pairs on
               our Alias + StockX accounts. Switched on per account by an ADMIN (`presell_listings`). */}
           {hasPriv(user, 'presell_listings') && (
-            <button className="home-card" onClick={() => onPick('presell')}>
+            <button className="home-card" data-guide="sup-card-presell" onClick={() => onPick('presell')}>
               <span className="home-card-icon"><NavIcon name="presell-listings" /></span>
               <span className="home-card-title">Pre-sell Listings</span>
               <span className="home-card-sub">List the pairs you are sending us straight to Alias + StockX — and see what is listed and what sold.</span>
@@ -168,6 +174,9 @@ function SupplierHome({ user, onPick, onSignOut, onHelp }) {
           )}
         </div>
       </section>
+      {/* The "?" guide (docs/context/page-guide.md). Only on the screens this file draws. */}
+      <PageGuide name="Supplier home" help={SUPPLIER_HOME_HELP} tour={supplierHomeTour} fallback="home"
+        helpKey={supplierHomeHelpKey()} />
     </div>
   );
 }
@@ -195,6 +204,10 @@ export function SupplierApp({ user, onSignOut }) {
   }, []);
   const [pos, setPos] = useState(null);
   const [error, setError] = useState('');
+  // A READ that failed is kept apart from a step that was refused: the screen then says
+  // "not loaded" with a way to read again, where it used to say "Loading…" for ever.
+  const [listError, setListError] = useState('');
+  const [orderError, setOrderError] = useState('');
   const [openId, setOpenId] = useState(null);
   const [detail, setDetail] = useState(null); // { po, boxes, lines }
   const [businessName, setBusinessName] = useState(''); // for "…'s Staff" on-behalf attribution
@@ -219,6 +232,7 @@ export function SupplierApp({ user, onSignOut }) {
   // Written procedures. Suppliers have no home screen to hang a card on, so Help
   // is a top-bar toggle over the list rather than a route.
   const [help, setHelp] = useState(false);
+  const [guideShut, setGuideShut] = useState(0); // bumps to close an open "?" guide
 
   // Edit an already-scanned line (size and/or qty) while its label is still filling.
   // qty:0 removes it. The server merges a size change into a matching SKU+size line.
@@ -235,17 +249,17 @@ export function SupplierApp({ user, onSignOut }) {
 
   const loadList = () => {
     api.poList()
-      .then((r) => setPos(r.pos || []))
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+      .then((r) => { setPos(r.pos || []); setListError(''); })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); setListError(e.message); });
   };
   useEffect(loadList, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openPo = (id) => {
-    setOpenId(id); setDetail(null); setError('');
+    setOpenId(id); setDetail(null); setError(''); setOrderError('');
     writeParam('po', String(id));
     api.poGet(id)
       .then((r) => { setDetail({ po: r.po, boxes: r.boxes, lines: r.lines, stores: r.stores || [], labelFiles: r.labelFiles || [] }); setBusinessName(r.businessName || ''); setShipTo(r.shipTo || null); })
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+      .catch((e) => { if (e.unauthorized) return onSignOut(); setOrderError(e.message); });
   };
   const refreshDetail = () => { if (openId) openPo(openId); };
 
@@ -258,7 +272,8 @@ export function SupplierApp({ user, onSignOut }) {
     const id = Number(readParam('po'));
     if (Number.isInteger(id) && id > 0 && !openId) openPo(id);
   }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
-  const closePo = () => { setOpenId(null); setDetail(null); writeParam('po', ''); };
+  // A red message of the order that is being left says nothing about the list.
+  const closePo = () => { setOpenId(null); setDetail(null); setError(''); setOrderError(''); writeParam('po', ''); };
 
   const [trackBusy, setTrackBusy] = useState(false);  // whole-PO refresh
   const [trackBoxBusy, setTrackBoxBusy] = useState(null); // po_box id being refreshed on its own
@@ -271,11 +286,12 @@ export function SupplierApp({ user, onSignOut }) {
   // closed, a new order is being opened, or this supplier's own save is in flight — the
   // scan modal is a draft and must never be swapped out from under them.
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  useLive(['purchase_orders', 'po_boxes', 'po_lines', 'po_stores', 'po_label_files', 'items', 'batches'], async () => {
+  useLive(['purchase_orders', 'po_boxes', 'po_lines', 'po_stores', 'po_label_files', 'po_dropoff_receipts', 'items', 'batches'], async () => {
     await afterTyping('.app');
     try {
       const n = (await api.poList()).pos || [];
       setPos((cur) => (same(cur, n) ? cur : n));
+      setListError('');
       const id = openId;
       if (!id) return;
       const r = await api.poGet(id);
@@ -335,7 +351,7 @@ export function SupplierApp({ user, onSignOut }) {
 
   const shipLabel = async (box) => {
     if (!window.confirm(`Ship label ${box.box_number}${box.tracking_number ? ` (${box.tracking_number})` : ''}? You won't be able to edit its items after.`)) return;
-    setBusy(true);
+    setBusy(true); setError('');
     try {
       const r = await api.poShip(Number(box.id));
       setDetail((cur) => ({ po: r.po, boxes: r.boxes, lines: r.lines, stores: r.stores || [], labelFiles: r.labelFiles || cur?.labelFiles || [] }));
@@ -406,7 +422,7 @@ export function SupplierApp({ user, onSignOut }) {
   // Delete an order raised by mistake — only while it's still wholly theirs (their own,
   // a draft, no labels asked for or on it). The server holds the same line.
   const deleteOrder = async () => {
-    if (!window.confirm(`Delete ${po.po_code}? Every box and everything listed on them goes with it. This can't be undone.`)) return;
+    if (!window.confirm(`Delete ${po.po_code}? Every box and everything listed on them goes with it. It leaves your list.`)) return;
     setBusy(true); setError('');
     try { await api.poDelete(Number(po.id), po.po_code); closePo(); await loadList(); }
     catch (e) { if (e.unauthorized) return onSignOut(); setError(e.message); }
@@ -421,10 +437,17 @@ export function SupplierApp({ user, onSignOut }) {
   };
 
   const createShipment = async () => {
+    const byStore = newByStore && newKind === 'shoes';
+    // An emptied or impossible box count is refused with the reason. It used to be sent as
+    // 1 (or cut to 100) without a word, and the order opened with the wrong number of boxes.
+    const typed = String(newBoxes).trim();
+    if (!byStore && (!/^\d+$/.test(typed) || Number(typed) < 1 || Number(typed) > 100)) {
+      setError('Type how many boxes you packed, from 1 to 100. The shipment was not opened.');
+      return;
+    }
     setBusy(true); setError('');
     try {
-      const n = Math.max(1, Math.min(100, parseInt(newBoxes, 10) || 1));
-      const byStore = newByStore && newKind === 'shoes';
+      const n = Number(typed);
       const { po } = await api.poCreate(byStore
         ? { tagCode: newTag.trim(), notes: '', byStore: true, orderKind: 'shoes' }
         : { tagCode: newTag.trim(), notes: '', boxes: n, orderKind: newKind });
@@ -442,16 +465,16 @@ export function SupplierApp({ user, onSignOut }) {
     return (
       <div className="app">
         <TopBar title="Outbound Shipments" onHome={() => goPage(null)} onSignOut={onSignOut}
-          right={<button className="btn ghost sm" onClick={() => setHelp(true)}>How-to</button>} />
+          right={<button className="btn ghost sm" data-guide="sup-howto" onClick={() => setHelp(true)}>How-to</button>} />
         <div className="wrap-narrow">
           <p className="muted sm">Signed in as <b>{user.name || user.username}</b> · your batches from Stickballman12.</p>
-          {error && <div className="po-err">{error}</div>}
+          {(error || listError) && <div className="po-err" data-testid="sup-error">{error || listError}</div>}
 
           {/* Start one yourself: pack the boxes, list what is in them, then ask for
               labels. Stickballman12 can still open one for you the old way — both kinds
               land in this same list. */}
           {!newOpen ? (
-            <button className="btn primary sup-new-btn" onClick={() => setNewOpen(true)}>+ New shipment</button>
+            <button className="btn primary sup-new-btn" onClick={() => { setError(''); setNewOpen(true); }}>+ New shipment</button>
           ) : (
             <div className="card sup-new">
               <h3 className="rows-title">New shipment</h3>
@@ -492,14 +515,16 @@ export function SupplierApp({ user, onSignOut }) {
               </div>
               <p className="muted sm sup-new-hint">You can add or remove boxes later, right up until one ships.</p>
               <div className="sup-new-actions">
-                <button className="btn ghost" disabled={busy} onClick={() => setNewOpen(false)}>Cancel</button>
+                <button className="btn ghost" disabled={busy} onClick={() => { setError(''); setNewOpen(false); }}>Cancel</button>
                 <button className="btn primary" disabled={busy} onClick={createShipment}>{busy ? 'Opening…' : 'Open shipment'}</button>
               </div>
             </div>
           )}
 
-          {pos == null ? <p className="muted">Loading…</p>
-            : pos.length === 0 ? <div className="card empty-state">Nothing here yet. Tap <b>New shipment</b> when you have boxes packed — or wait for Stickballman12 to open one for you.</div>
+          {pos == null ? (listError
+            ? <p className="muted" data-testid="sup-load-failed">Your shipments were not loaded. <button type="button" className="btn sm" onClick={() => { setListError(''); loadList(); }}>↻ Try again</button></p>
+            : <p className="muted" data-testid="sup-loading">Loading…</p>)
+            : pos.length === 0 ? <div className="card empty-state" data-testid="sup-empty">Nothing here yet. Tap <b>New shipment</b> when you have boxes packed — or wait for Stickballman12 to open one for you.</div>
             : (
               <div className="po-list">
                 {pos.map((p) => (
@@ -521,6 +546,11 @@ export function SupplierApp({ user, onSignOut }) {
               </div>
             )}
         </div>
+        <PageGuide name="Outbound Shipments" help={SUPPLIER_LIST_HELP} tour={supplierListTour}
+          helpKey={supplierListHelpKey({ loaded: pos != null, loadError: !!listError, error: !!(error || listError), formOpen: newOpen,
+            formKind: newKind, formByStore: newByStore && newKind === 'shoes', rows: pos?.length || 0,
+            receiptDue: (pos || []).some((p) => Number(p.shipped_count) > 0 && !(Number(p.dropoff_receipt_count) > 0) && !['reconciled', 'closed'].includes(p.status)),
+            open: (pos || []).some((p) => p.status === 'draft') })} />
       </div>
     );
   }
@@ -536,6 +566,9 @@ export function SupplierApp({ user, onSignOut }) {
   // A whole-order manifest (Path C): ONE list for the purchase, boxes carry no lines of
   // their own. Either the supplier pasted it here or our team entered it for them.
   const perBox = declaresPerBox(po);
+  // The supplier's own boxes (a replacement is ours), and how many are still with them.
+  const ownBoxes = (detail?.boxes || []).filter((b) => b.kind !== 'replacement');
+  const stillHere = ownBoxes.filter((b) => !hasLeftSupplier(b)).length;
   // What one declared unit is called. A shipment of empty boxes counts boxes; "12 units"
   // on a page whose every line is a carton reads like a different number entirely.
   const unitsLabel = (n) => `${n} ${boxesOrder ? (n === 1 ? 'box' : 'boxes') : `unit${n === 1 ? '' : 's'}`}`;
@@ -577,12 +610,14 @@ export function SupplierApp({ user, onSignOut }) {
   return (
     <div className="app">
       <TopBar title={po ? po.po_code : 'Shipment'} onSignOut={onSignOut}
-        right={<button className="btn ghost sm" onClick={closePo}>← Shipments</button>} />
+        right={<button className="btn ghost sm" data-guide="sup-back" onClick={closePo}>← Shipments</button>} />
       <div className="wrap-narrow">
-        {error && <div className="po-err">{error}</div>}
-        {!po ? <p className="muted">Loading…</p> : (
+        {(error || orderError) && <div className="po-err" data-testid="sup-order-error">{error || orderError}</div>}
+        {!po ? (orderError
+          ? <p className="muted" data-testid="sup-order-load-failed">This shipment was not loaded. <button type="button" className="btn sm" onClick={() => openPo(openId)}>↻ Try again</button></p>
+          : <p className="muted" data-testid="sup-order-loading">Loading…</p>) : (
           <>
-            <div className="card">
+            <div className="card" data-guide="sup-order-head">
               <div className="po-card-top">
                 <h3 className="rows-title">{po.po_code}{po.tag_code ? ` · ${po.tag_code}` : ''}</h3>
                 <PoStatusChip po={po} boxes={detail.boxes} />
@@ -592,7 +627,16 @@ export function SupplierApp({ user, onSignOut }) {
                 From {po.supplier_name}{po.date_of_purchase ? ` · purchased ${String(po.date_of_purchase).slice(0, 10)}` : ''}
               </p>
               {po.status !== 'draft'
-                ? <p className="po-shipped-note">✓ All labels shipped — this batch is on its way to the warehouse.</p>
+                // Said from the boxes, not from the order's status alone: it used to read
+                // "All labels shipped … on its way" on an order with a box still here, and
+                // on one that arrived long ago.
+                ? (!ownBoxes.length
+                  ? <p className="muted sm" data-testid="sup-no-boxes">No boxes are listed on this shipment.</p>
+                  : stillHere > 0
+                  ? <p className="muted sm" data-testid="sup-still-here">{stillHere} of {ownBoxes.length} boxes on this shipment {stillHere === 1 ? 'has' : 'have'} not shipped yet.</p>
+                  : po.status === 'shipped' ? <p className="po-shipped-note">✓ All labels shipped — this batch is on its way to the warehouse.</p>
+                  : po.status === 'receiving' ? <p className="po-shipped-note">✓ All labels shipped — the warehouse has started on this batch.</p>
+                  : <p className="po-shipped-note">✓ All labels shipped — this batch is {po.status === 'closed' ? 'closed' : 'reconciled'}.</p>)
                 : awaitingLabels ? (
                   <p className="muted sm">You’ve asked for labels — we’ll buy them and the tracking numbers will appear on your boxes here. You can keep adding to the boxes until then.</p>
                 ) : po.by_store ? (
@@ -605,7 +649,7 @@ export function SupplierApp({ user, onSignOut }) {
                   until a carrier has one — after that a box is a record of something that
                   physically left. */}
               {po.status === 'draft' && (
-                <div className="sup-box-tools">
+                <div className="sup-box-tools" data-guide="sup-order-tools">
                   {!po.by_store && <button className="btn sm" disabled={busy} onClick={addBox}>+ Add a box</button>}
                   {/* Raised here by mistake? Theirs to delete until a label is asked for or on
                       a box — after that we've bought labels, so they ask us. */}
@@ -635,7 +679,7 @@ export function SupplierApp({ user, onSignOut }) {
               {/* The warehouse's reconciliation note, read-only. Attributed to the business,
                   never to the individual who wrote it — the server strips that name. */}
               {po.reconcile_note && (
-                <div className="po-note">
+                <div className="po-note" data-guide="sup-note">
                   <div className="po-note-head">
                     From {businessName || 'Stickballman12 LLC'}
                     {po.reconcile_note_at ? ` · ${String(po.reconcile_note_at).slice(0, 10)}` : ''}
@@ -692,7 +736,8 @@ export function SupplierApp({ user, onSignOut }) {
               const hasTracking = ['shipped', 'in_transit', 'delivered', 'pre_transit'].includes(box.status);
               const isShipped = ['shipped', 'in_transit', 'delivered'].includes(box.status);
               return (
-                <div key={box.id} className={`card po-box ${isShipped ? 'shipped' : ''} ${isPacked ? 'packed' : ''} ${isReplacement ? 'replacement' : ''}`}>
+                <div key={box.id} data-guide={isReplacement ? 'sup-box-replacement' : isPacked ? 'sup-box-packed' : isShipped ? 'sup-box-gone' : 'sup-box-open'}
+                  className={`card po-box ${isShipped ? 'shipped' : ''} ${isPacked ? 'packed' : ''} ${isReplacement ? 'replacement' : ''}`}>
                   <div className="po-card-top">
                     <div>
                       {/* "Box" until it has a label, "Label" once it does — because for
@@ -825,7 +870,10 @@ export function SupplierApp({ user, onSignOut }) {
                   {isFilling && po.by_store && (
                     <div className="po-box-actions">
                       <PoLabelDownload poId={Number(po.id)} box={box} onSignOut={onSignOut} />
-                      <span className="muted sm">{box.tracking_number
+                      <span className="muted sm">{box.tracking_source === 'store'
+                        // A number the store gave is the store's own label: nothing to send it.
+                        ? `${storeName(box) || 'The store'} ships this box under its own label.`
+                        : box.tracking_number
                         ? `Send this label to ${storeName(box) || 'the store'} — they tape it on and ship.`
                         : 'Waiting for its shipping label.'}</span>
                     </div>
@@ -892,7 +940,7 @@ export function SupplierApp({ user, onSignOut }) {
               const shelf = priced.reduce((t, l) => t + Number(l.unit_cost) * (l.qty_expected || 0), 0);
               const unpriced = orderLines.filter((l) => l.unit_cost == null || l.unit_cost === '').reduce((n, l) => n + (l.qty_expected || 0), 0);
               return (
-                <div className="card po-box">
+                <div className="card po-box" data-guide="sup-order-manifest">
                   <div className="po-card-top">
                     <div><b>Order manifest</b><div className="po-track muted sm">One list for the whole purchase — not split by box</div></div>
                     <span className="muted sm">{unitsLabel(units)}</span>
@@ -946,6 +994,22 @@ export function SupplierApp({ user, onSignOut }) {
           </>
         )}
       </div>
+
+      <PageGuide name="Shipment" help={SUPPLIER_ORDER_HELP} tour={supplierOrderTour} fallback="shipped"
+        closeSignal={guideShut + (scanBox ? 1 : 0) + (orderEntry ? 2 : 0) + (closeReview ? 4 : 0) + (packedBox ? 8 : 0)}
+        helpKey={supplierOrderHelpKey({ loaded: !!po, loadError: !!orderError, error: !!(error || orderError), status: po?.status, byStore: !!po?.by_store,
+          boxesOrder, perBox, awaitingLabels, confirmed: !!po?.list_confirmed_at, stores: (detail?.stores || []).length,
+          lines: (detail?.lines || []).length, own: ownBoxes.length, stillHere,
+          open: ownBoxes.filter((b) => ['pending', 'pre_transit'].includes(b.status)).length,
+          packed: ownBoxes.filter((b) => b.status === 'packed').length,
+          canShip: ownBoxes.some((b) => b.status === 'packed' && b.tracking_number),
+          labelToSend: ownBoxes.some((b) => ['pending', 'pre_transit'].includes(b.status) && b.tracking_number && b.tracking_source !== 'store'),
+          orderedList: hasOrderedList(po),
+          delivered: ownBoxes.filter((b) => b.status === 'delivered').length,
+          replacementToList: (detail?.boxes || []).some((b) => b.kind === 'replacement' && po?.status !== 'closed' && !linesFor(b.id).length) })}
+        // The scan box of this page is inside "Add items", a window the guide cannot be open
+        // over. A scan fired at the order itself while the guide is open goes nowhere: say so.
+        onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 16); setError('The guide was open, so that scan was not taken. Scanning works in the window that opens from a box or from the order manifest: open it, then scan again.'); } }} />
 
       {scanBox && (
         <PoScanModal box={scanBox} boxesOrder={boxesOrder} onClose={() => setScanBox(null)}
@@ -1020,7 +1084,7 @@ export function SupplierApp({ user, onSignOut }) {
                 <div className="po-review-money">
                   <span className="muted xs">
                     {m.any ? `${boxesOrder ? 'Cost' : 'Shelf'} ${money(m.items)}${m.tips > 0 ? ` + tips ${money(m.tips)}` : ''}` : ''}
-                    {m.blank > 0 ? `${m.any ? ' · ' : ''}${m.blank} pair${m.blank === 1 ? '' : 's'} with no shelf price or tip` : ''}
+                    {m.blank > 0 ? `${m.any ? ' · ' : ''}${m.blank} ${boxesOrder ? (m.blank === 1 ? 'box' : 'boxes') : `pair${m.blank === 1 ? '' : 's'}`} with no ${boxesOrder ? 'cost' : 'shelf price'} or tip` : ''}
                   </span>
                   {m.any && <span className="po-box-total-n">{money(m.total)}</span>}
                 </div>

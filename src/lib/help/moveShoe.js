@@ -7,6 +7,14 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the pair and to its 1ID sticker. tone: 'ok' | 'warn' | 'stop'.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `moveShoeHelpFor(admin)` and `moveShoeTourFor(admin)`. Only an
+// admin has the “Everyone” button, so only an admin gets the text about it. `MOVE_SHOE_HELP`
+// below is the one source of the texts.
+import { pickHelp, withoutPoints, tourFor } from './readers.js';
+
+const ADMIN_EVERYONE = 'An admin sees an “Everyone” button that lists the moves of all people.';
 
 export const MOVE_SHOE_HELP = {
   camera: { tone: 'ok', title: 'The camera is open.',
@@ -58,6 +66,11 @@ export const MOVE_SHOE_HELP = {
     tip: 'You do not have to wait between scans. Scans made quickly are saved one after another, in order.' },
 };
 
+// ---- one object per reader ------------------------------------------------------------------
+const HELP_FLOOR = pickHelp(MOVE_SHOE_HELP, Object.keys(MOVE_SHOE_HELP).filter((k) => k !== 'everyone'));
+/** The texts ONE reader can open: an admin gets all of them, the warehouse all but “Everyone”. */
+export const moveShoeHelpFor = (admin) => (admin ? MOVE_SHOE_HELP : HELP_FLOOR);
+
 /**
  * Which text fits the screen. Order: what is open (camera), then why no destination can be
  * picked, then no destination, then what the person is doing (changing), then the answer to
@@ -92,7 +105,7 @@ const P = {
   result: { sel: T('move-result'), hl: 'The last scan', title: 'This block is the answer to your last scan.', points: ['Green with “Moved” means the pair is at the new location.', 'Red means the pair was NOT moved, or an Undo was refused or got no answer. The first line says which.', 'A block that says “Taken back” means a move was undone.', 'The block stays until the next scan, or until you pick another destination.'] },
   undoLast: { sel: T('move-undo-last'), hl: '↶ Undo last', title: 'This button takes back your newest move.', points: ['The button names the pair it takes back.', 'When the take-back works, the pair goes back to the location it came from.', 'It works on your own moves for 30 minutes. It is grey when you have no move that new, and while a scan is being saved.'] },
   loadError: { sel: T('move-load-error'), hl: 'The list did not load', title: 'The page could not read today’s list.', points: ['Press “Try again” to load it.', 'Moves are still saved while the list is missing.'] },
-  list: { sel: T('move-list'), hl: 'Moved today', title: 'These are the pairs moved today.', points: ['Each line shows the shoe, the location it came from, the location it went to and the time in EST.', 'Press Undo on a line to take that move back. A line shows Undo only while you may take it back.', 'A line marked “taken back” is a move that was undone.', 'An admin sees an “Everyone” button that lists the moves of all people.'] },
+  list: { sel: T('move-list'), hl: 'Moved today', title: 'These are the pairs moved today.', points: ['Each line shows the shoe, the location it came from, the location it went to and the time in EST.', 'Press Undo on a line to take that move back. A line shows Undo only while you may take it back.', 'A line marked “taken back” is a move that was undone.', ADMIN_EVERYONE] },
   fails: { sel: T('move-fails'), hl: 'Scans not moved', title: 'These scans were not moved.', points: ['Tap the card to open it. Each line has the sticker number, the reason and the time in EST.', '“Clear the list” empties the card. It changes no pair.', 'The card is kept only on this screen. A refresh empties it.'] },
   sound: { sel: '[data-guide="sound"]', hl: 'Sound', title: 'This button turns the scan tones on or off.', points: ['A move that was saved and a scan that was not moved have different tones.'] },
 };
@@ -105,3 +118,7 @@ export function moveShoeTour(key) {
   const first = FIRST[k] || [];
   return [...first, ...ORDER.filter((p) => !first.includes(p))].map((p) => P[p]);
 }
+
+const TOUR_FLOOR = tourFor(moveShoeTour, new Map([[P.list, withoutPoints(P.list, ADMIN_EVERYONE)]]));
+/** The walkthrough ONE reader gets (see `moveShoeHelpFor`). */
+export const moveShoeTourFor = (admin) => (admin ? moveShoeTour : TOUR_FLOOR);

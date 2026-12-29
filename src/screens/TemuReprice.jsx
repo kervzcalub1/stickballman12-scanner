@@ -16,6 +16,8 @@ import {
   readTemuFile, resolveStyles, skipReason, jobsFor, temuFloorCents, applyReprice, partsOf,
   fillTemplate, verifyOutput, outputName, reportText, DEFAULT_REASON, MAX_FILLED,
 } from '../lib/temuReprice.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { TEMU_REPRICE_HELP, temuRepriceHelpKey, temuRepriceTour } from '../lib/help/temuReprice.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const money = (cents) => `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
@@ -110,7 +112,7 @@ export function TemuReprice({ onHome, onSignOut }) {
     <div className="app">
       <TopBar title="Temu Reprice" onHome={onHome} onSignOut={onSignOut} />
 
-      <div className="card er-step">
+      <div className="card er-step" data-guide="tr-files">
         <h3 className="er-step-title"><span className="er-num">1</span> Files</h3>
         <p className="sm">Temu recommends a lower base price for each SKU. This fills in their file: <b>Accept</b> where their price is at or above today’s market + markup, and <b>our own price</b> where it is under. Nothing changes on Temu until you upload the file this makes.</p>
         <div className="er-files">
@@ -139,10 +141,10 @@ export function TemuReprice({ onHome, onSignOut }) {
         )}
       </div>
 
-      {canPrice && <MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs; closing the tab pauses it. Prices fetched today on eBay or SHEIN Reprice are reused." onCleared={() => setResult(null)} />}
+      {canPrice && <div data-guide="tr-prices"><MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs; closing the tab pauses it. Prices fetched today on eBay or SHEIN Reprice are reused." onCleared={() => setResult(null)} /></div>}
 
       {canPrice && (
-        <div className="card er-step">
+        <div className="card er-step" data-guide="tr-answer">
           <h3 className="er-step-title"><span className="er-num">3</span> Answer Temu</h3>
           <p className="muted sm">Our price for a shoe is today’s market + markup, <b>rounded up</b> to the cent. Temu’s price at or above it → <b>Accept</b>. Under it → <b>New proposal</b> at our price. A price is never raised: where our price is at or above today’s base price, the row is left blank.</p>
           <div className="er-controls">
@@ -171,7 +173,7 @@ export function TemuReprice({ onHome, onSignOut }) {
           {!mp.done && <p className="muted xs">Waiting for every price in step 2.</p>}
 
           {result && (
-            <div className="er-result">
+            <div className="er-result" data-guide="tr-result">
               <div className="er-result-head">Run at <b>{(result.pctH / 100).toString()}% markup (× {multiplierLabel(result.pctH)})</b></div>
               <div className="er-stats">
                 <Stat n={fmt(result.n.accept)} label="accepted" tone="ok" />
@@ -202,6 +204,10 @@ export function TemuReprice({ onHome, onSignOut }) {
           )}
         </div>
       )}
+      <PageGuide name="Temu Reprice" help={TEMU_REPRICE_HELP} tour={temuRepriceTour} fallback="start"
+        helpKey={temuRepriceHelpKey({ fileError: (!!temu && !temu.ok) || (!!inv && !inv.ok), hasTemu: !!temu?.ok, hasInv: !!inv?.ok, jobs: jobs.length,
+          running: mp.state.running, failed: mp.state.unresolved.length, pricesDone: mp.done, markupBad: pctH == null,
+          result: !!result, blocked: !!result && !allOk, nothing: !!result && !result.files.length, parts: result?.files.length || 0 })} />
     </div>
   );
 }

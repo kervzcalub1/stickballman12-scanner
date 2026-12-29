@@ -2198,3 +2198,121 @@ uploads. They see our uploads as "Our team".
   tiles says Overdue and Delayed are not counted in the first two.
 - A failed first load has "Try again"; a failed live re-read keeps what is shown and says it may
   be a few minutes old (it was an unhandled rejection). The EST day is re-read each minute.
+
+### PO Reconciliation — page-guide QA (2026-12-28 EST)
+Page-guide QA (2026-12-28 EST) of `src/screens/Reconciliation.jsx` before its "?" guide
+(`src/lib/help/reconciliation.js`, `docs/context/page-guide.md`). No schema change, no server change.
+- **A list that could not be read said "Loading…" for ever** (Active and Archived). It now says
+  "The list was not loaded. ↻ Try again" (`rcn-list-failed`); the same for one order opened from
+  `?po=` ("This order was not loaded." with "↻ Try again" and "← All orders", `rcn-one-failed`).
+- **A note to the supplier that was typed and not saved was thrown away** by "← All" and Home.
+  Both now ask first. The red message of an order no longer follows the person back to the list.
+- **An internal note whose post failed lost its text** (`PoResolution.post` emptied the box
+  before the call). The box is emptied only when the post was saved (`onComment` returns `false`
+  on a failure).
+- **"Bring back from archive" left the order on Cancel and on a failure.** `doUnarchive` now
+  returns whether it happened, and only then does the page go back to the list.
+- **A store order (`by_store`) showed "Reconcile & close", which the server always refuses**
+  (`po/reconcile` → 409, closed by its audit). The button and its "closing now freezes" warning
+  are not offered on a store order; a line says the order is closed with "Mark audited" on the
+  order's page under Purchase Orders (`rcn-store-order`).
+- **Days were the UTC day of the timestamp** (`String(ts).slice(0, 10)`): the note's stamp,
+  "Reconciled <day>", the resolution stamps and the internal notes (which also showed a UTC time
+  with no zone). All are EST now (`estDate` / `PH_DATETIME`) and print "EST".
+- **An older red message stayed on the screen after a later step worked** ("Reconcile & close",
+  "Archive", "Bring back" did not clear it). They clear it when they start.
+- **"Copy report" did nothing when the browser refused the copy.** It now says the report was
+  not copied.
+- **A blind receipt's header said "received 5 of 0 expected units".** It says "received 5 units ·
+  no manifest", like the list card.
+- **The Archived tab is the newest 100 only** (`listArchivedPos` limit, by `reconciled_at`). At
+  100 a line under the list says so (`rcn-capped`). Not reached today (0 archived on 2026-12-28).
+
+Left alone, on purpose: `SupplierApp.jsx` still prints the note's day as the UTC day (another
+page); archiving deletes the order's courier label PDFs from R2 (`po/close`) and the question
+does not say so; a comment draft or a typed reference on the Resolution card is not asked about
+when leaving (only the note to the supplier is).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide on the three staff pages (`page-guide.md`). No schema change.
+
+**New Batch (`CreatePO.jsx`)**
+- Supplier accounts that failed to load left an empty dropdown and a red line with no way on.
+  Now: "The supplier accounts were not loaded… ↻ Try again" (the form keeps what was typed).
+- The created screen never said what happened to the labels PDF: the "saved / NOT saved / no
+  page matched" line was worked out and then hidden by the screen that replaced the form. It is
+  printed on the created card now.
+- **Cancel** left a typed form (and imported labels) without asking. It asks first when
+  something was typed.
+- The red message is at the top and "Create batch" at the bottom: the message is scrolled into
+  view.
+
+**Purchase Orders (`PoOverview.jsx`)**
+- A failed first read showed "Loading…" under the red message for ever. Now: "The list was not
+  loaded. ↻ Try again".
+- A re-read that failed (coming back from an order) left its red message over the list for good.
+  It now says the list may be out of date, offers Try again, and goes away when a read works
+  (the live re-read included).
+
+**One order (`PoDetail.jsx` and its panels)**
+- A failed read (a deleted order, a bad `?po=`, the connection) showed "Loading…" for ever. Now:
+  "The order was not loaded. ↻ Try again".
+- A re-read that failed after a save left its message on an order that later read fine; the
+  next read that works clears it. A refusal of a save is NOT cleared by a live re-read.
+- The page's red message is scrolled into view (the button that caused it can be nine labels down).
+- `StoreAuditPanel`: a failed first read of the audit had no way to read again. It has
+  "↻ Try again".
+- `PoAssignLabels`: "labels assigned, but the PDF could not be stored" was set as the form's
+  error and wiped by `close()` in the same breath, so nobody saw it and the supplier had no
+  label to print. It stays on the order card until the form is opened again.
+
+**Found, not changed** (each needs the owner's word, or would break an existing test):
+- **Unlink** (Received into) and **Remove** on an audit charge / receipt act at once, without
+  asking. Both are reversible (link again / add again), and `po-link-batch.spec.js` presses
+  Unlink with no dialog. The guide says they do not ask.
+- A label row left with no tracking number on New Batch still becomes a label with no number
+  (after a PDF import the empty rows are dropped, typed ones are not). The guide says so.
+- The reasons "Mark audited" is off are only in a hover title, which a phone does not show. The
+  guide lists them.
+
+## Page-guide QA (2026-12-28 EST) — Deleted POs
+Fixed before the "?" guide was written (`docs/context/page-guide.md`, `src/lib/help/deletedPos.js`):
+- "Loading…" for ever after a failed first read → the red line + "The list was not loaded.
+  ↻ Try again"; a later read that works clears it (a failed re-read says the list may be out of date).
+- An order that failed to open showed "Loading…" for ever inside it → "This order was not
+  opened. ↻ Try again" inside the order.
+- A yellow note when the list holds 300 orders (`listDeletedPos` reads 300 at most): older ones
+  may be missing, and the search and the CSV only cover the ones shown.
+- The green "… is back on Purchase Orders." is cleared when the next restore starts.
+Not changed: Restore does not re-link a buying request that the delete let go (`deletePo`
+clears `buy_carts.po_id`; `restoreDeletedPo` does not put it back) — the guide says so.
+
+## Page-guide QA of the supplier portal (2026-12-28 EST)
+The scenario review of `src/screens/SupplierApp.jsx` before its "?" guide
+(`src/lib/help/supplierPortal.js`, `docs/context/page-guide.md`). Fixed, all in that file:
+- **A list or a shipment that failed to load said "Loading…" for ever** under the red message.
+  A failed READ now has its own state (`listError`, `orderError`): "Your shipments were not
+  loaded. ↻ Try again" / "This shipment was not loaded. ↻ Try again". The message of a failed
+  read is cleared when a later read succeeds (the retry, or a live re-read).
+- **A stale red message stayed on screen**: "Ship label" did not clear the last one, and going
+  back to the list carried the shipment's message with it. Both clear it now.
+- **"How many boxes?" emptied (or 0, or 250) opened a shipment with 1 (or 100) boxes without a
+  word.** It is refused with the reason; nothing is created.
+- **"✓ All labels shipped — this batch is on its way to the warehouse" was shown on every
+  shipment that is not a draft**, also with a box still unshipped and on one reconciled long
+  ago. The line is now said from the boxes: "N of M boxes … not shipped yet", or the shipped /
+  "the warehouse has started on this batch" / reconciled / closed wording.
+- **The list label said "On its way to us" while the warehouse was already receiving.** It
+  says "Receiving" then.
+- **A store's box with the STORE'S OWN tracking number said "Send this label to <store>".**
+  There is no label of ours to send: it says "<store> ships this box under its own label."
+- The review window of an empty-box order counted blank lines as "pairs"; it says boxes / cost.
+- The list did not hear about a drop-off receipt (`po_dropoff_receipts` was missing from this
+  screen's `useLive` tables), so "Upload drop-off receipt" stayed on the row after the upload.
+
+Left as it is, on purpose: every save on a shipment re-reads it through `openPo`, which
+blanks the screen to "Loading…" for a moment (the scroll position is lost). Not wrong, only
+rough; changing it is a refactor of the re-read.
+- (Review, 2026-12-28 EST) A non-draft shipment with NO box of the supplier's says "No boxes
+  are listed on this shipment." (it fell through to "All labels shipped"); the "?" key is
+  `no_boxes`. The "Delete order" question no longer says "This can't be undone".

@@ -14,6 +14,8 @@ import { estToday, estCivilFromYmd, PH_DATE } from '../lib/format.js';
 import { sizeLabel } from '../lib/codes.js';
 import { downloadCSV } from '../lib/csv.js';
 import { sizeSummary, sortCostRows, costLookupCsv, SOURCE_LABEL, bareCode } from '../lib/costLookup.js';
+import { PageGuide } from './PageGuide.jsx';
+import { COST_LOOKUP_HELP, costLookupHelpKey, costLookupTour } from '../lib/help/costs.js';
 
 const usd = (v) => (v == null || !Number.isFinite(Number(v)) ? '' : `$${Number(v).toFixed(2)}`);
 const day = (ymd) => {
@@ -37,13 +39,14 @@ export function CostLookup({ onSignOut }) {
   const [error, setError] = useState('');
   const [sort, setSort] = useState({ key: 'bought_on', dir: 'desc' });
   const [openNote, setOpenNote] = useState(null);   // row index whose breakdown is shown
+  const [failedTerm, setFailedTerm] = useState(null);   // the term whose read failed (null = none)
 
   // Only the LATEST request may land: a search typed while the opening "newest lines"
   // list is still loading must not be overwritten when that slower answer arrives.
   const seq = useRef(0);
   async function load(term) {
     const n = ++seq.current;
-    setError(''); setRows(null);
+    setError(''); setRows(null); setFailedTerm(null);
     try {
       const r = await api.costLookup(term);
       if (n !== seq.current) return;
@@ -51,7 +54,9 @@ export function CostLookup({ onSignOut }) {
     } catch (err) {
       if (n !== seq.current) return;
       if (err.unauthorized) return onSignOut();
-      setError(err.message); setRows([]);
+      // The list stays "not loaded": an empty list here used to say "No purchases on file
+      // yet." under the red message, which was not true (page-guide QA, 2026-12-28).
+      setError(err.message); setRows([]); setFailedTerm(term);
     }
   }
   // Arrive with ?lq= (a refresh, a shared link) → run it; else the newest purchases.
@@ -136,10 +141,12 @@ export function CostLookup({ onSignOut }) {
         </button>
       </div>
 
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="cl-error">{error}</div>}
 
-      {rows == null ? <p className="muted">Loading…</p> : !shown.length ? (
-        <p className="muted">
+      {rows == null ? <p className="muted" data-testid="cl-loading">Loading…</p> : failedTerm != null ? (
+        <p className="muted" data-testid="cl-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={() => load(failedTerm)}>↻ Try again</button></p>
+      ) : !shown.length ? (
+        <p className="muted" data-testid="cl-empty">
           {all.length ? `No ${src === 'po' ? 'supplier PO' : src === 'pairs' ? 'costed-pair' : 'online order'} lines${searched ? ` for “${searched}”` : ''} — try All.`
             : searched ? `Nothing bought matching “${searched}”.` : 'No purchases on file yet.'}
         </p>
@@ -234,6 +241,8 @@ export function CostLookup({ onSignOut }) {
           </div>
         </>
       )}
+      <PageGuide name="Costs · Cost lookup" help={COST_LOOKUP_HELP} tour={costLookupTour}
+        helpKey={costLookupHelpKey({ loaded: rows != null, failed: failedTerm != null, all: all.length, shown: shown.length, searched: !!searched, cut: truncated && !!searched })} />
     </div>
   );
 }

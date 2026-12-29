@@ -24,13 +24,15 @@ function Thumb({ src }) {
   return src ? <img className="ebl-thumb" src={src} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="ebl-thumb ebl-thumb-empty" aria-hidden="true" />;
 }
 
-export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect }) {
+export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect, onGuide }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState(null);
   const [busy, setBusy] = useState('');
   const [ask, setAsk] = useState(null);   // { action, c }
+  const [notice, setNotice] = useState('');
+  const [formErr, setFormErr] = useState(false);   // the open form shows a refusal (for the "?" guide)
 
   async function load() {
     setErr('');
@@ -51,7 +53,7 @@ export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect }) {
 
   async function act() {
     const { action, c } = ask;
-    setAsk(null); setBusy(c.promotionId); setErr('');
+    setAsk(null); setBusy(c.promotionId); setErr(''); setNotice('');
     try { await api.ebayCouponAction(action, c); await load(); }
     catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.data?.needsReconnect ? `${e.message} — eBay needs re-approving (Connect eBay again).` : e.message); }
     finally { setBusy(''); }
@@ -61,12 +63,19 @@ export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect }) {
   const coupons = data?.coupons || [];
   const live = coupons.filter((c) => LIVE.has(c.promotionStatus));
   const ended = coupons.filter((c) => !LIVE.has(c.promotionStatus));
+  // eBay did not hand the coupons over, and it is not a missing permission: say so (the card used to be blank).
+  const unread = !!data && data.coupons == null && !needsReconnect;
+  // What the "?" guide of the eBay page needs to know about this tab (docs/context/page-guide.md).
+  const guideFacts = JSON.stringify({ tab: 'coupons', loaded: !!data, error: !!err, form: creating, formError: creating && formErr, needsReconnect: !!needsReconnect, unread,
+    open: live.some((c) => c.promotionId === openId), live: live.length, dialog: !!ask });
+  useEffect(() => { onGuide?.(JSON.parse(guideFacts)); }, [guideFacts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
-      {err && <div className="error mt">{err}</div>}
+      {err && <div className="error mt" data-testid="ebc-error">{err}</div>}
+      {notice && <div className="notice mt" data-testid="ebc-notice">{notice}</div>}
       {needsReconnect && (
-        <div className="card">
+        <div className="card" data-testid="ebc-permission">
           <p className="sm"><b>Coupons need one more eBay permission.</b> The account was approved before coupons existed, so eBay won’t let us read or make them yet.
             {' '}{isAdmin ? <button type="button" className="btn sm primary" onClick={onConnect}>Connect eBay again</button> : 'An admin presses Connect eBay again (on this page) and approves.'}</p>
           {data?.error && <p className="muted xs">eBay said: {data.error}</p>}
@@ -74,26 +83,31 @@ export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect }) {
       )}
 
       {creating
-        ? <CouponForm listings={listings} couponsOf={couponsOf} onCancel={() => setCreating(false)} onSignOut={onSignOut}
-            onCreated={async () => { setCreating(false); await load(); }} />
+        ? <CouponForm listings={listings} couponsOf={couponsOf} onCancel={() => { setCreating(false); setFormErr(false); }} onSignOut={onSignOut} onError={setFormErr}
+            onCreated={async (code) => { setCreating(false); setFormErr(false); await load(); setNotice(`Coupon ${code} was made on eBay. If it is not in the list yet, press ↻ Refresh.`); }} />
         : (
-          <div className="card">
-            <div className="ebl-endbar">
+          <div className="card" data-guide="ebc-list">
+            <div className="ebl-endbar" data-guide="ebc-bar">
               <h3 className="er-step-title">Coupons on eBay</h3>
               <span className="ebr-sel-actions">
                 <button type="button" className="btn ghost sm" onClick={load}>↻ Refresh</button>
-                <button type="button" className="btn primary" disabled={!data || needsReconnect} onClick={() => setCreating(true)}>＋ New coupon</button>
+                <button type="button" className="btn primary" disabled={!data || needsReconnect} onClick={() => { setNotice(''); setCreating(true); }}>＋ New coupon</button>
               </span>
             </div>
             <p className="muted sm">A coupon is a code a buyer types at checkout for <b>$ off each item</b> on the listings you pick. Set how many times one buyer can use it (1 = once per buyer).</p>
-            {!data ? <p className="muted">Loading coupons from eBay…</p> : data.coupons == null ? null : !live.length ? <p className="muted">No running or scheduled coupons.</p> : (
+            {!data ? (err
+              // A first read that failed used to leave "Loading coupons from eBay…" for ever.
+              ? <p className="error" data-testid="ebc-load-failed">The coupons were not loaded. Press “↻ Refresh” to read them again.</p>
+              : <p className="muted" data-testid="ebc-loading">Loading coupons from eBay…</p>)
+              : unread ? <p className="error" data-testid="ebc-unread">The coupons could not be read from eBay{data.error ? `: ${data.error}` : ''}. Press “↻ Refresh” to read them again.</p>
+              : data.coupons == null ? null : !live.length ? <p className="muted" data-testid="ebc-none">No running or scheduled coupons.</p> : (
               <div className="ebl-orphans">
                 {live.map((c) => <CouponCard key={c.promotionId} c={c} byId={byId} open={openId === c.promotionId} busy={busy === c.promotionId}
                   onToggle={() => setOpenId((o) => (o === c.promotionId ? null : c.promotionId))} onAsk={(action) => setAsk({ action, c })} />)}
               </div>
             )}
             {ended.length > 0 && (
-              <details className="mt">
+              <details className="mt" data-guide="ebc-ended">
                 <summary className="muted sm">Ended ({fmt(ended.length)})</summary>
                 <div className="ebl-orphans">
                   {ended.map((c) => <CouponCard key={c.promotionId} c={c} byId={byId} open={false} onToggle={() => {}} onAsk={() => {}} />)}
@@ -104,7 +118,7 @@ export function EbayCoupons({ listings, isAdmin, onSignOut, onConnect }) {
         )}
 
       {data?.log?.length > 0 && (
-        <div className="card">
+        <div className="card" data-guide="ebc-log">
           <details>
             <summary className="muted sm">What was done from here ({fmt(data.log.length)})</summary>
             <div className="ebl-orphans">
@@ -186,7 +200,7 @@ function CouponCard({ c, byId, open, busy, onToggle, onAsk }) {
   );
 }
 
-function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut }) {
+function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut, onError }) {
   const today = estToday();
   const [f, setF] = useState(() => ({
     name: '', description: '', code: randomCode(), amount: 10, perUser: 1, visibility: 'private',
@@ -198,6 +212,9 @@ function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut }) {
   const [shown, setShown] = useState(80);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  useEffect(() => { onError?.(!!err); }, [err]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Cancel asks first once listings are picked: the form and its ticks are not kept anywhere.
+  const cancel = () => { if (pick.size > 0 && !window.confirm(`Close this form? The ${pick.size} picked listing${pick.size === 1 ? '' : 's'} and what you typed are not kept. No coupon is made.`)) return; onCancel(); };
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const descDefault = `$${f.amount} off select sneakers`;
 
@@ -222,17 +239,19 @@ function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut }) {
     try {
       await api.ebayCouponCreate({ ...f, name: f.name.trim() || `${f.code} $${f.amount} off`, description: f.description.trim() || descDefault,
         code: f.code.trim().toUpperCase(), amount: Number(f.amount), perUser: Number(f.perUser), listingIds: [...pick] });
-      onCreated();
+      onCreated(f.code.trim().toUpperCase());
     } catch (e) {
       if (e.unauthorized) return onSignOut();
-      setErr(e.message);
+      // A 400 is our own check: nothing was sent to eBay. Anything else (eBay's answer lost, a
+      // failure after eBay took it) cannot say the coupon was NOT made.
+      setErr(e.status === 400 ? e.message : `${e.message} The coupon may still have been made on eBay: before you try again, press “Cancel”, then “↻ Refresh”, and look for this code in the list.`);
     } finally { setBusy(false); }
   }
 
   return (
-    <div className="card">
+    <div className="card" data-guide="ebc-new">
       <h3 className="er-step-title">New coupon</h3>
-      <div className="ebc-form">
+      <div className="ebc-form" data-guide="ebc-fields">
         <label className="ebc-field"><span>Coupon code (buyers type this)</span>
           <span className="ebc-code-row">
             <input className="input ebl-sku" value={f.code} maxLength={15} onChange={(e) => setF((x) => ({ ...x, code: e.target.value.toUpperCase().replace(/\s/g, '') }))} aria-label="Coupon code" />
@@ -266,7 +285,7 @@ function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut }) {
         <label className="ebc-field"><span>Tag line (buyers see it)</span><input className="input" value={f.description} maxLength={50} placeholder={descDefault} onChange={set('description')} /></label>
       </div>
 
-      <h4 className="mt">Listings in this coupon <span className="muted sm">· {fmt(pick.size)} picked{tooMany ? ` — at most ${MAX_LISTINGS}` : ''}</span></h4>
+      <h4 className="mt" data-guide="ebc-picker">Listings in this coupon <span className="muted sm">· {fmt(pick.size)} picked{tooMany ? ` — at most ${MAX_LISTINGS}` : ''}</span></h4>
       <div className="ebl-filters">
         <input type="search" className="input" value={q} onChange={(e) => { setQ(e.target.value); setShown(80); }} placeholder="Search title, style code, Custom label, item #…" aria-label="Search listings to add" />
         <div className="seg sm">
@@ -299,10 +318,10 @@ function CouponForm({ listings, couponsOf, onCancel, onCreated, onSignOut }) {
         {!filtered.length && <p className="muted">Nothing matches.</p>}
       </div>
 
-      {err && <div className="error mt">{err}</div>}
+      {err && <div className="error mt" data-testid="ebc-form-error">{err}</div>}
       {noPhoto && <div className="error xs mt">None of the picked listings has a photo — eBay needs one for the coupon.</div>}
       <div className="er-actions ebc-submit">
-        <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className="btn ghost" onClick={cancel} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !!codeErr || !pick.size || tooMany || noPhoto || !f.startYmd || !f.endYmd || f.endYmd < f.startYmd} onClick={create}>
           {busy ? 'Creating on eBay…' : `Create coupon · $${f.amount} off · ${fmt(pick.size)} listing${pick.size === 1 ? '' : 's'}`}</button>
       </div>

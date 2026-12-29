@@ -22,7 +22,7 @@ export const poEditable = (po) => !!po && !FROZEN.includes(po.status);
 
 /* The order's own details. Collapsed behind a button: the overview is read first and
    edited rarely, and an always-open form of six fields buries the labels under it. */
-export function PoDetailsEdit({ po, boxes = [], lineCount = 0, onChanged, onSignOut }) {
+export function PoDetailsEdit({ po, boxes = [], lineCount = 0, onChanged, onSignOut, onOpenChange }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -30,6 +30,8 @@ export function PoDetailsEdit({ po, boxes = [], lineCount = 0, onChanged, onSign
   const [form, setForm] = useState(null);
 
   const labelCount = boxes.filter((b) => b.kind !== 'replacement').length;
+  // The page's "?" guide explains the open form (docs/context/page-guide.md).
+  useEffect(() => { onOpenChange?.(open); return () => onOpenChange?.(false); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -78,7 +80,7 @@ export function PoDetailsEdit({ po, boxes = [], lineCount = 0, onChanged, onSign
     );
   }
   return (
-    <div className="po-edit-form">
+    <div className="po-edit-form" data-guide="po-details-form">
       {error && <div className="po-err">{error}</div>}
       <div className="batch-form">
         <label>Supplier account
@@ -145,7 +147,7 @@ export function PoDetailsEdit({ po, boxes = [], lineCount = 0, onChanged, onSign
    never replaced, and its labels keep printing (attachPoLabels: the newest file that
    carries a label wins; a label it doesn't carry keeps its old file). Saving is therefore
    the default; unticking it only skips storing the PDFs. */
-export function PoAddLabels({ po, boxes = [], onChanged, onSignOut }) {
+export function PoAddLabels({ po, boxes = [], onChanged, onSignOut, onOpenChange }) {
   const [rows, setRows] = useState(null);   // null = closed
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -153,6 +155,8 @@ export function PoAddLabels({ po, boxes = [], onChanged, onSignOut }) {
   const [pdfStatus, setPdfStatus] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [storeSheet, setStoreSheet] = useState(true);
+  const isOpen = rows != null;
+  useEffect(() => { onOpenChange?.(isOpen); return () => onOpenChange?.(false); }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!poEditable(po)) return null;
 
   const key = (t) => String(t || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -254,7 +258,7 @@ export function PoAddLabels({ po, boxes = [], onChanged, onSignOut }) {
     );
   }
   return (
-    <div className="po-edit-form">
+    <div className="po-edit-form" data-guide="po-add-labels-form">
       {error && <div className="po-err">{error}</div>}
       <label
         className={`po-dropzone${dragOver ? ' drag' : ''}`}

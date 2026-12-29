@@ -13,6 +13,8 @@ import { PH_DATETIME, estToday } from '../lib/format.js';
 import { STATE_LABEL, WINDOW_CHOICES, restockPaste, buyListNote, styleKey, sizeKey, codesOf, fastSellerSheets } from '../lib/restock.js';
 import { buildXlsxBook, XLSX_MIME } from '../lib/xlsx.js';
 import { RestockGalleryBody } from './RestockGallery.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { RESTOCK_HELP, restockHelpKey, restockTour, RESTOCK_SETTINGS_HELP, restockSettingsHelpKey, restockSettingsTour } from '../lib/help/restock.js';
 
 const FILTERS = [['', 'All'], ['sold_out', 'Sold out'], ['low', 'Running low'], ['sizes_out', 'Sizes sold out']];
 const when = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : `${PH_DATETIME.format(d)} EST`; };
@@ -30,7 +32,11 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
   const [typed, setTyped] = useState(q);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNoteText] = useState('');
+  // What the line under the search box is about ('' | 'looking' | 'found' | 'not_found' | 'lookup_error' | 'guide'): the "?" guide reads it.
+  const [noteKind, setNoteKind] = useState('');
+  const setNote = (text, kind = '') => { setNoteText(text); setNoteKind(text ? kind : ''); };
+  const [guideShut, setGuideShut] = useState(0);
   const [scanSize, setScanSize] = useState('');
   const [starting, setStarting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -64,7 +70,7 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
     const stale = () => mine !== submitted.current;
     setNote(''); setScanSize('');
     if (!isBarcode(t)) { setQ(t); return; }
-    setNote('Looking that up…');
+    setNote('Looking that up…', 'looking');
     try {
       // Digits only can be a STYLE CODE typed without its hyphen (315122111 = 315122-111) as
       // well as a barcode: if a shoe on the list answers to it, it was a style code.
@@ -83,8 +89,17 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
       const sku = codes.join('/');
       const size = r.product.scannedSize || '';
       setTyped(sku); setQ(sku); setScanSize(String(size)); setOpen(sku);
-      setNote(size ? `Barcode ${t} is ${sku}, size ${size}.` : `Barcode ${t} is ${sku}.`);
-    } catch (x) { if (x.unauthorized) return onSignOut(); if (!stale()) scanFailed(t, x.message); }
+      setNote(size ? `Barcode ${t} is ${sku}, size ${size}.` : `Barcode ${t} is ${sku}.`, 'found');
+    } catch (x) {
+      if (x.unauthorized) return onSignOut();
+      if (stale()) return;
+      // Only "no shoe for that barcode" (404) or "not a barcode" (400) is a barcode we could not
+      // identify. A lookup that did not RUN (the server, the network, too many in a minute)
+      // says nothing about the barcode, and must not be recorded as one that was not found.
+      if (x.status === 404 || x.status === 400) return scanFailed(t, x.message);
+      setOpen(''); setScanSize('');
+      setNote(`${t} could not be looked up: ${String(x.message || 'the server did not answer').replace(/[.\s]+$/, '')}. Scan it again, or type the style code printed on the box label and press Search.`, 'lookup_error');
+    }
   }
   // A barcode we could not turn into a shoe: say what to do next, and leave a row
   // (scan_failures, docs/context/scan-failures.md). Fire-and-forget — the record must never
@@ -93,7 +108,7 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
     // The shoe from the scan BEFORE must not stay open under a message about this one: its
     // list to buy would read as the answer for the box now in hand.
     setOpen(''); setScanSize('');
-    setNote(`${code} is not a style code on this list, and not a barcode we could identify. Type the style code printed on the box label (for example KJ7895) and press Search.`);
+    setNote(`${code} is not a style code on this list, and not a barcode we could identify. Type the style code printed on the box label (for example KJ7895) and press Search.`, 'not_found');
     api.scanFailure({ code, reason: 'not_found', detail: String(detail || '').slice(0, 200), screen: 'restock' });
   }
   const clear = () => { submitted.current += 1; setTyped(''); setQ(''); setNote(''); setScanSize(''); };
@@ -152,7 +167,7 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
             <div className="card rs-head">
               <div className="rs-head-row">
                 <p className="muted sm rs-rule">
-                  {!s ? 'Loading…' : fast
+                  {!s ? (data || error ? '' : 'Loading…') : fast
                     ? <>Every shoe that sold <b>{s.minSold} or more pairs in the last {s.windowDays} days</b> (every channel), the most sold first, whether it is low or not. Stock is what Shopify holds now.</>
                     : <>A shoe is here when it sold <b>{s.minSold} or more pairs in the last {s.windowDays} days</b> (every channel) and is sold out, has under <b>{s.lowDays} days</b> of stock left, or has a size at zero. Stock is what Shopify holds now.</>}
                 </p>
@@ -170,7 +185,7 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
                 <button type="submit" className="btn primary">Search</button>
                 {q && <button type="button" className="btn" onClick={clear}>Clear</button>}
               </form>
-              {note && <p className="muted sm rs-note">{note}</p>}
+              {note && <p className="muted sm rs-note" data-testid="rs-note">{note}</p>}
               {!q && !fast && (
                 <div className="rs-filters">
                   <div className="seg" role="group" aria-label="Show">
@@ -188,15 +203,16 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
               )}
             </div>
 
-            {error && <p className="error">{error}</p>}
-            {!data && !error && <p className="muted">Loading…</p>}
+            {error && <p className="error" data-testid="rs-error">{error}</p>}
+            {!data && error && <p className="muted" data-testid="rs-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>}
+            {!data && !error && <p className="muted" data-testid="rs-loading">Loading…</p>}
             {data && !data.rows.length && (
-              <div className="card muted">
-                {fast && q ? `No fast seller matches “${q}”. A shoe that sold fewer than ${s?.minSold} pairs in the last ${s?.windowDays} days is not on this tab — search it on the Restock list tab.`
-                  : q ? `No shoe matching “${q}” is listed on Shopify or sold in the last ${s?.windowDays} days. Check the style code on the box label and search again.`
-                    : !c.at ? 'The list has not been worked out yet. Press Refresh.'
+              <div className="card muted" data-testid="rs-empty">
+                {!c.at ? 'The list has not been worked out yet. Press Refresh.'
+                  : fast && q ? `No fast seller matches “${q}”. A shoe that sold fewer than ${s?.minSold} pairs in the last ${s?.windowDays} days is not on this tab — search it on the Restock list tab.`
+                    : q ? `No shoe matching “${q}” is listed on Shopify or sold in the last ${s?.windowDays} days. Check the style code on the box label and search again.`
                       : fast ? `No shoe sold ${s?.minSold} or more pairs in the last ${s?.windowDays} days.`
-                        : 'Nothing to restock: no good seller is low or sold out.'}
+                        : emptyListText(state, covered === '1', c)}
               </div>
             )}
             {data && data.rows.length > 0 && (
@@ -204,14 +220,14 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
                 <p className="muted sm rs-count">{fast
                   ? (q ? `${data.rows.length} fast seller${data.rows.length === 1 ? '' : 's'} matching “${q}”` : `${data.more ? `The top ${data.rows.length} of ${c.fast}` : data.rows.length} fast seller${c.fast === 1 ? '' : 's'}, the most sold first. Download Excel has all of them.`)
                   : q ? `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'} matching “${q}” — every shoe listed or sold, good seller or not` : `${data.rows.length} shoe${data.rows.length === 1 ? '' : 's'}`}</p>
-                <div className="rs-list">
+                <div className="rs-list" data-testid="rs-list">
                   {data.rows.map((r, i) => (
                     <Shoe key={r.style} r={r} rank={fast && !q ? i + 1 : 0} windowDays={s.windowDays} isOpen={isOpen(r)} scanSize={isOpen(r) ? scanSize : ''}
                       onToggle={() => setOpen(isOpen(r) ? '' : r.style)} buyingPath={buyingPath} />
                   ))}
                 </div>
                 {data.more && (
-                  <div className="rs-more">
+                  <div className="rs-more" data-testid="rs-more">
                     <span className="muted sm">Showing the first {data.rows.length}. There are more.</span>
                     <button type="button" className="btn" onClick={() => setLimit(limit + PAGE)}>Show {PAGE} more</button>
                   </div>
@@ -220,8 +236,30 @@ export function Restock({ onHome, onSignOut, buyingPath }) {
             )}
           </>
         )}
+      {/* The "?" guide (docs/context/page-guide.md). The Gallery tab and Settings mount their own. */}
+      {!onGallery && !onSettings && (() => {
+        const openRow = (data?.rows || []).find(isOpen);
+        return (
+          <PageGuide name={fast ? 'Fast sellers' : 'Restock'} help={RESTOCK_HELP} tour={restockTour} closeSignal={guideShut}
+            helpKey={restockHelpKey({ loaded: !!data, error: !!error, fast, q: !!q, rows: data?.rows.length || 0, worked: !!c.at, running,
+              runError: run?.state === 'error', note: noteKind, state, covered: covered === '1', coveredCount: c.covered || 0, coveredShown: (data?.rows || []).some((r) => r.covered),
+              open: !!openRow, openList: !!openRow && !!restockPaste(openRow) })}
+            onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setNote('The guide was open, so that search or scan was not taken. Search or scan it again.', 'guide'); } }} />
+        );
+      })()}
     </div>
   );
+}
+
+// Why the Restock list is empty with no search: a group with nothing in it, every job already
+// covered (and the box that shows them not ticked), or truly nothing to restock.
+export function emptyListText(state, showCovered, c = {}) {
+  const hidden = !showCovered && c.covered > 0;
+  const group = FILTERS.find(([k]) => k === state && k);
+  // The covered count is of the WHOLE list, not of this group: it is not quoted here.
+  if (group) return `No shoe is in the “${group[1]}” group right now. Press “All” to see the whole list.`;
+  if (hidden) return `Nothing to restock now: the ${c.covered} good seller${c.covered === 1 ? '' : 's'} that ${c.covered === 1 ? 'is' : 'are'} low or sold out ${c.covered === 1 ? 'is' : 'are'} already covered by pairs here, on pre-sell or on the way. Tick the box above to see ${c.covered === 1 ? 'it' : 'them'}.`;
+  return 'Nothing to restock: no good seller is low or sold out.';
 }
 
 // Why there is no list to copy (lib buyListNote): three different answers.
@@ -298,7 +336,7 @@ function Shoe({ r, rank, windowDays, isOpen, onToggle, scanSize, buyingPath }) {
           </div>
           <p className="muted sm">“Buy” is what another {windowDays} days of the same sales would need, less what is in stock, here unlisted, on pre-sell or on the way. It is a starting number, not an order.</p>
           {paste ? (
-            <div className="rs-actions">
+            <div className="rs-actions" data-guide="rs-buy">
               <button type="button" className="btn primary" onClick={copy}>Copy the list ({pairs(r.suggest)})</button>
               {buyingPath && <a className="btn" href={buyingPath}>Open Buying Requests</a>}
               {copied && <span className="muted sm" role="status">{copied}</span>}
@@ -317,10 +355,12 @@ function RestockSettings({ onSignOut, onSaved }) {
   const [chat, setChat] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const read = () => {
+    setMsg('');
     api.restockSettings().then((r) => { setS(r); setF({ minSold: String(r.settings.minSold), lowDays: String(r.settings.lowDays), windowDays: String(r.settings.windowDays) }); setChat(r.chatId || ''); })
       .catch((x) => { if (x.unauthorized) return onSignOut(); setMsg(`⚠ ${x.message}`); });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  };
+  useEffect(read, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function go(body, ok) {
     setBusy(true); setMsg('');
     try {
@@ -330,14 +370,21 @@ function RestockSettings({ onSignOut, onSaved }) {
       setMsg(typeof ok === 'function' ? ok(r) : ok); onSaved();
     } catch (x) { if (x.unauthorized) return onSignOut(); setMsg(`⚠ ${x.message}`); } finally { setBusy(false); }
   }
-  if (!s) return <div className="card muted">{msg || 'Loading…'}</div>;
+  const guide = (st) => <PageGuide name="Restock settings" help={RESTOCK_SETTINGS_HELP} tour={restockSettingsTour} helpKey={restockSettingsHelpKey(st)} />;
+  if (!s) return (
+    <>
+      <div className="card muted" data-testid="rs-set-wait">{msg ? <>{msg} The settings were not loaded. <button type="button" className="btn sm" onClick={read}>↻ Try again</button></> : 'Loading…'}</div>
+      {guide({ loaded: false, error: !!msg })}
+    </>
+  );
   const same = String(s.settings.minSold) === f.minSold.trim() && String(s.settings.lowDays) === f.lowDays.trim() && String(s.settings.windowDays) === f.windowDays;
   const hasChat = !!s.chatId;
   return (
-    <div className="card">
+    <>
+    <div className="card" data-testid="rs-set">
       <h3 className="xl-h">What counts as a restock</h3>
       <p className="muted sm">Changing a number works the list out again straight away.</p>
-      <div className="rs-settings">
+      <div className="rs-settings" data-guide="rs-numbers">
         <label className="rs-field"><span>Sales window</span>
           <select className="input" value={f.windowDays} onChange={(e) => setF({ ...f, windowDays: e.target.value })} aria-label="Sales window in days">
             {WINDOW_CHOICES.map((d) => <option key={d} value={d}>Last {d} days</option>)}
@@ -354,14 +401,14 @@ function RestockSettings({ onSignOut, onSaved }) {
 
       <h3 className="xl-h xl-h-next">Telegram group for restock alerts</h3>
       <p className="muted sm">A fast seller posts here the moment it sells out or drops under the running-low line (stock is checked every 30 minutes). A shoe already covered by pairs here or on the way is left out. Every night at 11:00 PM EST the stock is checked again and the Fast sellers Excel report posts, with the shoes alerted that day and what was restocked since the report before.</p>
-      <ol className="muted sm xl-steps">
+      <ol className="muted sm xl-steps" data-guide="rs-tg-steps">
         <li>Make the Telegram group and add the Stickballman12 bot to it. Make the bot an <b>admin</b> with “Pin messages”, so it can pin its intro message.</li>
         <li>Paste the group’s chat id below. It is a number that starts with <b>-100</b>, e.g. -1001234567890.</li>
         <li>Save. The bot posts a message saying what the group is for, and pins it. Changed the numbers above later? Press “Send and pin the intro again”.</li>
         <li>Press Send a test — the message should appear in the group.</li>
       </ol>
-      {!s.chatId && <p className="warn-text sm">No group is saved, so nothing is being posted.</p>}
-      <div className="xl-search">
+      {!s.chatId && <p className="warn-text sm" data-testid="rs-no-chat">No group is saved, so nothing is being posted.</p>}
+      <div className="xl-search" data-guide="rs-tg">
         <input className="input" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="-1001234567890" aria-label="Telegram chat id" />
         <button type="button" className="btn primary" disabled={busy || chat.trim() === (s.chatId || '')} onClick={() => go({ chatId: chat.trim() }, (r) => (!chat.trim() ? 'Chat removed — nothing will be posted.' : !r.intro ? 'Saved.' : r.intro.note ? `Saved. ${r.intro.note}` : 'Saved. The intro message was sent to the group and pinned.'))}>Save</button>
         <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ test: true }, 'Test sent — check the group.')}>Send a test</button>
@@ -369,7 +416,9 @@ function RestockSettings({ onSignOut, onSaved }) {
         <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ sendReport: true }, (r) => `Sent the Excel report (${r.shoes} fast seller${r.shoes === 1 ? '' : 's'}) — check the group.`)}>Send the Excel report now</button>
         <button type="button" className="btn" disabled={busy || !hasChat} onClick={() => go({ intro: true }, (r) => r.note || 'The intro message was sent to the group and pinned.')}>Send and pin the intro again</button>
       </div>
-      {msg && <p className="muted sm" role="status">{msg}</p>}
+      {msg && <p className="muted sm" role="status" data-testid="rs-set-msg">{msg}</p>}
     </div>
+    {guide({ loaded: true, error: msg.startsWith('⚠'), unsaved: !same, noChat: !hasChat })}
+    </>
   );
 }

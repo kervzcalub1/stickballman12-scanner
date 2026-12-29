@@ -8,6 +8,8 @@
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22): what is true, what to
 // press, and what happens to the pair and to its 1ID sticker. tone: 'ok' | 'warn' | 'stop'.
 
+import { pickHelp, tourFor } from './readers.js';
+
 export const NO_BOX_HUB_HELP = {
   ready: { tone: 'ok', title: 'Pick the job for a pair that came without a box.',
     why: 'There are two jobs. Which one fits depends on what was answered at inbound.',
@@ -56,6 +58,19 @@ export const NO_BOX_HELP = {
     tip: 'There is no undo for “Box found → With Box”. Press it only when the pair is in a box.' },
 };
 
+// ---- one object per reader (2026-12-29) -----------------------------------------------------
+// "Every situation" lists every key of the object the guide is given, so the page passes
+// `noBoxHelpFor(canEdit)` and `noBoxTourFor(canEdit)`. The PH team only looks at this queue: it
+// has the dates and nothing to press on a pair, so it gets no text about the buttons of a pair.
+const VIEW_KEYS = ['error', 'load_error', 'loading', 'empty_dates', 'empty', 'view_only'];
+const EDIT_KEYS = ['error', 'load_error', 'loading', 'empty_dates', 'empty', 'hidden', 'ready'];
+const HELP_VIEW = pickHelp(NO_BOX_HELP, VIEW_KEYS);
+const HELP_EDIT = pickHelp(NO_BOX_HELP, EDIT_KEYS);
+/** The texts ONE reader can open: `canEdit` = the warehouse and admins, else the PH team. */
+export const noBoxHelpFor = (canEdit) => (canEdit ? HELP_EDIT : HELP_VIEW);
+/** The text used when the key is not one of this reader's (it never should be). */
+export const noBoxFallback = (canEdit) => (canEdit ? 'ready' : 'view_only');
+
 /**
  * Which text fits the screen. Order: a red message from something the person pressed, then a
  * queue that cannot be read, then the exact reason the list is empty, then view-only, then
@@ -90,3 +105,8 @@ export function noBoxTour(key) {
   const first = FIRST[k] || [];
   return [...first, ...ORDER.filter((p) => !first.includes(p))].map((p) => P[p]);
 }
+
+// The PH team's tour has no step about the buttons it does not have.
+const TOUR_VIEW = tourFor(noBoxTour, new Map([[P.printAll, null], [P.actions, null]]));
+/** The walkthrough ONE reader gets (see `noBoxHelpFor`). */
+export const noBoxTourFor = (canEdit) => (canEdit ? noBoxTour : TOUR_VIEW);

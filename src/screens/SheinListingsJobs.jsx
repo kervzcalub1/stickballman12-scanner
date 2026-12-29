@@ -2,7 +2,7 @@
 // runs on the server — closing the tab never stops it; a server restart leaves it
 // "interrupted" with Resume, which carries on from the first unfinished product. `?job=<id>`
 // opens one job's items; its CSV has every item.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ProgressBar } from '../components/common.jsx';
 import { api } from '../api.js';
 import { useLive } from '../hooks.js';
@@ -40,7 +40,7 @@ function result(j) {
 }
 const JobChip = ({ status }) => <span className={`ebo-chip ${JOB_CHIP[status] || ''}`.trim()}>{JOB_WORD[status] || status}</span>;
 
-function JobDetail({ id, onBack, onSignOut, canWrite, isAdmin, setJob }) {
+function JobDetail({ id, onBack, onSignOut, canWrite, isAdmin, setJob, onGuide }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,20 +61,22 @@ function JobDetail({ id, onBack, onSignOut, canWrite, isAdmin, setJob }) {
     finally { setBusy(false); }
   }
   const j = d?.job;
+  const facts = { detail: true, tabLoaded: !!d, tabError: !!err && !d, send: ['preview', 'run'].includes(j?.kind) };
+  useEffect(() => { onGuide?.('jobs', facts); }, [JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
   // A preview / a send: the same view as the sheet (review, Confirm, per-product status, Retry).
   if (['preview', 'run'].includes(j?.kind)) {
     return (
       <>
-        <button type="button" className="btn ghost sm shl-back" onClick={onBack}>← All jobs</button>
+        <button type="button" className="btn ghost sm shl-back" data-guide="job-back" onClick={onBack}>← All jobs</button>
         <DryRunView key={id} inline jobId={id} canWrite={canWrite} isAdmin={isAdmin} onSwitch={(n) => setJob(String(n))} onSignOut={onSignOut} />
       </>
     );
   }
   return (
-    <div className="card">
+    <div className="card" data-guide="job-detail">
       <button type="button" className="btn ghost sm" onClick={onBack}>← All jobs</button>
-      {err && <p className="error sm mt">{err}</p>}
-      {!d && !err && <div className="shl-skel shl-skel-row mt" />}
+      {err && <p className="error sm mt" data-guide={d ? 'tab-error' : 'tab-failed'}>{d ? err : <>The job was not loaded: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></>}</p>}
+      {!d && !err && <div className="shl-skel shl-skel-row mt" data-guide="tab-loading" />}
       {j && (
         <>
           <h3 className="er-step-title mt">Job #{j.id} · {jobLabel(j)} <JobChip status={j.status} /></h3>
@@ -110,7 +112,7 @@ function JobDetail({ id, onBack, onSignOut, canWrite, isAdmin, setJob }) {
   );
 }
 
-export function SheinListingsJobs({ job, setJob, active, canWrite, isAdmin, connected, onAct, busy, onSignOut }) {
+export function SheinListingsJobs({ job, setJob, active, canWrite, isAdmin, connected, onAct, busy, onSignOut, onGuide }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   async function load() {
@@ -119,27 +121,30 @@ export function SheinListingsJobs({ job, setJob, active, canWrite, isAdmin, conn
   }
   useLive(['shein_listing_jobs'], load, { every: active ? 5_000 : 60_000 });
   const id = Number(job) || 0;
-  if (id) return <JobDetail id={id} onBack={() => setJob('')} onSignOut={onSignOut} canWrite={canWrite} isAdmin={isAdmin} setJob={setJob} />;
   const jobs = d?.jobs || [];
   const a = d?.active || active;
+  const facts = { detail: false, tabLoaded: !!d, tabError: !!err && !d, rows: jobs.length, running: !!a };
+  useEffect(() => { if (!id) onGuide?.('jobs', facts); }, [id, JSON.stringify(facts)]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (id) return <JobDetail id={id} onBack={() => setJob('')} onSignOut={onSignOut} canWrite={canWrite} isAdmin={isAdmin} setJob={setJob} onGuide={onGuide} />;
   return (
     <>
       {a && (
-        <div className="card shl-jobcard">
+        <div className="card shl-jobcard" data-guide="job-running">
           <h3 className="er-step-title">Running now: #{a.id} · {jobLabel(a)}</h3>
           <p className="muted sm">{plain(a.phase) || JOB_WORD[a.status] || a.status}{a.current ? ` · now ${a.current}` : ''} · started {when(a.started_at || a.created_at)}{a.started_by ? ` by ${a.started_by}` : ''}. It runs on the server — closing this tab doesn’t stop it.</p>
           <ProgressBar value={a.total ? a.done / a.total : 0} indeterminate={!a.total} label={a.total ? `${fmt(a.done)} of ${fmt(a.total)}` : 'Starting…'} />
           <div className="er-actions">
-            <button type="button" className="btn ghost sm" disabled={!!busy || a.stop_requested} onClick={() => onAct('stop', { jobId: a.id })}>{a.stop_requested ? 'Stopping after this product…' : 'Stop after this product'}</button>
+            <button type="button" className="btn ghost sm" disabled={!!busy || a.stop_requested || (a.kind === 'run' && !canWrite)} title={a.kind === 'run' && !canWrite ? `Stopping a send to SHEIN: ${NEEDS_PRIV}` : undefined}
+              onClick={() => onAct('stop', { jobId: a.id })}>{a.stop_requested ? 'Stopping after this product…' : 'Stop after this product'}</button>
             <button type="button" className="btn ghost sm" onClick={() => setJob(String(a.id))}>Open →</button>
           </div>
         </div>
       )}
-      <div className="card">
+      <div className="card" data-guide="jobs">
         <h3 className="er-step-title">Jobs</h3>
-        {err && <p className="error sm">{err}</p>}
-        {!d && !err && <><div className="shl-skel shl-skel-row" /><div className="shl-skel shl-skel-row" /></>}
-        {d && !jobs.length && <div className="empty-state">No jobs yet. “Refresh from SHEIN” starts the first one.</div>}
+        {err && <p className="error sm" data-guide={d ? 'tab-error' : 'tab-failed'}>{d ? err : <>The jobs were not loaded: {err} <button type="button" className="btn ghost sm" onClick={load}>Try again</button></>}</p>}
+        {!d && !err && <div data-guide="tab-loading" aria-busy="true"><div className="shl-skel shl-skel-row" /><div className="shl-skel shl-skel-row" /></div>}
+        {d && !jobs.length && <div className="empty-state" data-empty="">No jobs yet. “Refresh from SHEIN” starts the first one.</div>}
         {jobs.length > 0 && (
           <table className="shl-rtable">
             <thead><tr><th className="num">#</th><th>What</th><th>Started</th><th>By</th><th>Status</th><th>Result</th><th>Took</th><th /></tr></thead>

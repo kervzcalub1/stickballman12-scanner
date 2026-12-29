@@ -33,7 +33,7 @@ import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { NEW_STICKER_REASONS, scanLine, toCsv, closeCheck } from '../lib/recount.js';
-import { RECOUNT_HELP, recountHelpKey, refusalHelpKey, recountTour } from '../lib/recountHelp.js';
+import { RECOUNT_HELP, recountHelpFor, recountHelpKey, refusalHelpKey, recountTour } from '../lib/recountHelp.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
 
@@ -137,7 +137,8 @@ function Toast({ kind = 'ok', text, at, onClose, testid }) {
 // what to do there - Back / Next, "2 of 5". The steps come from src/lib/recountHelp.js
 // (`recountTour(helpKey)`); a step whose element is not on the screen is skipped. "Every
 // situation" opens the full list. The button is blue / amber / red with the situation.
-function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) {
+// `help` = the texts of THIS reader (`recountHelpFor(admin)`): "Every situation" lists every key of it.
+function HelpGuide({ help = RECOUNT_HELP, helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) {
   const [open, setOpenState] = useState(false);   // the tour
   const setOpen = (on) => { setOpenState(on); onOpenChange?.(on); };
   // The screen changed under the guide (a card was answered, expired, a live update, another
@@ -163,7 +164,7 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) 
   const [other, setOther] = useState('');
   const [n, setN] = useState(0);
   const [rect, setRect] = useState(null);
-  const h = RECOUNT_HELP[helpKey] || RECOUNT_HELP.ready;
+  const h = help[helpKey] || help.ready;
   const find = (sel) => { try { return [...document.querySelectorAll(sel)].find((el) => el.offsetParent !== null || el.getClientRects().length) || null; } catch { return null; } };
   // Only the steps whose part is on the screen now (worked out when the tour opens).
   const [steps, setSteps] = useState([]);
@@ -188,7 +189,7 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) 
   }, [open, n, step?.sel]); // eslint-disable-line react-hooks/exhaustive-deps
   // The card sits away from the lit part: at the top when that part is in the lower half.
   const atTop = !!rect && rect.y + rect.h / 2 > (typeof window !== 'undefined' ? window.innerHeight : 800) * 0.5;
-  const Block = ({ k }) => { const x = RECOUNT_HELP[k]; return (
+  const Block = ({ k }) => { const x = help[k]; return (
     <div className={`rcn-help-block rcn-help-block--${x.tone}`} data-help={k}>
       <div className="rcn-help-title">{x.title}</div>
       <div className="rcn-help-lab">Why</div><p>{x.why}</p>
@@ -229,9 +230,9 @@ function HelpGuide({ helpKey, closeSignal = 0, onOpenChange, onScanWhileOpen }) 
             <div className="rcn-help-head"><span>Every situation</span>
               <button type="button" className="rcn-toast-x" aria-label="Close" onClick={() => setOpen(false)}>✕</button></div>
             <ul className="rcn-help-list">
-              {Object.keys(RECOUNT_HELP).map((k) => (
+              {Object.keys(help).map((k) => (
                 <li key={k}>
-                  <button type="button" className="rcn-help-row" aria-expanded={other === k} onClick={() => setOther(other === k ? '' : k)}>{RECOUNT_HELP[k].title}<span aria-hidden="true">{other === k ? '−' : '+'}</span></button>
+                  <button type="button" className="rcn-help-row" aria-expanded={other === k} onClick={() => setOther(other === k ? '' : k)}>{help[k].title}<span aria-hidden="true">{other === k ? '−' : '+'}</span></button>
                   {other === k && <Block k={k} />}
                 </li>
               ))}
@@ -1203,7 +1204,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
       {/* Not before the page knows whether a count is open: a guide for the wrong state is worse than none. */}
       {data && (
-        <HelpGuide helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: flash?.help || '' })}
+        <HelpGuide help={recountHelpFor(admin)} helpKey={recountHelpKey({ tab: cur, open, site, stage, heldBox, noBoxNext, noBoxPair, asideOpen: (progress?.aside?.length || 0) > 0, last: flash?.help || '' })}
           closeSignal={tourClose} onScanWhileOpen={(ended) => scanWhileGuide(ended === true)}
           onOpenChange={(on) => { tourOpenRef.current = on; if (on) inputRef.current?.blur(); else setScanSeq((x) => x + 1); }} />
       )}

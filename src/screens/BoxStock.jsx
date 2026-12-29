@@ -9,13 +9,15 @@
 // the normal Receiving wizard (docs/context/purchase-orders.md); a box that has gone onto
 // a pair is `used` and drops out of here. Read-only — a box is SPENT from the No Box
 // queue, next to the pair that needs it, which is the only place you know it fits.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { useQueryParam } from '../lib/urlstate.js';
 import { useLive } from '../hooks.js';
 import { compareSizes } from '../lib/codes.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { BOX_STOCK_HELP, boxStockHelpKey, boxStockTour } from '../lib/help/boxStock.js';
 
 export function BoxStock({ onHome, onSignOut }) {
   const [rows, setRows] = useState(null);
@@ -25,16 +27,24 @@ export function BoxStock({ onHome, onSignOut }) {
   const [size, setSize] = useQueryParam('size');
   const [q, setQ] = useState('');
 
-  useEffect(() => {
-    setRows(null);
+  // Page-guide QA (2026-12-28 EST): a read that failed used to leave "Loading…" on the screen
+  // for ever, and the red message stayed after a later read worked. Only the LATEST read counts:
+  // every letter typed in SKU / Size asks again, and a slow answer to "1" must not land under "10.5".
+  const asked = useRef(0);
+  const load = () => {
+    const mine = ++asked.current;
+    setRows(null); setError('');
     api.boxStock({ sku, size })
-      .then((r) => setRows(r.rows || []))
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
-  }, [sku, size]); // eslint-disable-line react-hooks/exhaustive-deps
+      .then((r) => { if (mine === asked.current) setRows(r.rows || []); })
+      .catch((e) => { if (e.unauthorized) return onSignOut(); if (mine === asked.current) setError(e.message || 'Could not load the box stock.'); });
+  };
+  useEffect(load, [sku, size]); // eslint-disable-line react-hooks/exhaustive-deps
   // LIVE (docs/context/live-updates.md) — boxes received, shelved or put on a pair
   // elsewhere change the counts here without a refresh.
   useLive(['items', 'batches', 'locations'], async () => {
+    const mine = asked.current;
     const r = await api.boxStock({ sku, size });
+    if (mine !== asked.current) return;
     const next = r.rows || [];
     setRows((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
   }, { mount: false, paused: rows == null });
@@ -71,9 +81,9 @@ export function BoxStock({ onHome, onSignOut }) {
           purchase order marked <b>Empty boxes</b>. To put one on a pair, use <b>Use a box from stock</b>
           {' '}in the <b>No Box</b> queue — that's where we know it fits.
         </p>
-        {error && <div className="po-err">{error}</div>}
+        {error && <div className="po-err" data-testid="bs-error">{error}</div>}
 
-        <div className="po-ov-filters">
+        <div className="po-ov-filters" data-guide="bs-filters">
           <label className="po-ov-search"><span className="muted xs">Shoe</span>
             <input type="search" value={q} onChange={(e) => setQ(e.target.value)}
               placeholder="Name, SKU or carton size" aria-label="Filter by name, SKU or carton" /></label>
@@ -85,20 +95,23 @@ export function BoxStock({ onHome, onSignOut }) {
           {filtering && <button className="btn sm ghost" onClick={clear}>Clear</button>}
         </div>
 
-        {rows == null ? <p className="muted">Loading…</p>
+        {error && rows == null ? (
+          <p className="muted" data-testid="bs-load-failed">The list was not loaded. <button type="button" className="btn sm ghost" onClick={load}>↻ Try again</button></p>
+        )
+          : rows == null ? <p className="muted" data-testid="bs-loading">Loading…</p>
           : rows.length === 0 && !filtering ? (
-            <div className="card empty-state">
+            <div className="card empty-state" data-testid="bs-empty">
               No empty boxes in stock. They arrive on a purchase order raised as <b>Empty boxes</b> and are
               counted in through <b>Receive New</b> like any other shipment.
             </div>
           )
           : shown.length === 0 ? (
-            <div className="card empty-state">
+            <div className="card empty-state" data-testid="bs-none">
               Nothing matches that. <button className="btn sm ghost" onClick={clear}>Clear filters</button>
             </div>
           ) : (
             <>
-              <div className="muted sm po-ov-count">
+              <div className="muted sm po-ov-count" data-testid="bs-count">
                 <b>{total}</b> box{total === 1 ? '' : 'es'} on hand across {shown.length} line{shown.length === 1 ? '' : 's'}
               </div>
               {byShoe.map((g) => (
@@ -130,6 +143,9 @@ export function BoxStock({ onHome, onSignOut }) {
             </>
           )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Empty Box Stock" help={BOX_STOCK_HELP} tour={boxStockTour}
+        helpKey={boxStockHelpKey({ loaded: rows != null, error: !!error, rows: (rows || []).length, shown: shown.length, filtering })} />
     </div>
   );
 }

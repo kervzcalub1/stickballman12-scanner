@@ -288,7 +288,12 @@ export default function App() {
   if (view === 'presell-listings') return withAdvisor(<PresellListings onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'vin-stock') return withAdvisor(<VinStock onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'access') return withAdvisor(<CheckAccess user={user} onHome={() => go('home')} onSignOut={signOut} />);
-  if (view === 'settings') return withAdvisor(<Settings onHome={() => go('home')} onSignOut={signOut} />);
+  // Admins only, gated HERE as well as on the server (page-guide QA, 2026-12-28): any signed-in
+  // account may READ the settings, so a warehouse account that typed /settings got the forms,
+  // and every Save answered 403.
+  if (view === 'settings') return withAdvisor(isPrivilegedRole(user.role)
+    ? <Settings onHome={() => go('home')} onSignOut={signOut} />
+    : <Home user={user} onPick={go} onSignOut={signOut} />);
   // Superadmin only, and gated HERE as well as on the server: an admin who types /merge
   // gets the home page, not a tool whose buttons would 403 halfway through.
   if (view === 'merge') return withAdvisor(user.role === 'superadmin'

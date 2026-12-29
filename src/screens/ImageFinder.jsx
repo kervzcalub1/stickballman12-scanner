@@ -11,6 +11,8 @@ import { toUploadableImage } from '../lib/image.js';
 import { TopBar, ShoeThumb, ImageZoomModal, ProgressBar } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
 import { EditedPhotosPanel } from './PhEditedPhotos.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { IMAGE_FINDER_HELP, imageFinderHelpKey, imageFinderTour } from '../lib/help/imageFinder.js';
 import tpl1 from '../components/ImageTemplate/previews/1.jpg';
 import tpl2 from '../components/ImageTemplate/previews/2.jpg';
 import tpl3 from '../components/ImageTemplate/previews/3.jpg';
@@ -83,6 +85,7 @@ export function ImageFinder({ onHome, onSignOut }) {
   const [previewTitle, setPreviewTitle] = useState(''); // title the current preview was rendered with
   const [previewIdx, setPreviewIdx] = useState(null); // index into previewList for the zoom modal
   const fileRefs = useRef({});
+  const [panelStaged, setPanelStaged] = useState(0);  // photos staged in the manage panel, not uploaded yet
   // Bumped whenever the preview is invalidated; async renders capture it and discard
   // their result if it changed underneath them (prevents stale responses clobbering state).
   const genRef = useRef(0);
@@ -97,12 +100,27 @@ export function ImageFinder({ onHome, onSignOut }) {
     setBusySlots(new Set()); setPreviewTitle('');
   };
 
+  // WORK IS NOT THROWN AWAY WITHOUT ASKING (page-guide QA, 2026-12-28). A rendered preview
+  // that is not uploaded yet cost one cut-out per shoe (a paid service); loading another SKU,
+  // going back, or changing a slot clears it. Each of those asks first. An uploaded preview
+  // is saved already, so it is cleared without a question.
+  const hasUnsaved = () => !!preview && !committed && Object.values(preview).some((x) => x?.ok);
+  const okToDrop = () => !hasUnsaved()
+    || window.confirm('The preview is not uploaded yet. This clears it, and the shoes will have to be cut out again. Continue?');
+  // The same for photos staged in the manage panel (picked and put in order, not uploaded).
+  const okToDropStaged = () => !(managedSku && !product && panelStaged > 0)
+    || window.confirm(`${panelStaged} staged photo${panelStaged === 1 ? ' is' : 's are'} not uploaded yet and would be cleared. Continue?`);
+  // A change to the picks: the preview goes, and so does the message that spoke about it.
+  const dropPreview = () => { resetPreview(); setNotice(''); };
+
   // Load a SKU → show its edited-photos manager (the panel fetches the photos). PH can
   // manage them there, or press "Build from template" to generate a branded set.
   function lookUp(e) {
     e?.preventDefault();
     const sku = skuInput.trim();
     if (!sku) return;
+    if (!okToDrop()) return;
+    if (sku !== managedSku && !okToDropStaged()) return;
     setError(''); setNotice(''); setNotConfigured(false);
     setProduct(null); setPicks({}); setUploaded({}); resetPreview(); setActiveSlot(SLOTS[0].angle);
     setSources([]); setMoreAvailable(false); setSearchedSku('');
@@ -155,6 +173,7 @@ export function ImageFinder({ onHome, onSignOut }) {
 
   // "Build from template" → open the marketplace search + Brand & Fill canvas.
   async function startSearch(sku) {
+    if (!okToDropStaged()) return;
     setLooking(true); setError(''); setNotConfigured(false);
     try { await runSearch(sku); }
     catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
@@ -163,18 +182,24 @@ export function ImageFinder({ onHome, onSignOut }) {
 
   // Leave the generate flow → back to the photo manager, reloading it so any just-saved slides show.
   function backToPhotos() {
+    if (!okToDrop()) return;
+    // The red message was about slides that are gone now. "Uploaded n slides" stays: it is still true.
+    setError(''); if (!committed) setNotice('');
     setProduct(null); setSources([]); setMoreAvailable(false); setSearchedSku('');
     resetPreview(); setPanelReload((k) => k + 1);
   }
 
   function assignFrame(url) {
+    if (picks[activeSlot] === url) return;   // the same photo again: nothing changes, nothing is cleared
+    if (!okToDrop()) return;
     setPicks((p) => ({ ...p, [activeSlot]: url }));
     setUploaded((u) => { const n = { ...u }; delete n[activeSlot]; return n; });
-    resetPreview();
+    dropPreview();
   }
   function toggleSlot(angle) {
+    if (!okToDrop()) return;
     setActiveSlot(angle);
-    resetPreview();
+    dropPreview();
     setPicks((p) => {
       if (p[angle]) { const n = { ...p }; delete n[angle]; return n; }
       // Re-checking a slot re-fills it from the best source that has that angle.
@@ -187,6 +212,7 @@ export function ImageFinder({ onHome, onSignOut }) {
   // slot points at that R2 URL. Brand & Fill will template it like a gallery pick.
   async function uploadToSlot(angle, file) {
     if (!file || !product) return;
+    if (!okToDrop()) return;
     setUploadingSlot(angle); setError('');
     try {
       // HEIC (straight off an iPhone) and AVIF (what Chrome saves brand-site photos as)
@@ -198,7 +224,7 @@ export function ImageFinder({ onHome, onSignOut }) {
       if (!put.ok) throw new Error('Upload failed. Try again.');
       setPicks((p) => ({ ...p, [angle]: publicUrl }));
       setUploaded((u) => ({ ...u, [angle]: true }));
-      setActiveSlot(angle); resetPreview();
+      setActiveSlot(angle); dropPreview();
     } catch (err) {
       if (err.unauthorized) return onSignOut();
       setError(err.message);
@@ -305,8 +331,15 @@ export function ImageFinder({ onHome, onSignOut }) {
     const url = picks[slot];
     if (!product || !url || !SHOE_SLOTS.has(slot)) return;
     const myGen = genRef.current;
-    markBusy(slot, true); setError(''); setNotice(''); setCommitted(false);
-    setEdits((e) => { const n = { ...e }; delete n[slot]; return n; }); // fresh cut → drop old placement
+    markBusy(slot, true); setError(''); setNotice('');
+    // The old placement is dropped only when the NEW cut-out is on the screen. A re-cut that
+    // fails leaves the slide as it was, so its placement must stay too - or Upload would save
+    // the shoe at the default size while the preview still shows the adjusted one.
+    const took = (one) => {
+      setPreview((p) => ({ ...p, [slot]: one }));
+      setEdits((e) => { const n = { ...e }; delete n[slot]; return n; });
+      setCommitted(false);
+    };
     try {
       const { results: r } = await api.imageFinderBrand(
         product.sku, title.trim(),
@@ -315,12 +348,17 @@ export function ImageFinder({ onHome, onSignOut }) {
       );
       if (genRef.current !== myGen) return; // superseded
       const one = (r || [])[0];
-      setPreview((p) => ({ ...p, [slot]: one || p?.[slot] }));
-      if (!one?.ok) setError(one?.error || 'Could not cut out that shoe — try again.');
+      if (one?.ok) took(one);
+      else setError(one?.error || 'Could not cut out that shoe — try again.');
     } catch (err) {
       if (genRef.current !== myGen) return;
       if (err.unauthorized) return onSignOut();
-      setError(err.message);
+      // A failed slide comes back as ok:false, which the API client throws - with the reason
+      // for this slide inside. A slide that already failed keeps its place in the red list
+      // with the new reason; a slide that was fine is left as it was.
+      const one = (err.data?.results || [])[0];
+      if (one && !one.ok && !preview?.[slot]?.ok) setPreview((p) => ({ ...p, [slot]: one }));
+      setError(one?.error || err.message);
     } finally { markBusy(slot, false); }
   }
 
@@ -368,8 +406,10 @@ export function ImageFinder({ onHome, onSignOut }) {
         setProgress({ done: i + 1, total: tasks.length });
       }
       if (unauth) return onSignOut();
-      if (saved > 0) { setCommitted(true); setPanelReload((k) => k + 1); setNotice(`Uploaded ${saved} slide${saved === 1 ? '' : 's'} for ${product.sku}.`); }
-      if (failed.length) setError(`${failed.length} slide${failed.length === 1 ? '' : 's'} failed to upload — try Upload again.`);
+      // "Uploaded ✓" (and the Upload button going off) only when EVERY slide was saved: with
+      // one failed, the red message says to upload again, so the button must stay on.
+      if (saved > 0) { setCommitted(failed.length === 0); setPanelReload((k) => k + 1); setNotice(`Uploaded ${saved} slide${saved === 1 ? '' : 's'} for ${product.sku}.`); }
+      if (failed.length) setError(`${failed.length} slide${failed.length === 1 ? '' : 's'} failed to upload (${failed.map((x) => RESULT_LABEL[x.slot] || x.slot).join(', ')}) — press Upload to server again.`);
       else if (saved === 0) setError('Nothing was uploaded.');
     } finally { setUploading(false); setProgress(null); }
   }
@@ -425,8 +465,8 @@ export function ImageFinder({ onHome, onSignOut }) {
           </button>
         </form>
 
-        {error && <div className="error mt">{error}</div>}
-        {notice && <div className="notice mt">{notice}</div>}
+        {error && <div className="error mt" data-testid="if-error">{error}</div>}
+        {notice && <div className="notice mt" data-testid="if-notice">{notice}</div>}
         {notConfigured && <div className="notice mt">Marketplace image search isn’t configured on the server (KicksDB key missing) — you can still upload photos manually below.</div>}
 
         {/* Manage view — the SKU's edited-photos panel + a Brand & Fill entry point. */}
@@ -439,7 +479,8 @@ export function ImageFinder({ onHome, onSignOut }) {
               </button>
             </div>
             <EditedPhotosPanel sku={managedSku} reloadKey={panelReload} onSignOut={onSignOut}
-              onBuildFromTemplate={() => startSearch(managedSku)} buildBusy={looking} />
+              onBuildFromTemplate={() => startSearch(managedSku)} buildBusy={looking}
+              onStagedChange={setPanelStaged} searchError={!!error} />
           </>
         )}
 
@@ -457,7 +498,9 @@ export function ImageFinder({ onHome, onSignOut }) {
                   {product.brand ? <span> · {product.brand}</span> : null}
                   {images.length ? <span> · {images.length} photo{images.length === 1 ? '' : 's'} · {sources.map((s) => s.sourceLabel).join(' + ')}</span> : null}
                 </div>
-                {product.source && product.source !== 'goat' && (
+                {/* Only for the two thin sources. A Nike or adidas gallery is a full set: it used
+                    to get the "Only a hero image" line too, which was false. */}
+                {(product.source === 'stockx_360' || product.source === 'hero') && (
                   <div className="if-fallback-note sm">
                     {product.source === 'stockx_360'
                       ? 'No GOAT gallery — showing the StockX 360° spin (no sole/top). Upload your own for those.'
@@ -538,7 +581,7 @@ export function ImageFinder({ onHome, onSignOut }) {
                     already answered skips it. Offer it on demand — extra angles are one
                     tap away without every search paying for them. */}
                 {moreAvailable && (
-                  <button type="button" className="btn sm mt" disabled={loadingMore} onClick={loadMoreSources}>
+                  <button type="button" className="btn sm mt" data-guide="if-more" disabled={loadingMore} onClick={loadMoreSources}>
                     <Icon name="search" /> {loadingMore ? 'Searching…' : 'Also search GOAT/StockX'}
                   </button>
                 )}
@@ -548,12 +591,12 @@ export function ImageFinder({ onHome, onSignOut }) {
             {/* Extra slides. */}
             <div className="if-extras mt">
               <label className="if-check">
-                <input type="checkbox" checked={includeSpec} onChange={(e) => { setIncludeSpec(e.target.checked); resetPreview(); }} />
+                <input type="checkbox" checked={includeSpec} onChange={(e) => { if (!okToDrop()) return; setIncludeSpec(e.target.checked); dropPreview(); }} />
                 <span>Spec slide <span className="muted sm">— colour + materials, auto-filled</span></span>
                 {preview?.spec && <span className={`if-slot-badge inline ${preview.spec.ok ? 'ok' : 'bad'}`}>{preview.spec.ok ? '✓' : '!'}</span>}
               </label>
               <label className="if-check">
-                <input type="checkbox" checked={includeWelcome} onChange={(e) => { setIncludeWelcome(e.target.checked); resetPreview(); }} />
+                <input type="checkbox" checked={includeWelcome} onChange={(e) => { if (!okToDrop()) return; setIncludeWelcome(e.target.checked); dropPreview(); }} />
                 <span>Welcome slide <span className="muted sm">— static store intro</span></span>
                 {preview?.welcome && <span className={`if-slot-badge inline ${preview.welcome.ok ? 'ok' : 'bad'}`}>{preview.welcome.ok ? '✓' : '!'}</span>}
               </label>
@@ -677,6 +720,15 @@ export function ImageFinder({ onHome, onSignOut }) {
           onPrev={previewIdx > 0 ? () => setPreviewIdx(previewIdx - 1) : undefined}
           onNext={previewIdx < previewList.length - 1 ? () => setPreviewIdx(previewIdx + 1) : undefined}
         />
+      )}
+      {/* The "?" guide (docs/context/page-guide.md). With a SKU's photos on screen (the manage
+          view) the panel mounts its own guide, so this one steps aside: two "?" would sit on
+          each other. A dialog of the page (the size editor, a zoomed slide) closes it. */}
+      {!(managedSku && !product) && (
+        <PageGuide name="Find Image Listings" help={IMAGE_FINDER_HELP} tour={imageFinderTour} fallback="build"
+          closeSignal={(editorSlot ? 1 : 0) + (previewIdx != null ? 2 : 0)}
+          helpKey={imageFinderHelpKey({ product: !!product, rendering: branding, saving: uploading, error: !!error,
+            preview: !!preview, slides: previewList.length, bad: previewBad.length, titleStale, committed, canBrand })} />
       )}
     </div>
   );

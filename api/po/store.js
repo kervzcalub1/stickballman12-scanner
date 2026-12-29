@@ -98,7 +98,9 @@ export default async function handler(req, res) {
       if (po.list_confirmed_at)
         return send(res, 409, { ok: false, error: 'The list is confirmed — unlock it before removing a store.' });
       const r = await removePoStore(store.id);
-      if (r.error) return send(res, 409, { ok: false, error: r.error });
+      // A supplier is told why, without the counts our team keeps (page-guide QA, 2026-12-28).
+      if (r.error) return send(res, 409, { ok: false, error: bySupplier && r.evidence
+        ? `${store.name} already has charges or receipts recorded on it, so it can’t be removed.` : r.error });
       await note(`${who} removed store “${store.name}” (${r.linesRemoved} line(s)).`);
       return reply();
     }

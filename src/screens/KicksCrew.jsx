@@ -12,6 +12,8 @@ import { useLive } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { PH_DATETIME } from '../lib/format.js';
 import { hasPriv } from '../lib/constants.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { kicksCrewHelp, kicksCrewHelpKey, kicksCrewTour } from '../lib/help/kickscrew.js';
 import { KC_STATUS, KC_ORDER, KC_PROBLEMS, kcSendFailure, kcSendResultOk, kcSendStore, kcCodeOk, kcSizeOk, kcTitleWithCode } from '../lib/kicksCrew.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -61,6 +63,9 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   const [picked, setPicked] = useState(() => new Set());
   const [pct, setPct] = useState('100');
   const [plan, setPlan] = useState(null);     // the preview (the server's dry run: nothing sent)
+  // A preview that could not be made: its OWN line, not `err` — every background re-read clears
+  // `err`, and the reason would be gone before it was read.
+  const [planErr, setPlanErr] = useState('');
   const [fix, setFix] = useState(null);       // the line whose style code / size is being corrected
   const [fixNote, setFixNote] = useState('');
   const [count, setCount] = useState(null);   // the line whose KicksCrew count is being corrected
@@ -125,10 +130,10 @@ export function KicksCrew({ user, onHome, onSignOut }) {
 
   async function dryRun() {
     if (isSending()) return;
-    setBusy('dry'); setErr(''); sendStore.clear(me);
+    setBusy('dry'); setErr(''); setPlanErr(''); sendStore.clear(me);
     const seq = ++planSeq.current;
     try { const p = await api.kcSubmit([...picked], pctN, true); if (seq === planSeq.current) setPlan(p); }
-    catch (e) { if (e.unauthorized) onSignOut(); else setErr(e.message); }
+    catch (e) { if (e.unauthorized) onSignOut(); else if (seq === planSeq.current) setPlanErr(e.message || 'The request failed.'); }
     finally { setBusy(''); }
   }
   async function sendNow() {
@@ -160,7 +165,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
   return (
     <div className="app">
       <TopBar title="KicksCrew" onHome={onHome} onSignOut={onSignOut} />
-      {err && <div className="error mt" role="alert">{err}</div>}
+      {err && <div className="error mt" role="alert" data-testid="kc-error">{err}</div>}
       <div className="card" data-kc="">
         <p className="muted sm">Our KicksCrew listings next to live Shopify stock, matched on style code and size. KicksCrew’s own Shopify app creates the listings; this page checks them and can list what it missed.</p>
         <div className="kc-sync">
@@ -170,7 +175,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
               : running ? 'Reading our listings from KicksCrew… about a minute.'
               : sync?.state === 'error' ? `The last read failed: ${sync.error}${sync.lastOk ? ` Last good read ${when(sync.lastOk.at)}.` : ''}`
               : sync?.lastOk ? `KicksCrew read ${when(sync.lastOk.at)}: ${fmt(sync.lastOk.listings)} listings.${sync.lastOk.catalogLeft ? ` ${fmt(sync.lastOk.catalogLeft)} styles still to ask their catalogue about — re-read again.` : ''}${data?.auto ? ' Re-read every 30 minutes.' : ' Not re-read automatically on this machine.'}`
-              : data ? 'Not read yet. Press Re-read now; the first read takes about a minute.' : 'Loading…'}
+              : data ? 'Not read yet. Press Re-read now; the first read takes about a minute.' : err ? '' : 'Loading…'}
           </span>
         </div>
         {data && (
@@ -186,7 +191,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
         )}
       </div>
 
-      <div className="tabs" role="tablist" aria-label="KicksCrew">
+      <div className="tabs" role="tablist" aria-label="KicksCrew" data-guide="kc-tabs">
         {TABS.map(([k, label, sts]) => (
           <button key={k} type="button" role="tab" aria-selected={cur[0] === k} className={`tab${cur[0] === k ? ' active' : ''}`}
             onClick={() => { setTab(k); setStatus(''); }}>{label}{data ? <span className="kc-tab-n">{fmt(sts.reduce((n, s) => n + (sum[s] || 0), 0))}</span> : null}</button>
@@ -195,7 +200,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
 
       <div className="card">
         <p className="muted sm">{TAB_HELP[cur[0]]}</p>
-        <div className="kc-filters">
+        <div className="kc-filters" data-guide="kc-filters">
           {cur[2].length > 1 && (
             <div className="seg sm" role="group" aria-label="Status">
               <button type="button" className={`seg-btn ${!status ? 'on' : ''}`} onClick={() => setStatus('')}>All<span className="seg-n">{fmt(inTab.length)}</span></button>
@@ -218,6 +223,12 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             <button type="button" className="btn sm" disabled={!picked.size || !pctOk || busy === 'dry' || sending} onClick={dryRun}>{busy === 'dry' ? 'Working it out…' : `Preview${picked.size ? ` (${fmt(picked.size)})` : ''}`}</button>
           </div>
         )}
+        {picking && !pctOk && <p className="kc-fix-bad xs" data-kc-pct-bad="">The price must be a number from 50 to 300 (% of the Shopify price). Preview waits until it is.</p>}
+        {picking && planErr && (
+          <div className="error mt" role="alert" data-kc-plan-error="">
+            <b>The preview was not made.</b> {planErr} Nothing was sent. <button type="button" className="btn ghost sm" onClick={() => setPlanErr('')}>Dismiss</button>
+          </div>
+        )}
         {picking && plan && (
           <div className="kc-plan" data-kc-plan="">
             <b>Preview — nothing has been sent yet.</b> {fmt(plan.items.length)} listing{plan.items.length === 1 ? '' : 's'} would be created{plan.skipped.length ? <>, {fmt(plan.skipped.length)} left out</> : null}.
@@ -231,7 +242,7 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             )}
             {plan.items.length > 200 && <p className="muted xs">Showing the first 200 of {fmt(plan.items.length)}.</p>}
             {plan.skipped.length > 0 && <p className="muted xs">Left out: {plan.skipped.slice(0, 8).map((s) => `${s.key.replace('|', ' size ')} — ${s.why}`).join(' · ')}{plan.skipped.length > 8 ? ' …' : ''}</p>}
-            <div className="kc-plan-actions">
+            <div className="kc-plan-actions" data-guide="kc-plan-actions">
               {data?.sendEnabled === false
                 ? <span className="muted sm" data-kc-send-off="">Sending to KicksCrew is switched off for now. This preview is what would be listed.</span>
                 : canSend
@@ -260,11 +271,15 @@ export function KicksCrew({ user, onHome, onSignOut }) {
             {result.skipped?.length ? <> {fmt(result.skipped.length)} left out by the live check (already listed, sold, held or changed).</> : null}
             {result.errors?.length ? <> {fmt(result.errors.length)} error{result.errors.length === 1 ? '' : 's'}: {result.errors.slice(0, 5).map((e) => (typeof e === 'string' ? e : e?.message || JSON.stringify(e ?? 'error'))).join(' · ')}</> : null}
             {' '}KicksCrew is being re-read; the lines update when that finishes.
+            {' '}<button type="button" className="btn ghost sm" onClick={() => sendStore.clear(me)}>Dismiss</button>
           </div>
         )}
 
         {fixNote && <div className="ok mt" role="status" data-kc-fix-note="">{fixNote} <button type="button" className="btn ghost sm" onClick={() => setFixNote('')}>Dismiss</button></div>}
-        {!data ? <p className="muted sm">Loading…</p> : !shown.length ? <p className="muted sm kc-empty">{inTab.length ? 'Nothing matches that search.' : 'Nothing here.'}</p> : (
+        {!data && err ? (
+          // A first read that failed is not a list still on its way: say so, with a way to read again.
+          <p className="muted sm" data-testid="kc-load-failed">The list was not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>
+        ) : !data ? <p className="muted sm" data-testid="kc-loading">Loading…</p> : !shown.length ? <p className="muted sm kc-empty">{inTab.length ? 'Nothing matches that search.' : 'Nothing here.'}</p> : (
           <div className="kc-table-wrap">
             <table className="kc-table" data-kc-table="">
               <thead><tr>
@@ -305,6 +320,14 @@ export function KicksCrew({ user, onHome, onSignOut }) {
           </div>
         )}
       </div>
+      <PageGuide name="KicksCrew" help={kicksCrewHelp(canSend)} tour={kicksCrewTour} fallback="all"
+        closeSignal={(count ? 1 : 0) + (fix ? 2 : 0)}
+        helpKey={kicksCrewHelpKey({ loaded: !!data, error: !!err, configured: data?.configured !== false, sending,
+          sendErr: sendErr ? (sendErr.sure ? 'refused' : 'unknown') : '',
+          result: result ? (result.failed || result.uncertain || result.notAttempted || result.auditFailed || result.errors?.length ? 'problem' : 'ok') : '',
+          plan: picking && !!plan, sendEnabled: data?.sendEnabled !== false, canSend, planError: picking && !!planErr,
+          reading: running, readFailed: sync?.state === 'error', read: !!sync?.lastOk, note: !!fixNote,
+          tab: cur[0], inTab: inTab.length, shown: shown.length, picked: picked.size, pctBad: picking && !pctOk })} />
       {count && (
         <KcCountModal row={count} canWrite={canSend} sendEnabled={data?.sendEnabled !== false} adminStore={data?.adminStore || ''}
           onClose={() => setCount(null)} onSignOut={onSignOut}

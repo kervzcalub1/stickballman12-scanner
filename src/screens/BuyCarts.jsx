@@ -21,6 +21,8 @@ import { downloadCSV } from '../lib/csv.js';
 import { buyCartsCsv, buyCartsCsvName, readCartsForCsv } from '../lib/buycartCsv.js';
 import { BuyCart } from './BuyCart.jsx';
 import { AuditTake } from '../components/AuditTake.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { buyCartsHelpFor, buyCartsHelpKey, buyCartsTourFor } from '../lib/help/buyCarts.js';
 
 const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 // A request with nothing approved or funded yet has no money figure, which is different
@@ -109,6 +111,10 @@ export function BuyCarts({ user, onHome, onSignOut }) {
   // rather than being ANDed with it (Finished + "To approve" would always be empty).
   const listView = filter ? undefined : (view === 'all' ? undefined : view);
   const [err, setErr] = useState('');
+  // A list that was NOT read (page-guide QA, 2026-12-28 EST): its own state, so the page can say
+  // so with a way to read again. It used to say "Loading…" for ever under the red message, and a
+  // failed change of tab left the OLD tab's requests on the screen under the new tab's name.
+  const [loadErr, setLoadErr] = useState('');
   const [asking, setAsking] = useState(false);
 
   const isBuyer = user.role === 'supplier';
@@ -156,8 +162,8 @@ export function BuyCarts({ user, onHome, onSignOut }) {
   async function load() {
     try {
       const { carts: c, counts: n, buyers: b } = await api.cartList(filter || undefined, buyer || undefined, listView, skuQ || undefined);
-      setCarts(c); setCounts(n); if (b) setBuyers(b); setErr('');
-    } catch (e) { if (e.unauthorized) return onSignOut(); setErr(e.message); }
+      setCarts(c); setCounts(n); if (b) setBuyers(b); setErr(''); setLoadErr('');
+    } catch (e) { if (e.unauthorized) return onSignOut(); setCarts(null); setErr(''); setLoadErr(e.message || 'The server did not answer.'); }
   }
   // Filtered SERVER-side, not in the browser: the list is capped at 100, so narrowing
   // the loaded page would quietly show a fraction of somebody's requests and read as
@@ -168,7 +174,7 @@ export function BuyCarts({ user, onHome, onSignOut }) {
   // (live-updates.md) rather than on F5.
   useLive(['buy_carts', 'buy_cart_lines', 'buy_cart_gift_cards', 'buy_cart_tasks'], async () => {
     const { carts: c, counts: n, buyers: b } = await api.cartList(filter || undefined, buyer || undefined, listView, skuQ || undefined);
-    setCarts(c); setCounts(n); if (b) setBuyers(b);
+    setCarts(c); setCounts(n); if (b) setBuyers(b); setLoadErr('');
   }, { paused: !!asking || !!open, mount: false });
 
   // Opening a request asks two things the buyer knows before the trip: which merchant's
@@ -197,7 +203,7 @@ export function BuyCarts({ user, onHome, onSignOut }) {
           named the funding rather than the process — the buyer is asking to purchase
           stock, and the cards are how we pay for it. */}
       <TopBar title="Buying requests" onHome={onHome} onSignOut={onSignOut}
-        right={isBuyer ? <button className="btn sm primary" onClick={() => setAsking(true)}>New request</button> : null} />
+        right={isBuyer ? <button className="btn sm primary" data-guide="bc-new" onClick={() => setAsking(true)}>New request</button> : null} />
       {/* The buyer links their own Telegram right here — the bell is easy to miss. */}
       {isBuyer && <TelegramConnectBanner what="when cards are released, pairs are approved or rejected, and someone comments on your request" />}
 
@@ -269,7 +275,7 @@ export function BuyCarts({ user, onHome, onSignOut }) {
       </div>
 
       {!isBuyer && buyers && buyers.length > 1 && (
-        <div className="bc-filters">
+        <div className="bc-filters" data-guide="bc-buyer">
           <label className="bc-filter">
             <span className="muted sm">Buyer</span>
             <select className="input" value={buyer} onChange={(e) => setBuyer(e.target.value)}>
@@ -299,10 +305,16 @@ export function BuyCarts({ user, onHome, onSignOut }) {
         </div>
       )}
 
-      {err && <div className="error mt">{err}</div>}
-      {!carts && <p className="muted">Loading…</p>}
+      {err && <div className="error mt" data-testid="bc-error">{err}</div>}
+      {!carts && !loadErr && <p className="muted" data-testid="bc-loading">Loading…</p>}
+      {!carts && loadErr && (
+        <div className="error mt" data-testid="bc-load-failed">
+          The list was not loaded: {loadErr}{' '}
+          <button type="button" className="btn sm ghost" onClick={() => { setLoadErr(''); load(); }}>↻ Try again</button>
+        </div>
+      )}
       {carts && !carts.length && (
-        <p className="muted">
+        <p className="muted" data-testid="bc-empty">
           {skuQ ? (!filter && view !== 'all'
             ? <>No requests with that SKU here. <button type="button" className="btn sm ghost" onClick={() => setView('all')}>Search All</button></>
             : 'No requests with that SKU.')
@@ -431,6 +443,11 @@ export function BuyCarts({ user, onHome, onSignOut }) {
       {/* The addresses this buyer orders with — a store's emailed receipt to one of them
           is filed under them automatically (receipts.md). */}
       {isBuyer && <PurchaseEmails mode="mine" onSignOut={onSignOut} />}
+      {/* The "?" guide: one help object per reader, so a buyer cannot open the desks' texts. */}
+      <PageGuide name="Buying requests" help={buyCartsHelpFor({ isBuyer, canAudit })} tour={buyCartsTourFor({ isBuyer, canAudit })}
+        closeSignal={asking ? 1 : 0}
+        helpKey={buyCartsHelpKey({ isBuyer, canAudit, loaded: !!carts, loadError: !!loadErr, error: !!err, rows: carts ? carts.length : 0,
+          picked: picked.length > 0, sku: !!skuQ, skuShort, filter, buyer: !!buyer, view })} />
     </div>
   );
 }

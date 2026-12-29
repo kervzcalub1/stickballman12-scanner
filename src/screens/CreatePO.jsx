@@ -3,13 +3,15 @@
 // date, and add one shipping label per row (each with its pre-assigned courier
 // tracking number). The supplier then retrieves it on their portal and scans the
 // contents. See docs/context/purchase-orders.md.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar } from '../components/common.jsx';
 import { CARRIERS, carrierName } from '../lib/carriers.js';
 import { estToday } from '../lib/format.js';
 import { useLive } from '../hooks.js';
 import { saveLabelsSheet } from '../components/PoLabelsFile.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { CREATE_PO_HELP, createPoHelpKey, createPoTour } from '../lib/help/createPo.js';
 
 // EST, not UTC: an order raised at 9pm EST would otherwise be dated tomorrow, and one
 // raised from a PH desk dated by Manila's calendar. The whole system dates by EST.
@@ -37,16 +39,24 @@ export function CreatePO({ onHome, onSignOut }) {
   const [pdfSheets, setPdfSheets] = useState([]);   // [{ file, pages: [{ page, value }] }] from the import
   const [dragOver, setDragOver] = useState(false); // dropzone highlight while dragging a file
 
-  useEffect(() => {
+  // The supplier accounts. A read that failed used to leave an empty dropdown and a red
+  // line with no way on; now the page says the accounts were not loaded and reads again.
+  const [suppliersFailed, setSuppliersFailed] = useState(false);
+  const loadSuppliers = () => {
+    setSuppliersFailed(false);
     api.poSuppliers()
       .then((r) => setSuppliers(r.suppliers || []))
-      .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+      .catch((e) => { if (e.unauthorized) return onSignOut(); setSuppliersFailed(true); });
+  };
+  useEffect(loadSuppliers, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // "Create batch" is at the bottom and the red message at the top: bring it into view.
+  const errRef = useRef(null);
+  useEffect(() => { if (error) { try { errRef.current?.scrollIntoView({ block: 'nearest' }); } catch { /* old browser */ } } }, [error]);
   // Live (docs/context/live-updates.md) for the supplier dropdown ONLY — a supplier
   // account approved while this form is open appears in it. The form itself is a draft
   // and is never touched; the chosen supplier stays chosen.
   useLive(['users'], () => api.poSuppliers()
-    .then((r) => { const n = r.suppliers || []; setSuppliers((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n)); })
+    .then((r) => { const n = r.suppliers || []; setSuppliers((cur) => (JSON.stringify(cur) === JSON.stringify(n) ? cur : n)); setSuppliersFailed(false); })
     .catch((e) => { if (e.unauthorized) onSignOut(); }), { mount: false, paused: busy });
 
   const setLabel = (i, patch) => setLabels((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
@@ -159,7 +169,7 @@ export function CreatePO({ onHome, onSignOut }) {
       <div className="app">
         <TopBar title="Batch created" onHome={onHome} onSignOut={onSignOut} />
         <div className="wrap-narrow">
-          <div className="card">
+          <div className="card" data-guide="po-created">
             <div className="po-created-icon">✓</div>
             <h3 className="rows-title">{created.po.po_code} created</h3>
             <p className="muted sm">
@@ -173,6 +183,9 @@ export function CreatePO({ onHome, onSignOut }) {
                   <span className="po-line-meta">{b.tracking_number || '— no tracking #'}</span></li>
               ))}
             </ul>
+            {/* Whether the labels PDF was stored with the order. It was worked out and then
+                never shown: this screen replaced the form that printed it. */}
+            {pdfStatus && <p className="po-pdf-status sm" data-testid="po-created-pdf">{pdfStatus}</p>}
             <p className="muted sm">Send the physical labels to the supplier in the group chat. They'll retrieve this batch on their portal and scan the items.</p>
             <div className="modal-actions">
               <button className="btn ghost" onClick={onHome}>Done</button>
@@ -180,20 +193,31 @@ export function CreatePO({ onHome, onSignOut }) {
             </div>
           </div>
         </div>
+        <PageGuide name="New Batch" help={CREATE_PO_HELP} tour={createPoTour}
+          helpKey={createPoHelpKey({ created: true, pdfNotSaved: /could not be|only \d+ of|no page matched/.test(pdfStatus) })} />
       </div>
     );
   }
 
+  // Leaving with something typed asks first (the form is a draft kept only on this screen).
+  const dirty = !!(supplierUserId || tagCode.trim() || notes.trim() || pdfSheets.length || labels.some((l) => l.trackingNumber.trim()));
+  const cancel = () => {
+    if (dirty && !window.confirm('Leave this form? What you typed is not saved, and no order is created.')) return;
+    onHome();
+  };
   const noSuppliers = suppliers != null && suppliers.length === 0;
   return (
     <div className="app">
       <TopBar title="New Batch (Purchase Order)" onHome={onHome} onSignOut={onSignOut} />
       <div className="wrap-narrow">
-        {error && <div className="po-err">{error}</div>}
-        {noSuppliers && (
-          <div className="card empty-state">No supplier accounts yet. An admin needs to create one in <b>Check Access</b> (set a user's role to <b>supplier</b>) before you can open a batch for them.</div>
+        {error && <div className="po-err" ref={errRef} role="alert" data-testid="po-new-error">{error}</div>}
+        {suppliersFailed && suppliers == null && (
+          <div className="po-err" data-testid="po-suppliers-failed">The supplier accounts were not loaded, so no supplier can be picked yet. <button type="button" className="btn sm" onClick={loadSuppliers}>↻ Try again</button></div>
         )}
-        <div className="card">
+        {noSuppliers && (
+          <div className="card empty-state" data-testid="po-no-suppliers">No supplier accounts yet. An admin needs to create one in <b>Check Access</b> (set a user's role to <b>supplier</b>) before you can open a batch for them.</div>
+        )}
+        <div className="card" data-guide="po-new-details">
           <h3 className="rows-title">Batch details</h3>
           <div className="batch-form">
             <label>Supplier account *
@@ -227,7 +251,7 @@ export function CreatePO({ onHome, onSignOut }) {
           </div>
         </div>
 
-        <div className="card">
+        <div className="card" data-guide="po-new-labels">
           <div className="po-card-top">
             <h3 className="rows-title">Shipping labels <span className="muted">({labels.length})</span></h3>
             <button type="button" className="btn sm" onClick={addLabel}>+ Add label</button>
@@ -267,10 +291,14 @@ export function CreatePO({ onHome, onSignOut }) {
         </div>
 
         <div className="po-submit-bar">
-          <button className="btn ghost" onClick={onHome}>Cancel</button>
+          <button className="btn ghost" onClick={cancel}>Cancel</button>
           <button className="btn primary" disabled={busy || noSuppliers} onClick={submit}>{busy ? 'Creating…' : 'Create batch'}</button>
         </div>
       </div>
+      <PageGuide name="New Batch" help={CREATE_PO_HELP} tour={createPoTour}
+        helpKey={createPoHelpKey({ error: !!error, suppliersLoaded: suppliers != null, suppliersFailed: suppliersFailed && suppliers == null,
+          noSuppliers, busy, reading: /^Reading/.test(pdfStatus), imported: pdfSheets.length > 0, labels: labels.length,
+          blank: labels.filter((l) => !l.trackingNumber.trim()).length })} />
     </div>
   );
 }

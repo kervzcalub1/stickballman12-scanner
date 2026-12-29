@@ -66,3 +66,10 @@ section; route `temureprice` in `PH_PATHS`.
 - Uploading to Temu (no API in use): Seller Center → Pricing health → Batch processing.
 - Reading Temu's result of the upload (which proposals it took).
 - The Hyperlink column is left blank.
+
+## Page-guide QA (2026-12-28 EST)
+The "?" guide is `src/lib/help/temuReprice.js` (`page-guide.md`). No defect was fixed on this
+page. It sends nothing to Temu; the guide never states a markup percent. Known, not changed:
+the page does not say where on Temu the filled file is uploaded (the guide points back to
+Pricing health, where the template came from); the shared price step's red message says
+"press Retry" while its button reads "Retry failed".

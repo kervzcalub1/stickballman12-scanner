@@ -11,6 +11,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { SheinAdvanced, HowItWorks } from '../components/SheinNav.jsx';
 import { useMarketPrices, MarketPricesStep } from '../components/MarketPrices.jsx';
 import { estToday } from '../lib/format.js';
+import { useSheinGuide } from '../components/SheinGuide.jsx';
 import { parseMarkup, multiplierLabel } from '../lib/ebayReprice.js';
 import {
   readExportFile, readTemplateFile, jobsFor, skipReason, sheinRepriceDollars, applyReprice,
@@ -103,10 +104,12 @@ export function SheinReprice({ onSignOut }) {
   const canPrice = !!rows && jobs.length > 0;
   const canRun = mp.ready && pctH != null && !!tpl?.ok;
   const pctLabel = pctH == null ? '' : (pctH / 100).toString();
+  useSheinGuide('reprice', { exp: exp ? (exp.ok ? 'ok' : 'bad') : '', tplBad: !!tpl && !tpl.ok, jobs: jobs.length, running: mp.state.running, unresolved: mp.state.unresolved.length,
+    pricesDone: mp.done, markupBad: pctH == null, result: result ? (!result.bytes ? 'none' : result.verify?.ok ? 'ok' : 'failed') : '' });
 
   return (
     <>
-      <div className="card er-step">
+      <div className="card er-step" data-guide="sr-files">
         <h3 className="er-step-title"><span className="er-num">1</span> Files</h3>
         <p className="sm">Cut SHEIN prices that are above today’s market. Start with SHEIN’s product export; nothing changes on SHEIN until you upload the file this makes.</p>
         <div className="er-files">
@@ -137,10 +140,10 @@ export function SheinReprice({ onSignOut }) {
         )}
       </div>
 
-      {canPrice && <MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs. You can move to another section; closing the tab pauses it. Prices fetched today on eBay Reprice are reused." onCleared={() => setResult(null)} />}
+      {canPrice && <div data-guide="sr-prices"><MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs. You can move to another section; closing the tab pauses it. Prices fetched today on eBay Reprice are reused." onCleared={() => setResult(null)} /></div>}
 
       {canPrice && (
-        <div className="card er-step">
+        <div className="card er-step" data-guide="sr-build">
           <h3 className="er-step-title"><span className="er-num">3</span> Build the price file</h3>
           <p className="muted sm">Every listing priced <b>above</b> market + markup is cut to it, <b>rounded up</b> to a whole dollar. Nothing is ever raised. Only the cuts go in the upload file; everything else on SHEIN stays as it is.</p>
           <div className="er-controls">
@@ -158,7 +161,7 @@ export function SheinReprice({ onSignOut }) {
           {tpl && !tpl.ok && <p className="error xs">{tpl.error}</p>}
 
           {result && (
-            <div className="er-result">
+            <div className="er-result" data-guide="sr-result">
               <div className="er-result-head">Run at <b>{pctLabel}% markup (× {multiplierLabel(result.pctH)}), rounded up</b></div>
               <div className="er-stats">
                 <Stat n={fmt(result.n.lower)} label="lowered" tone="ok" />

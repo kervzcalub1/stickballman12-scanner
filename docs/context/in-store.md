@@ -85,3 +85,19 @@ CHECK allows `('receiving','rescale','instore')`.
 ## ⚠️ Deploy
 New columns + the CHECK change → **run `db:setup` on prod before deploying** this code,
 or every in-store commit throws a CHECK violation (`deploy.md`).
+
+## Page-guide QA of In-Store Listing (2026-12-28 EST)
+Fixed in `src/screens/InstoreListing.jsx` before its "?" guide (`src/lib/help/instoreListing.js`) was written:
+- **A read that failed left "Loading…" for ever** (first read) **or the earlier period's shoes
+  under the new period's name.** Now the list is taken away while a period is read, and a failed
+  read says "The list was not loaded. ↻ Try again". Only the latest read counts.
+- **"A pair drops off once Alias, StockX & Shopify are all ticked"** was only true with "Needs
+  listing only" ticked (it is off by default). The sentence now says so.
+- **"All in-store pairs are listed everywhere ✓"** was shown with "Needs listing only" ticked even
+  when the period held no pair at all. No pair → "No in-store pairs in this range."; otherwise
+  "Every in-store pair in this range is listed on all three stores ✓".
+- **A tick was drawn as saved whatever the server changed.** `instore-listed` updates only pairs
+  that are still in-store pairs; when it changed fewer than were sent, the page reads the list
+  again and says so instead of drawing the tick.
+- At 5000 pairs (the server's limit) the page says "This list shows up to 5000 pairs…".
+- "1 SKU still needs listing" (it read "1 SKU still need listing").

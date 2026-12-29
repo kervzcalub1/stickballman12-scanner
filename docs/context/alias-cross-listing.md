@@ -120,3 +120,25 @@ post's text); refusals before any marketplace call; the page with its API mocked
 - StockX. Holding back the last pair. Suggesting which SKUs are the same shoe.
 - Fulfilment (label / tracking / ship-by) for these orders — pre-sell's Fulfill tab doesn't list them.
 - Different size numbering across SKUs (a women's or GS version of the shoe).
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`). Fixed:
+- **A read that failed left "Loading…" for ever** on the Listed and Sales tabs. The red line now
+  has **↻ Try again**, and the two tabs say "The list was not loaded." The ⚔ Compete tab and the
+  Settings tab had the same dead end (a red message, no way to read again): both have the button.
+- **A ninth SKU did nothing when ticked.** The search card now says "A group holds at most 8 SKUs.
+  Take one off the picked list first."
+- **A listing run that stopped** (a 500, a lost connection) said only why. Sizes that were not
+  confirmed stay filled in, and pressing again ADDS their pairs a second time if the server had
+  in fact saved them. The result box now says to check the Listed tab before listing again.
+
+Found, not changed (owner's call):
+- "Save pairs" (lowered), "Take down" and "Take every listing down" act on Alias at one press,
+  with no second question. They are labelled and red; the guide says so.
+- A SKU whose market prices failed to load has no "load again" button while pairs are being added
+  to an existing group ("← Change the SKUs" is not shown there). Prices can be typed by hand.
+- A listing made with "Go live now" unticked is switched off on Alias, and nothing in this app
+  switches it on.
+- A SKU that is not made in a size still shows "short by N" on the Listed tab for that size.
+- (Codex review) The reason behind "⚠ problem" (Listed) and "not sent" (Sales) was only in the
+  hover text, which a phone cannot read. It is now printed as a small grey line under each.

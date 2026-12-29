@@ -14,6 +14,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import { TopBar } from '../components/common.jsx';
 import { useMarketPrices, MarketPricesStep } from '../components/MarketPrices.jsx';
 import { estToday } from '../lib/format.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { EBAY_REPRICE_HELP, ebayRepriceHelpKey, ebayRepriceTour } from '../lib/help/ebayReprice.js';
 import {
   readReviseFile, readInventoryFile, resolveStyles, effectiveStyles, jobsFor,
   parseMarkup, multiplierLabel, repriceDollars, applyReprice, verifyOutput, outputName, reportText,
@@ -113,7 +115,7 @@ export function EbayReprice({ onHome, onSignOut }) {
       </div>
 
       {resolved && (
-        <div className="card er-step">
+        <div className="card er-step" data-guide="er-styles">
           <h3 className="er-step-title"><span className="er-num">2</span> Style IDs</h3>
           <div className="er-stats">
             <Stat n={fmt(resolved.stats.direct)} label="matched directly" />
@@ -181,7 +183,7 @@ export function EbayReprice({ onHome, onSignOut }) {
       {canPrice && <MarketPricesStep mp={mp} num={3} hint="Keep this tab open while it runs — about 15–20 minutes for a full file." onCleared={() => setResult(null)} />}
 
       {canPrice && (
-        <div className="card er-step">
+        <div className="card er-step" data-guide="er-run">
           <h3 className="er-step-title"><span className="er-num">4</span> Reprice</h3>
           <p className="muted sm">Every size priced <b>above</b> market + markup is cut to it (rounded half-up to a whole dollar). Nothing is ever raised. The upload file changes <b>Start price only</b> and drops <b>Available quantity</b>, so sales since the export aren’t undone.</p>
           <div className="er-controls">
@@ -226,6 +228,10 @@ export function EbayReprice({ onHome, onSignOut }) {
           )}
         </div>
       )}
+      <PageGuide name="eBay Reprice" help={EBAY_REPRICE_HELP} tour={ebayRepriceTour} fallback="start"
+        helpKey={ebayRepriceHelpKey({ fileError: (!!revise && !revise.ok) || (!!inv && !inv.ok), filesRead: !!resolved, pending: effective?.pending.length || 0,
+          canPrice, pricing: mp.state.running, lookupsFailed: mp.state.unresolved.length > 0, pricesDone: mp.done, markupBad: pctH == null,
+          result: result ? { dryRun: !!result.dryRun, verified: !!result.verify?.ok } : null })} />
     </div>
   );
 }

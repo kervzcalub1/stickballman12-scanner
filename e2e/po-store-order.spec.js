@@ -193,6 +193,12 @@ test('money evidence: an order or store with a recorded card charge can’t be d
   const [st] = await q('SELECT id FROM po_stores WHERE po_id = $1 ORDER BY position LIMIT 1', [po.id]);
   await q('INSERT INTO po_store_charges (po_store_id, amount) VALUES ($1, 330)', [st.id]);
   expect((await act(request, PH, po.id, 'remove', { storeId: st.id })).status()).toBe(409);
+  // The supplier is refused too, in plain words and WITHOUT the counts our team keeps.
+  const sup = await act(request, supTok, po.id, 'remove', { storeId: st.id });
+  expect(sup.status()).toBe(409);
+  const supErr = (await sup.json()).error;
+  expect(supErr).toMatch(/already has charges or receipts recorded/);
+  expect(supErr).not.toMatch(/audit evidence|\d+ charge/);
   const del = await request.post('/api/po/delete', { headers: hdr(PH), data: { poId: po.id, confirm: po.po_code } });
   expect(del.status()).toBe(409);
   expect((await del.json()).error).toMatch(/audit evidence/);

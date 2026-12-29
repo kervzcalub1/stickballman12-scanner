@@ -918,3 +918,18 @@ to the first save never reached the screen and the person pressed Submit again.
 - **Not changed, on purpose:** PH still sees pre-sell batches and their pairs here (the
   Pre-sell chip is on every list for exactly that reason); `batches/delete` still admits the
   PH role, although the page offers PH no delete button — the owner's call.
+
+## Duplicate Tracking page: Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`src/lib/help/dupTracking.js`, `page-guide.md`) fixed:
+- **A first read that failed showed "Loading…" for ever.** Now "The list was not loaded.
+  ↻ Try again" (`dup-load-failed`).
+- **"Reopen" wiped the decision (note, who, when) on one click.** It asks first, quoting the note.
+- **The supplier button "—" (entries with no supplier) always listed nothing**: the filter
+  compared `supplier_name = '—'`. `listTrackingDuplicates` now compares
+  `coalesce(supplier_name, '—')`, the same expression the totals use.
+- **An alert's link (`?d=`) to an entry that is not on the tab said nothing.** A red line now
+  says entry #N is not in the list as filtered (`dup-focus-gone`).
+- **A full list of 500 entries said nothing.** A red line says the list shows up to 500 entries
+  and older ones may be missing (`dup-capped`; it does not claim more exist).
+- **"Nothing here."** is now the exact reason: the search, the supplier, "Nothing handled
+  yet." or "No duplicate has been logged."

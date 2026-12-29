@@ -409,3 +409,22 @@ Every POST to settings is admin only. The page shows no cost or price.
 - A size that was at zero for part of the window sold less than it could have, so its pace —
   and its Buy number — is low.
 - "Copy the list" copies; it does not open a buying request with the lines filled in.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`) found and fixed:
+- **A first load that failed left "Loading…" in the top text and no way to read again** (list,
+  Gallery, Settings) → "The list was not loaded. ↻ Try again" (`rs-load-failed`,
+  `lsg-load-failed`, `rs-set-wait`). Pressing Refresh there would have started a whole server run.
+- **An empty Restock list always said "no good seller is low or sold out"** — also when only the
+  picked group was empty, or when every job was already covered and hidden by the unticked box.
+  `emptyListText` now says which: the group is empty (press All; the covered count is of the
+  whole list, so it is not quoted under a group), or the N covered shoes are left out (tick the box). "Not worked out yet" is now said before a search's "no shoe matching".
+- **A barcode lookup that did not RUN (429, 5xx, the network) was reported as "not a barcode we
+  could identify" and recorded in `scan_failures` as `not_found`.** Only 404 / 400 from
+  `/api/upc-search` is a barcode not found now; anything else says "could not be looked up: …
+  Scan it again" and records nothing.
+- **Gallery: "Reading the sales… about two minutes" stayed for ever when the server's read
+  failed** (the read leaves no word for the page). After five minutes with no newer saved sales
+  the button is given back with a yellow line (`lsg-read-note`). Known limit, not fixed (it would
+  need a saved run state): the page still cannot say WHY the read failed.
+- A scan while the guide is open is not taken, and the line under the search box says so.

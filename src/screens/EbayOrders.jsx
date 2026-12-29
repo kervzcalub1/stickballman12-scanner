@@ -38,7 +38,7 @@ function Thumb({ src }) {
     : <span className="ebl-thumb ebl-thumb-empty" aria-hidden="true" />;
 }
 
-export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
+export function EbayOrders({ isAdmin, onSignOut, onConnect, onGuide }) {
   const [range, setRange] = useQueryParam('days', '30');
   const [filter, setFilter] = useQueryParam('ship', 'all');
   const [q, setQ] = useQueryParam('oq', '');
@@ -48,6 +48,7 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
   // The ticked orders (order ids). Kept across filters and searches, so a person can tick from
   // several views; a sync that drops an order drops its tick.
   const [picked, setPicked] = useState(() => new Set());
+  const [slipDialog, setSlipDialog] = useState(false);   // a form of the packing-slip strip is open (the "?" guide closes)
   const today = estToday();
   const from = range === 'ytd' ? `${today.slice(0, 4)}-01-01` : addDays(today, -Number(range || 30));
 
@@ -105,9 +106,14 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
 
   const s = data?.sync;
   const never = data && !s?.lastOrdersAt && s?.state !== 'running';
+  // What the "?" guide of the eBay page needs to know about this tab (docs/context/page-guide.md).
+  const guideFacts = JSON.stringify({ tab: 'orders', loaded: !!data, error: !!err, canOrders: !data || !!data.canOrders, never: !!never, running: !!running,
+    syncFailed: !running && s?.state === 'failed', orders: orders.length, shown: shown.length, picked: pickedOrders.length,
+    late: counts.late || 0, today: counts.due_today || 0, deliveryLate: counts.late_delivery || 0, dialog: slipDialog });
+  useEffect(() => { onGuide?.(JSON.parse(guideFacts)); }, [guideFacts]); // eslint-disable-line react-hooks/exhaustive-deps
   if (data && !data.canOrders) {
     return (
-      <div className="card">
+      <div className="card" data-testid="ebo-permission">
         <p className="sm"><b>Orders need one more eBay permission.</b> The account was approved before orders were added here.
           {' '}{isAdmin ? <button type="button" className="btn sm primary" onClick={onConnect}>Connect eBay again</button> : 'An admin presses Connect eBay again and approves.'}</p>
       </div>
@@ -115,8 +121,8 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
   }
   return (
     <>
-      {err && <div className="error mt">{err}</div>}
-      <div className="card">
+      {err && <div className="error mt" data-testid="ebo-error">{err}</div>}
+      <div className="card" data-guide="ebo-sync">
         <div className="ebl-pullbar">
           {never
             ? <button type="button" className="btn primary" disabled={busy} onClick={() => sync(`${today.slice(0, 4)}-01-01`)}>Load this year’s orders from eBay</button>
@@ -124,13 +130,13 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
           {running && <span className="muted sm">{STEP[s.step] || 'Working'}… {s.total ? `${fmt(s.done)} of ${fmt(s.total)}` : s.done ? fmt(s.done) : ''}</span>}
           {!running && s?.state === 'done' && <span className="muted sm">Synced {when(s.finishedAt)}{s.by && s.by !== 'auto' ? ` by ${s.by}` : ''} · checks again every 30 min{s.deliveryError ? '' : s.deliveryAsked > 0 ? ` · delivery: asked eBay about ${fmt(s.deliveryAsked)} shipped order${s.deliveryAsked === 1 ? '' : 's'}, ${fmt(s.deliveryAnswered || 0)} answered, ${fmt(s.delivered || 0)} newly delivered` : ''}</span>}
           {!running && s?.state === 'done' && s.deliveryError && <span className="error xs">Delivery status could not be read from eBay: {s.deliveryError}</span>}
-          {!running && s?.state === 'failed' && <span className="error xs">Last sync failed {when(s.finishedAt)}: {s.error}{s.needsReconnect && isAdmin ? ' ' : ''}{s.needsReconnect && isAdmin && <button type="button" className="btn xs" onClick={onConnect}>Connect eBay again</button>}</span>}
+          {!running && s?.state === 'failed' && <span className="error xs" data-testid="ebo-sync-failed">Last sync failed {when(s.finishedAt)}: {s.error}{s.needsReconnect && isAdmin ? ' ' : ''}{s.needsReconnect && isAdmin && <button type="button" className="btn xs" onClick={onConnect}>Connect eBay again</button>}</span>}
         </div>
         {never && <p className="muted xs">The first load reads every order since Jan 1 with its tracking — a few minutes for a busy year. After that it only reads what changed.</p>}
       </div>
 
-      <div className="card">
-        <div className="ebl-filters">
+      <div className="card" data-guide="ebo-list">
+        <div className="ebl-filters" data-guide="ebo-search">
           <input type="search" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search order #, buyer, shoe, SKU, tracking…" aria-label="Search eBay orders" />
           <select className="input ebo-range" value={range} onChange={(e) => setRange(e.target.value)} aria-label="Orders from">
             {RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -147,8 +153,12 @@ export function EbayOrders({ isAdmin, onSignOut, onConnect }) {
           <PickListBar platform="ebay" picked={pickedOrders.length} pairs={pickedPairs} awaiting={awaiting.length}
             onSelectAwaiting={() => setMany(awaiting, true)} onClear={() => setPicked(new Set())} entries={() => ebayPickEntries(pickedOrders)} />
         )}
-        {!!orders.length && <PackingSlipBar picked={pickedOrders.length} orderIds={() => pickedOrders.map((o) => o.order_id)} onSignOut={onSignOut} />}
-        {!data ? <p className="muted">Loading…</p> : !shown.length ? <p className="muted">{orders.length ? 'Nothing matches.' : 'No orders yet — load them from eBay.'}</p> : (
+        {!!orders.length && <PackingSlipBar picked={pickedOrders.length} orderIds={() => pickedOrders.map((o) => o.order_id)} onSignOut={onSignOut} onDialog={setSlipDialog} />}
+        {!data ? (err
+          // A first read that failed used to leave "Loading…" for ever.
+          ? <p className="error" data-testid="ebo-load-failed">The orders were not loaded. <button type="button" className="btn sm" onClick={load}>↻ Try again</button></p>
+          : <p className="muted" data-testid="ebo-loading">Loading…</p>)
+          : !shown.length ? <p className="muted" data-testid="ebo-empty">{orders.length ? 'Nothing matches.' : never ? 'No orders yet — load them from eBay.' : 'No order was placed in this period, and none is waiting to ship.'}</p> : (
           <div className="ap-tablewrap">
             <table className="table ebo-table">
               <thead><tr><th className="pk-cell"><input type="checkbox" className="pk-check" aria-label="Select every order shown" checked={allShownPicked}

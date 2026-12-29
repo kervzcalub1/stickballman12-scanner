@@ -26,7 +26,10 @@ import {
 } from '../lib/ph.js';
 import { clearQuery, useQueryParam, writeParam } from '../lib/urlstate.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { NEW_INV_HELP, newInvHelpKey, newInvTour } from '../lib/help/newInventory.js';
+import { PH_RESCALE_HELP, phRescaleHelpKey, phRescaleTour } from '../lib/help/phRescale.js';
+import { listingsSyncHelpFor, listingsSyncHelpKey, listingsSyncTour } from '../lib/help/listingsSync.js';
+import { PH_HOME_HELP, phHomeHelpKey, phHomeTour } from '../lib/help/phHome.js';
+import { newInvHelpFor, newInvHelpKey, newInvTour } from '../lib/help/newInventory.js';
 import { NoBoxReport } from './NoBoxReport.jsx';
 import { ItemCosts } from './ItemCosts.jsx';
 import { MyScans } from './MyScans.jsx';
@@ -165,7 +168,11 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
     // scans). Opens on Everyone; the server leaves out the PH-excluded kinds. No Stock
     // Check button: counting is warehouse work.
     if (page === 'myscans') return <MyScans user={user} onHome={() => goPage(null)} onSignOut={onSignOut} />;
-    if (page) return <PHGrid user={user} kind={page} onHome={() => goPage(null)} onSignOut={onSignOut} />;
+    // PHGrid has two PH pages, no more. Any other page that reaches this line (/ph/access
+    // without the "Manage user access" privilege) used to draw the grid with an unknown kind:
+    // a page titled "Listings & Sync" in the PH app, every pair editable, no-box and held
+    // pairs included (page-guide QA, 2026-12-28 EST). It falls to the PH home instead.
+    if (page === 'receiving' || page === 'rescale') return <PHGrid user={user} kind={page} onHome={() => goPage(null)} onSignOut={onSignOut} />;
     return null;
   }
   const screen = phScreen();
@@ -239,6 +246,9 @@ export function PHTeamApp({ user, onSignOut, onExit }) {
           );
         }); })()}
       </div>
+      {/* The "?" guide of the PH home (src/lib/help/phHome.js). */}
+      <PageGuide name="PH home" help={PH_HOME_HELP} tour={phHomeTour}
+        helpKey={phHomeHelpKey({ loaded: !!counts, now: now.length, backlog: backlog.length })} />
     </div>
   );
 }
@@ -420,12 +430,23 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   // The from/to the list is asked for. Custom = the typed pair (New Inventory only);
   // a custom link with no usable dates reads as the month, never as "everything".
   const drRange = () => (dr.mode === 'custom' && customRange(dr.from, dr.to)) || rangeOf(dr.mode === 'custom' ? 'month' : dr.mode, dr.anchor);
+  // Changing the dates reads the list again, and a new list closes an open edit. The page's
+  // unsaved guard covers Back / refresh, not these buttons (Codex QA, 2026-12-28 EST): ask
+  // first. "Yes" closes the edit the way Cancel on the line does (`closeEdit`), then the dates
+  // change - so a date change from these controls never reaches `load()` with a line open.
+  const okToChangeDates = () => {
+    if (!editing.size) return true;
+    if (!window.confirm('A line is being edited and is not submitted. Change the dates and lose the edit?')) return false;
+    for (const key of [...editing]) closeEdit(key);
+    return true;
+  };
   const setCustomDates = (from, to, moved) => {
     const r = customRange(from, to, moved);
-    if (r) { setDrFrom(r[0]); setDrTo(r[1]); }
+    if (r && okToChangeDates()) { setDrFrom(r[0]); setDrTo(r[1]); }
   };
   const setDr = (next) => {
     const v = typeof next === 'function' ? next(dr) : next;
+    if (!okToChangeDates()) return;
     // Entering Custom starts from the period on screen, so nothing jumps.
     if (v.mode === 'custom' && dr.mode !== 'custom') { const [f, t] = rangeOf(dr.mode, dr.anchor); setDrFrom(f); setDrTo(t); }
     setDrMode(v.mode);
@@ -438,6 +459,11 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   const [cut, setCut] = useState(null); // { limit } | null
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // The list could not be read (page-guide QA, 2026-12-28 EST). It used to say "Loading…"
+  // for ever under the red message - or, after a change of dates, keep the OLD dates' lines
+  // on screen under the new dates. Now the lines go and the page offers "↻ Try again".
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadFailedRef = useRef(false); loadFailedRef.current = loadFailed;
   const [editing, setEditing] = useState(() => new Set()); // group keys in edit mode
   const [drafts, setDrafts] = useState({});                // group key -> edited fields
   const [savingKey, setSavingKey] = useState(null);
@@ -595,20 +621,32 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
     }
   }, []);
 
+  // Loads are numbered: only the NEWEST one's answer is used, so an older date range that
+  // answers late can never replace a newer one. Locks and edits are handled exactly as before.
+  const loadSeqRef = useRef(0);
   async function load() {
+    const seq = ++loadSeqRef.current;
     releaseAll();
-    setLoading(true); setError(''); setNotice('');
+    setLoading(true); setError(''); setNotice(''); setLoadFailed(false);
     try {
       const [from, to] = drRange();
       const { rows: r, truncated, limit } = await api.phList(from, to, kind);
+      if (seq !== loadSeqRef.current) return;
       knownVinsRef.current = null; newVinsRef.current = new Set(); noteArrivals(r);
       setRows(r); setCut(truncated ? { limit } : null); setEditing(new Set()); setDrafts({}); setExpanded(new Set());
       // Re-read the open rescale requests on an explicit reload, so the row chip
       // clears once the warehouse audits one. The 15s quiet poll deliberately does
       // NOT — it's a courtesy chip, not worth 500 rows every tick.
       loadOpenRequests();
-    } catch (err) { if (err.unauthorized) return onSignOut(); setError(err.message); }
-    finally { setLoading(false); }
+    } catch (err) {
+      if (err.unauthorized) return onSignOut();
+      if (seq !== loadSeqRef.current) return;
+      setError(err.message);
+      // Display only: with no line open, the lines go and the page offers "↻ Try again". With a
+      // line open (Back / Forward / an edited address) the screen is left as it always was.
+      if (editingCountRef.current === 0) { setLoadFailed(true); setRows(null); setCut(null); setExpanded(new Set()); }
+    }
+    finally { if (seq === loadSeqRef.current) setLoading(false); }
   }
   useEffect(() => { load(); }, [dr]); // eslint-disable-line react-hooks/exhaustive-deps
   // Poll presence so "being edited by X" stays current (editors only).
@@ -633,7 +671,11 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
       const [from, to] = drRange();
       const { rows: r, truncated, limit } = await api.phList(from, to, kind);
       // Re-check: the user may have started editing during the fetch.
-      if (editingCountRef.current === 0 && !savingRef.current) { noteArrivals(r); setRows(r); setCut(truncated ? { limit } : null); }
+      if (editingCountRef.current === 0 && !savingRef.current) {
+        noteArrivals(r); setRows(r); setCut(truncated ? { limit } : null);
+        // The quiet re-read worked after a load that failed: its red message is no longer true.
+        if (loadFailedRef.current) { setLoadFailed(false); setError(''); }
+      }
     } catch { /* transient — try again next tick */ }
     finally { pollBusyRef.current = false; }
   }
@@ -930,6 +972,8 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   }
   // `s` = one size of a held row (its own Release in the per-size detail); none = the row.
   async function releaseWaitlisted(g, s = null) {
+    // It reads the list again, which would close an open edit: same rule as the other row buttons.
+    if (editing.size > 0) { setNotice('Finish or cancel your current edit before releasing a pair from the waitlist.'); return; }
     setSavingKey(s ? `${g.key}|${s.size}` : g.key);
     try {
       const r = await api.phWaitlist({ action: 'release', vins: s ? s.vins : g.vins });
@@ -1304,6 +1348,12 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
   };
 
   const isRescale = kind === 'rescale';
+  // Rescale Stock: take the line off the worklist. ALSO on a sold / shipped line (page-guide
+  // QA, 2026-12-28 EST): a pair that was rescaled and then sold before PH pressed this kept its
+  // restock flag, and the line - "Sold — nothing to list", no button at all - could never leave.
+  const restockedBtn = (g) => (
+    <button className="btn sm primary" disabled={savingKey === g.key} onClick={() => markRestockedGroup(g)}>{savingKey === g.key ? '…' : '✓ Restocked'}</button>
+  );
   // Click-to-copy the shoe name / SKU on the PH work pages (New Inventory +
   // Rescale) only — not the admin/warehouse "Listings & Sync" (kind=null).
   // Counter-check filters (New Inventory): "still missing" chips + supplier. In the URL like
@@ -1512,7 +1562,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
         )}
       </div>
 
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="ph-error">{error}</div>}
       {cut && (
         <div className="error mt" role="alert">
           Too many pairs in this range — showing the newest {cut.limit.toLocaleString('en-US')} only.
@@ -1522,7 +1572,9 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
       {notice && <div className="notice mt">{notice}</div>}
 
       <div className="card">
-        {!rows ? <p className="muted">Loading…</p> : !groups.length ? (
+        {!rows ? (loadFailed && !loading
+          ? <p className="muted" data-testid="ph-load-failed">The list was not loaded. <button type="button" className="btn ghost sm" onClick={load}>↻ Try again</button></p>
+          : <p className="muted" data-testid="ph-loading">Loading…</p>) : !groups.length ? (
           <p className="muted" data-testid="ph-empty">
             {narrowed && missGroups.length === 0 && statusGroups.length > 0
               ? 'No lines match the filters above (Still missing / Supplier). Press "Clear filters" to see every line again.'
@@ -1642,7 +1694,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                           <button className="btn sm ghost" disabled={savingKey === g.key} onClick={() => closeEdit(g.key)}>Cancel</button>
                         </span>
                       );
-                      if (g.closed) return closedNote(g); // sold/shipped — no Edit, no Remove
+                      if (g.closed) return isRescale ? <span className="ph-edit-actions" data-guide="line-closed">{closedNote(g)}{restockedBtn(g)}</span> : closedNote(g); // sold/shipped — no Edit, no Remove
                       if (g.waitlisted) return canWaitlist ? releaseBtn(g) : null; // held: nothing to edit until it's back
                       if (locked) return <span className="presence-badge" title={`${locked} is editing this right now`}>{locked} editing…</span>;
                       return (
@@ -1661,7 +1713,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                             </button>
                           )}
                           {waitlistBtn(g)}
-                          {isRescale && <button className="btn sm primary" disabled={savingKey === g.key} onClick={() => markRestockedGroup(g)}>{savingKey === g.key ? '…' : '✓ Restocked'}</button>}
+                          {isRescale && restockedBtn(g)}
                         </span>
                       );
                     })()}
@@ -1718,7 +1770,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                                   <button className="btn sm ghost" disabled={savingKey === g.key} onClick={() => closeEdit(g.key)}>Cancel</button>
                                 </span>)
                               : g.closed
-                                ? closedNote(g)
+                                ? (isRescale ? <span className="ph-edit-actions" data-guide="line-closed">{closedNote(g)}{restockedBtn(g)}</span> : closedNote(g))
                                 : g.waitlisted
                                 ? (canWaitlist ? releaseBtn(g) : <span className="muted">—</span>)
                                 : (lockHolder(g)
@@ -1733,7 +1785,7 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
                                         </button>
                                       )}
                                       {waitlistBtn(g, 'ph-waitlist-btn')}
-                                      {isRescale && <button className="btn sm primary" disabled={savingKey === g.key} onClick={() => markRestockedGroup(g)}>{savingKey === g.key ? '…' : '✓ Restocked'}</button>}
+                                      {isRescale && restockedBtn(g)}
                                     </span>))}
                         </td>
                         <td style={rightStyle('addedby')} className="ph-addedby">
@@ -1962,7 +2014,21 @@ export function PHGrid({ user, kind = null, onHome, onSignOut }) {
         const under = newInvHelpKey({ ...st, pulled: 0 }); // what the list itself shows, under the red box
         // A dialog of the page opening (GOAT only, Rescale, Waitlist, History, Remove) closes the guide.
         const dialogs = [goatConfirm, rescaleFor, waitlistFor, waitlistReport, historyFor, removing].filter(Boolean).length;
-        return <PageGuide name="New Inventory" help={NEW_INV_HELP} helpKey={newInvHelpKey(st)} tour={(k) => newInvTour(k, under)} closeSignal={dialogs} />;
+        // "Every situation" lists every key of `help`: a reader who cannot edit gets an object
+        // (and a tour) with no text about Edit, Submit, Rescale, Waitlist or Remove.
+        return <PageGuide name="New Inventory" help={newInvHelpFor(canEdit)} fallback={canEdit ? 'ready' : 'view_only'} helpKey={newInvHelpKey(st)} tour={(k) => newInvTour(k, under, !canEdit)} closeSignal={dialogs} />;
+      })()}
+      {/* The other two pages this grid is: PH's Rescale Stock, and the staff Listings & Sync
+          report (src/lib/help/phRescale.js, listingsSync.js). One "?" only, by `kind`. */}
+      {kind !== 'receiving' && (() => {
+        const st = {
+          loading: !rows, loadFailed, error: !!error, editing: editing.size > 0, total: allGroups.length, shown: groups.length,
+          q: q.trim(), cut: !!cut, fixed: fixedAtRescale.length, canEdit, closed: groups.some((g) => g.closed),
+        };
+        const dialogs = [goatConfirm, historyFor, removing, photosSku].filter(Boolean).length;
+        return isRescale
+          ? <PageGuide name="Rescale Stock" help={PH_RESCALE_HELP} helpKey={phRescaleHelpKey(st)} tour={phRescaleTour} closeSignal={dialogs} />
+          : <PageGuide name="Listings & Sync" help={listingsSyncHelpFor(canEdit)} helpKey={listingsSyncHelpKey(st)} tour={(k) => listingsSyncTour(k, canEdit)} closeSignal={dialogs} />;
       })()}
       {historyFor && <HistoryModal vins={historyFor.vins} title={historyFor.title} onClose={() => setHistoryFor(null)} />}
       {goatConfirmModal}

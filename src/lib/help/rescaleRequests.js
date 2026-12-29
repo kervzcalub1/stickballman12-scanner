@@ -8,6 +8,15 @@
 //
 // EVERY LINE IS A COMPLETE SENTENCE (owner's general rule, 2026-12-22). A request and its count
 // change NO pair: they are a question (PH) and its answer (the warehouse), kept on the request.
+//
+// ONE HELP OBJECT PER READER (2026-12-29): "Every situation" lists every key of the object the
+// guide is given, so the page passes `rescaleReqHelpFor({ canAudit, canCreate })` and
+// `rescaleReqTourFor(...)`. `RESCALE_REQ_HELP` below is the one source of the texts.
+import { pickHelp, withoutSteps, withoutPoints, tourFor } from './readers.js';
+
+// Sentences only one of the two readers gets (kept here so each is written once).
+const PRICES_NOT_FILLED = 'When it is about prices, the Global indicator was not filled in. Type it yourself, or press “↻” again later.';
+const PH_TABS = 'On PH’s page there are also “Closed” and “Cancelled”.';
 
 export const RESCALE_REQ_HELP = {
   // ---- PH's form ("+ New request") ----
@@ -68,7 +77,7 @@ export const RESCALE_REQ_HELP = {
     steps: ['Wait until the list appears.'] },
   error: { tone: 'stop', title: 'Something was not done.',
     why: 'The red message at the top of the list says what was refused, and why. The list under it may be the one from before.',
-    steps: ['Read the red message.', 'When it says the request was already counted, cancelled or changed by somebody else, the list has been read again. Look at the card as it is now.', 'When it is about prices, the Global indicator was not filled in. Type it yourself, or press “↻” again later.', 'Otherwise do the step again.'] },
+    steps: ['Read the red message.', 'When it says the request was already counted, cancelled or changed by somebody else, the list has been read again. Look at the card as it is now.', PRICES_NOT_FILLED, 'Otherwise do the step again.'] },
   empty: { tone: 'ok', title: 'No request is in the list for this period and status.',
     why: 'The list holds only the requests that were MADE in the period picked, and that have the status picked. An older request that is still open is not shown until you pick its period.',
     steps: ['Press “Week” or “Month” to see more days, or go back with “‹”.', 'Press “All” to see the requests of every status in that period.', 'Press “Today” to come back to today.'],
@@ -76,8 +85,8 @@ export const RESCALE_REQ_HELP = {
   plan_unsaved: { tone: 'warn', title: 'A listing plan has changes that are not saved.',
     why: 'You changed a price or a Yes / No in a listing plan. The change is on this screen only until you press “Save plan”.',
     steps: ['Press “Save plan” on that request.', '“✓ Rescale done” stays off on every request until the plans are saved.', 'The page asks before a tab, another period or “+ New request” would leave the changes behind.'] },
-  capped: { tone: 'warn', title: 'Only the newest 500 requests are shown.',
-    why: 'This period has more requests than one list holds. The older ones are missing from the screen.',
+  capped: { tone: 'warn', title: 'This list shows up to 500 requests.',
+    why: 'The page got 500 requests, and that is the most one list holds. The newest ones are shown, so older requests of this period may be missing from the screen.',
     steps: ['Press “Day” or “Week” to see a shorter period.', 'Pick one status, for example “Open”, in place of “All”.'] },
   to_count: { tone: 'warn', title: 'There are requests to count.',
     why: 'PH asked for a count of these shoes. Each Open card shows the sizes and how many pairs PH believes we have, on the “Reported” line.',
@@ -93,12 +102,35 @@ export const RESCALE_REQ_HELP = {
     tip: 'The plan is a record on the request. It does not change the pairs or any store: the real listing is done on New Inventory.' },
   ph_open: { tone: 'ok', title: 'Your requests, and what the warehouse counted.',
     why: 'An Open request is still waiting for the warehouse. Nothing can be listed from it yet.',
-    steps: ['Press “Edit request…” to correct an Open request.', 'Press “Cancel request…” when the count is no longer needed.', 'Press “Nudge…” to send the warehouse a Telegram message about it.', 'Press “+ New request” to ask about another shoe.'],
+    steps: ['Press “Edit request…” to correct an Open request.', 'Press “Cancel request…” when the count is no longer needed.', 'Press “Nudge…” to nudge the warehouse about it on Telegram. A line next to the button then says who was nudged, or that nobody there has Telegram connected.', 'Press “+ New request” to ask about another shoe.'],
     tip: 'The list shows the requests made in the period picked. Press “Week” or “Month” to see older ones.' },
   ready: { tone: 'ok', title: 'Each card is one request to count a shoe.',
     why: 'PH asks, the warehouse counts, and both teams see the two numbers on the card: “Reported” on top and “Actual” under it.',
     steps: ['Pick the period with “Day”, “Week” or “Month”.', 'Pick a status to see only those requests.', 'Read the small line at the bottom of a card for who asked, who counted and when. The times are EST.'] },
 };
+
+// ---- one object per reader ------------------------------------------------------------------
+// Keys every reader of the list can get.
+const LIST_KEYS = ['load_error', 'loading', 'error', 'empty', 'capped', 'ready'];
+// The warehouse and admins at /rescalereq (`canAudit`): the count, never PH's form, edits or plan.
+const AUDIT_KEYS = [...LIST_KEYS, 'audit_camera', 'audit_error', 'audit_scan_refused', 'audit_scan', 'audit_type', 'to_count', 'counted'];
+// The PH team at /ph/request (`canCreate`): the form, its own edits and the listing plan, never the count.
+const PH_KEYS = [...LIST_KEYS, 'form_done', 'form_error', 'form', 'editing', 'cancelling', 'plan_unsaved', 'ph_plan', 'ph_open'];
+// Only PH fills prices, so the other readers' "Something was not done." leaves that step out.
+const NO_PRICES = { error: withoutSteps(RESCALE_REQ_HELP.error, PRICES_NOT_FILLED) };
+const HELP_AUDIT = pickHelp(RESCALE_REQ_HELP, AUDIT_KEYS, NO_PRICES);
+const HELP_PH = pickHelp(RESCALE_REQ_HELP, PH_KEYS);
+const HELP_LOOK = pickHelp(RESCALE_REQ_HELP, LIST_KEYS, NO_PRICES);
+
+/**
+ * The texts ONE reader can open. `canAudit` = the warehouse / an admin on Rescale Requests,
+ * `canCreate` = the PH team. The page is mounted with one of the two; with both, every text
+ * applies, and with neither only the list's own.
+ */
+export function rescaleReqHelpFor({ canAudit = false, canCreate = false } = {}) {
+  if (canAudit && canCreate) return RESCALE_REQ_HELP;
+  return canAudit ? HELP_AUDIT : canCreate ? HELP_PH : HELP_LOOK;
+}
 
 /**
  * Which text fits the screen. Order: PH's form; then what the person is DOING (a count, an
@@ -140,8 +172,8 @@ const P = {
   error: { sel: '[data-testid="rc-error"]', hl: 'The red message', title: 'This message says what was not done.', points: ['Read it before you go on.'] },
   retry: { sel: '[data-testid="rc-load-failed"]', hl: 'Try again', title: 'This reads the list again.', points: ['Press “↻ Try again”.'] },
   dates: { sel: '.cal-bar .cal-modes', hl: 'Day, Week, Month', title: 'These pick the period.', points: ['The list holds the requests that were made in that period, in EST.', 'The arrows next to them go one period back or forward, and “Today” comes back.'] },
-  tabs: { sel: '[data-guide="status-tabs"]', hl: 'The status buttons', title: 'These pick which requests are listed.', points: ['“Open” is waiting for the warehouse’s count.', '“Audited” is counted and waiting for PH.', '“All” is every status in the period.', 'On PH’s page there are also “Closed” and “Cancelled”.'] },
-  capped: { sel: '[data-testid="rc-capped"]', hl: 'The note', title: 'The list is cut at 500 requests.', points: ['Pick a shorter period to see the others.'] },
+  tabs: { sel: '[data-guide="status-tabs"]', hl: 'The status buttons', title: 'These pick which requests are listed.', points: ['“Open” is waiting for the warehouse’s count.', '“Audited” is counted and waiting for PH.', '“All” is every status in the period.', PH_TABS] },
+  capped: { sel: '[data-testid="rc-capped"]', hl: 'The note', title: 'This list shows up to 500 requests.', points: ['Older requests of this period may be missing.', 'Pick a shorter period to see them.'] },
   empty: { sel: '[data-testid="rc-empty"]', hl: 'The empty list', title: 'No request was made in this period with this status.', points: ['Pick a longer period, or another status.'] },
   card: { sel: '.rc-item', hl: 'One request', title: 'One card is one request.', points: ['The top line is the shoe. Under it are the style code, the reason and the price PH gave.', 'The label on the right is its status: Open, Audited, Closed or Cancelled.', 'The notes of PH and of the warehouse are under the table.'] },
   compare: { sel: '.rcmp', hl: 'Reported and Actual', title: 'This table compares the two counts.', points: ['“Reported” is how many pairs of each size PH believes we have.', '“Actual” is what the warehouse counted. It shows “—” until the count is in.', 'A green number is the same as reported. A red number differs.'] },
@@ -153,7 +185,7 @@ const P = {
   auditFails: { sel: '.rc-audit-fails:not(.rc-audit-warns)', hl: 'Scans that didn’t count', title: 'These scans added nothing.', points: ['Each line has the code and the reason.', 'The list stays until the count is submitted or cancelled.'] },
   auditWarns: { sel: '.rc-audit-warns', hl: 'Counted, with a warning', title: 'These scans were counted.', points: ['The box says one size and our record says another.', 'The pair is counted at the size on the box.'] },
   auditSend: { sel: '.rc-audit:not(.rc-edit) .ph-edit-actions', hl: 'Submit audit', title: 'These finish or leave the count.', points: ['“Submit audit” saves the count and the note. The request becomes Audited.', '“Cancel” closes the count. The page asks first when you have counted something.'] },
-  phActions: { sel: '[data-guide="ph-actions"]', hl: 'Edit, Cancel, Nudge', title: 'These are for an Open request.', points: ['“Edit request…” corrects it.', '“Cancel request…” withdraws it.', '“Nudge…” sends the warehouse a Telegram message. It can be sent once an hour.'] },
+  phActions: { sel: '[data-guide="ph-actions"]', hl: 'Edit, Cancel, Nudge', title: 'These are for an Open request.', points: ['“Edit request…” corrects it.', '“Cancel request…” withdraws it.', '“Nudge…” nudges the warehouse on Telegram, once an hour at most. A line next to the button then says who was nudged, or that nobody there has Telegram connected.'] },
   edit: { sel: '.rc-edit', hl: 'The edit form', title: 'This form corrects the request.', points: ['“Save changes” saves it for both teams.', '“Discard” closes the form and changes nothing.'] },
   cancel: { sel: '.rc-cancel', hl: 'Cancel this request?', title: 'This asks you to confirm.', points: ['“Yes, cancel it” makes the request Cancelled.', '“Keep request” leaves it Open.'] },
   plan: { sel: '.rc-listing', hl: 'Listing plan', title: 'This is PH’s plan for the counted sizes.', points: ['Each line is one size and the number the warehouse counted.', 'II, AL, SX and SH say where that size is listed.', 'It is a record on the request. It changes no pair and no store.'] },
@@ -187,3 +219,8 @@ const TOURS = {
 export function rescaleReqTour(key) {
   return (TOURS[RESCALE_REQ_HELP[key] ? key : 'ready']).map((p) => P[p]);
 }
+
+// A reader who is not PH has no “Closed” and “Cancelled” buttons, so the tour does not name them.
+const TOUR_NOT_PH = tourFor(rescaleReqTour, new Map([[P.tabs, withoutPoints(P.tabs, PH_TABS)]]));
+/** The walkthrough ONE reader gets (see `rescaleReqHelpFor`). */
+export const rescaleReqTourFor = ({ canCreate = false } = {}) => (canCreate ? rescaleReqTour : TOUR_NOT_PH);

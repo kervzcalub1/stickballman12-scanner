@@ -56,7 +56,7 @@ function stackWords(stack = {}) {
   return bits.length ? bits.join(', ') : 'which is currently empty, so the price is used as-is';
 }
 
-export function BatchAnalysis({ stack, feeOverride, basis, criteria, criteriaReady = true, onSignOut }) {
+export function BatchAnalysis({ stack, feeOverride, basis, criteria, criteriaReady = true, onSignOut, onStage }) {
   const [text, setText] = useState('');
   const [rows, setRows] = useState(null);      // parsed + editable, before pricing
   const [shape, setShape] = useState('');
@@ -90,6 +90,12 @@ export function BatchAnalysis({ stack, feeOverride, basis, criteria, criteriaRea
   React.useEffect(() => { setAnalysed(null); }, [stackKey, costMode, criteriaKey]);
   const dropRow = (key) => { setRows((a) => a.filter((r) => r.key !== key)); setAnalysed(null); };
   const addRow = () => { setRows((a) => [...(a || []), blankBatchRow()]); setAnalysed(null); };
+
+  // For the page's "?" guide: where the list stands — '' (nothing read), 'review', 'results'.
+  const stage = analysed ? 'results' : rows && rows.length ? 'review' : '';
+  const onStageRef = React.useRef(onStage);
+  onStageRef.current = onStage;
+  React.useEffect(() => { onStageRef.current?.(stage); }, [stage]);
 
   const ready = (rows || []).filter((r) => String(r.sku).trim() && String(r.size).trim());
 
@@ -139,7 +145,7 @@ export function BatchAnalysis({ stack, feeOverride, basis, criteria, criteriaRea
         {rows && <button type="button" className="btn ghost sm" onClick={() => { setText(''); setRows(null); setAnalysed(null); setError(''); setNotice(''); }}>Start over</button>}
       </div>
 
-      {error && <div className="error mt">{error}</div>}
+      {error && <div className="error mt" data-testid="pc-list-error">{error}</div>}
       {notice && <div className="notice mt">{notice}</div>}
 
       {rows && rows.length > 0 && (

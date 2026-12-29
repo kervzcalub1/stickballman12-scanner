@@ -16,6 +16,8 @@ import {
   readExportFile, readTemplateFile, resolveStyles, skipReason, jobsFor, poizonRepriceDollars, applyReprice,
   fillTemplate, verifyOutput, outputName, reportText,
 } from '../lib/poizonReprice.js';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { POIZON_PRICES_HELP, poizonPricesHelpKey, poizonPricesTour } from '../lib/help/poizon.js';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 const money = (cents) => `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
@@ -119,7 +121,7 @@ export function PoizonReprice({ onSignOut }) {
 
   return (
     <>
-      <div className="card er-step" data-poizon-reprice="">
+      <div className="card er-step" data-poizon-reprice="" data-guide="pz-files">
         <h3 className="er-step-title"><span className="er-num">1</span> Files</h3>
         <p className="sm">Cut POIZON prices that are above today’s market. Nothing changes on POIZON until you upload the file this makes.</p>
         <div className="er-files">
@@ -157,10 +159,10 @@ export function PoizonReprice({ onSignOut }) {
         )}
       </div>
 
-      {canPrice && <MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs; closing the tab pauses it. Prices fetched today on eBay, SHEIN or Temu Reprice are reused." onCleared={() => setResult(null)} />}
+      {canPrice && <div data-guide="pz-prices"><MarketPricesStep mp={mp} num={2} lookups="prices to look up" hint="Keep this tab open while it runs; closing the tab pauses it. Prices fetched today on eBay, SHEIN or Temu Reprice are reused." onCleared={() => setResult(null)} /></div>}
 
       {canPrice && (
-        <div className="card er-step">
+        <div className="card er-step" data-guide="pz-build">
           <h3 className="er-step-title"><span className="er-num">3</span> Build the price file</h3>
           <p className="muted sm">Every listing priced <b>above</b> market + markup is cut to it, <b>rounded up</b> to a whole dollar. Nothing is ever raised. Only the cuts go in the file. <b>Price Update Method is left blank</b>: POIZON’s template says a blank method means manual, so POIZON keeps the price you upload for those listings instead of the one sent by the API.</p>
           <div className="er-controls">
@@ -178,7 +180,7 @@ export function PoizonReprice({ onSignOut }) {
           {tpl && !tpl.ok && <p className="error xs">{tpl.error}</p>}
 
           {result && (
-            <div className="er-result">
+            <div className="er-result" data-guide="pz-result">
               <div className="er-result-head">Run at <b>{(result.pctH / 100).toString()}% markup (× {multiplierLabel(result.pctH)}), rounded up</b></div>
               <div className="er-stats">
                 <Stat n={fmt(result.n.lower)} label="lowered" tone="ok" />
@@ -209,6 +211,10 @@ export function PoizonReprice({ onSignOut }) {
           )}
         </div>
       )}
+      <PageGuide name="POIZON · Prices" help={POIZON_PRICES_HELP} tour={poizonPricesTour} fallback="start"
+        helpKey={poizonPricesHelpKey({ fileError: (!!exp && !exp.ok) || (!!inv && !inv.ok), hasExport: !!exp?.ok, hasInv: !!inv?.ok, jobs: jobs.length,
+          templateError: !!tpl && !tpl.ok, running: mp.state.running, failed: mp.state.unresolved.length, pricesDone: mp.done, markupBad: pctH == null,
+          result: !!result, blocked: !!result?.verify && !result.verify.ok, nothing: !!result && !result.bytes, overLimit: result?.n?.overLimit || 0 })} />
     </>
   );
 }

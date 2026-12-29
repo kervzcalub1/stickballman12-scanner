@@ -22,7 +22,7 @@ import { estTime, PH_DATETIME } from '../lib/format.js';
 import { statusLabel } from '../statuses.js';
 import { isAdminRole } from '../lib/constants.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { SCAN_OUT_HELP, scanOutHelpKey, scanOutTour } from '../lib/help/scanOut.js';
+import { scanOutHelpFor, scanOutHelpKey, scanOutTourFor } from '../lib/help/scanOut.js';
 import { PLATFORM_LABEL } from '../lib/orderLedger.js';
 
 const CameraScanner = lazy(() => import('../components/CameraScanner.jsx'));
@@ -328,7 +328,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       </div>
       {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: a scan made while
           the guide is open is not taken, and the page says so. */}
-      <PageGuide name="Scan Out" help={SCAN_OUT_HELP} tour={scanOutTour} closeSignal={guideShut}
+      <PageGuide name="Scan Out" help={scanOutHelpFor(admin)} tour={scanOutTourFor(admin)} closeSignal={guideShut}
         helpKey={scanOutHelpKey({ camera: showCam, error: !!error, hasToday: !!today, loadError: !!loadError, fails: fails.length,
           everyone: admin && everyone, rows: rows.length, canUndoLast: !!lastMine })}
         onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); pulse('err', 'The guide was open, so that scan was not taken. Scan the pair again.'); } }} />

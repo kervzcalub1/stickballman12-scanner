@@ -14,7 +14,7 @@
 //   • Labels — one card each, with its own tracking, manifest and tools
 //   • the danger zone, last
 // See docs/context/purchase-orders.md.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { TopBar, TrackingTimeline } from '../components/common.jsx';
 import { Icon } from '../components/NavIcons.jsx';
@@ -38,6 +38,8 @@ import { useLive, afterTyping } from '../hooks.js';
 import { NudgeButton } from '../components/NudgeButton.jsx';
 import { StoreOrderPanel } from '../components/StoreOrderPanel.jsx';
 import { StoreAuditPanel } from '../components/StoreAuditPanel.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { poDetailGuideFor, poDetailHelpKey } from '../lib/help/poDetail.js';
 
 const FROZEN = ['reconciled', 'closed'];
 // What the screen keeps of po/get. ONE place, so a field the order gains (a store order's
@@ -87,19 +89,38 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
   const pickLine = (l, on) => setPicked((cur) => { const n = new Set(cur); if (on) n.add(Number(l.id)); else n.delete(Number(l.id)); return n; });
   const [delLine, setDelLine] = useState(null);         // { line } — remove confirm
 
-  const load = () => api.poGet(poId)
-    .then((r) => setDetail(detailOf(r)))
-    .catch((e) => { if (e.unauthorized) return onSignOut(); setError(e.message); });
+  // The "?" guide (docs/context/page-guide.md): which inline form is open, and what the
+  // store-audit panel knows (who may audit: false until the server answered).
+  const [formOpen, setFormOpen] = useState({ details: false, labels: false, assign: false });
+  const openForm = (k) => (on) => setFormOpen((f) => (f[k] === !!on ? f : { ...f, [k]: !!on }));
+  const [audit, setAudit] = useState({});
 
-  useEffect(() => {
+  // A re-read after a save that FAILED leaves its message on the page; the next read that
+  // works takes that message away again (it used to stay over an order that was up to date).
+  const reReadFailed = useRef(false);
+  const readOk = () => { if (reReadFailed.current) { reReadFailed.current = false; setError(''); } };
+  const load = () => api.poGet(poId)
+    .then((r) => { setDetail(detailOf(r)); readOk(); })
+    .catch((e) => { if (e.unauthorized) return onSignOut(); reReadFailed.current = true; setError(e.message); });
+
+  // The first read. A failed one used to leave "Loading…" under the red message for ever;
+  // now the page says the order was not loaded and offers to read it again.
+  const firstLoad = () => {
     let cancelled = false;
+    reReadFailed.current = false;
     setDetail(null); setBusy(true); setError('');
     api.poGet(poId)
       .then((r) => { if (!cancelled) setDetail(detailOf(r)); })
       .catch((e) => { if (cancelled) return; if (e.unauthorized) return onSignOut(); setError(e.message); })
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
-  }, [poId]); // eslint-disable-line react-hooks/exhaustive-deps
+  };
+  useEffect(firstLoad, [poId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The red message is at the top; the button that caused it can be nine labels further
+  // down. Bring the message into view, or the press looks like it did nothing.
+  const errRef = useRef(null);
+  useEffect(() => { if (error) { try { errRef.current?.scrollIntoView({ block: 'nearest' }); } catch { /* old browser */ } } }, [error]);
 
   // Live: a supplier scanning into a label, the warehouse receiving a box, a carrier
   // update — the manifest, the counts and the chips move without F5. Quiet: no "Loading…",
@@ -109,6 +130,7 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
     try {
       const r = await api.poGet(poId);
       setDetail((cur) => keepSame(cur, detailOf(r)));
+      readOk();
     } catch (e) { if (e.unauthorized) onSignOut(); }
   }, {
     mount: false,
@@ -237,8 +259,10 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
       <TopBar title={po?.po_code || 'Purchase order'} onHome={onHome} onSignOut={onSignOut} />
       <div className="wrap-narrow">
         <button type="button" className="btn ghost sm po-back" onClick={onBack}>← All purchase orders</button>
-        {error && <div className="po-err">{error}</div>}
-        {busy || !detail ? <p className="muted">Loading…</p> : (
+        {error && <div className="po-err" ref={errRef} role="alert" data-testid="po-error">{error}</div>}
+        {!busy && !detail && error ? (
+          <p className="muted" data-testid="po-load-failed">The order was not loaded. <button type="button" className="btn sm" onClick={firstLoad}>↻ Try again</button></p>
+        ) : busy || !detail ? <p className="muted" data-testid="po-loading">Loading…</p> : (
           <>
             <div className="card po-detail">
               <div className="po-detail-head">
@@ -310,14 +334,14 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
                   at the top of the order, because it is the only thing anyone needs to
                   do with it. */}
               {po.labels_requested_at && (
-                <div className="po-labels-wanted">
+                <div className="po-labels-wanted" data-testid="po-labels-wanted">
                   <b>Labels requested{po.labels_requested_by ? ` by ${po.labels_requested_by}` : ''}.</b>{' '}
                   {boxes.filter((b) => b.kind !== 'replacement' && !b.tracking_number).length} box(es) are packed and
                   waiting for a tracking number. Buy the labels, then assign them below.
                 </div>
               )}
-              <PoAssignLabels po={po} boxes={boxes} stores={detail.stores || []} onDone={load} onSignOut={onSignOut} />
-              <PoDetailsEdit po={po} boxes={boxes} lineCount={lines.length} onChanged={load} onSignOut={onSignOut} />
+              <PoAssignLabels po={po} boxes={boxes} stores={detail.stores || []} onDone={load} onSignOut={onSignOut} onOpenChange={openForm('assign')} />
+              <PoDetailsEdit po={po} boxes={boxes} lineCount={lines.length} onChanged={load} onSignOut={onSignOut} onOpenChange={openForm('details')} />
 
               {/* The courier's own labels, so the supplier can print the one for the box
                   they're packing instead of digging through email. */}
@@ -364,7 +388,7 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
                       lineBusy={lineBusy} onSignOut={onSignOut} />
                     {/* Kevin's audit: once anything is on the way, it has something to say. */}
                     {(detail.stores || []).length > 0 && (
-                      <StoreAuditPanel detail={detail} onChanged={load} onSignOut={onSignOut} />
+                      <StoreAuditPanel detail={detail} onChanged={load} onSignOut={onSignOut} onState={setAudit} />
                     )}
                   </>
                 );
@@ -455,7 +479,7 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
               <h3 className="rows-title">Labels <span className="muted">({boxes.length})</span></h3>
               {/* Labels get added after the fact all the time: the supplier buys more, or a
                   tracking number only turns up later. */}
-              <PoAddLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} />
+              <PoAddLabels po={po} boxes={boxes} onChanged={load} onSignOut={onSignOut} onOpenChange={openForm('labels')} />
             </div>
             {/* A label removed by mistake comes back from here, contents and all. */}
             <PoRemovedLabels po={po} boxes={boxes} stores={detail.stores || []} onChanged={load} onSignOut={onSignOut} />
@@ -624,7 +648,7 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
             })}
 
             {receivedUnmatched > 0 && (
-              <p className="muted sm po-ov-unmatched">
+              <p className="muted sm po-ov-unmatched" data-testid="po-unmatched">
                 <b>{receivedUnmatched}</b> received unit{receivedUnmatched === 1 ? '' : 's'} on this order
                 {receivedUnmatched === 1 ? " isn't" : " aren't"} counted against any label above — the box
                 {receivedUnmatched === 1 ? ' it' : ' they'} came in has no tracking number, or one that
@@ -711,6 +735,27 @@ export function PoDetail({ poId, pos = [], onBack, onHome, onSignOut }) {
           </div>
         </div>
       )}
+
+      {(() => {
+        const g = poDetailGuideFor({ canAudit: !!audit.canAudit, canUnaudit: !!audit.canUnaudit });
+        const storeOrder = !!po?.by_store;
+        const hasStores = (detail?.stores || []).length > 0;
+        return (
+          <PageGuide name="Purchase order" help={g.help} tour={g.tour}
+            closeSignal={[scanBox, scanOrderPo, linkPo, delPo, delLine].filter(Boolean).length}
+            helpKey={poDetailHelpKey({
+              loaded: !!detail && !busy, loadError: !busy && !detail && !!error, error: !!error,
+              form: formOpen.details ? 'details' : formOpen.labels ? 'labels' : formOpen.assign ? 'assign' : '',
+              status: po?.status || '', byStore: storeOrder, stores: (detail?.stores || []).length,
+              untied: storeOrder && (detail?.untied_boxes || []).length > 0, confirmed: !!po?.list_confirmed_at, audited: !!po?.audited_at,
+              // The audit panel is on the screen only for a store order with a store; what it last said about another order does not count.
+              auditFailed: storeOrder && hasStores && !!audit.failed, landed: storeOrder && hasStores && !!audit.loaded && !!audit.landed,
+              labelsWanted: !!po?.labels_requested_at, declared: declaredTotal, received: receivedTotal, unmatched: receivedUnmatched,
+              labels: originals.length, delivered: originals.filter((b) => b.status === 'delivered').length,
+              gone: originals.filter((b) => ['shipped', 'in_transit', 'delivered'].includes(b.status)).length,
+            })} />
+        );
+      })()}
 
       {scanBox && <PoScanModal box={scanBox} boxesOrder={boxesOrder} onClose={() => setScanBox(null)} onAdded={load} onSignOut={onSignOut} />}
       {scanOrderPo && <PoScanModal po={scanOrderPo} boxesOrder={boxesOrder} onClose={() => setScanOrderPo(null)} onAdded={load} onSignOut={onSignOut} />}

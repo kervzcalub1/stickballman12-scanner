@@ -438,3 +438,28 @@ freeing moves only the remainder (now onto **New Inventory**). Six more for part
   (`x.preSell === item.preSell`, beside `withBox` and `goatOnly`) in both places a scan
   can merge into an existing line. Without it, scanning an unmarked pair of a shoe you had
   marked would silently fold the two together and hold — or free — the wrong pairs.
+
+## Page-guide QA (2026-12-28 EST)
+The scenario review before the "?" guide (`page-guide.md`, `src/lib/help/preSell.js`) fixed,
+all in `src/screens/PreSell.jsx`, no schema change:
+- **A first read that failed stayed "Loading…" for ever.** A failed read now has its own state
+  (`loadError`) and line: *"The list was not loaded."* / *"The list was not read again, so the
+  numbers below may be old."* + **↻ Try again**. It is cleared by the next read that works
+  (a live re-read included); the red message about an ACTION (`error`) is separate.
+- **An emptied Sold box was saved as 0** the moment it was left, which handed every sold pair
+  of that size back (`pre_sold` → `needs_shelf`). An empty box now saves nothing and the saved
+  number comes back.
+- **The Sold box could keep a number the server never took**: a number over Arrived on a row
+  already full (clamped to the same count, so nothing was sent and the keyed box was not
+  remounted), and a save that failed. Both put the saved number back.
+- **"Not pre-sell" on a shoe with nothing left to free** opened a dialog about "0 pairs" that
+  the server then refused. The button is off when every size of the shoe has 0 remaining.
+- **A refused scan in the top box left no row.** It now writes `scan_failures`
+  (reason `presell_mark_refused`, screen `presell`; the reason is in `api/items/scan-failure.js`).
+- A scan made while the guide is open is not taken, and the page says so.
+
+Found, NOT fixed (needs a decision): a shoe received with **no style code** is offered by
+"＋ Hold another shoe" (with an empty code) but `POST /api/presell/hold` refuses a null `sku`
+("Which shoe?"); lowering a Sold count always sets the pair to `needs_shelf`, whatever its
+status was before it was marked; a shipment with no held pair is not on the page at all, so
+"＋ Hold another shoe" cannot be reached for it from here.

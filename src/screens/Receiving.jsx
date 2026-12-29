@@ -33,7 +33,7 @@ import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs
 import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
 import { estToday, estDate } from '../lib/format.js';
 import { PageGuide } from '../components/PageGuide.jsx';
-import { RECEIVING_HELP, receivingHelpKey, receivingTour } from '../lib/help/receiving.js';
+import { receivingHelpFor, receivingFallback, receivingHelpKey, receivingTourFor } from '../lib/help/receiving.js';
 import { useCriteria } from '../lib/useCriteria.js';
 import { batchPayoutSummary } from '../lib/payout.js';
 import { BatchPayoutCard, LivePayoutChip, useTodayQuotes, liveGrade } from '../components/PayoutAtReceiving.jsx';
@@ -4918,8 +4918,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
 
       {/* THE "?" GUIDE (page-guide.md): what this screen shows now -> one key
           (src/lib/help/receiving.js). A dialog opening closes it; a scan made while it is open
-          closes it and is reported - never swallowed, never typed into a field nobody can see. */}
-      <PageGuide name={isRescale ? 'Rescale Stock' : isInstore ? 'In-Store Buying' : 'Receiving'} help={RECEIVING_HELP} tour={receivingTour} fallback="shipment_start"
+          closes it and is reported - never swallowed, never typed into a field nobody can see.
+          Its texts are the ones of THIS job (`mode`): "Every situation" lists every key it is given. */}
+      <PageGuide name={isRescale ? 'Rescale Stock' : isInstore ? 'In-Store Buying' : 'Receiving'} help={receivingHelpFor(mode)} tour={receivingTourFor(mode)} fallback={receivingFallback(mode)}
         closeSignal={guideShut + [result, printLabels, showConfirm, showAdd, pendingSwitch, clearAsk, issueEditorVin, mensFor, photoSku, scanTracking, showPoPicker, showAddSupplier, showAddSite, boxSizeFix, boxSkuFix, boxRemove, showPrefs, mCam, issueCam, scanCam, photoCam].filter(Boolean).length}
         onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setFlash({ type: 'dup', text: 'The guide was open, so that scan was not taken. Scan it again.' }); scanFeedback('dup'); } }}
         helpKey={receivingHelpKey({

@@ -313,7 +313,8 @@ test('Settings is an admin’s page: a warehouse account that types the address 
   test.slow();
   await loginAs(page, 'warehouse');
   await page.goto('/settings');
-  await expect(page.getByTestId('page-guide')).toHaveCount(0);
+  // Home has a "?" of its own, so the proof is that the one on screen is not Settings'.
+  await expect.poll(() => page.getByTestId('page-guide').getAttribute('data-help')).toMatch(/^(loading|attention|backlog|clear)$/);
   await expect(page.getByRole('button', { name: 'Save margin' })).toHaveCount(0);
 });
 

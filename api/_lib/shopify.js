@@ -1192,6 +1192,74 @@ export async function shopifyOrdersByIds(ids) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The order ledger (docs/context/order-ledger.md). Read-only.         */
+/* ------------------------------------------------------------------ */
+// Full fidelity: EVERY line of an order (the index reads 5), with currentQuantity, and no channel
+// is left out. 20 orders a call with their first 10 lines stays under Shopify's 1,000-point cap
+// for one query; an order with more lines is paged on its own until the last one is read.
+const LEDGER_LINE_FIELDS = 'pageInfo { hasNextPage endCursor } edges { node { id title variantTitle sku quantity currentQuantity customAttributes { key value } } }';
+const LEDGER_BY_IDS = `query LedgerOrders($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Order {
+    id name createdAt updatedAt cancelledAt displayFulfillmentStatus note tags sourceName sourceIdentifier
+    app { name }
+    channelInformation { channelDefinition { channelName } }
+    customAttributes { key value }
+    lineItems(first: 10) { ${LEDGER_LINE_FIELDS} }
+    fulfillments(first: 20) { trackingInfo { number company } }
+  } }
+}`;
+const LEDGER_LINES = `query LedgerLines($id: ID!, $after: String) {
+  node(id: $id) { ... on Order { lineItems(first: 100, after: $after) { ${LEDGER_LINE_FIELDS} } } }
+}`;
+const LEDGER_CHUNK = 20;
+const LEDGER_LINE_PAGES = 30;   // 3,000 lines: a stop, not a target
+
+// → { ok, orders, incomplete: [{ id, error }] } | { error, code }. An order whose lines could not
+// all be read is in `incomplete`, never in `orders`: part of an order is not the order.
+export async function shopifyLedgerOrdersByIds(ids, { run = gqlPaced } = {}) {
+  const orders = []; const incomplete = [];
+  for (let i = 0; i < ids.length; i += LEDGER_CHUNK) {
+    const r = await run(LEDGER_BY_IDS, { ids: ids.slice(i, i + LEDGER_CHUNK) });
+    if (!r.ok) return failure(r, 'orders');
+    for (const node of (r.data?.nodes || []).filter(Boolean)) {
+      const edges = [...(node.lineItems?.edges || [])];
+      let info = node.lineItems?.pageInfo;
+      let broken = info ? null : 'Shopify answered without the order’s lines.';
+      for (let page = 0; !broken && info.hasNextPage; page += 1) {
+        if (page >= LEDGER_LINE_PAGES) { broken = 'This order has too many lines to read them all.'; break; }
+        const m = await run(LEDGER_LINES, { id: node.id, after: info.endCursor });
+        if (!m.ok) {
+          const f = failure(m, 'orders');
+          if (f.code === 'throttled' || f.code === 'unauthorized') return f;
+          broken = f.error; break;
+        }
+        const conn = m.data?.node?.lineItems;
+        if (!conn?.pageInfo) { broken = 'Shopify answered without the order’s lines.'; break; }
+        edges.push(...(conn.edges || []));
+        info = conn.pageInfo;
+      }
+      if (broken) incomplete.push({ id: node.id, error: broken });
+      else orders.push({ ...node, lineItems: { edges } });
+    }
+  }
+  return { ok: true, orders, incomplete };
+}
+// Every order changed since `sinceIso`, oldest change first, whatever made it: ids only.
+const LEDGER_CHANGED = `query LedgerChanged($q: String!, $after: String) {
+  orders(first: 250, query: $q, sortKey: UPDATED_AT, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    edges { node { id createdAt updatedAt } }
+  }
+}`;
+export async function shopifyLedgerChangedPage(sinceIso, after = null) {
+  const r = await gqlPaced(LEDGER_CHANGED, { q: `updated_at:>='${sinceIso}'`, after });
+  if (!r.ok) return failure(r, 'orders');
+  const conn = r.data?.orders;
+  if (!conn || !Array.isArray(conn.edges)) return { error: 'Shopify answered without a readable list of orders.', code: 'error' };
+  return { ok: true, orders: conn.edges.map((e) => e.node), next: conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null };
+}
+
+/* ------------------------------------------------------------------ */
 /* Sold pairs for a day range (docs/context/sold-finder.md)            */
 /* ------------------------------------------------------------------ */
 const SOLD_QUERY = `query SoldOrders($q: String!, $after: String) {

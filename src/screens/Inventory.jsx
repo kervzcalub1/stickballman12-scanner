@@ -14,6 +14,8 @@ import { PreSellChip } from '../components/PreSellChip.jsx';
 import { SizeEditModal } from '../components/SizeEdit.jsx';
 import { SkuEditModal } from '../components/SkuEdit.jsx';
 import { ShopifyCheckButton } from '../components/ShopifyCheck.jsx';
+import { LedgerNumbers, LedgerSizes, CommittedOrders } from '../components/InventoryLedger.jsx';
+import { PLATFORM_LABEL } from '../lib/orderLedger.js';
 import { Icon } from '../components/NavIcons.jsx';
 import { useUnsavedGuard, useMediaQuery, useLive, useInboundSites } from '../hooks.js';
 import { itemSiteLabel, itemSiteKey, siteColour, locationUnknown, UNKNOWN_LOCATION } from '../lib/inboundSites.js';
@@ -242,6 +244,11 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const [status, setStatus] = useQueryParam('status');
   const [intake, setIntake] = useQueryParam('intake'); // '' | 'receiving' | 'rescale'
   const [site, setSite] = useQueryParam('site');       // '' | a saved location key | '__unknown'
+  // Order ledger filter: '' | 'committed' | 'oversold'. Sent to the server (it filters before the
+  // list is cut off); only offered, and only honoured, where the ledger is on.
+  const [ledgerF, setLedgerF] = useQueryParam('ledger');
+  const [stock, setStock] = useState(null);   // { [sku]: the shoe's On hand / Committed / Available } | null
+  const [committed, setCommitted] = useState(null); // { name, sku, size } — the "orders holding these pairs" panel
   const [periodMode, setPeriodMode] = useQueryParam('period', 'week'); // 'day' | 'week' | 'month' | 'custom' | 'all'
   // The period anchor is a Date; it round-trips through the URL as a plain ymd string.
   // Falls back to today if absent or unparseable, so a hand-edited URL can't produce an
@@ -398,7 +405,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
 
   async function load(over = {}) {
     setLoading(true); setError(''); setSel(new Set()); setExpanded(new Set()); setHist({});
-    const f = { q, from, to, supplier, status, intake, site, ...over };
+    const f = { q, from, to, supplier, status, intake, site, ledger: ledgerF, ...over };
     const params = {};
     if (f.q) params.q = f.q;
     if (f.from) params.from = f.from;
@@ -407,6 +414,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     if (f.status) params.status = f.status;
     if (f.intake) params.kind = f.intake;
     if (f.site) params.site = f.site;
+    if (f.ledger) params.ledger = f.ledger;
     lastParams.current = params;
     const seq = ++loadSeq.current;
     try {
@@ -480,6 +488,29 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     const res = await api.itemsQuery(lastParams.current);
     setData((cur) => (JSON.stringify(cur) === JSON.stringify(res) ? cur : res));
   }, { mount: false, minGap: 5000, paused: mode !== 'list' || listBusy });
+  // ON HAND / COMMITTED / AVAILABLE (order ledger; inventory.md). `data.ledger` is only in the
+  // list's answer where the ledger is on, so where it is off nothing below asks for anything.
+  // One read for every shoe on the list; read again when the list's shoes change, and live when
+  // an order, a scan-out or a pair changes.
+  const ledgerOn = !!data?.ledger?.on;
+  const skuKey = useMemo(() => (ledgerOn ? [...new Set((data?.rows || []).map((r) => r.sku).filter(Boolean))].sort().join('\n') : ''), [ledgerOn, data]);
+  const stockSeq = useRef(0);
+  async function loadStock() {
+    if (!skuKey) { setStock(null); return; }
+    const seq = ++stockSeq.current;
+    const r = await api.itemsStock(skuKey.split('\n'));
+    if (seq !== stockSeq.current) return;
+    setStock((cur) => (JSON.stringify(cur) === JSON.stringify(r.shoes) ? cur : (r.on ? r.shoes : null)));
+  }
+  useEffect(() => { loadStock().catch((err) => { if (err.unauthorized) onSignOut(); }); }, [skuKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(['order_units', 'order_ledger_orders', 'scan_outs', 'items'], async () => {
+    // Under a ledger filter the LIST itself depends on the orders, so it is read again too.
+    if (lastParams.current?.ledger && !listBusy) {
+      const res = await api.itemsQuery(lastParams.current);
+      setData((cur) => (JSON.stringify(cur) === JSON.stringify(res) ? cur : res));
+    }
+    await loadStock();
+  }, { mount: false, minGap: 3000, paused: mode !== 'list' || !ledgerOn });
   // The open unit's detail (status, shelf, history) — held while a status is staged or
   // the SKU/size correction is open, so a draft is never replaced under the person.
   useLive(['items', 'item_events', 'locations', 'batches', 'item_payout_snapshots'], async () => {
@@ -517,6 +548,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
     navBack.current = () => {
       if (shelveFor) { if (!shelveBusy) closeShelve(); return true; }
       if (bulkOpen) { setBulkOpen(false); return true; }
+      if (committed) { setCommitted(null); return true; }
       if (showPrefs) { setShowPrefs(false); return true; }
       if (labels) { setLabels(null); return true; }
       if (showCam) { setShowCam(false); return true; }
@@ -524,7 +556,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       return false;
     };
     return () => { if (navBack) navBack.current = null; };
-  }, [navBack, bulkOpen, showPrefs, labels, showCam, mode, shelveFor, shelveBusy]);
+  }, [navBack, bulkOpen, showPrefs, labels, showCam, mode, shelveFor, shelveBusy, committed]);
 
   // One box for everything: a scanned/typed VIN opens its detail; anything else
   // searches the whole inventory (dates cleared so search isn't limited to today).
@@ -557,8 +589,8 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   function viewToday() {
     setQ(''); setFrom(today); setTo(today); setSupplier(''); setStatus(''); setIntake('');
     setPeriodMode('day'); setAnchor(new Date());
-    setSite('');
-    load({ q: '', from: today, to: today, supplier: '', status: '', intake: '', site: '' });
+    setSite(''); setLedgerF('');
+    load({ q: '', from: today, to: today, supplier: '', status: '', intake: '', site: '', ledger: '' });
   }
   // Calendar-style navigation: switch period (day/week/month) or step ‹ / › and
   // immediately load that range — no Apply needed.
@@ -880,7 +912,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   // A scan gun types into the page, so a scan made while the guide is open closes the guide and
   // is reported - it is never swallowed and never lands in a field the person cannot see.
   const [guideShut, setGuideShut] = useState(0);
-  const guideDialogs = [labels, removing, unsell, shelveFor, bulkOpen, showPrefs, skuEdit, sizeEdit, upcCheck, lightbox].filter(Boolean).length;
+  const guideDialogs = [labels, removing, unsell, shelveFor, bulkOpen, showPrefs, skuEdit, sizeEdit, upcCheck, lightbox, committed].filter(Boolean).length;
   const guide = (
     <PageGuide name="Inventory" help={inventoryHelpFor(canEditStock)} tour={inventoryTourFor(canEditStock)} fallback={inventoryFallback(canEditStock)} closeSignal={guideShut + guideDialogs}
       onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); setNotice('The guide was open, so that scan was not taken. Scan it again.'); } }}
@@ -972,6 +1004,10 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       )}
                     </dd></div>
                     <div><dt>Status</dt><dd><StatusPill status={it.status} /></dd></div>
+                    {/* Only a pair whose scan-out was tied to an order (order ledger): which order it left for. */}
+                    {detail.leftFor ? (
+                      <div><dt>Order</dt><dd data-testid="item-left-for">This pair left for {PLATFORM_LABEL[detail.leftFor.platform] || detail.leftFor.platform || 'an unknown platform'} order {detail.leftFor.order_no} on {PH_DATETIME.format(new Date(detail.leftFor.at))} EST.</dd></div>
+                    ) : null}
                     <div><dt>Location</dt><dd>{itemSiteLabel(it)
                       ? <span className="loc-chip loc-chip--site" style={siteChip(itemSiteKey(it))} data-testid="item-site"><Icon name="pin" /> {itemSiteLabel(it)}</span>
                       : locationUnknown(it) ? <span className="loc-chip loc-chip--unknown" data-testid="item-site">{UNKNOWN_LOCATION}</span>
@@ -1129,6 +1165,20 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
   const groups = !shipment ? groupPhRows(rows) : batchSections(rows).flatMap((sec) =>
     groupPhRows(sec.rows).map((g, i) => ({ ...g, key: `${sec.key}|${g.key}`, _head: i === 0 ? sec : null })));
   const groupItems = (g) => rows.filter((r) => g.vins.includes(r.vin));
+  // The shoe's On hand / Committed / Available (null where the order ledger is off, or not read
+  // yet). Every row of a shoe shows the shoe's numbers; only a row of held pairs (In Stock) puts
+  // them on its size chips, so that a shipped or held-back pair is never read as "committed".
+  const shoeOf = (g) => (ledgerOn && stock && g.sku ? stock[g.sku] || null : null);
+  const openCommitted = (g) => (size) => setCommitted({ name: g.name, sku: g.sku, size });
+  const sizeChips = (g) => (shoeOf(g) && g.status === 'in_stock'
+    ? <LedgerSizes sizes={g.sizes} shoe={shoeOf(g)} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} onCommitted={openCommitted(g)} />
+    : <SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} />);
+  // Picking a ledger filter is a question about every pair we hold, not about this week's
+  // arrivals: like a search, it clears the date window (the date bar then says "All time").
+  function pickLedgerFilter(v) {
+    setLedgerF(v);
+    if (v) { setPeriodMode('all'); setFrom(''); setTo(''); load({ ledger: v, from: '', to: '' }); } else load({ ledger: '' });
+  }
   // Where a pair is, as shown: its warehouse location (last counted at, else received at —
   // itemSiteLabel), else the shelf it has (stock from before locations were recorded).
   const placeOf = (r) => itemSiteLabel(r) || (locationUnknown(r) ? UNKNOWN_LOCATION : null);
@@ -1206,7 +1256,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
             batches. Saying so beats showing the first pair's batch as if it were all. */}
         <div><dt>Batches</dt><dd>{batches.length === 0 ? '—' : batches.length <= 3 ? batches.join(', ') : `${batches.length} batches`}</dd></div>
         <div><dt>Total units</dt><dd>{size ? <>{n} <span className="muted">of {g.qty} · size {size}</span></> : g.qty}</dd></div>
-        <div className="inv-metrics-wide"><dt>Sizes</dt><dd><SizesQty sizes={g.sizes} active={size} onPick={(sz) => pickSize(g, sz)} /></dd></div>
+        <div className="inv-metrics-wide"><dt>Sizes</dt><dd>{sizeChips(g)}</dd></div>
         <div><dt>Price</dt><dd>{g.price != null ? `${g.priceMixed ? '~' : ''}$${Number(g.price).toFixed(2)}` : '—'}</dd></div>
         <div className="inv-metrics-wide"><dt>Listed / synced</dt><dd><SyncBadges item={g} /></dd></div>
       </dl>
@@ -1363,6 +1413,16 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               <option value="existing">Existing stock</option>
             </select>
           </label>
+          {/* Only where the order ledger is on. Applied at once, on every date (see pickLedgerFilter). */}
+          {ledgerOn && (
+            <label>Orders
+              <select value={ledgerF} onChange={(e) => pickLedgerFilter(e.target.value)} data-testid="inv-ledger-filter">
+                <option value="">All</option>
+                <option value="committed">Has committed pairs</option>
+                <option value="oversold">Oversold</option>
+              </select>
+            </label>
+          )}
           <button className="btn primary" onClick={() => load()} disabled={loading}>{loading ? '…' : 'Apply filters'}</button>
         </div>
       </div>
@@ -1377,6 +1437,11 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
               longer than one page of 2,000, and it must not read as the whole inventory. */}
           {data.capped && (
             <div className="notice" data-inv-capped="">Showing the first <b>{Number(data.limit).toLocaleString('en-US')}</b> pairs — more match. The totals below cover only these. Search a SKU or name, or pick a supplier, status or date, to see the rest.</div>
+          )}
+          {data.ledger?.filter && data.ledger.notListedCount > 0 && (
+            <div className="notice" data-testid="inv-ledger-notlisted">
+              {data.ledger.notListedCount === 1 ? '1 more shoe matches' : `${data.ledger.notListedCount} more shoes match`} “{data.ledger.filter === 'oversold' ? 'Oversold' : 'Has committed pairs'}” but {data.ledger.notListedCount === 1 ? 'has' : 'have'} no pair in this list: {data.ledger.notListed.join(', ')}{data.ledger.notListedCount > data.ledger.notListed.length ? ', and more' : ''}. An admin can see the orders that hold them on Order Ledger.
+            </div>
           )}
           <div className="batch-bar">
             <div className="batch-totals">
@@ -1420,8 +1485,9 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                       </div>
                       {/* SKU sits OUTSIDE the expand button — click-to-copy can't be nested in one. */}
                       <div className="dcard-line"><CopyText text={g.sku} className="muted">{g.sku || '—'}</CopyText><span>×{g.qty}</span><ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></div>
+                      {shoeOf(g) && <LedgerNumbers shoe={shoeOf(g)} onCommitted={openCommitted(g)} />}
                       <button className="dcard-main" onClick={() => toggleRow(g.key)}>
-                        <div className="dcard-line"><span className="muted sm"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></span></div>
+                        <div className="dcard-line"><span className="muted sm">{sizeChips(g)}</span></div>
                         <div className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm loc-chip--site" style={groupLocStyle(g)} data-testid="group-site" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}</div>
                       </button>
                       {open && invDetail(g)}
@@ -1457,7 +1523,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
                           </td>
                           <td className="inv-name" title={g.name}><span className="inv-name-inner"><span className="inv-caret">{open ? '▾' : '▸'}</span><ShoeThumb url={g.photo_url} size={28} /><CopyText text={g.name} className="inv-name-text">{g.name}</CopyText></span></td>
                           <td className="inv-col-sku"><CopyText text={g.sku}>{g.sku || '—'}</CopyText></td>
-                          <td className="ph-sizes"><SizesQty sizes={g.sizes} active={sizePick[g.key] || null} onPick={(sz) => pickSize(g, sz)} /></td>
+                          <td className="ph-sizes">{shoeOf(g) && <LedgerNumbers shoe={shoeOf(g)} onCommitted={openCommitted(g)} />}{sizeChips(g)}</td>
                           <td className="inv-col-size"><b>×{g.qty}</b></td>
                           <td className="inv-col-status"><span className="inv-status"><StatusPill status={g.status} />{intakeChip(g)}{groupLoc(g) && <span className="loc-chip sm loc-chip--site" style={groupLocStyle(g)} data-testid="group-site" title="Location"><Icon name="pin" /> {groupLoc(g)}</span>}<ShopifyCheckButton sku={g.sku} size={sizePick[g.key] || null} label="Shopify" /></span></td>
                         </tr>
@@ -1498,6 +1564,7 @@ export function Inventory({ navBack, openVin, onConsumedVin, onOpenCosts, onHome
       )}
 
       {guide}
+      {committed && <CommittedOrders {...committed} shoe={stock?.[committed.sku] || null} onClose={() => setCommitted(null)} />}
       {labels && <LabelSheet items={labels} onClose={() => setLabels(null)} />}
       {removing && <RemoveUnitsModal {...removing} onClose={() => setRemoving(null)} onDone={onRemoved} />}
       {unsellModal}

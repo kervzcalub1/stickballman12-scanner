@@ -29,6 +29,10 @@ import { styleIn } from '../../src/lib/cancellations.js';
 import { skuCodes } from '../../src/lib/sku.js';
 import { sizeMatchKey } from '../../src/lib/iiExport.js';
 import {
+  reconcile as reconcileLedgerOrder, shipEffects, shopifyShipState, matchScan, pairKeys, isCommitted, COMMITTED_SQL, PLATFORM_READ, CANCEL_REASONS,
+  availability as ledgerAvailability, nextReadAt, backoffMs, REREAD_MS, shippedWatchMs,
+} from '../../src/lib/orderLedger.js';
+import {
   RECOUNT_CLOSE_SKIP_STATUSES, RECOUNT_SKIP_KINDS, statusAfterCount, retiresOldSticker,
   RECOUNT_NEW_PAIR_STATUS, OLD_STOCK_REASONS, RECOUNT_PENDING_MINUTES,
 } from '../../src/lib/recount.js';
@@ -2371,7 +2375,9 @@ function searchTokens(q) {
 // searchTokens), received-date range
 // (from/to), supplier, status. Nulls are ignored. Received date = the batch's
 // date_received (falling back to the item's created date).
-export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, site = null, limit = 2000 }) {
+// `styles`: style keys (letters and digits) from the order ledger's filters, or null = no such
+// filter. A pair is kept when any code of its SKU, or its original (GS) code, is one of them.
+export async function queryItems({ q = null, from = null, to = null, supplier = null, status = null, kind = null, site = null, styles = null, limit = 2000 }) {
   // "In Stock" is every pair we hold: the stored keys `in_stock` and `needs_shelf` read the same
   // since shelving was retired (they become one key at the status migration).
   // (`needs_shelf` asked for by name - the old Shelve page's own list - is matched exactly.)
@@ -2430,6 +2436,11 @@ export async function queryItems({ q = null, from = null, to = null, supplier = 
                AND coalesce(i.location_code, '') NOT ILIKE tok
                AND coalesce(b.batch_code, '')    NOT ILIKE tok
                AND coalesce(bb.tracking_number, b.tracking_number, '') NOT ILIKE tok))
+      AND (${styles}::text[] IS NULL
+            OR EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(upper(coalesce(i.sku, '')), '[/,|]')) c
+                        WHERE regexp_replace(c, '[^A-Z0-9]', '', 'g') = ANY(${styles}::text[]))
+            OR EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(upper(coalesce(i.original_sku, '')), '[/,|]')) c
+                        WHERE regexp_replace(c, '[^A-Z0-9]', '', 'g') = ANY(${styles}::text[])))
     ORDER BY i.vin
     LIMIT ${lim}
   `;
@@ -21114,19 +21125,51 @@ const SCAN_OUT_REFUSED = {
 };
 const scanOutRefusal = (status) => SCAN_OUT_REFUSED[status]
   || `This pair's status is “${String(status || '').replace(/_/g, ' ')}”, which Scan Out does not ship. Set it aside and tell a lead.`;
-const SCAN_OUT_COLS = `id, item_id, vin, sku, size, name, prev_status, username, user_name, created_at, undone_at, undone_by`;
+const SCAN_OUT_COLS = `id, item_id, vin, sku, size, name, prev_status, username, user_name, created_at, undone_at, undone_by, order_unit_id, order_state, matched_by`;
+
+// ── Scan Out ties the pair to its order (order ledger, docs/context/order-ledger.md) ──
+// One unit row per pair on an order; `o.*` is its order. Always read FOR UPDATE OF u inside the
+// scan's transaction, so two packers cannot take the same unit.
+const LEDGER_UNIT_SQL = `
+  SELECT u.id, u.shopify_order_id, u.state, u.exception_reason, u.style_key, u.size_key, u.title, u.variant_title,
+         u.scan_out_id, u.matched_by, u.state_at, o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by,
+         o.trackings, o.carrier, o.cancelled_at, o.ship_state
+    FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id`;
+const LEDGER_UNIT_ORDER = `ORDER BY o.ship_by NULLS LAST, o.ordered_at NULLS LAST, u.id`;
+
+// Which unit does this pair ship? `ledger` = { label: [tracking keys] } | { unitId, by } | {}.
+// -> matchScan()'s answer (src/lib/orderLedger.js), with the earlier scan named when the label's
+//    pair was already matched.
+async function matchLedgerUnit(client, it, ledger) {
+  const keys = pairKeys(it);
+  if (ledger.label?.length) {
+    const { rows } = await client.query(
+      `${LEDGER_UNIT_SQL} WHERE o.trackings && $1::text[] AND o.deleted_at IS NULL ${LEDGER_UNIT_ORDER} FOR UPDATE OF u`, [ledger.label]);
+    const m = matchScan(rows, keys, { label: true });
+    if (m.bind) m.left = rows.filter(isCommitted).length - 1;
+    if (m.refuse === 'already_bound') {
+      ({ rows: [m.scan] } = await client.query(`SELECT vin, created_at, coalesce(user_name, username) AS by FROM scan_outs WHERE id = $1`, [m.unit.scan_out_id]));
+    }
+    return m;
+  }
+  const styles = [...new Set(keys.map((k) => k.style))];
+  if (!styles.length) return ledger.unitId != null ? { refuse: 'taken', choose: [] } : { none: true };
+  const { rows } = await client.query(
+    `${LEDGER_UNIT_SQL} WHERE u.style_key = ANY($1::text[]) AND ${COMMITTED_SQL} AND o.deleted_at IS NULL ${LEDGER_UNIT_ORDER} FOR UPDATE OF u`, [styles]);
+  return matchScan(rows, keys, { unitId: ledger.unitId ?? null, by: ledger.by || null });
+}
 
 /**
  * Scan one pair out. -> { scan, item }  |  { notFound }  |  { refused: sentence }  |
  * { already: { at, by } } (it is shipped: who scanned it out and when, if a scan did it).
  */
-export async function scanOutPair({ vin, who }) {
+export async function scanOutPair({ vin, who, ledger = null }) {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
     const { rows: [it] } = await client.query(
-      `SELECT i.id, i.vin, i.name, i.sku, i.size, i.status, i.image_url, i.location_code,
-              i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify, b.kind
+      `SELECT i.id, i.vin, i.name, i.sku, i.size, i.status, i.image_url, i.location_code, i.original_sku, i.original_size,
+              i.added_to_intel_inv, i.synced_alias, i.synced_stockx, i.synced_shopify, i.pre_sell, b.kind
          FROM items i LEFT JOIN batches b ON b.id = i.batch_id
         WHERE i.vin = $1 FOR UPDATE OF i`, [vin]);
     if (!it) { await client.query('ROLLBACK'); return { notFound: true }; }
@@ -21140,6 +21183,19 @@ export async function scanOutPair({ vin, who }) {
       return { already: { at: last?.created_at || null, by: last?.by || null, viaScan: !!last }, item: it };
     }
     if (!SCAN_OUT_ALLOWED.includes(it.status)) { await client.query('ROLLBACK'); return { refused: scanOutRefusal(it.status), status: it.status }; }
+    // The order this pair ships (only where the order ledger is on: `ledger` is null otherwise and
+    // nothing below changes). A question (choose) or a refusal saves nothing.
+    let match = null;
+    // A pre-sell pair's order is on Alias / StockX directly, never in Shopify: it is not matched to
+    // a Shopify order by its shoe and size, and it is not a pair that "left with no order". (A
+    // scanned label, or a line an admin names, is still honoured.)
+    const presell = it.status === 'pre_sold' || !!it.pre_sell;
+    if (ledger && presell && !ledger.label?.length && ledger.unitId == null) match = { none: true };
+    else if (ledger) {
+      match = await matchLedgerUnit(client, it, ledger);
+      if (!match.bind && !match.none) { await client.query('ROLLBACK'); return { ledger: match, item: it }; }
+    }
+    const unit = match?.bind || null;
     const flags = { added_to_intel_inv: !!it.added_to_intel_inv, synced_alias: !!it.synced_alias, synced_stockx: !!it.synced_stockx, synced_shopify: !!it.synced_shopify };
     await client.query(
       `UPDATE items SET status = 'shipped', updated_at = now(), added_to_intel_inv = false,
@@ -21148,14 +21204,22 @@ export async function scanOutPair({ vin, who }) {
     await client.query(
       `INSERT INTO item_events (item_id, type, details, created_by) VALUES
          ($1, 'status_change', $2::jsonb, $4), ($1, 'ph_update', $3::jsonb, $4)`,
-      [it.id, JSON.stringify({ status: 'shipped', from: it.status, scanOut: true }),
+      [it.id, JSON.stringify({ status: 'shipped', from: it.status, scanOut: true, ...(unit ? { order: unit.platform_order_no || unit.name, platform: unit.platform } : {}) }),
         JSON.stringify({ text: cascadeTextFor('shipped'), soldCascade: true }), by]);
     const { rows: [scan] } = await client.query(
-      `INSERT INTO scan_outs (item_id, vin, sku, size, name, prev_status, prev_flags, username, user_name)
-       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) RETURNING ${SCAN_OUT_COLS}`,
-      [it.id, it.vin, it.sku, it.size, it.name, it.status, JSON.stringify(flags), who?.username || null, who?.name || null]);
+      `INSERT INTO scan_outs (item_id, vin, sku, size, name, prev_status, prev_flags, username, user_name, order_unit_id, order_state, matched_by, unit_was, note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14) RETURNING ${SCAN_OUT_COLS}`,
+      [it.id, it.vin, it.sku, it.size, it.name, it.status, JSON.stringify(flags), who?.username || null, who?.name || null,
+        unit?.id ?? null, !ledger ? null : unit ? 'matched' : presell ? 'presell' : 'no_order', unit ? match.by : null,
+        unit ? (unit.state === 'exception' ? 'shipped_no_scan' : 'open') : null, ledger?.note || null]);
+    if (unit) {
+      await client.query(
+        `UPDATE order_units SET state = 'shipped', state_at = now(), scan_out_id = $2, item_id = $3, matched_by = $4,
+                matched_by_user = $5, exception_reason = NULL WHERE id = $1`,
+        [unit.id, scan.id, it.id, match.by, ['picked', 'admin'].includes(match.by) ? by : null]);
+    }
     await client.query('COMMIT');
-    return { scan, item: { ...it, status: 'shipped' } };
+    return { scan, item: { ...it, status: 'shipped' }, order: unit, orderLeft: match?.left ?? 0 };
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
     throw e;
@@ -21213,6 +21277,28 @@ export async function undoScanOut({ id, who, admin = false }) {
         : 'Scan out taken back — the pair did not ship. Its listing marks are as they were before the scan.' }), by]);
     const { rows: [scan] } = await client.query(
       `UPDATE scan_outs SET undone_at = now(), undone_by = $2 WHERE id = $1 RETURNING ${SCAN_OUT_COLS}`, [sc.id, by]);
+    // The order unit this scan closed is open again (order ledger). If the platform already says
+    // the order shipped, the pair is still owed a scan; if the order was cancelled meanwhile, the
+    // pair being back in stock is what clears it.
+    if (sc.order_unit_id) {
+      const { rows: [u] } = await client.query(
+        `SELECT u.id, u.state, u.exception_reason, u.scan_out_id, o.ship_state
+           FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+          WHERE u.id = $1 FOR UPDATE OF u`, [sc.order_unit_id]);
+      if (u && Number(u.scan_out_id) === Number(sc.id)) {
+        if (u.state === 'shipped') {
+          const owed = sc.unit_was === 'shipped_no_scan' || u.ship_state === 'shipped';
+          await client.query(
+            `UPDATE order_units SET state = $2, exception_reason = $3, state_at = now(), scan_out_id = NULL, item_id = NULL,
+                    matched_by = NULL, matched_by_user = NULL WHERE id = $1`,
+            [u.id, owed ? 'exception' : 'open', owed ? 'shipped_no_scan' : null]);
+        } else if (u.state === 'exception' && u.exception_reason === 'cancelled_after_scan') {
+          await client.query(
+            `UPDATE order_units SET state = 'released', released_reason = 'cancelled_pair_back', released_by = $2, state_at = now(),
+                    scan_out_id = NULL, item_id = NULL WHERE id = $1`, [u.id, by]);
+        }
+      }
+    }
     await client.query('COMMIT');
     return { scan, restored: sc.prev_status, flagsRestored: !sc.too_old };
   } catch (e) {
@@ -21226,11 +21312,19 @@ export async function undoScanOut({ id, who, admin = false }) {
  * today by person, and how many pairs Shopify's orders of today cover - two totals to hold side
  * by side, never a match of an order to a pair. `all` = every person's rows (admins).
  */
-export async function scanOutToday({ username = null, all = false } = {}) {
+export async function scanOutToday({ username = null, all = false, ledger = false } = {}) {
   const TODAY = `(created_at AT TIME ZONE 'America/New_York')::date = (now() AT TIME ZONE 'America/New_York')::date`;
+  // With matching off the rows are exactly main's: no order fields, no join.
+  const cols = ledger ? SCAN_OUT_COLS : SCAN_OUT_COLS.replace(', order_unit_id, order_state, matched_by', '');
   const [mine, people, [orders]] = await Promise.all([
-    rawQuery(`SELECT ${SCAN_OUT_COLS}, (created_at >= now() - ($3 || ' minutes')::interval) AS fresh
+    !ledger ? rawQuery(`SELECT ${cols}, (created_at >= now() - ($3 || ' minutes')::interval) AS fresh
                 FROM scan_outs WHERE ${TODAY} AND ($1::boolean OR username = $2) ORDER BY id DESC LIMIT 300`,
+      [all, username, String(SCAN_OUT_UNDO_MINUTES)]) : rawQuery(`SELECT s.*, o.platform AS order_platform, coalesce(o.platform_order_no, o.name) AS order_no
+                FROM (SELECT ${SCAN_OUT_COLS}, (created_at >= now() - ($3 || ' minutes')::interval) AS fresh
+                        FROM scan_outs WHERE ${TODAY} AND ($1::boolean OR username = $2) ORDER BY id DESC LIMIT 300) s
+                LEFT JOIN order_units u ON u.id = s.order_unit_id
+                LEFT JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+               ORDER BY s.id DESC`,
       [all, username, String(SCAN_OUT_UNDO_MINUTES)]),
     rawQuery(`SELECT coalesce(max(user_name), username, '—') AS who, username, count(*)::int AS pairs, max(created_at) AS last_at
                 FROM scan_outs WHERE ${TODAY} AND undone_at IS NULL GROUP BY username ORDER BY 3 DESC`),
@@ -21393,4 +21487,577 @@ export async function moveShoeToday({ username = null, all = false } = {}) {
     myToday: people.find((p) => p.username === username)?.pairs || 0,
     undoMinutes: MOVE_UNDO_MINUTES,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The order ledger (docs/context/order-ledger.md): one unit per pair on a Shopify order, so
+// On hand - Committed = Available. What a change to an order does is decided in
+// src/lib/orderLedger.js (reconcile); this writes it down. The queue is durable: a row leaves
+// only after its order is saved.
+// ---------------------------------------------------------------------------------------------
+export const ORDER_LEDGER_START_KEY = 'order_ledger_start';
+export const ORDER_LEDGER_SYNC_KEY = 'order_ledger_sync';
+
+/** [{ id, kind: 'changed'|'deleted' }] into the queue. Nothing while the cut-off is unset. */
+export async function enqueueOrderLedger(entries = []) {
+  const by = new Map();
+  for (const e of entries) {
+    if (!e?.id) continue;
+    by.set(String(e.id), e.kind === 'deleted' || by.get(String(e.id)) === 'deleted' ? 'deleted' : 'changed');
+  }
+  if (!by.size) return 0;
+  const ids = [...by.keys()]; const kinds = [...by.values()];
+  const rows = await db()`
+    INSERT INTO order_ledger_queue (shopify_order_id, kind)
+    SELECT x.id, x.kind FROM unnest(${ids}::text[], ${kinds}::text[]) AS x(id, kind)
+     WHERE EXISTS (SELECT 1 FROM app_settings WHERE key = ${ORDER_LEDGER_START_KEY} AND value <> '')
+    ON CONFLICT (shopify_order_id) DO UPDATE SET
+      kind = CASE WHEN order_ledger_queue.kind = 'deleted' OR EXCLUDED.kind = 'deleted' THEN 'deleted' ELSE 'changed' END,
+      version = order_ledger_queue.version + 1,
+      next_try_at = now()
+    RETURNING shopify_order_id`;
+  return rows.length;
+}
+
+/** Take up to `limit` due rows. A claim older than 5 minutes is a dead worker's: taken again. */
+export async function claimOrderLedger(limit = 50) {
+  return await db()`
+    UPDATE order_ledger_queue SET claimed_at = now()
+     WHERE shopify_order_id IN (
+             SELECT shopify_order_id FROM order_ledger_queue
+              WHERE next_try_at <= now() AND (claimed_at IS NULL OR claimed_at < now() - interval '5 minutes')
+              ORDER BY queued_at
+              LIMIT ${limit}
+                FOR UPDATE SKIP LOCKED)
+    RETURNING shopify_order_id, kind, version`;
+}
+
+/** Saved. A row the order was queued on again meanwhile (version moved) stays, to be read again. */
+export async function doneOrderLedger(row) {
+  const gone = await db()`
+    DELETE FROM order_ledger_queue WHERE shopify_order_id = ${row.shopify_order_id} AND version = ${row.version}
+    RETURNING shopify_order_id`;
+  if (!gone.length) await db()`UPDATE order_ledger_queue SET claimed_at = NULL, next_try_at = now() WHERE shopify_order_id = ${row.shopify_order_id}`;
+}
+
+/** Not saved: wait 1, 2, 4 … minutes (6 hours at most) and try again. */
+export async function failOrderLedger(row, message) {
+  await db()`
+    UPDATE order_ledger_queue SET claimed_at = NULL, tries = tries + 1, last_error = ${String(message || '').slice(0, 500)},
+           next_try_at = now() + (LEAST(power(2, LEAST(tries, 12)), 360)::int * interval '1 minute')
+     WHERE shopify_order_id = ${row.shopify_order_id}`;
+}
+
+/** Shopify is busy or refused us: give the rows back, no try counted. */
+export async function releaseOrderLedger(rows, message) {
+  const ids = (rows || []).map((r) => r.shopify_order_id);
+  if (!ids.length) return;
+  await db()`
+    UPDATE order_ledger_queue SET claimed_at = NULL, last_error = ${String(message || '').slice(0, 500)},
+           next_try_at = now() + interval '1 minute'
+     WHERE shopify_order_id = ANY(${ids}::text[])`;
+}
+
+/** Which of these orders are already held. */
+export async function knownOrderLedgerIds(ids) {
+  if (!ids.length) return [];
+  const rows = await db()`SELECT shopify_order_id FROM order_ledger_orders WHERE shopify_order_id = ANY(${ids}::text[])`;
+  return rows.map((r) => r.shopify_order_id);
+}
+
+/**
+ * One order, one transaction, its row locked. `snapshot` = the read order (or { deleted: true }).
+ * -> { applied: true, ops } | { applied: false, reason }
+ */
+export async function applyOrderLedger({ id, snapshot, start, styleOf }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    let { rows: [order] } = await client.query(`SELECT * FROM order_ledger_orders WHERE shopify_order_id = $1 FOR UPDATE`, [id]);
+    if (!order) {
+      // Not held. Decide before writing anything, then take the row (another worker may be first:
+      // the insert waits for it, and the locked read below sees what it saved).
+      const first = reconcileLedgerOrder([], snapshot, { order: null, start, styleOf });
+      if (!first.apply) { await client.query('ROLLBACK'); return { applied: false, reason: first.reason }; }
+      await client.query(`INSERT INTO order_ledger_orders (shopify_order_id) VALUES ($1) ON CONFLICT (shopify_order_id) DO NOTHING`, [id]);
+      ({ rows: [order] } = await client.query(`SELECT * FROM order_ledger_orders WHERE shopify_order_id = $1 FOR UPDATE`, [id]));
+    }
+    const { rows: units } = await client.query(
+      `SELECT line_item_id, unit_no, state, released_reason, exception_reason, scan_out_id, matched_by FROM order_units WHERE shopify_order_id = $1 FOR UPDATE`, [id]);
+    const plan = reconcileLedgerOrder(units, snapshot, { order, start, styleOf });
+    if (!plan.apply) { await client.query('ROLLBACK'); return { applied: false, reason: plan.reason }; }
+
+    if (snapshot.deleted) {
+      await client.query(`UPDATE order_ledger_orders SET deleted_at = now(), updated_at = now() WHERE shopify_order_id = $1`, [id]);
+    } else {
+      await client.query(
+        // Tracking numbers are only ever added (the platform read writes them too). An Alias /
+        // StockX order's ship state is the platform's to say; every other channel's is Shopify's.
+        `UPDATE order_ledger_orders SET name = $2, platform = $3, platform_order_no = $4, ordered_at = $5,
+                shopify_updated_at = $6, cancelled_at = $7,
+                trackings = ARRAY(SELECT DISTINCT t FROM unnest(trackings || $8::text[]) AS t),
+                fulfillment_status = $9, carrier = coalesce($10, carrier),
+                ship_state = CASE WHEN $11::text IS NULL THEN ship_state ELSE $11 END, updated_at = now()
+          WHERE shopify_order_id = $1`,
+        [id, snapshot.name || null, snapshot.platform, snapshot.platformOrderNo || null, snapshot.createdAt || null,
+          snapshot.updatedAt || null, snapshot.cancelledAt || null, snapshot.trackings || [], snapshot.fulfillment || null,
+          snapshot.carrier || null, PLATFORM_READ.includes(snapshot.platform) ? null : shopifyShipState(snapshot)]);
+    }
+    for (const op of plan.ops) {
+      if (op.op === 'add') {
+        await client.query(
+          `INSERT INTO order_units (shopify_order_id, line_item_id, unit_no, style_key, size_key, sku_raw, title, variant_title, match, state, matched_by, exception_reason)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ON CONFLICT (shopify_order_id, line_item_id, unit_no) DO NOTHING`,
+          [id, op.line_item_id, op.unit_no, op.style_key, op.size_key, op.sku_raw, op.title, op.variant_title, op.match, op.state,
+            op.matched_by || null, op.exception_reason || null]);
+      } else {
+        await client.query(
+          `UPDATE order_units SET state = $4, state_at = now(), released_reason = $5, exception_reason = $6,
+                  matched_by = coalesce($7, matched_by), released_by = CASE WHEN $4 = 'released' THEN 'Shopify' ELSE released_by END
+            WHERE shopify_order_id = $1 AND line_item_id = $2 AND unit_no = $3`,
+          [id, op.line_item_id, op.unit_no, op.state, op.released_reason, op.exception_reason || null, op.matched_by || null]);
+      }
+    }
+    await client.query('COMMIT');
+    return { applied: true, ops: plan.ops };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+// THE on-hand predicate (`i` = items; the caller also leaves empty shoe boxes out). One definition:
+// the Order Ledger page, the Inventory numbers and the Oversold filter all read it from here.
+const ON_HAND_SQL = `(i.status IN ('in_stock', 'needs_shelf') AND coalesce(i.pre_sell, false) = false
+  AND coalesce(i.waitlist_until > now(), false) = false AND coalesce(i.goat_only, false) = false)`;
+// Every style code of a SKU column as a key (letters and digits only), the way Sold Pairs splits it.
+const skuKeysSql = (col) => `ARRAY(SELECT regexp_replace(c, '[^A-Z0-9]', '', 'g') FROM unnest(regexp_split_to_array(upper(coalesce(${col}, '')), '[/,|]')) c)`;
+
+/**
+ * On hand and committed for MANY shoes in one read (Inventory, docs/context/order-ledger.md).
+ * `groups` = [{ keys: [style keys of one shoe] }] → one answer per group, in order:
+ *   { onHand: [{ size, n }], committed: [{ size_key, n }], holds: [units + their orders],
+ *     held: [{ why, n }] }   held = pairs we still have that are NOT on hand, and why.
+ * On hand = In Stock / Needs Shelf, not an empty box, not pre-sell, not waitlisted, not GOAT-only;
+ * in-store and counted-in old stock ARE on hand (owner). A pair found only by its original (GS)
+ * code counts at its original size.
+ */
+export async function orderLedgerStockMany(groups = []) {
+  const gid = []; const key = [];
+  groups.forEach((g, n) => { for (const k of new Set((g?.keys || []).filter(Boolean).map(String))) { gid.push(n); key.push(k); } });
+  const out = groups.map(() => ({ onHand: [], committed: [], holds: [], held: [] }));
+  if (!key.length) return out;
+  const all = [...new Set(key)];
+  const [pairs, holds] = await Promise.all([
+    rawQuery(
+      // The style codes are read once per distinct SKU (a regex per pair, on every pair we hold, is
+      // what made this slow), then the pairs of the SKUs that matter are joined back.
+      `WITH want AS (SELECT * FROM unnest($1::int[], $2::text[]) AS t(gid, key)),
+            skus AS MATERIALIZED (
+              SELECT coalesce(i.sku, '') AS sku, coalesce(i.original_sku, '') AS osku
+                FROM items i WHERE i.status NOT IN ('sold', 'shipped', 'used') GROUP BY 1, 2
+            ),
+            hit AS MATERIALIZED (
+              SELECT * FROM (SELECT i.sku, i.osku, ${skuKeysSql('i.sku')} AS ks, ${skuKeysSql('i.osku')} AS ko FROM skus i) x
+               WHERE ks && $3::text[] OR ko && $3::text[]
+            ),
+            hk AS (
+              SELECT h.sku, h.osku, true AS by_sku, k FROM hit h, unnest(h.ks) k
+              UNION ALL
+              SELECT h.sku, h.osku, false AS by_sku, k FROM hit h, unnest(h.ko) k
+            ),
+            m AS MATERIALIZED (
+              SELECT hk.sku, hk.osku, w.gid, bool_or(hk.by_sku) AS by_sku
+                FROM hk JOIN want w ON w.key = hk.k GROUP BY 1, 2, 3
+            ),
+            p AS (
+              SELECT m.gid, m.by_sku, i.size, i.original_size, ${ON_HAND_SQL} AS on_hand,
+                     CASE WHEN i.status NOT IN ('in_stock', 'needs_shelf') THEN i.status WHEN coalesce(i.pre_sell, false) THEN 'pre_sell'
+                          WHEN coalesce(i.goat_only, false) THEN 'goat_only' ELSE 'waitlist' END AS why
+                FROM items i
+                JOIN m ON m.sku = coalesce(i.sku, '') AND m.osku = coalesce(i.original_sku, '')
+                LEFT JOIN batches b ON b.id = i.batch_id
+               WHERE (b.kind IS NULL OR b.kind <> 'boxes') AND i.status NOT IN ('sold', 'shipped', 'used')
+            )
+       SELECT h.gid, h.on_hand, CASE WHEN h.on_hand THEN NULL ELSE h.why END AS why,
+              CASE WHEN h.by_sku THEN h.size ELSE coalesce(nullif(btrim(h.original_size), ''), h.size) END AS size, count(*)::int AS n
+         FROM p h
+        GROUP BY 1, 2, 3, 4`, [gid, key, all]),
+    // Committed = pairs reserved, and pairs the platform says left with no scan (owed until named).
+    rawQuery(
+      `SELECT u.id::int AS id, u.style_key, u.size_key, u.state, u.exception_reason, u.variant_title, o.name, o.platform, o.platform_order_no,
+              o.ordered_at, o.ship_by, cardinality(o.trackings) > 0 AS tracked
+         FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+        WHERE ${COMMITTED_SQL} AND u.style_key = ANY($1::text[])
+        ORDER BY o.ship_by NULLS LAST, o.ordered_at NULLS LAST, u.id`, [all]),
+  ]);
+  for (const r of pairs) {
+    const g = out[r.gid];
+    if (r.on_hand) g.onHand.push({ size: r.size, n: r.n });
+    else {
+      const h = g.held.find((x) => x.why === r.why);
+      if (h) h.n += r.n; else g.held.push({ why: r.why, n: r.n });
+    }
+  }
+  const wants = groups.map((g) => new Set((g?.keys || []).map(String)));
+  for (const h of holds) wants.forEach((w, n) => { if (w.has(h.style_key)) out[n].holds.push(h); });
+  for (const g of out) {
+    const by = new Map();
+    for (const h of g.holds) by.set(h.size_key, (by.get(h.size_key) || 0) + 1);
+    g.committed = [...by].map(([size_key, n]) => ({ size_key, n }));
+  }
+  return out;
+}
+
+/** On hand and committed for ONE shoe's style keys (the Order Ledger page's lookup). */
+export async function orderLedgerStock(keys) {
+  const list = [...new Set((keys || []).filter(Boolean).map(String))];
+  if (!list.length) return { onHand: [], committed: [] };
+  const [{ onHand, committed, holds }] = await orderLedgerStockMany([{ keys: list }]);
+  return { onHand, committed, holds };
+}
+
+/**
+ * The style keys an Inventory filter means (the list's own query takes them, so the filter is
+ * applied where the list is cut off): `committed` = every shoe an order holds a pair of,
+ * `oversold` = those where a size has more pairs on orders than on hand. A shoe sold under two
+ * codes is one shoe: its codes are counted together, as its Inventory row counts them.
+ */
+export async function ledgerFilterStyles(kind) {
+  const styles = (await rawQuery(`SELECT DISTINCT u.style_key FROM order_units u WHERE ${COMMITTED_SQL} AND u.style_key IS NOT NULL`)).map((r) => r.style_key);
+  if (kind !== 'oversold' || !styles.length) return styles;
+  const multi = await rawQuery(
+    `SELECT ks FROM (SELECT ${skuKeysSql('i.sku')} AS ks
+                       FROM (SELECT DISTINCT sku FROM items WHERE status NOT IN ('sold', 'shipped', 'used') AND sku ~ '[/,|]') i) p
+      WHERE cardinality(ks) > 1 AND ks && $1::text[]`, [styles]);
+  const shoeOf = new Map(styles.map((k) => [k, new Set([k])]));
+  for (const { ks } of multi) {
+    const one = new Set(ks.filter(Boolean));
+    for (const k of [...one]) for (const x of shoeOf.get(k) || []) one.add(x);
+    for (const k of one) shoeOf.set(k, one);
+  }
+  const shoes = [...new Set(shoeOf.values())].map((set) => [...set]);
+  const stock = await orderLedgerStockMany(shoes.map((keys) => ({ keys })));
+  return shoes.filter((_, n) => ledgerAvailability(stock[n].onHand, stock[n].committed).some((z) => z.available < 0)).flat();
+}
+
+/** Which of these style keys are the ORIGINAL (GS) code of a pair we have on record. */
+export async function stylesOfOriginalSku(keys) {
+  if (!keys?.length) return [];
+  const rows = await rawQuery(
+    `SELECT DISTINCT k FROM items i, unnest(${skuKeysSql('i.original_sku')}) k
+      WHERE i.original_sku IS NOT NULL AND k = ANY($1::text[])`, [keys]);
+  return rows.map((r) => r.k);
+}
+
+/** The order a shipped pair was scanned out for, or null (Inventory's pair detail). */
+export async function pairLeftFor(itemId) {
+  const [r] = await rawQuery(
+    `SELECT o.platform, coalesce(o.platform_order_no, o.name) AS order_no, s.created_at AS at
+       FROM (SELECT * FROM scan_outs WHERE item_id = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1) s
+       JOIN order_units u ON u.id = s.order_unit_id AND u.scan_out_id = s.id
+       JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id`, [itemId]);
+  return r || null;
+}
+
+/** What the page shows without a SKU: the queue, the orders and units, the unmatched pairs. */
+export async function orderLedgerSummary() {
+  const sql = db();
+  const [queue] = await sql`
+    SELECT count(*)::int AS depth, min(queued_at) AS oldest, count(*) FILTER (WHERE tries > 0)::int AS failing
+      FROM order_ledger_queue`;
+  const [lastError] = await sql`SELECT last_error FROM order_ledger_queue WHERE last_error IS NOT NULL ORDER BY claimed_at DESC NULLS LAST, next_try_at DESC LIMIT 1`;
+  const orders = await sql`SELECT platform, count(*)::int AS n FROM order_ledger_orders GROUP BY platform ORDER BY 2 DESC`;
+  const units = await sql`
+    SELECT o.platform, u.state, count(*)::int AS n
+      FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+     GROUP BY o.platform, u.state`;
+  const unmatched = await sql`
+    SELECT u.id::int AS id, o.name, o.platform, o.platform_order_no, o.ordered_at, u.title, u.variant_title, u.sku_raw, u.match, u.unit_no
+      FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+     WHERE u.state = 'unmatched'
+     ORDER BY o.ordered_at DESC NULLS LAST, u.id DESC
+     LIMIT 200`;
+  const [{ n: owed }] = await sql`SELECT count(*)::int AS n FROM order_units WHERE state = 'exception' AND exception_reason = 'shipped_no_scan'`;
+  const [reads] = await sql`
+    SELECT count(*) FILTER (WHERE platform_read_at IS NULL)::int AS never, count(*)::int AS open, max(platform_read_at) AS last_at
+      FROM order_ledger_orders
+     WHERE platform = ANY(${PLATFORM_READ}::text[]) AND deleted_at IS NULL AND cancelled_at IS NULL AND (ship_state IS NULL OR ship_state = 'to_ship')`;
+  return { queue: { ...queue, lastError: lastError?.last_error || null }, orders, units, unmatched, owed, reads };
+}
+
+// ── Order ledger, part 2: the platform's answer, the label, orders to ship, exceptions ──
+
+/**
+ * The Alias / StockX orders DUE a read, in the order to read them: never read, then "to ship" by
+ * soonest ship-by, then the daily re-read of a shipped one. `limit` is per platform (a platform that
+ * stops answering must not fill the other one's places); StockX is also held to the reads left today.
+ */
+export async function orderLedgerToRead({ now = Date.now(), limit = 150, stockxLeft = limit } = {}) {
+  const at = new Date(now).toISOString();
+  return await rawQuery(
+    `WITH due AS (
+       SELECT o.shopify_order_id, o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by, o.ship_state, r.next_read_at,
+              CASE WHEN o.ship_state = 'shipped' THEN 2 WHEN o.platform_read_at IS NULL THEN 0 ELSE 1 END AS rank
+         FROM order_ledger_orders o LEFT JOIN order_ledger_reads r USING (shopify_order_id)
+        WHERE o.platform = ANY($1::text[]) AND o.deleted_at IS NULL AND o.cancelled_at IS NULL
+          AND (o.ship_state IS NULL OR o.ship_state = 'to_ship')
+          AND (r.next_read_at IS NULL OR r.next_read_at <= $2::timestamptz)
+       UNION ALL
+       SELECT o.shopify_order_id, o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by, o.ship_state, r.next_read_at, 2
+         FROM order_ledger_orders o JOIN order_ledger_reads r USING (shopify_order_id)
+        WHERE o.platform = ANY($1::text[]) AND o.deleted_at IS NULL AND o.cancelled_at IS NULL
+          AND o.ship_state = 'shipped' AND o.shipped_at > $2::timestamptz - ($3 || ' milliseconds')::interval
+          AND r.next_read_at <= $2::timestamptz
+     ), ranked AS (
+       SELECT due.*, row_number() OVER (PARTITION BY platform
+                ORDER BY rank, CASE WHEN rank = 2 THEN next_read_at END, ship_by NULLS LAST, ordered_at NULLS LAST, shopify_order_id) AS n
+         FROM due
+     )
+     SELECT shopify_order_id, name, platform, platform_order_no, ordered_at, ship_by, ship_state FROM ranked
+      WHERE n <= CASE WHEN platform = 'stockx' THEN LEAST($4::int, $5::int) ELSE $4::int END
+      ORDER BY rank, CASE WHEN rank = 2 THEN next_read_at END, ship_by NULLS LAST, ordered_at NULLS LAST, shopify_order_id`,
+    [PLATFORM_READ, at, String(shippedWatchMs), limit, Math.max(0, stockxLeft)]);
+}
+
+/**
+ * One StockX request's place in the day's budget, taken BEFORE it is sent. One statement, so two app
+ * instances cannot both take the last place and a crash cannot lose what was sent. -> true = send it.
+ */
+export async function reserveStockxRead(day, cap) {
+  if (!(cap >= 1)) return false;
+  const rows = await db()`
+    INSERT INTO order_ledger_stockx_days (day, reads) VALUES (${day}, 1)
+    ON CONFLICT (day) DO UPDATE SET reads = order_ledger_stockx_days.reads + 1
+     WHERE order_ledger_stockx_days.reads < ${cap}
+    RETURNING reads`;
+  return rows.length > 0;
+}
+export async function stockxReadsUsed(day) {
+  const [r] = await db()`SELECT reads FROM order_ledger_stockx_days WHERE day = ${day}`;
+  return Number(r?.reads) || 0;
+}
+
+const sameTime = (a, b) => (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
+// Apply unit effects by id (shipEffects): one statement per unit, inside the caller's transaction.
+async function applyUnitEffects(client, ops, by) {
+  for (const op of ops) {
+    await client.query(
+      `UPDATE order_units SET state = $2, state_at = now(), released_reason = coalesce($3, released_reason),
+              released_by = CASE WHEN $2 = 'released' THEN $6 ELSE released_by END,
+              exception_reason = $4, matched_by = coalesce($5, matched_by) WHERE id = $1`,
+      [op.id, op.state, op.released_reason || null, op.exception_reason || null, op.matched_by || null, by]);
+  }
+}
+
+/**
+ * Save what the platform said about one order, and what that does to its units, in one
+ * transaction under the order's row lock. The order's own row is written ONLY when something changed
+ * (or on the first read): every screen listens to it. When to read it next goes to order_ledger_reads
+ * every time. `info` = platformReadOf(): { platform_status, ship_state, ship_by, tracking, carrier }.
+ * -> { changed: false } | { changed: true, ops } | { missing: true }
+ */
+export async function applyPlatformRead({ id, info, start = null, now = Date.now() }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [o] } = await client.query(`SELECT * FROM order_ledger_orders WHERE shopify_order_id = $1 FOR UPDATE`, [id]);
+    if (!o || o.deleted_at) { await client.query('ROLLBACK'); return { missing: true }; }
+    const had = o.trackings || [];
+    const trackings = info.tracking && !had.includes(info.tracking) ? [...had, info.tracking] : had;
+    // Once shipped, only a cancellation changes that.
+    const shipState = o.ship_state === 'shipped' && info.ship_state !== 'cancelled' ? 'shipped' : info.ship_state || o.ship_state;
+    const shipBy = info.ship_by || o.ship_by;
+    const shippedAt = o.shipped_at || (shipState === 'shipped' ? new Date(now) : null);
+    const changed = !o.platform_read_at || o.platform_status !== info.platform_status || o.ship_state !== shipState || !sameTime(o.shipped_at, shippedAt)
+      || !sameTime(o.ship_by, shipBy) || trackings !== had || (info.carrier && info.carrier !== o.carrier) || !!o.platform_read_error;
+    await client.query(
+      `INSERT INTO order_ledger_reads (shopify_order_id, next_read_at) VALUES ($1, $2)
+       ON CONFLICT (shopify_order_id) DO UPDATE SET next_read_at = EXCLUDED.next_read_at, tries = 0, not_found = 0, checked_at = now()`,
+      [id, nextReadAt({ shipState, shippedAt, now })]);
+    let ops = [];
+    if (changed) {
+      await client.query(
+        `UPDATE order_ledger_orders SET platform_status = $2, ship_state = $3, ship_by = $4, trackings = $5::text[], carrier = coalesce($6, carrier),
+                shipped_at = $7, platform_read_at = now(), platform_read_error = NULL, updated_at = now()
+          WHERE shopify_order_id = $1`,
+        [id, info.platform_status, shipState, shipBy, trackings, info.carrier || null, shippedAt]);
+    }
+    // The units follow the platform's answer on EVERY read, not only when the answer changed: a pair
+    // reserved again since the last read (a quantity put back) must not stay plainly reserved on an
+    // order that has shipped or was cancelled. Units already settled give no effects, so nothing is written.
+    if (['cancelled', 'shipped'].includes(shipState)) {
+      const { rows: units } = await client.query(`SELECT id, state, exception_reason, scan_out_id, matched_by FROM order_units WHERE shopify_order_id = $1 FOR UPDATE`, [id]);
+      ops = shipEffects(units, shipState, { beforeStart: !!(start && o.ordered_at && new Date(o.ordered_at).getTime() < new Date(start).getTime()) });
+      await applyUnitEffects(client, ops, 'platform');
+    }
+    await client.query('COMMIT');
+    return changed || ops.length ? { changed: true, ops } : { changed: false };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/**
+ * The platform did not give us the order. A never-read or "to ship" order waits 1, 2, 4 … minutes
+ * (6 hours at most; one already read, never less than its hour), a shipped one waits its day.
+ * `unreadable` = this answer was "no such order" (404), counted on its own: an order never read, over
+ * a week old, with five of those will not come back - its reserved pairs go to a person.
+ */
+export async function failPlatformRead({ id, error, unreadable = false, now = Date.now() }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [o] } = await client.query(
+      `SELECT ship_state, shipped_at, platform_read_at, ordered_at < now() - interval '7 days' AS old
+         FROM order_ledger_orders WHERE shopify_order_id = $1 FOR UPDATE`, [id]);
+    if (!o) { await client.query('ROLLBACK'); return { settled: false }; }
+    const { rows: [r] } = await client.query(
+      `INSERT INTO order_ledger_reads (shopify_order_id, tries, not_found) VALUES ($1, 1, $2)
+       ON CONFLICT (shopify_order_id) DO UPDATE SET tries = order_ledger_reads.tries + 1,
+              not_found = order_ledger_reads.not_found + EXCLUDED.not_found, checked_at = now()
+       RETURNING tries, not_found`, [id, unreadable ? 1 : 0]);
+    const wait = backoffMs(r.tries - 1);
+    const next = o.ship_state === 'shipped' ? nextReadAt({ shipState: 'shipped', shippedAt: o.shipped_at, now })
+      : new Date(now + (o.platform_read_at ? Math.max(wait, REREAD_MS) : wait));
+    await client.query(`UPDATE order_ledger_reads SET next_read_at = $2 WHERE shopify_order_id = $1`, [id, next]);
+    // The same failure again writes nothing on the order (its row wakes every screen).
+    await client.query(
+      `UPDATE order_ledger_orders SET platform_read_error = $2 WHERE shopify_order_id = $1 AND platform_read_error IS DISTINCT FROM $2`,
+      [id, String(error || '').slice(0, 300)]);
+    let settled = false;
+    if (unreadable && !o.platform_read_at && o.old && r.not_found >= 5) {
+      await client.query(`UPDATE order_ledger_orders SET ship_state = 'unknown', updated_at = now() WHERE shopify_order_id = $1`, [id]);
+      await client.query(`UPDATE order_units SET state = 'exception', exception_reason = 'platform_unreadable', state_at = now() WHERE shopify_order_id = $1 AND state = 'open'`, [id]);
+      settled = true;
+    }
+    await client.query('COMMIT');
+    return { settled };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/** The order(s) a scanned shipping label belongs to, each with its units. `keys` = labelKeys(scan). */
+export async function orderLedgerLabel(keys) {
+  if (!keys?.length) return [];
+  return await rawQuery(
+    `SELECT o.shopify_order_id AS id, o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by, o.cancelled_at, o.ship_state,
+            coalesce((SELECT jsonb_agg(jsonb_build_object('id', u.id, 'state', u.state, 'exception_reason', u.exception_reason, 'title', u.title,
+                        'variant_title', u.variant_title, 'style_key', u.style_key, 'size_key', u.size_key, 'scan_out_id', u.scan_out_id,
+                        'released_reason', u.released_reason, 'vin', s.vin, 'scanned_at', s.created_at) ORDER BY u.id)
+                        FROM order_units u LEFT JOIN scan_outs s ON s.id = u.scan_out_id
+                       WHERE u.shopify_order_id = o.shopify_order_id), '[]'::jsonb) AS units
+       FROM order_ledger_orders o
+      WHERE o.trackings && $1::text[] AND o.deleted_at IS NULL
+      ORDER BY o.ordered_at DESC NULLS LAST`, [keys]);
+}
+
+/** Orders waiting to ship: every order with a pair still reserved (or not matched), most urgent first. */
+export async function ordersToShip() {
+  return await rawQuery(
+    `SELECT o.shopify_order_id AS id, o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by, o.trackings, o.carrier, o.platform_status,
+            jsonb_agg(jsonb_build_object('id', u.id, 'title', u.title, 'size', u.variant_title, 'style', u.style_key, 'state', u.state) ORDER BY u.id) AS units
+       FROM order_ledger_orders o
+       JOIN order_units u ON u.shopify_order_id = o.shopify_order_id AND u.state IN ('open', 'unmatched')
+      WHERE o.deleted_at IS NULL
+      GROUP BY o.shopify_order_id
+      ORDER BY o.ship_by NULLS LAST, o.ordered_at NULLS LAST
+      LIMIT 2000`);
+}
+
+/**
+ * "Cancelled order" (warehouse + admin): the order's pairs that are still reserved are given back,
+ * with the reason, who and when. NO pair of ours is touched. Only when the buyer or the platform
+ * cancelled: a pair already scanned out for this order goes to a person (cancelled_after_scan).
+ * -> { released, afterScan } | { missing } | { nothing }
+ */
+export async function cancelLedgerOrder({ id, reason, who }) {
+  const why = CANCEL_REASONS[reason];
+  if (!why) return { missing: true };
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [o] } = await client.query(`SELECT shopify_order_id, name, platform, platform_order_no FROM order_ledger_orders WHERE shopify_order_id = $1 AND deleted_at IS NULL FOR UPDATE`, [id]);
+    if (!o) { await client.query('ROLLBACK'); return { missing: true }; }
+    const by = who?.name || who?.username || null;
+    const { rows: released } = await client.query(
+      `UPDATE order_units SET state = 'released', state_at = now(), released_reason = $2, released_by = $3
+        WHERE shopify_order_id = $1 AND (state IN ('open', 'unmatched')
+           OR ($4::boolean AND state = 'exception' AND exception_reason = 'shipped_no_scan')) RETURNING id`, [id, why.released, by, reason === 'buyer']);
+    let afterScan = [];
+    if (reason === 'buyer') {
+      ({ rows: afterScan } = await client.query(
+        `UPDATE order_units SET state = 'exception', state_at = now(), exception_reason = 'cancelled_after_scan', exception_note = $2
+          WHERE shopify_order_id = $1 AND state = 'shipped' AND scan_out_id IS NOT NULL RETURNING id`, [id, `Cancelled order pressed by ${by || 'someone'}.`]));
+    }
+    if (!released.length && !afterScan.length) { await client.query('ROLLBACK'); return { nothing: true, order: o }; }
+    await client.query('COMMIT');
+    return { released: released.length, afterScan: afterScan.length, order: o };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
+    throw e;
+  } finally { client.release(); }
+}
+
+/** A cancelled-after-scan pair that is back in stock needs nobody any more. -> how many were cleared. */
+export async function sweepLedgerExceptions() {
+  const rows = await db()`
+    UPDATE order_units u SET state = 'released', state_at = now(), released_reason = 'cancelled_pair_back', released_by = 'auto'
+      FROM items i
+     WHERE u.state = 'exception' AND u.exception_reason = 'cancelled_after_scan' AND i.id = u.item_id
+       AND i.status IN ('in_stock', 'needs_shelf')
+    RETURNING u.id`;
+  return rows.length;
+}
+
+/** The admin's desk on the Order Ledger page: exceptions, pairs that left with no order, notes. */
+export async function orderLedgerDesk() {
+  await sweepLedgerExceptions();
+  const [exceptions, noOrder, notes] = await Promise.all([
+    rawQuery(
+      `SELECT u.id::int AS id, u.exception_reason, u.exception_note, u.state_at, u.title, u.variant_title, u.style_key, u.size_key,
+              o.name, o.platform, o.platform_order_no, o.ordered_at, o.ship_by, o.platform_status, s.vin, s.created_at AS scanned_at
+         FROM order_units u JOIN order_ledger_orders o ON o.shopify_order_id = u.shopify_order_id
+         LEFT JOIN scan_outs s ON s.id = u.scan_out_id
+        WHERE u.state = 'exception'
+        ORDER BY u.state_at
+        LIMIT 500`),
+    rawQuery(
+      `SELECT id::int AS id, vin, sku, size, name, prev_status, coalesce(user_name, username) AS by, created_at
+         FROM scan_outs
+        WHERE order_state = 'no_order' AND undone_at IS NULL AND created_at > now() - interval '30 days'
+        ORDER BY id DESC
+        LIMIT 500`),
+    rawQuery(
+      `SELECT n.id::int AS id, n.kind, n.text, n.vin, n.created_by, n.created_at, o.name, o.platform, o.platform_order_no
+         FROM order_ledger_notes n LEFT JOIN order_ledger_orders o ON o.shopify_order_id = n.shopify_order_id
+        WHERE n.done_at IS NULL
+        ORDER BY n.id DESC
+        LIMIT 200`),
+  ]);
+  return { exceptions, noOrder, notes };
+}
+
+/** An admin closes an exception with a note: the unit is released and keeps the reason, the note and who. */
+export async function closeLedgerException({ unitId, note, who }) {
+  const rows = await db()`
+    UPDATE order_units SET state = 'released', state_at = now(), released_reason = 'closed_by_admin',
+           released_by = ${who?.name || who?.username || null}, exception_note = ${String(note || '').slice(0, 500)}
+     WHERE id = ${unitId} AND state = 'exception'
+    RETURNING id`;
+  return rows.length > 0;
+}
+
+export async function addLedgerNote({ orderId = null, unitId = null, kind, text, vin = null, by = null }) {
+  await db()`
+    INSERT INTO order_ledger_notes (shopify_order_id, unit_id, kind, text, vin, created_by)
+    VALUES (${orderId}, ${unitId}, ${kind}, ${String(text || '').slice(0, 600)}, ${vin}, ${by})`;
+}
+export async function doneLedgerNote({ id, who }) {
+  const rows = await db()`UPDATE order_ledger_notes SET done_at = now(), done_by = ${who?.name || who?.username || null} WHERE id = ${id} AND done_at IS NULL RETURNING id`;
+  return rows.length > 0;
 }

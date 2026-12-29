@@ -4961,6 +4961,118 @@ await sql(`
 await sql(`CREATE INDEX IF NOT EXISTS shoe_moves_created_idx ON shoe_moves (created_at DESC)`);
 await sql(`CREATE INDEX IF NOT EXISTS shoe_moves_item_idx ON shoe_moves (item_id, id DESC)`);
 
+// ── The order ledger (docs/context/order-ledger.md) ─────────────────────────────────────
+// Shopify orders as reservations: one order_units row per PAIR, so On hand − Committed =
+// Available per style code + size. Beside shopify_order_index, not instead of it.
+// ship_* / platform_* are filled by the platform read (Alias / StockX) or from Shopify's fulfilled
+// mark; scan_out_id / matched_* when Scan Out ties a pair to the unit (part 2, further down).
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_ledger_orders (
+    shopify_order_id    TEXT PRIMARY KEY,
+    name                TEXT,
+    platform            TEXT,
+    platform_order_no   TEXT,
+    ordered_at          TIMESTAMPTZ,
+    shopify_updated_at  TIMESTAMPTZ,
+    cancelled_at        TIMESTAMPTZ,
+    deleted_at          TIMESTAMPTZ,
+    trackings           TEXT[] NOT NULL DEFAULT '{}',
+    ship_by             TIMESTAMPTZ,
+    platform_status     TEXT,
+    ship_state          TEXT,
+    platform_read_at    TIMESTAMPTZ,
+    platform_read_error TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS order_ledger_orders_trackings ON order_ledger_orders USING GIN (trackings)`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_units (
+    id               BIGSERIAL PRIMARY KEY,
+    shopify_order_id TEXT NOT NULL REFERENCES order_ledger_orders(shopify_order_id) ON DELETE CASCADE,
+    line_item_id     TEXT NOT NULL,
+    unit_no          INT NOT NULL,
+    style_key        TEXT,
+    size_key         TEXT,
+    sku_raw          TEXT,
+    title            TEXT,
+    variant_title    TEXT,
+    match            TEXT NOT NULL,           -- ok | no_style | no_size
+    state            TEXT NOT NULL,           -- open | shipped | released | exception | unmatched
+    state_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    scan_out_id      BIGINT,
+    matched_by       TEXT,
+    matched_by_user  TEXT,
+    released_reason  TEXT,
+    released_by      TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (shopify_order_id, line_item_id, unit_no)
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS order_units_open ON order_units (style_key, size_key) WHERE state = 'open'`);
+// Orders waiting to be read from Shopify. A row leaves only once its order is saved; `version`
+// moves when the order is queued again while it is being read.
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_ledger_queue (
+    shopify_order_id TEXT PRIMARY KEY,
+    kind             TEXT NOT NULL DEFAULT 'changed',   -- changed | deleted
+    queued_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_at       TIMESTAMPTZ,
+    tries            INT NOT NULL DEFAULT 0,
+    next_try_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_error       TEXT,
+    version          INT NOT NULL DEFAULT 0
+  )`);
+
+// Order ledger, part 2 (2026-12-29): the platform's answer per order, why a unit needs a person,
+// and the order a scanned-out pair was tied to.
+await sql(`ALTER TABLE order_ledger_orders ADD COLUMN IF NOT EXISTS fulfillment_status TEXT`);
+await sql(`ALTER TABLE order_ledger_orders ADD COLUMN IF NOT EXISTS carrier TEXT`);
+// When the platform first said "shipped": the order is read once a day for 10 days from then.
+await sql(`ALTER TABLE order_ledger_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMPTZ`);
+await sql(`ALTER TABLE order_units ADD COLUMN IF NOT EXISTS exception_reason TEXT`);   // shipped_no_scan | cancelled_after_scan | platform_unreadable
+await sql(`ALTER TABLE order_units ADD COLUMN IF NOT EXISTS exception_note TEXT`);
+await sql(`ALTER TABLE order_units ADD COLUMN IF NOT EXISTS item_id BIGINT`);          // the pair that was scanned out for it
+await sql(`ALTER TABLE scan_outs ADD COLUMN IF NOT EXISTS order_unit_id BIGINT`);
+await sql(`ALTER TABLE scan_outs ADD COLUMN IF NOT EXISTS order_state TEXT`);           // matched | no_order | presell | NULL (ledger off)
+await sql(`ALTER TABLE scan_outs ADD COLUMN IF NOT EXISTS matched_by TEXT`);            // label | elimination | picked | admin
+await sql(`ALTER TABLE scan_outs ADD COLUMN IF NOT EXISTS unit_was TEXT`);              // what Undo puts the unit back to
+await sql(`ALTER TABLE scan_outs ADD COLUMN IF NOT EXISTS note TEXT`);
+await sql(`CREATE INDEX IF NOT EXISTS order_units_order ON order_units (shopify_order_id)`);
+await sql(`CREATE INDEX IF NOT EXISTS order_units_owed ON order_units (style_key, size_key) WHERE state = 'exception'`);
+await sql(`CREATE INDEX IF NOT EXISTS scan_outs_no_order ON scan_outs (id DESC) WHERE order_state = 'no_order'`);
+await sql(`CREATE INDEX IF NOT EXISTS order_ledger_orders_to_read ON order_ledger_orders (platform) WHERE ship_state IS NULL OR ship_state = 'to_ship'`);
+await sql(`CREATE INDEX IF NOT EXISTS order_ledger_orders_shipped_watch ON order_ledger_orders (shipped_at) WHERE ship_state = 'shipped'`);
+// The platform read's own bookkeeping, and its StockX requests per EST day. NOT in LIVE_TABLES: they
+// change on every read, and no screen should re-read for that (order_ledger_orders is live).
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_ledger_reads (
+    shopify_order_id TEXT PRIMARY KEY REFERENCES order_ledger_orders(shopify_order_id) ON DELETE CASCADE,
+    next_read_at     TIMESTAMPTZ,
+    tries            INT NOT NULL DEFAULT 0,     -- failed reads in a row (the back-off)
+    not_found        INT NOT NULL DEFAULT 0,     -- "no such order" answers since the last good read
+    checked_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_ledger_stockx_days (
+    day   DATE PRIMARY KEY,
+    reads INT NOT NULL DEFAULT 0
+  )`);
+// Things an admin should know that are not a unit's state (a second pair scanned for a label, …).
+await sql(`
+  CREATE TABLE IF NOT EXISTS order_ledger_notes (
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    shopify_order_id TEXT,
+    unit_id          BIGINT,
+    kind             TEXT NOT NULL,
+    text             TEXT NOT NULL,
+    vin              TEXT,
+    created_by       TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    done_at          TIMESTAMPTZ,
+    done_by          TEXT
+  )`);
+
+
 // ── II Export: entering the inventory in II BY HAND (docs/context/ii-export.md) ─────────
 // II's bulk upload does not fill its meta fields, so after the recount the team types every
 // shoe into II. One person TAKES a shoe (a style code with all its sizes) and nobody else can
@@ -5049,6 +5161,8 @@ const LIVE_TABLES = [
   'restock_rows', 'restock_sold_windows',
   // Count Existing Stock → Check against Shopify: results land one SKU at a time.
   'existing_shopify_checks', 'existing_check_runs',
+  // Order ledger: reservations from Shopify orders (docs/context/order-ledger.md).
+  'order_ledger_orders', 'order_units', 'order_ledger_queue', 'order_ledger_notes',
 ];
 for (const t of LIVE_TABLES) {
   await sql(`DROP TRIGGER IF EXISTS sb_live ON ${t}`);   // the first, one-trigger version

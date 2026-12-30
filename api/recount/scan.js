@@ -39,11 +39,12 @@ import {
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
 import { pubItem, pendingOut } from '../_lib/recount-view.js';
-import { resolveUpc } from '../upc-search.js';
+import { resolveUpc, resolveUpcTrusted } from '../upc-search.js';
+import { aliasProductByUpc } from '../_lib/alias.js';
 import { VIN_RE, ROLL_VIN_RE, duplicateVin } from '../_lib/vins.js';
 import { normalizeSize } from '../../src/lib/codes.js';
 import { cleanInboundSite, inboundSiteLabel } from '../_lib/inbound-sites.js';
-import { stickerStateForCount, stickerWithNoPair, statusAfterCount, sameSku, ADD_REASON_NEEDS } from '../../src/lib/recount.js';
+import { boxFromSources, stickerStateForCount, stickerWithNoPair, statusAfterCount, sameSku, ADD_REASON_NEEDS } from '../../src/lib/recount.js';
 import { boxCheck, pairWords } from '../../src/lib/rescale.js';
 import { applyBoxFix } from '../_lib/rescale.js';
 
@@ -58,10 +59,27 @@ const SCAN_AGAIN = 'Scan the sticker again.';
 const CLOSED = 'The count was just closed.';
 const cleanText = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-// Which shoe and size a box is: the pairs we already hold with that barcode (one indexed
-// read), and only then the catalogue.
+// Which shoe and size a box is (owner, 2026-12-31): the CATALOGUE first - Nike's own feed,
+// then StockX, then our Railway server (`resolveUpcTrusted`) - and the pairs we already hold
+// with that barcode only after it (`boxFromSources`). Until then our own pairs answered first,
+// so a barcode saved under a wrong size (194500875005: 12.5 for a 12) kept saying it.
+// RECOUNT_BOX_ORDER=stock is the old order: the test server sets it, so that the suite's
+// made-up barcodes do not each ask Nike and StockX.
+const STOCK_FIRST = process.env.RECOUNT_BOX_ORDER === 'stock';
+// Two sizes that are a different NUMBER ("12.5" / "12"). "8.5W" / "8.5" and "11 Wide" / "11" are
+// the same number written two ways (3 of 150 barcodes on 12-31), and are never a clash.
+const sizeNum = (x) => parseFloat(String(x || '').replace(/[^0-9.]/g, ''));
+const otherSizeNumber = (a, b) => Number.isFinite(sizeNum(a)) && Number.isFinite(sizeNum(b)) && sizeNum(a) !== sizeNum(b);
 async function readBox(upc) {
   const own = await recountBoxFromStock(upc).catch(() => null);
+  if (!STOCK_FIRST) {
+    const hit = await resolveUpcTrusted(upc).catch(() => null);
+    const catalogue = hit?.sku ? { sku: hit.sku, size: hit.scannedSize || null, name: hit.fb?.name || null, image: hit.fb?.image || null, via: hit.via } : null;
+    let alias = null;
+    if (!catalogue && !own) alias = await aliasProductByUpc(upc).catch(() => null);
+    const box = boxFromSources({ catalogue, own, alias: alias?.sku ? { sku: String(alias.sku).trim().replace(/\s+/g, '-'), name: alias.name || null, image: alias.image || null } : null });
+    return box ? { ...box, upc } : null;
+  }
   if (own) return { ...own, upc, via: 'stock' };
   try {
     const hit = await resolveUpc(upc, { ownStock: false });
@@ -289,10 +307,18 @@ export default async function handler(req, res) {
         return send(res, 200, { ok: true, state, item: pubItem(item) });
       }
       // What the box is. The very barcode on the pair's record needs no look-up at all.
-      const sameUpc = !!upc && !!item?.upc && upcBare(item.upc) === upcBare(upc);
+      // ...unless the CATALOGUE says that barcode is another size number than the record (and
+      // than the kids' size a GS-as-men's pair came in with): then the record is not proof of
+      // itself, and the pair goes through the normal comparison - the mismatch card.
+      const onRecord = !!upc && !!item?.upc && upcBare(item.upc) === upcBare(upc);
+      const cat = onRecord && !typed && !STOCK_FIRST ? await readBoxOnce(upc) : null;
+      const catClash = !!cat?.size && cat.via !== 'stock' && otherSizeNumber(cat.size, item.size)
+        && !(item.original_size && !otherSizeNumber(cat.size, item.original_size));
+      const sameUpc = onRecord && !catClash;
       const box = typed || (upc && !sameUpc ? await readBoxOnce(upc) : null);
       const product = box ? { sku: box.sku, scannedSize: box.size, name: box.name, image: box.image } : null;
-      const cmp = (upc || typed) && item ? boxCheck(item, { code: upc || '', product }) : null;   // match | mismatch | unread
+      // (catClash: the code is left out, or boxCheck would call the record's own barcode a match)
+      const cmp = (upc || typed) && item ? boxCheck(item, { code: catClash ? '' : upc || '', product }) : null;   // match | mismatch | unread
       const siteLabel = await inboundSiteLabel(site);
       const open = async (pState, detail) => {
         const p = await recountOpenPending({ recountId: recount.id, who, vin, state: pState, detail: detail ? J(detail) : null, site, itemId: item?.id ?? null });

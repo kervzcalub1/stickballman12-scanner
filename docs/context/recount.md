@@ -364,6 +364,27 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
 
+## How a box is read: the catalogue first (owner, 2026-12-31)
+`readBox` (`api/recount/scan.js`) asks **the catalogue first**, most trusted source first, and our
+own pairs only after it: `resolveUpcTrusted` (`api/upc-search.js`) = Nike's own feed → StockX
+official API → our Railway StockX server; it stops at the first that names shoe AND size (6 h
+cache, a miss 10 min, a source that was down is not cached as a miss). `boxFromSources`
+(`src/lib/recount.js`, pure) then decides: catalogue shoe + size is the box; our pairs with the
+SAME size under another style code keep our code (315122-111 / CW2288-111 are one shoe); another
+size → the catalogue wins; no catalogue size → our own pairs, then Alias (shoe only). adidas has
+no feed that can be asked by barcode, so there is no adidas step.
+- **The barcode on the pair's own record is no longer proof of itself.** It used to count with no
+  look-up (`sameUpc`). Now the catalogue is asked there too, and when it names **another size
+  NUMBER** than the record (and than `original_size` of a GS-as-men's pair) the pair goes to the
+  normal mismatch card. "8.5W" / "8.5" and "11 Wide" / "11" are one number and never a clash;
+  a different style code alone is never a clash.
+- Measured 12-31 on 150 random barcodes we hold: 140 the same, 3 the same number written two
+  ways, 3 another number, 4 no answer. Nike answered 120, StockX 26.
+- Speed: a barcode not asked before waits for Nike (about 0.5–0.8 s seen); after that it is cached.
+- `RECOUNT_BOX_ORDER=stock` restores the old order (own pairs first). The e2e server sets it,
+  because the specs' barcodes are made up; the order itself is tested in `e2e/recount-help.spec.js`.
+- "The box is right — fix the record" on such a mismatch saves the CATALOGUE's style code and size.
+
 ## "Wrong size?" on a counted pair (2026-12-30)
 Found on the first day of the official count (Alex's video): `SBM-R-018373` / `SBM-R-018377`,
 Air Force 1 `315122-111`, boxes printed size 12, counted as 12.5 with no question. **Why:** the

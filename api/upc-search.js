@@ -165,6 +165,39 @@ export async function resolveUpc(upc, { ownStock = true, alias = true } = {}) {
   return hit;
 }
 
+/**
+ * The COUNT's order (owner, 2026-12-31), most trusted first, and never our own records:
+ *   1. Nike's own product feed   the maker's barcode list (Nike and Jordan only);
+ *   2. StockX, the official API  (when it is configured);
+ *   3. our Railway StockX server the keyless proxy, last.
+ * adidas has no open feed that can be asked by barcode, so there is no adidas step.
+ * Why not the receiving order: barcode 194500875005 is size 12 on Nike's feed, and six pairs
+ * of ours were saved under it as 12.5; a count that asks our own stock first repeats that.
+ * A source that names the shoe but not the size is kept only if no later one names both.
+ * Returns { sku, scannedSize, via, ambiguous, fb } or null. Never throws.
+ */
+const trustedCache = new Map();
+const TRUSTED = [['nike', nikeProductByUpc], ['stockx-official', stockxProductByUpc], ['stockx', stockxUpcLookup]];
+export async function resolveUpcTrusted(upc, sources = TRUSTED) {
+  const c = trustedCache.get(upc);
+  if (sources === TRUSTED && c && Date.now() - c.at < c.ttl) return c.hit;
+  let hit = null; let down = false;
+  for (const [via, ask] of sources) {
+    let r = null;
+    try { r = await ask(upc); } catch (e) { down = true; console.warn(`[upc-search] ${via} failed:`, e.message); }
+    if (!r?.sku) continue;
+    const h = { sku: normSku(r.sku), scannedSize: r.scannedSize || null, via, ambiguous: !!r.ambiguous, fb: r };
+    if (h.scannedSize) { hit = h; break; }
+    if (!hit) hit = h;
+  }
+  if (sources === TRUSTED) {
+    // A miss while a source was down is not an answer: asked again on the next scan.
+    if (hit?.scannedSize || !down) trustedCache.set(upc, { hit, at: Date.now(), ttl: hit ? 6 * 60 * 60 * 1000 : 10 * 60 * 1000 });
+    if (trustedCache.size > 5000) trustedCache.clear();
+  }
+  return hit;
+}
+
 export default async function handler(req, res) {
   applySecurity(req, res);
   if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Method not allowed' });

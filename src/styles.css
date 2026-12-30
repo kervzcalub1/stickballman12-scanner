@@ -9093,6 +9093,9 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .rcn-move-row input[type="checkbox"] { width: 20px; height: 20px; min-width: 20px; margin: 0; }
 .rcn-move-shoe { min-width: 0; overflow-wrap: anywhere; }
 .rcn-move-alt { margin: 10px 0 0; }
+.rcn-fix-row { display: grid; grid-template-columns: minmax(150px, auto) 1fr auto auto; gap: 6px 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); }
+.rcn-fix-form { grid-column: 1 / -1; }
+@media (max-width: 768px) { .rcn-fix-row { grid-template-columns: 1fr; } }
 @media (max-width: 768px) { .rcn-move-row { grid-template-columns: auto 1fr; } .rcn-move-row .rcn-move-shoe, .rcn-move-row .muted { grid-column: 2; } }
 
 /* ---- Move Shoe (MoveShoe.jsx): destination, scan, last result and Undo as one block; today's

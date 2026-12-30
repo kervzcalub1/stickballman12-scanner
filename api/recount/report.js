@@ -4,7 +4,7 @@
 import { send, applySecurity, rateLimit, requireRole, isPrivileged } from '../_lib/util.js';
 import { dbConfigured, getRecount, currentRecount, recountReport } from '../_lib/db.js';
 
-const LISTS = ['remaining', 'counted', 'changes', 'refused', 'sites', 'not_found', 'person_site'];
+const LISTS = ['remaining', 'counted', 'changes', 'refused', 'sites', 'not_found', 'person_site', 'person_pairs'];
 
 export default async function handler(req, res) {
   applySecurity(req, res);
@@ -21,9 +21,9 @@ export default async function handler(req, res) {
     const recount = q.get('id') ? await getRecount(q.get('id')) : await currentRecount();
     if (!recount) return send(res, 404, { ok: false, error: 'No count has been started yet.' });
     // person_site (the picking list of Correct a location) is the admin's, like the correction itself.
-    if (list === 'person_site' && !isPrivileged(user.role)) return send(res, 403, { ok: false, error: 'Admin access required.' });
+    if ((list === 'person_site' || list === 'person_pairs') && !isPrivileged(user.role)) return send(res, 403, { ok: false, error: 'Admin access required.' });
     const rows = await recountReport(recount, list, { withCost: isPrivileged(user.role),
-      username: String(q.get('username') || '').slice(0, 80), site: String(q.get('site') || '').slice(0, 80) });
+      username: String(q.get('username') || '').slice(0, 80), site: String(q.get('site') || '').slice(0, 80), q: String(q.get('q') || '').trim().slice(0, 60) || null });
     return send(res, 200, { ok: true, list, recount: { id: recount.id, name: recount.name, status: recount.status }, rows });
   } catch (e) {
     console.error('[recount/report]', e.message);

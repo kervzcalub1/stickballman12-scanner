@@ -1950,6 +1950,75 @@ test('"Wrong size?": a counted pair whose record has the wrong size is corrected
   if (next.token) await call(request, WH, { action: 'skip', token: next.token });
 });
 
+test('admin: pick a counter, browse the pairs they counted, and correct a size; a pre-sold pair is the admin\'s to correct, not the counter\'s', async ({ page, request }) => {
+  test.skip(!recountId, 'count not started');
+  const A = V(28);                                   // counted by the warehouse counter in the test above, now size 12
+  const list = (user, extra = '') => request.get(`/api/recount/report?list=person_pairs&id=${recountId}&username=${WH.username}${extra}`, { headers: auth(user) });
+  expect((await list(WH)).status()).toBe(403);       // the browsing list is the admin's
+  expect((await list(PH)).status()).toBe(403);
+  const all = (await (await list(ADMIN)).json()).rows;
+  expect(all.length).toBeGreaterThan(1);
+  expect(new Set(all.map((r) => r.vin)).size).toBe(all.length);                       // one line per pair
+  expect(all.find((r) => r.vin === A)).toMatchObject({ size: '12', sku: SKU('Z') });   // the record as it reads NOW
+  const found = (await (await list(ADMIN, `&q=${encodeURIComponent(A.slice(-6))}`)).json()).rows;
+  expect(found.map((r) => r.vin)).toEqual([A]);
+  expect((await (await list(ADMIN, '&q=%25')).json()).rows).toHaveLength(0);          // a % is a character, not a wildcard
+
+  // A pre-sold pair: the counter is refused, the admin is not.
+  await q(`UPDATE items SET status = 'pre_sold' WHERE vin = $1`, [A]);
+  expect((await call(request, WH, { action: 'size_fix', vin: A, size: '11.5' })).status).toBe(409);
+  expect(await call(request, ADMIN, { action: 'size_fix', vin: A, size: '11.5' })).toMatchObject({ status: 200, from: '12', to: '11.5' });
+  await q(`UPDATE items SET status = 'sold' WHERE vin = $1`, [A]);
+  const sold = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '12' });
+  expect(sold.status).toBe(409); expect(sold.error).toMatch(/Inventory page/);
+  await q(`UPDATE items SET status = 'needs_shelf' WHERE vin = $1`, [A]);
+  // A save that names another count (its list was read before that count ended) is refused.
+  const other = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', recountId: recountId + 1000 });
+  expect(other.status).toBe(409); expect(other.noCount).toBe(true);
+  expect((await item(A)).size).toBe('11.5');
+  // A save typed against an older reading of the record (the list said 12) overwrites nothing.
+  const old = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', from: '12' });
+  expect(old.status).toBe(409); expect(old.changed).toBe(true); expect(old.error).toMatch(/size 11\.5 now/);
+  expect((await item(A)).size).toBe('11.5');
+  // The same size as the list showed, but the record was edited since (12 → 13 → 12 would look like this).
+  const aba = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', from: '11.5', rev: '2020-01-01 00:00:00+00' });
+  expect(aba.status).toBe(409); expect(aba.changed).toBe(true);
+  expect((await item(A)).size).toBe('11.5');
+
+  // The screen: Progress tab, pick the counter, find the pair, change the size.
+  await loginAs(page, 'admin');
+  await page.goto('/recount?tab=progress');
+  const card = page.getByTestId('rcn-fix-sizes');
+  await card.getByLabel('Counter').selectOption(WH.username);
+  await expect(card.getByTestId('rcn-fix-row').first()).toBeVisible();
+  await card.getByLabel('Find a pair').fill(A.slice(-6));
+  await expect(card.getByTestId('rcn-fix-row')).toHaveCount(1);
+  await expect(card.getByTestId('rcn-fix-row')).toContainText('size 11.5');
+  await card.getByTestId('rcn-fix-open').click();
+  await card.getByTestId('rcn-fix-input').fill('12');
+  await card.getByTestId('rcn-fix-save').click();
+  await expect(card).toContainText('it was 11.5, and it is now 12');
+  await expect(card.getByTestId('rcn-fix-row')).toContainText('size 12');
+  const a = await item(A);
+  expect(a.size).toBe('12'); expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim');
+  expect((await q(`SELECT note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0].note).toMatch(/size corrected by Alex: 11\.5 → 12/);
+
+  // The count is closed by someone else while the form is open: the save is refused, the card
+  // goes, and the reason stays on the page. (The status is put back for the tests after this one.)
+  await card.getByTestId('rcn-fix-open').click();
+  await card.getByTestId('rcn-fix-input').fill('11');
+  await q(`UPDATE recounts SET status = 'closed' WHERE id = $1`, [recountId]);
+  try {
+    await card.getByTestId('rcn-fix-save').click();
+    await expect(page.getByTestId('rcn-fix-refused')).toContainText('The size was not changed.');
+    await expect(page.getByTestId('rcn-fix-sizes')).toHaveCount(0);
+    // The reason does not follow the admin around: another tab and back, and it is gone.
+    await page.goto('/recount?tab=progress');
+    await expect(page.getByTestId('rcn-fix-refused')).toHaveCount(0);
+  } finally { await q(`UPDATE recounts SET status = 'open' WHERE id = $1`, [recountId]); }
+  expect((await item(A)).size).toBe('12');
+});
+
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   const admin = (data) => request.post('/api/recount', { headers: auth(ADMIN), data });

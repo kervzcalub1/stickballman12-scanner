@@ -32,7 +32,7 @@
 //            not_in_system ← gone        newVin = a fresh one
 //
 // A pair is counted the moment it is answered: there is nothing to save, and no shelf to scan.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku, isPrivileged } from '../_lib/util.js';
 import {
   dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
   recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountRestick,
@@ -636,6 +636,10 @@ export default async function handler(req, res) {
     //    and types it; the pair stays counted, under the same sticker. ──
     if (action === 'size_fix') {
       const vin = String(body.vin || '').trim().toUpperCase();
+      // The admin's card says which count its list was read from: a save that was typed against a
+      // count that is over is never applied to the NEXT count's record of the same pair.
+      if (body.recountId != null && Number(body.recountId) !== Number(recount.id))
+        return send(res, 409, { ok: false, noCount: true, error: 'The count this list was read from is over, and another count is open now. Open the page again.' });
       const it = vin ? await recountItemByVin(vin) : null;
       if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
       if (Number(it.recount_id) !== Number(recount.id))
@@ -645,11 +649,16 @@ export default async function handler(req, res) {
       if (size === (normalizeSize(it.size) || String(it.size || '').trim()))
         return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
       const by = who.userName || who.username || '';
-      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by });
+      const admin = isPrivileged(user.role);
+      // `from` (the admin's card): the size its list showed. A record that changed since is not overwritten.
+      const expect = body.from === undefined || body.from === null ? null : String(body.from);
+      const expectRev = body.rev === undefined || body.rev === null ? null : String(body.rev);
+      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by, admin, expect, expectRev });
+      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed ? `size ${r.changed}` : 'no size'} now, and it was changed after this list was read. Nothing was saved. Check the pair in the list, which was read again.` });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
       if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
-      if (r.refused) return send(res, 409, { ok: false, error: SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
+      if (r.refused) return send(res, 409, { ok: false, error: admin ? `Our record says this pair is ${r.refused}, so its size cannot be changed in the count. Correct it on the Inventory page.` : SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
       return send(res, 200, { ok: true, state: 'size_fixed', vin, sku: it.sku, name: it.name, from: r.from, to: r.to, listed: r.listed });
     }
 

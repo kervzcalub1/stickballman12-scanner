@@ -636,6 +636,10 @@ export default async function handler(req, res) {
     //    and types it; the pair stays counted, under the same sticker. ──
     if (action === 'size_fix') {
       const vin = String(body.vin || '').trim().toUpperCase();
+      // The admin's card says which count its list was read from: a save that was typed against a
+      // count that is over is never applied to the NEXT count's record of the same pair.
+      if (body.recountId != null && Number(body.recountId) !== Number(recount.id))
+        return send(res, 409, { ok: false, noCount: true, error: 'The count this list was read from is over, and another count is open now. Open the page again.' });
       const it = vin ? await recountItemByVin(vin) : null;
       if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
       if (Number(it.recount_id) !== Number(recount.id))

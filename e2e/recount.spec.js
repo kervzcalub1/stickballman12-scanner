@@ -1972,6 +1972,10 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
   const sold = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '12' });
   expect(sold.status).toBe(409); expect(sold.error).toMatch(/Inventory page/);
   await q(`UPDATE items SET status = 'needs_shelf' WHERE vin = $1`, [A]);
+  // A save that names another count (its list was read before that count ended) is refused.
+  const other = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', recountId: recountId + 1000 });
+  expect(other.status).toBe(409); expect(other.noCount).toBe(true);
+  expect((await item(A)).size).toBe('11.5');
 
   // The screen: Progress tab, pick the counter, find the pair, change the size.
   await loginAs(page, 'admin');

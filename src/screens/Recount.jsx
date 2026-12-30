@@ -1433,7 +1433,7 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
     if (!String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
     setEdit({ ...f, busy: true, error: '' }); onRefused('');
     try {
-      const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size });
+      const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size, recountId: recount.id });
       setEdit(null);
       setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
       await onDone(); await loadRows();
@@ -1453,10 +1453,10 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
       <p className="muted sm">A counter recorded a pair under the wrong size? Pick the counter, find the pair, and type the size that is printed on its box label. The pair stays counted, at the same location and under the same sticker.</p>
       <div className="rcn-move">
         <label className="rcn-field">Who counted
-          <select value={username} onChange={(e) => { setUsername(e.target.value); setEdit(null); setNote(null); }} aria-label="Counter"><option value="">Pick a person…</option>{people.filter((p) => p.username).map((p) => <option key={p.username} value={p.username}>{p.who}</option>)}</select>
+          <select value={username} onChange={(e) => { setUsername(e.target.value); setEdit(null); setNote(null); }} aria-label="Counter" disabled={!!edit?.busy}><option value="">Pick a person…</option>{people.filter((p) => p.username).map((p) => <option key={p.username} value={p.username}>{p.who}</option>)}</select>
         </label>
         <label className="rcn-field">Find a pair
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Sticker, style code or name" aria-label="Find a pair" disabled={!username} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Sticker, style code or name" aria-label="Find a pair" disabled={!username || !!edit?.busy} />
         </label>
       </div>
       {note && <div className={`rcn-flash rcn-flash--${note.kind}`} role="status">{note.text}</div>}

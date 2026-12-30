@@ -2000,6 +2000,9 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
     await card.getByTestId('rcn-fix-save').click();
     await expect(page.getByTestId('rcn-fix-refused')).toContainText('The size was not changed.');
     await expect(page.getByTestId('rcn-fix-sizes')).toHaveCount(0);
+    // The reason does not follow the admin around: another tab and back, and it is gone.
+    await page.goto('/recount?tab=progress');
+    await expect(page.getByTestId('rcn-fix-refused')).toHaveCount(0);
   } finally { await q(`UPDATE recounts SET status = 'open' WHERE id = $1`, [recountId]); }
   expect((await item(A)).size).toBe('12');
 });

@@ -340,6 +340,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const recount = data?.recount || null;
   const progress = data?.progress || null;
   const open = recount?.status === 'open';
+  // The refusal belongs to the moment it happened: leaving the Progress tab drops it, and so does
+  // a count that is open (when it is reported the count on screen is still the open one - the
+  // deps do not change - and the re-read that finds it closed runs this with open = false).
+  useEffect(() => { if (open || tab !== 'progress') setFixRefused(''); }, [open, tab, recount?.id]);
 
   async function load() {
     try {

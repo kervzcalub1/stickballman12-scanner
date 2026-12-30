@@ -1441,8 +1441,9 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
       if (e.unauthorized) { onSignOut(); return; }
       setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
       // The count may have been closed meanwhile: read it again, and this card goes with it.
-      // The reason is handed to the page first, which shows it when the card is gone.
-      onRefused(e.message || 'Try again.');
+      // Only THAT refusal (the count is over) is handed to the page, which shows it when the card
+      // is gone. Any other refusal stays in this form, with the count still open.
+      if (e.data?.noCount) onRefused(e.message || 'The count is not open any more.');
       await onDone();
     }
   }

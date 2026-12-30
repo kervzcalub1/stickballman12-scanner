@@ -398,13 +398,13 @@ four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5
 - **My last scans**: every counted / new-sticker line of an open count has **Wrong size?** →
   one field, the size printed on the box label → `POST /api/recount/scan { action: 'size_fix',
   vin, size }` (any warehouse account; the pair must be counted in THIS count).
-- The record changes through `setItemsSize` (history line "recount: the counter read the size on
-  the box label", unlisted price cleared as on Inventory). The pair **stays counted**, same
-  sticker, same location. `recountSizeFixed` then (1) puts the pair's **box barcode back** on it
-  (setItemsSize clears it) so that barcode is now saved as two sizes and the NEXT box of it asks
-  (`recountUpcVariants` conflict card) instead of agreeing with the wrong record again, and (2)
-  rewrites the size on the pair's counted lines in `recount_scans` and appends "size corrected by
-  <who>: 12.5 → 12" to the note (`scanLine` reads it).
+- `recountSizeFixed` (one transaction, see "After Codex QA" below) changes the size with the
+  same price rule as Inventory's correction and writes the history line "recount: the counter
+  read the size on the box label". The pair **stays counted**, same sticker, same location, and
+  **keeps its box barcode**, so that barcode is now saved as two sizes and the NEXT box of it asks
+  (`recountUpcVariants` conflict card) instead of agreeing with the wrong record again. The
+  pair's counted lines in `recount_scans` take the new size and the note "size corrected by
+  <who>: 12.5 → 12" (`scanLine` reads it).
 - Size only. A wrong STYLE CODE on a counted pair is still an Inventory-page correction.
 - **After Codex QA (12-31):** the whole correction is ONE transaction that checks the count is
   still open inside it (`recountSizeFixed`; a Close or Discard that wins changes nothing; it no
@@ -412,6 +412,7 @@ four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5
   pair that is pre-sold, held for an issue, sold or shipped ("…cannot be changed here. Tell an
   admin."). A **listed** pair IS corrected (the six real pairs are all flagged listed), keeps its
   price as on Inventory, and the counter and the log are told the listing still has the old size.
+  Locks are taken in `recountMoveSite`'s order (log lines, then the pair), so the two cannot deadlock.
 
 ## Add a new location from the count (2026-12-30)
 The last line of the **Counting at** list is **＋ Add a new location…** (`ADD_SITE` in

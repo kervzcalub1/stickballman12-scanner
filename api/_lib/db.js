@@ -20171,6 +20171,9 @@ export async function recountSizeFixed({ recountId, itemId, to, by }) {
   try {
     await client.query('BEGIN');
     if (!(await recountStillOpen(client, recountId))) { await client.query('ROLLBACK'); return { closed: true }; }
+    // Lock order = recountMoveSite's (Codex QA): the pair's lines in the log FIRST, then the pair.
+    // The other way round, a size correction and an admin's location move could wait on each other.
+    await client.query(`SELECT id FROM recount_scans WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker') ORDER BY id FOR UPDATE`, [recountId, itemId]);
     const it = (await client.query(`
       SELECT id, vin, size, status, recount_id,
              (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv) AS listed

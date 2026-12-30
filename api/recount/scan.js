@@ -34,7 +34,7 @@
 // A pair is counted the moment it is answered: there is nothing to save, and no shelf to scan.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
 import {
-  dbConfigured, getOpenRecount, recountItemByVin, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
+  dbConfigured, getOpenRecount, recountItemByVin, setItemsSize, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
   recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
@@ -593,6 +593,28 @@ export default async function handler(req, res) {
     }
 
     // ── "Yes, it is that pair": a sticker number saved wrong is corrected, confirmed by a person ──
+    // ── "Wrong size?" on a pair that is ALREADY counted (My last scans). The box barcode is
+    //    looked up in our own records, so a pair received under the wrong size agrees with
+    //    itself and is counted with no question. The counter reads the size on the box label
+    //    and types it; the pair stays counted, under the same sticker. ──
+    if (action === 'size_fix') {
+      const vin = String(body.vin || '').trim().toUpperCase();
+      const it = vin ? await recountItemByVin(vin) : null;
+      if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
+      if (Number(it.recount_id) !== Number(recount.id))
+        return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
+      const size = normalizeSize(body.size);
+      if (!size) return send(res, 400, { ok: false, error: 'Type the size that is printed on the box label. For example: 9, 10.5, 12, 5Y.' });
+      if (size === (normalizeSize(it.size) || String(it.size || '').trim()))
+        return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
+      const by = who.userName || who.username || '';
+      const rows = await setItemsSize([it.id], { from: it.size, to: size, reason: 'recount: the counter read the size on the box label' }, by);
+      if (!rows.length) return send(res, 409, { ok: false, error: 'The size was not changed. Try again.' });
+      await recountSizeFixed({ recountId: recount.id, item: it, to: size, keepUpc: it.upc || null, by });
+      return send(res, 200, { ok: true, state: 'size_fixed', vin, sku: it.sku, name: it.name, from: it.size || null, to: size,
+        listed: rows.filter((r) => r.listed).length });
+    }
+
     if (action === 'vinfix') {
       const p = await needPending(['vinfix_ask']);
       if (!p) return;

@@ -8814,6 +8814,9 @@ dt .pr-when { display: block; }
 .rcn-site { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
 .rcn-site select { width: 100%; min-height: 48px; font-size: 18px; font-weight: 700; }
 .rcn-site-add input { width: 100%; min-height: 48px; font-size: 18px; }
+.rcn-sizefix-btn { align-self: flex-start; margin-top: 4px; }
+.rcn-sizefix { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.rcn-sizefix input { width: 100%; max-width: 220px; min-height: 44px; font-size: 18px; }
 .rcn-site-err { color: var(--danger, #ff6b6b); font-size: 14px; font-weight: 600; }
 /* Old stock: the screen ASKS for the box barcode — the biggest thing on a phone. */
 .rcn-ask { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: rgba(79, 124, 255, 0.16); border: 2px solid rgba(79, 124, 255, 0.7); font-size: 20px; line-height: 1.25; }

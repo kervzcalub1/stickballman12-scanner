@@ -364,6 +364,25 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
 
+## "Wrong size?" on a counted pair (2026-12-30)
+Found on the first day of the official count (Alex's video): `SBM-R-018373` / `SBM-R-018377`,
+Air Force 1 `315122-111`, boxes printed size 12, counted as 12.5 with no question. **Why:** the
+box barcode is read from OUR OWN pairs first (`recountBoxFromStock`), so a pair received under
+the wrong size agrees with its own wrong record and is counted at once. Batch 1729 (10-23) saved
+four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5, …875005 as 12.5,
+…875029 as 9; by Nike's barcode order they are 11, 11.5, 12 and 13).
+- **My last scans**: every counted / new-sticker line of an open count has **Wrong size?** →
+  one field, the size printed on the box label → `POST /api/recount/scan { action: 'size_fix',
+  vin, size }` (any warehouse account; the pair must be counted in THIS count).
+- The record changes through `setItemsSize` (history line "recount: the counter read the size on
+  the box label", unlisted price cleared as on Inventory). The pair **stays counted**, same
+  sticker, same location. `recountSizeFixed` then (1) puts the pair's **box barcode back** on it
+  (setItemsSize clears it) so that barcode is now saved as two sizes and the NEXT box of it asks
+  (`recountUpcVariants` conflict card) instead of agreeing with the wrong record again, and (2)
+  rewrites the size on the pair's counted lines in `recount_scans` and appends "size corrected by
+  <who>: 12.5 → 12" to the note (`scanLine` reads it).
+- Size only. A wrong STYLE CODE on a counted pair is still an Inventory-page correction.
+
 ## Add a new location from the count (2026-12-30)
 The last line of the **Counting at** list is **＋ Add a new location…** (`ADD_SITE` in
 `Recount.jsx`). It opens a one-field form under the list; **Save and count here** posts to the

@@ -321,6 +321,8 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const [newSite, setNewSite] = useState('');
   const [siteBusy, setSiteBusy] = useState(false);
   const [siteError, setSiteError] = useState('');
+  // "Wrong size?" on one of my counted pairs: the size on the box label, typed. { id, vin, size, busy, error }
+  const [sizeFix, setSizeFix] = useState(null);
   const restored = useRef(false);                  // the waiting card is given back once, on the first read
   const [showCam, setShowCam] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -356,10 +358,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
   // Keep the field hot for a scanner gun (never while the camera is open — iOS keyboard trap).
   useEffect(() => {
-    if (showCam || addingSite || tab !== 'count') return undefined;   // never take the focus from the new location's name
+    if (showCam || addingSite || sizeFix || tab !== 'count') return undefined;   // never take the focus from a name or a size being typed
     const t = setTimeout(() => inputRef.current?.focus(), 50);
     return () => clearTimeout(t);
-  }, [showCam, addingSite, scanSeq, site, stage, tab, open]);
+  }, [showCam, addingSite, !!sizeFix, scanSeq, site, stage, tab, open]);
 
   useEffect(() => {
     if (!navBack) return undefined;
@@ -463,6 +465,22 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     setScanSeq((x) => x + 1);
     setTimeout(() => inputRef.current?.focus(), 80);
     return !!next;
+  }
+
+  async function saveSizeFix() {
+    const f = sizeFix;
+    if (!f || f.busy) return;
+    if (!String(f.size || '').trim()) { setSizeFix({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
+    setSizeFix({ ...f, busy: true, error: '' });
+    try {
+      const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size });
+      setSizeFix(null);
+      say('ok', `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.`);
+      load();
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setSizeFix({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
+    }
   }
 
   async function saveNewSite() {
@@ -1170,6 +1188,22 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                     <li key={s.id} className={s.result === 'refused' ? 'bad' : s.result === 'set_aside' ? 'bad' : ''}>
                       <span>{line}{n > 1 ? ` · ×${n}` : ''}</span>
                       <span className="muted sm">{s.vin || ''}{s.site ? ` · ${siteName(s.site)}` : ''} · {estTime(s.created_at)} EST</span>
+                      {open && s.vin && (s.result === 'counted' || s.result === 'new_sticker') && sizeFix?.id !== s.id && (
+                        <button type="button" className="btn ghost sm rcn-sizefix-btn" data-testid="rcn-size-fix"
+                          onClick={() => setSizeFix({ id: s.id, vin: s.vin, size: '', busy: false, error: '' })}>Wrong size?</button>
+                      )}
+                      {sizeFix?.id === s.id && (
+                        <form className="rcn-sizefix" data-testid="rcn-size-form" onSubmit={(e) => { e.preventDefault(); saveSizeFix(); }}>
+                          <span className="muted sm">Type the size that is printed on the box label of {s.vin}. The pair stays counted.</span>
+                          <input autoFocus value={sizeFix.size} maxLength={8} inputMode="decimal" placeholder="For example: 12"
+                            onChange={(e) => setSizeFix({ ...sizeFix, size: e.target.value, error: '' })} aria-label="The size on the box label" data-testid="rcn-size-input" />
+                          {sizeFix.error && <span className="rcn-site-err" role="alert">{sizeFix.error}</span>}
+                          <div className="rcn-actions">
+                            <button type="submit" className="btn primary sm" disabled={sizeFix.busy} data-testid="rcn-size-save">{sizeFix.busy ? 'Saving…' : 'Save the size'}</button>
+                            <button type="button" className="btn ghost sm" disabled={sizeFix.busy} onClick={() => { setSizeFix(null); setScanSeq((x) => x + 1); }}>Cancel</button>
+                          </div>
+                        </form>
+                      )}
                     </li>
                   ))}
                 </ol>

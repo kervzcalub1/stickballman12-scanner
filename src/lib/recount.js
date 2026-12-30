@@ -146,6 +146,7 @@ export function scanLine(s) {
   if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `This pair was counted, and the system corrected its sticker number${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (it was saved as ${s.replaced_vin})` : ''}.`;
   if (s.result === 'counted' && s.checked_by === 'set_aside') return `This pair was set aside, then checked and counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `This pair was counted, and its status is now Returned${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'counted' && /size corrected by /.test(s.note || '')) return `This pair was counted, and its size was corrected${shoe ? `: ${shoe}` : ''} (${String(s.note).match(/size corrected by [^:]*: ([^·]*)/)?.[1].trim() || 'see the note'}).`;
   if (s.result === 'counted') return `This pair was counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'set_aside') return `This pair is set aside and it is waiting for a decision${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'aside_dismissed') return `This pair was set aside, and then it was decided NOT to count it${shoe ? `: ${shoe}` : ''}.`;

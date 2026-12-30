@@ -20151,6 +20151,23 @@ export async function recountBoxFromStock(upc) {
   return { sku: r.sku, size: r.size, name: r.name || null, image: r.image_url || null, gender: r.gender || null };
 }
 
+/**
+ * A counter corrected the SIZE of a pair that is already counted (2026-12-30: a box barcode
+ * saved under the wrong size at receiving agrees with its own wrong record, so the pair was
+ * counted with no question). The record changes through `setItemsSize` (its history line, price
+ * rules); here the pair KEEPS its box barcode when it was counted by that barcode, so the same
+ * barcode is now saved as two sizes and the next box of it ASKS (recountUpcVariants) instead of
+ * agreeing with the wrong record again. The pair's counted lines in the log take the new size.
+ */
+export async function recountSizeFixed({ recountId, item, to, keepUpc, by }) {
+  if (keepUpc) await rawQuery(`UPDATE items SET upc = $2 WHERE id = $1 AND upc IS NULL`, [item.id, keepUpc]);
+  await rawQuery(`
+    UPDATE recount_scans SET size = $3,
+           note = left(concat_ws(' · ', nullif(note, ''), $4::text), 400)
+     WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker')`,
+  [recountId, item.id, to, `size corrected by ${by || 'the counter'}: ${item.size || '—'} → ${to}`]);
+}
+
 /** One row of the scan log. Never throws: the log must not undo the scan it describes. */
 export async function recountLogScan(s) {
   try {

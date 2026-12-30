@@ -1869,6 +1869,50 @@ test('screen at 390px: a typed style code (size, sticker, eye card, count), the 
   await flat();
 });
 
+test('"Wrong size?": a counted pair whose record has the wrong size is corrected from My last scans, stays counted, and the same barcode then asks', async ({ page, request }) => {
+  test.skip(!recountId, 'count not started');
+  // Two pairs received under size 12.5 with one barcode; the boxes are really size 12.
+  const [A, B] = [V(28), V(29)]; const upc = UPC(28);
+  for (const v of [A, B]) await q(
+    `INSERT INTO items (vin, batch_id, name, sku, size, upc, status, with_box, source, created_by, created_at, cost)
+     VALUES ($1,$2,'E2E Recount Z',$3,'12.5',$4,'needs_shelf',true,'manual','e2e', now() - interval '1 day', 50)`, [v, batchId, SKU('Z'), upc]);
+  // The box agrees with its own wrong record: counted at once, no question.
+  expect(await call(request, WH, { action: 'vin', vin: A, site: 'manheim', upc })).toMatchObject({ status: 200, state: 'counted', checked: 'box' });
+
+  expect(await call(request, WH, { action: 'size_fix', vin: B, size: '12' })).toMatchObject({ status: 409 });        // not counted yet
+  expect(await call(request, WH, { action: 'size_fix', vin: A, size: '12.5' })).toMatchObject({ status: 400 });      // already that size
+  expect(await call(request, WH, { action: 'size_fix', vin: A, size: '???' })).toMatchObject({ status: 400 });
+  expect((await call(request, PH, { action: 'size_fix', vin: A, size: '12' })).status).toBe(403);
+  expect((await item(A)).size).toBe('12.5');
+
+  await loginAs(page, 'warehouse');
+  await open(page, 'manheim');
+  const row = page.locator('.rcn-log li').filter({ hasText: A });
+  await row.getByTestId('rcn-size-fix').click();
+  await expect(page.getByTestId('rcn-size-input')).toBeFocused();
+  await page.getByTestId('rcn-size-save').click();
+  await expect(page.getByTestId('rcn-size-form')).toContainText('Type the size');
+  await page.getByTestId('rcn-size-input').fill('12');
+  await page.getByTestId('rcn-size-input').press('Enter');
+  await expect(page.locator('.rcn-scan')).toContainText('it was 12.5, and it is now 12');
+  await expect(row).toContainText('its size was corrected');
+  await expect(row).toContainText('size 12 ');
+
+  const a = await item(A);
+  expect(a.size).toBe('12'); expect(a.upc).toBe(upc);                 // keeps the barcode it was counted by
+  expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim'); expect(a.status).toBe('needs_shelf');
+  const [log] = await q(`SELECT size, note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]);
+  expect(log.size).toBe('12'); expect(log.note).toMatch(/size corrected by .*: 12\.5 → 12/);
+  expect((await q(`SELECT count(*)::int n FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0].n).toBe(1);
+
+  // The next box with that barcode no longer agrees silently with the wrong record: it is asked.
+  const next = await call(request, WH, { action: 'vin', vin: B, site: 'manheim', upc });
+  expect(next.status).toBe(200);
+  expect(next.state).not.toBe('counted');
+  expect((await item(B)).recount_id).toBeNull();
+  if (next.token) await call(request, WH, { action: 'skip', token: next.token });
+});
+
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   const admin = (data) => request.post('/api/recount', { headers: auth(ADMIN), data });

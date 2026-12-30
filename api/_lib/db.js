@@ -20411,14 +20411,6 @@ export async function recountUpcVariants(upc) {
        AND (b.kind IS NULL OR b.kind <> ALL($2::text[]))
      GROUP BY 1, 2 ORDER BY 6 DESC LIMIT 4`, [forms, RECOUNT_SKIP_KINDS]);
 }
-/** Did this counter add a no-sticker pair with this very barcode in the last minute? (one box, many stickers) */
-export async function recountJustAdded(recountId, username, upc) {
-  const bare = String(upc || '').replace(/\D/g, '').replace(/^0+/, ''); if (!bare) return false;
-  const r = await rawQuery(`SELECT 1 FROM recount_scans WHERE recount_id = $1 AND username = $2 AND result = 'new_sticker' AND reason = 'old_stock'
-      AND ltrim(coalesce(upc, ''), '0') = $3 AND created_at > now() - interval '60 seconds' LIMIT 1`, [recountId, username, bare]);
-  return r.length > 0;
-}
-
 /**
  * A pair we already hold TAKES the sticker that was scanned, and is counted - one transaction.
  *   mode 'vin_corrected'  its sticker number was saved wrong (see recountMalformedVins)

@@ -1418,8 +1418,9 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
     try {
       const r = await api.recountReport('person_pairs', recount.id, { username, ...(q.trim() ? { q: q.trim() } : {}) });
       if (mine === seq.current) { setRows(r.rows || []); setStale(false); }
+      return true;
     } catch (e) {
-      if (e.unauthorized) { onSignOut(); return; }
+      if (e.unauthorized) { onSignOut(); return false; }
       // Never leave another counter's (or another search's) pairs on screen under this one.
       if (mine === seq.current) { setRows(null); setStale(false); setEdit(null); setNote({ kind: 'err', text: `${e.message || 'The list could not be read.'} Pick the counter again to retry.` }); }
     }
@@ -1436,20 +1437,29 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
       // A connection that never answers must not lock the card for good: after 30 seconds the form
       // is free again and the list is read again, so the admin sees whether the size was saved.
       let timer;
-      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The save did not answer within 30 seconds. The list below was read again: check the size of this pair before you save again.'), { timedOut: true })), 30_000); });
-      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), 30_000); });
+      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, from: f.from, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
       setEdit(null);
       setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
       await onDone(); await loadRows();
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }
+      if (e.timedOut || e.data?.changed) {
+        // The record may not be what the list shows any more: the form closes, the old rows are
+        // hidden, and only after the list is read again is the admin told what to do.
+        setEdit(null); setStale(true);
+        await onDone();
+        if (await loadRows()) setNote({ kind: 'err', text: e.timedOut
+          ? `The save for ${f.vin} did not answer within 30 seconds. The list was read again: check the size of this pair before you save again.`
+          : e.message });
+        return;
+      }
       setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
       // The count may have been closed meanwhile: read it again, and this card goes with it.
       // Only THAT refusal (the count is over) is handed to the page, which shows it when the card
       // is gone. Any other refusal stays in this form, with the count still open.
       if (e.data?.noCount) onRefused(e.message || 'The count is not open any more.');
       await onDone();
-      if (e.timedOut) await loadRows();
     }
   }
   return (
@@ -1478,7 +1488,7 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
                   <span className="rcn-vin">{r.vin}</span>
                   <span className="rcn-move-shoe">{r.name || r.sku || '—'}{r.sku && r.name ? ` · ${r.sku}` : ''} · <b>size {r.size || '—'}</b>{r.checked_by === 'eye' ? ' · checked by eye' : ''}{r.result === 'new_sticker' ? ' · added at this count' : ''}{r.listed ? ' · listed' : ''}</span>
                   <span className="muted sm">{r.site ? `${siteName(r.site)} · ` : ''}{estTime(r.created_at)} EST</span>
-                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
+                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, from: r.size || '', size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
                   {edit?.vin === r.vin && (
                     <form className="rcn-sizefix rcn-fix-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
                       <span className="muted sm">Type the size that is printed on the box label of {r.vin}. Our record says {r.size || 'no size'} now.</span>

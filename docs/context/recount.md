@@ -376,6 +376,14 @@ On 12-30 the six pairs under barcode 194500875005 (batch 1729) were corrected to
 production by hand (two counted ones through `recountSizeFixed`, four not yet counted by SQL,
 barcode and price kept).
 
+**Guards added in Codex QA (seven rounds, 12-31):** the card's save sends `recountId` (another
+count open now → 409 `noCount`) and `from`, the size its list showed (`recountSizeFixed`'s
+`expect`, compared under the pair's lock → 409 `changed`, nothing saved, list read again) - the
+counter's own "Wrong size?" sends neither. The list is hidden while a new counter / search is
+read; the Counter and search inputs lock during a save; a save with no answer in 30 s frees the
+card and re-reads the list; a `noCount` refusal is kept on the page (`fixRefused`) because the
+card unmounts with the count.
+
 ## How a box is read: the catalogue first (owner, 2026-12-31)
 `readBox` (`api/recount/scan.js`) asks **the catalogue first**, most trusted source first, and our
 own pairs only after it: `resolveUpcTrusted` (`api/upc-search.js`) = Nike's own feed → StockX

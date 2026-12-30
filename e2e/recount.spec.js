@@ -1976,6 +1976,10 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
   const other = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', recountId: recountId + 1000 });
   expect(other.status).toBe(409); expect(other.noCount).toBe(true);
   expect((await item(A)).size).toBe('11.5');
+  // A save typed against an older reading of the record (the list said 12) overwrites nothing.
+  const old = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', from: '12' });
+  expect(old.status).toBe(409); expect(old.changed).toBe(true); expect(old.error).toMatch(/size 11\.5 now/);
+  expect((await item(A)).size).toBe('11.5');
 
   // The screen: Progress tab, pick the counter, find the pair, change the size.
   await loginAs(page, 'admin');

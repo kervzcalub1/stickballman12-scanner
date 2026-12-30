@@ -20164,13 +20164,13 @@ export async function recountBoxFromStock(upc) {
  * - Refused (`refused: status`): sold, shipped, not found, used - for everyone. Pre-sold (a buyer
  *   was promised that size) and held for an issue are refused for a COUNTER only: `admin: true`
  *   (Progress → Correct a counter's sizes) may correct those two (`SIZE_FIX_ADMIN_TOO`).
- * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same }
+ * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same } | { changed: sizeNow }
  */
 const SIZE_FIX_NOT_HERE = ['pre_sold', 'issue', 'sold', 'shipped', 'missing', 'used'];
 // An ADMIN (Progress → Correct a counter's sizes) is the someone who can see the order or the
 // case: pre-sold and held pairs are theirs to correct. Sold / shipped stay on the Inventory page.
 const SIZE_FIX_ADMIN_TOO = ['pre_sold', 'issue'];
-export async function recountSizeFixed({ recountId, itemId, to, by, admin = false }) {
+export async function recountSizeFixed({ recountId, itemId, to, by, admin = false, expect = null }) {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
@@ -20184,6 +20184,9 @@ export async function recountSizeFixed({ recountId, itemId, to, by, admin = fals
         FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
     if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
     if (SIZE_FIX_NOT_HERE.includes(it.status) && !(admin && SIZE_FIX_ADMIN_TOO.includes(it.status))) { await client.query('ROLLBACK'); return { refused: it.status }; }
+    // `expect` = the size the admin's list showed. Checked under the pair's lock: a save that was
+    // typed against an older reading (a slow request, a second admin) never overwrites a newer one.
+    if (expect != null && String(it.size || '').trim() !== String(expect).trim()) { await client.query('ROLLBACK'); return { changed: String(it.size || '').trim() }; }
     if (String(it.size || '').trim() === to) { await client.query('ROLLBACK'); return { same: true }; }
     await client.query(`
       UPDATE items SET size = $2,

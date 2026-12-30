@@ -7,7 +7,7 @@ import pg from 'pg';
 import { signToken } from '../api/_lib/util.js';
 import { loginAs } from './helpers/auth.js';
 import { compareOrderWithReceived, countsFromReceived, underOrderCodes } from '../api/_lib/online-order-received.js';
-import { lineKey, nearCode } from '../src/lib/onlineOrders.js';
+import { lineKey, nearCode, onlineOrderCheck, parcelOfSeveral, onlineCheckText } from '../src/lib/onlineOrders.js';
 import { issueHeadline } from '../src/lib/inboundIssues.js';
 import { onlineOrderArrivedBody } from '../api/_lib/alerts.js';
 
@@ -222,6 +222,74 @@ test('a box that doesn’t match its online order: short / not on order on Revie
     JOIN items i ON i.batch_id = ii.batch_id WHERE i.sku = $1 LIMIT 1`, [S])).rows[0];
   expect(c).toMatchObject({ type: 'online_order', expected_count: 4, received_count: 2 });
   expect(issueHeadline({ scope: 'shipment', ...c })).toContain('Online order parcel SHORT by 2');
+});
+
+// OO-0461 (2026-12-30): 10 pairs in 5 parcels. The bench read "together they hold 10 pairs" on
+// a parcel whose slip said 1, and took the other 9 for missing. One parcel of several says so.
+test('one parcel of an order that comes in several: the rest of the order is in the other parcels, not missing', async ({ page, request }) => {
+  const S = `${SKU}-P`; const T1 = `1ZOOP${stamp}`; const T2 = `1ZOOQ${stamp}`;
+  const r = await request.post('/api/online-orders/save', { headers: PH, data: { store: 'E2E-OO Shoe Palace', order_number: 'SP-E2E', tracking_number: `${T1}, ${T2}`,
+    lines: [{ sku: S, size: '9', qty: 5, unit_price: 100 }] } });
+  expect(r.ok(), await r.text()).toBeTruthy();
+  const code = `OO-${String((await r.json()).id).padStart(4, '0')}`;
+
+  await loginAs(page, 'warehouse');
+  await page.route('**/api/sku-search', (route) => route.fulfill({
+    json: { ok: true, product: { name: 'E2E OO Parcel Shoe', sku: S, image: '', source: 'manual', scannedSize: '9', sizes: ['9'] } },
+  }));
+  await page.goto('/receiving');
+  await page.locator('label:has-text("Supplier") select').selectOption({ index: 1 });
+  await page.locator('.track-field input').first().fill(T2);
+  const banner = page.locator('.oo-recv-banner').first();
+  await expect(banner).toContainText(code, { timeout: 10_000 });
+  await expect(banner).toContainText('This parcel is one of 2 for this order.');
+  await expect(banner).toContainText('this parcel holds only some of them');
+  await expect(banner).toContainText('Go by the packing slip that is in this parcel.');
+  await expect(banner).toContainText('Do not count the order in on Online Orders until all 2 parcels are here.');
+  await expect(banner).not.toContainText('once the box is checked');
+  await page.locator('.manifest-q').getByRole('button', { name: 'Yes' }).click();
+  await page.getByTestId('inbound-site').selectOption('manheim');
+  await page.getByRole('button', { name: 'Next →' }).click();
+  for (let i = 0; i < 2; i += 1) {
+    await page.locator('.scanbar input').first().fill(S);
+    await page.locator('.scanbar').getByRole('button', { name: 'Add' }).click();
+  }
+  await expect(page.locator(`.recv-item[data-sku="${S}"]`)).toBeVisible();
+  await page.getByRole('button', { name: 'Review →' }).click();
+
+  const sum = page.locator('.po-summary').filter({ hasText: `online order ${code}` });
+  await expect(sum).toHaveClass(/clean/);
+  await expect(sum).toContainText('2 of the order’s 5 pairs are in this parcel');
+  await expect(sum).toContainText('3 in the other parcels');
+  await expect(sum).toContainText('are not missing: they come in the other parcels');
+  await expect(sum).not.toContainText('expected pairs received');
+  await expect(sum.locator('.po-summary-row')).toHaveCount(0);
+
+  // Nothing is off, so no claim photos are asked for and the parcel saves with no alert.
+  await page.getByRole('button', { name: 'Next →' }).click();
+  await expect(page.locator('.oo-claim')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Finish batch' }).click();
+  await page.getByRole('button', { name: 'Yes, commit' }).click();
+  await expect(page.getByText(/^Batch .* saved$/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.po-mismatch')).toHaveCount(0);
+  const { rows: issues } = await db.query(`SELECT 1 FROM shipment_issues si JOIN items i ON i.batch_id = si.batch_id WHERE i.sku = $1 AND si.type = 'online_order'`, [S]);
+  expect(issues).toHaveLength(0);
+});
+
+test('parcelOfSeveral: only a pair that is not on the order is off', () => {
+  const order = { id: 461, store: 'Shoe Palace', order_number: 'SP2664710', lines: [{ sku: '408719 02', size: '8.5', qty: 10 }] };
+  const cart = [{ sku: '408719-02', sizes: [{ size: '8.5', qty: 3 }, { size: '8', qty: 4 }] }];
+  const one = onlineOrderCheck(order, cart);
+  // A single parcel: 7 of the 10 are missing.
+  expect(parcelOfSeveral(one, 1)).toBe(one);
+  expect(one.totals).toMatchObject({ expected: 10, received: 3, missing: 7, extra: 4, clean: false });
+  // One of five: the 7 are in the other parcels; the four 8s are still not on the order.
+  const p = parcelOfSeveral(one, 5);
+  expect(p.totals).toMatchObject({ expected: 10, received: 3, missing: 0, elsewhere: 7, extra: 4, parcels: 5, clean: false });
+  expect(onlineCheckText(order, p)).toBe('OO-0461 · Shoe Palace #SP2664710: 408719-02 US 8 not on the order (+4)');
+  // The same parcel with only its own three pairs is clean.
+  const ok = parcelOfSeveral(onlineOrderCheck(order, [{ sku: '408719-02', sizes: [{ size: '8.5', qty: 3 }] }]), 5);
+  expect(ok.totals).toMatchObject({ missing: 0, elsewhere: 7, extra: 0, clean: true });
 });
 
 test('received first, tracking number later: the short parcel is found, a case opened, the photos asked of the warehouse', async ({ page, request }) => {

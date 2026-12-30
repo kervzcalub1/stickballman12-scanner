@@ -231,6 +231,19 @@ export function onlineOrderCheck(order, items) {
 }
 
 // One line for the batch's issue list — what an auditor reads months later.
+/**
+ * One parcel of an order that comes in SEVERAL parcels (2026-12-30, OO-0461: 10 pairs in 5
+ * parcels, the bench read "10 expected" on a parcel that held 1). The order's pairs that are
+ * not in this parcel are in the others, so they are not missing: only a pair that is not on
+ * the order at all is off. `totals.elsewhere` = the order's pairs not in this parcel.
+ */
+export function parcelOfSeveral(summary, parcels) {
+  if (!summary || !(parcels > 1)) return summary;
+  const rows = summary.rows.map((r) => (r.state === 'missing' || r.state === 'short' ? { ...r, state: 'ok' } : r));
+  const t = summary.totals;
+  return { ...summary, rows, totals: { ...t, missing: 0, elsewhere: t.missing, parcels, clean: !rows.some((r) => r.state !== 'ok' && r.state !== 'size') } };
+}
+
 export function onlineCheckText(order, summary) {
   const off = (summary?.rows || []).filter((r) => r.state !== 'ok');
   const what = off.map((r) => {

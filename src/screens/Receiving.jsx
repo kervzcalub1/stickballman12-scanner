@@ -30,7 +30,7 @@ import { SUPPLIERS, RESCALE_REASONS, ISSUE_TYPES, DEFECT_TYPES, issueTypeLabel }
 import { opensCase, needsPairs, findUnitByCode, issueHoldingVin } from '../lib/inboundIssues.js';
 import { manifestSource, manifestSourceNote } from '../lib/manifestSource.js';
 import { costOrNull, poLineMoney, landedFromShelf, unitCost } from '../lib/costs.js';
-import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
+import { onlineLineFor, orderCode as onlineOrderCode, onlineOrderCheck, parcelOfSeveral, onlineCheckText, CLAIM_PHOTOS, splitTracking } from '../lib/onlineOrders.js';
 import { estToday, estDate } from '../lib/format.js';
 import { PageGuide } from '../components/PageGuide.jsx';
 import { receivingHelpFor, receivingFallback, receivingHelpKey, receivingTourFor } from '../lib/help/receiving.js';
@@ -107,11 +107,19 @@ function OnlineMismatchAlert({ check }) {
         <b>{onlineOrderCode(order.id)} doesn’t match the online order</b>
         <span className="po-flag bad">{parts.join(' · ')}</span>
       </div>
-      <p className="muted sm">
-        {totals.received} of {totals.expected} ordered pair{totals.expected === 1 ? '' : 's'} came out of the box
-        from {order.store}{order.order_number ? ` #${order.order_number}` : ''}. It’s recorded on the batch as an issue —
-        count the order in so a missing pair becomes a refund to chase.
-      </p>
+      {totals.parcels > 1 ? (
+        <p className="muted sm">
+          {totals.extra} pair{totals.extra === 1 ? '' : 's'} saved with this parcel {totals.extra === 1 ? 'is' : 'are'} not on the order
+          from {order.store}{order.order_number ? ` #${order.order_number}` : ''}. It is recorded on the batch as an issue for the PH team.
+          The order comes in {totals.parcels} parcels: do not count it in until every parcel is here.
+        </p>
+      ) : (
+        <p className="muted sm">
+          {totals.received} of {totals.expected} ordered pair{totals.expected === 1 ? '' : 's'} came out of the box
+          from {order.store}{order.order_number ? ` #${order.order_number}` : ''}. It’s recorded on the batch as an issue —
+          count the order in so a missing pair becomes a refund to chase.
+        </p>
+      )}
       <ShortParcelTell order={order} summary={check.summary} />
       <a className="btn sm" href={`${typeof window !== 'undefined' && window.location.pathname.startsWith('/ph/') ? '/ph/online-orders' : '/online-orders'}?o=${order.id}`}>Open the order on Online Orders</a>
     </div>
@@ -128,7 +136,8 @@ function shortParcelMessage(order, summary) {
     .map((r) => `${r.state === 'over' ? r.delta : r.received} × ${r.sku || '?'} US ${r.size}`);
   const head = t.missing && wrong.length ? 'SHORT + WRONG PAIRS' : wrong.length ? 'WRONG PAIRS' : 'SHORT PARCEL';
   return `${head}: ${order.store}${order.order_number ? ` order #${order.order_number}` : ''} (${onlineOrderCode(order.id)}), tracking ${order.tracking_number || '—'}. `
-    + `Ordered ${t.expected}, received ${t.received}${t.missing ? `, short by ${t.missing}` : ''}.`
+    + (t.parcels > 1 ? `This is one of the order's ${t.parcels} parcels; ${t.received} of the order's ${t.expected} pairs were in it.`
+      : `Ordered ${t.expected}, received ${t.received}${t.missing ? `, short by ${t.missing}` : ''}.`)
     + `${wrong.length ? ` Not on the order: ${wrong.join(', ')}.` : ''} Photos of the label, the boxes and the packing slip are attached.`;
 }
 function ShortParcelTell({ order, summary }) {
@@ -2599,8 +2608,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
       type: 'online_order',
       description: `${onlineCheckText(onlineOff.order, onlineOff.summary)}${onlineOff ? ` · Claim photos: ${CLAIM_PHOTOS.map((c) => `${c.key} ×${(claimPhotos[c.key] || []).length}`).join(', ')}${noSlip ? ' (no packing slip in the parcel)' : ''}` : ''}`.slice(0, 1000),
       photos: CLAIM_PHOTOS.flatMap((c) => claimPhotos[c.key] || []),
-      expectedCount: onlineOff.summary.totals.expected,
-      receivedCount: onlineOff.summary.rows.reduce((n, r) => n + r.received, 0),
+      // One parcel of several has no count of its own to be short of: no "expected 10, got 7".
+      expectedCount: onlineOff.summary.totals.parcels > 1 ? null : onlineOff.summary.totals.expected,
+      receivedCount: onlineOff.summary.totals.parcels > 1 ? null : onlineOff.summary.rows.reduce((n, r) => n + r.received, 0),
     }] : []),
   ];
   const updateIssue = (key, patch) => setIssues((is) => is.map((i) => (i.key === key ? { ...i, ...patch } : i)));
@@ -2860,13 +2870,13 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
   // This box against that order — expected vs scanned, like a PO label (Brent, 2026-10-21).
   // Shown on Review, recorded on the batch as an issue when it's off, and repeated in the
   // "saved" window. Not once the order has been counted in (that box is already settled).
-  const onlineCheck = activeOnlineOrder && !activeOnlineOrder.received_at && !isRescale && !isPoReceive
-    ? onlineOrderCheck(activeOnlineOrder, items) : null;
   // An order with several tracking numbers comes in several parcels: the pairs not in THIS
-  // one are in the others, not missing. Only a pair that is not on the order is off.
+  // one are in the others, not missing. Only a pair that is not on the order is off
+  // (`parcelOfSeveral`), on Review, in the issue and in the photos asked for alike.
   const onlineParcels = activeOnlineOrder ? splitTracking(activeOnlineOrder.tracking_number).length : 0;
-  const onlineOff = onlineCheck && !onlineCheck.totals.clean && (onlineParcels < 2 || onlineCheck.totals.extra > 0)
-    ? { order: activeOnlineOrder, summary: onlineCheck } : null;
+  const onlineCheck = activeOnlineOrder && !activeOnlineOrder.received_at && !isRescale && !isPoReceive
+    ? parcelOfSeveral(onlineOrderCheck(activeOnlineOrder, items), onlineParcels) : null;
+  const onlineOff = onlineCheck && !onlineCheck.totals.clean ? { order: activeOnlineOrder, summary: onlineCheck } : null;
   // Pairs missing against the order, or pairs in the parcel that are not on it (wrong shoe,
   // wrong size, one too many) → the claim photos are required before this box is saved.
   // The same three photos for EVERY discrepancy, not only an online order's (Alex, 2026-11-20 —
@@ -4201,7 +4211,7 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                   boxNumber={Number(activeBox?.boxNumber) || (isBoxMode ? null : activeSlot + 1)} />
               )}
               {onlineCheck && (
-                <ManifestSummary summary={onlineCheck} showHow={false} against="the online order" notOn="Not on order" notOnStat="not on order"
+                <ManifestSummary summary={onlineCheck} showHow={false} against="the online order" notOn="Not on order" notOnStat="not on order" parcels={onlineParcels}
                   title={`Box against online order ${onlineOrderCode(activeOnlineOrder.id)} · ${activeOnlineOrder.store}`} />
               )}
               {rateSummary && (
@@ -4333,7 +4343,9 @@ export function Receiving({ mode = 'receiving', user = null, navBack, batchConte
                   <h3 className="rows-title">Something is off with this parcel: photos for the claim <span className="muted">(required)</span></h3>
                   <ul className="oo-claim-why sm">{evidenceWhy.map((w) => <li key={w}><b>{w}</b></li>)}</ul>
                   <p className="sm">
-                    {onlineOff && <>Against {onlineOrderCode(onlineOff.order.id)} · {onlineOff.order.store}{onlineOff.order.order_number ? ` #${onlineOff.order.order_number}` : ''}: {onlineOff.summary.totals.received} of {onlineOff.summary.totals.expected} came out of the parcel. </>}
+                    {onlineOff && <>Against {onlineOrderCode(onlineOff.order.id)} · {onlineOff.order.store}{onlineOff.order.order_number ? ` #${onlineOff.order.order_number}` : ''}: {onlineOff.summary.totals.parcels > 1
+                      ? `${onlineOff.summary.totals.extra} pair${onlineOff.summary.totals.extra === 1 ? ' in this parcel is' : 's in this parcel are'} not on this order. If ${onlineOff.summary.totals.extra === 1 ? 'it' : 'they'} came out of a different carton, go back, take ${onlineOff.summary.totals.extra === 1 ? 'it' : 'them'} out of this receive and receive that carton under its own tracking number.`
+                      : `${onlineOff.summary.totals.received} of ${onlineOff.summary.totals.expected} came out of the parcel.`} </>}
                     Take these now, <b>before the carton and its label are thrown away</b>. They are saved with this delivery and the PH team sees them on the case — a store asks for the shipping label before it looks at a claim.
                   </p>
                   {CLAIM_PHOTOS.map((c, i) => {
@@ -5179,8 +5191,11 @@ const SUMMARY_STATE = {
 };
 // Also the box against an ONLINE order (`title`, `against`, `notOn` name it; `showHow`
 // off — a plain receive doesn't record scanned vs ticked per size).
-function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null, against = 'the label', notOn = 'Not on PO', notOnStat = 'not on PO', showHow = true }) {
+function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null, against = 'the label', notOn = 'Not on PO', notOnStat = 'not on PO', showHow = true, parcels = 0 }) {
   const { rows, totals } = summary;
+  // One parcel of an online order that comes in several: the rest of the order is in the
+  // other parcels, so nothing here is "expected" of this one and nothing is "missing".
+  const several = parcels > 1;
   const unit = boxesOrder ? 'boxes' : 'pairs';
   const off = rows.filter((r) => r.state !== 'ok' && r.state !== 'size');
   const sized = rows.filter((r) => r.sizeSwap > 0);
@@ -5199,13 +5214,15 @@ function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null,
       <div className="step-head">
         <h3 className="rows-title">{title || `Box ${boxNumber} against its label`}</h3>
         <span className={`po-manifest-progress ${totals.clean ? 'done' : ''}`}>
-          {totals.received} of {totals.expected} expected {unit} received
+          {several ? `${totals.received} of the order’s ${totals.expected} pairs are in this parcel` : `${totals.received} of ${totals.expected} expected ${unit} received`}
         </span>
       </div>
       <div className="po-summary-totals">
-        <span className="po-summary-stat"><b>{totals.expected}</b> expected</span>
-        <span className="po-summary-stat"><b>{totals.received}</b> received</span>
-        <span className={`po-summary-stat ${totals.missing ? 'bad' : ''}`}><b>{totals.missing}</b> missing</span>
+        <span className="po-summary-stat"><b>{totals.expected}</b> {several ? `on the whole order (${parcels} parcels)` : 'expected'}</span>
+        <span className="po-summary-stat"><b>{totals.received}</b> {several ? 'in this parcel' : 'received'}</span>
+        {several
+          ? <span className="po-summary-stat"><b>{totals.elsewhere || 0}</b> in the other parcels</span>
+          : <span className={`po-summary-stat ${totals.missing ? 'bad' : ''}`}><b>{totals.missing}</b> missing</span>}
         <span className={`po-summary-stat ${totals.extra ? 'warn' : ''}`}><b>{totals.extra}</b> extra / {notOnStat}</span>
       </div>
       {/* HOW the box was counted, not just what came out of it. A scanned pair was in
@@ -5220,9 +5237,15 @@ function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null,
           )}
         </p>
       )}
+      {several && (
+        <p className="sm" data-oo-several>
+          This order comes in {parcels} parcels. A parcel holds only some of the order’s pairs, so go by the packing slip that is in this parcel.
+          {' '}The {totals.elsewhere || 0} pair{totals.elsewhere === 1 ? '' : 's'} that {totals.elsewhere === 1 ? 'is' : 'are'} not in this parcel {totals.elsewhere === 1 ? 'is' : 'are'} not missing: {totals.elsewhere === 1 ? 'it comes' : 'they come'} in the other parcels.
+        </p>
+      )}
       {totals.clean ? (
         <>
-          <p className="muted sm">{totals.sizeDiff > 0 ? `Every pair ${against} declared came out of the box — some in a different size.` : `Everything ${against} declared came out of the box, and nothing else did.`}</p>
+          <p className="muted sm">{several ? 'Every pair in this parcel is on the order. Save this parcel, and receive each of the other parcels on its own, under its own tracking number.' : totals.sizeDiff > 0 ? `Every pair ${against} declared came out of the box — some in a different size.` : `Everything ${against} declared came out of the box, and nothing else did.`}</p>
           {sizeNote}
         </>
       ) : (
@@ -5230,7 +5253,9 @@ function ManifestSummary({ summary, boxNumber, boxesOrder = false, title = null,
           {sizeNote}
           <p className="muted sm">{off.length} row{off.length === 1 ? '' : 's'} differ{off.length === 1 ? 's' : ''} from {against}. {against === 'the label'
             ? 'A missing pair is recorded as short; an undeclared one as an overage — the reconciliation carries both.'
-            : 'It is recorded on the batch as an issue — check the box again, then count it in on Online Orders so a missing pair becomes a refund to chase.'}</p>
+            : several
+              ? 'A pair in this parcel is not on this online order. Check which carton it came out of: a pair from another carton belongs to that carton’s own receive, under that carton’s tracking number. If it really came out of this parcel, it is recorded on the batch as an issue for the PH team.'
+              : 'It is recorded on the batch as an issue — check the box again, then count it in on Online Orders so a missing pair becomes a refund to chase.'}</p>
           <div className="po-summary-rows">
             {off.map((r) => (
               <div className={`po-summary-row ${r.state}`} key={r.key}>
@@ -5404,7 +5429,7 @@ function BatchList({ kind, onOpenItem, onSignOut }) {
                           </div>
                         ))}
                         {detail.issues.map((is) => (
-                          <div className="batch-detail-row issue" key={is.id}>{is.type === 'note' ? '📝' : '⚠'} {issueTypeLabel(is.type)}{is.description ? `: ${is.description}` : ''}{is.type === 'shortfall' || is.type === 'online_order' ? ` (${is.received_count}/${is.expected_count})` : ''}</div>
+                          <div className="batch-detail-row issue" key={is.id}>{is.type === 'note' ? '📝' : '⚠'} {issueTypeLabel(is.type)}{is.description ? `: ${is.description}` : ''}{(is.type === 'shortfall' || is.type === 'online_order') && is.expected_count != null ? ` (${is.received_count}/${is.expected_count})` : ''}</div>
                         ))}
                       </>
                     )}
@@ -5429,15 +5454,26 @@ function OnlineOrderBanner({ order }) {
   const coming = (order.lines || []).filter((l) => !l.cancelled_at);
   const pairs = coming.reduce((n, l) => n + Number(l.qty || 0), 0);
   const parcels = splitTracking(order.tracking_number).length;
+  const list = coming.map((l) => `${l.sku} US ${l.size}${l.qty > 1 ? ` ×${l.qty}` : ''}`).join(' · ') || '—';
   return (
     <div className="oo-recv-banner" role="status">
       <b>Online order {onlineOrderCode(order.id)}</b> · {order.store}{order.order_number ? ` #${order.order_number}` : ''}
       {order.received_at ? <span className="oo-recv-done"> · already counted in</span> : null}
-      <div className="muted sm">
-        {parcels > 1 ? `Comes in ${parcels} parcels. Together they hold` : 'Should hold'} {pairs} pair{pairs === 1 ? '' : 's'}: {coming.map((l) => `${l.sku} US ${l.size}${l.qty > 1 ? ` ×${l.qty}` : ''}`).join(' · ') || '—'}.
-        {' '}Each pair’s cost comes from the order (after coupon, tax, shipping, gift card and cashback).
-        {!order.received_at && ' Count it in on Online Orders once the box is checked.'}
-      </div>
+      {parcels > 1 ? (
+        <div className="muted sm">
+          <b>This parcel is one of {parcels} for this order.</b> The whole order is {pairs} pair{pairs === 1 ? '' : 's'} ({list}), spread over all {parcels} parcels, so this parcel holds only some of them.
+          {' '}Go by the packing slip that is in this parcel. Scan only the pairs that came out of this parcel, then save it.
+          {' '}Receive each of the other parcels on its own, under the tracking number on its own label.
+          {' '}Each pair’s cost comes from the order (after coupon, tax, shipping, gift card and cashback).
+          {!order.received_at && ` Do not count the order in on Online Orders until all ${parcels} parcels are here.`}
+        </div>
+      ) : (
+        <div className="muted sm">
+          Should hold {pairs} pair{pairs === 1 ? '' : 's'}: {list}.
+          {' '}Each pair’s cost comes from the order (after coupon, tax, shipping, gift card and cashback).
+          {!order.received_at && ' Count it in on Online Orders once the box is checked.'}
+        </div>
+      )}
     </div>
   );
 }

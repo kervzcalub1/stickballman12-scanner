@@ -293,6 +293,16 @@ chopped the 4th number off.
   pairs are on parcel 1 only, so totals don't double.
 - **Receiving**: any one of the numbers finds the order (cost per pair flows). With several parcels,
   pairs not in THIS parcel are not "missing": only a pair that is not on the order asks for claim photos.
+- **What the bench reads (2026-12-30, OO-0461: 10 pairs in 5 parcels).** The banner said "Comes in 5
+  parcels. Together they hold 10 pairs", and the bench took 10 as what the carton in hand should hold
+  (its slip said 1). Six cartons of two orders were then saved as one receive, which raised a false
+  "short 3/10 + not on the order" case. Now the banner says the parcel is **one of N**, that it holds
+  only some of the order's pairs, to go by the packing slip, to receive each parcel under its own
+  tracking number, and not to count the order in until all N are here. `parcelOfSeveral(summary, parcels)`
+  (`src/lib/onlineOrders.js`) is the one place that turns the order's other pairs from "missing" into
+  `totals.elsewhere`: Review ("3 of the order's 10 pairs are in this parcel · 7 in the other parcels"),
+  the reasons for the claim photos, the issue text (no "short (3/10)", no expected / received counts),
+  the saved alert and the WhatsApp message all read it. A pair not on the order is still off.
 - **Not counted in by itself**: an order with several numbers is left for a person
   (`compareOrderWithReceived` → `several_parcels`). One parcel landing is not the whole order.
 - **Shipping emails** (`planParcels`): a number already in an order's list is "on" that order.

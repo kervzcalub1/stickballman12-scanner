@@ -47,7 +47,13 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const [label, setLabel] = useState(null);   // { raw, order: { platformLabel, order, words, ship_by } }
   const [pick, setPick] = useState(null);     // { vin, item, choose: [...], scanLabel, text, unit }
   const labelRef = useRef(null); labelRef.current = label;
-  const ledgerRef = useRef(false);
+  const pickRef = useRef(null); pickRef.current = pick;
+  // Is the order ledger started? null = NOT KNOWN YET (today's list has not answered). Known from
+  // `today.ledger`, or from an answer only a started ledger gives (a label's order, a question).
+  // While it is not known the page behaves as where it is not started (see saveScan).
+  const [ledgerOn, setLedgerOn] = useState(null);
+  const ledgerRef = useRef(null);
+  const knowLedger = (on) => { ledgerRef.current = on; setLedgerOn(on); };
   const inputRef = useRef(null);
   const recentRef = useRef({});
   const flashTimer = useRef(null);
@@ -57,13 +63,13 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   const toggleSound = () => setPrefs((p) => { const n = { ...p, scanSound: !p.scanSound }; savePrefs(n); return n; });
 
   async function load() {
-    try { const d = await api.scanOutToday(admin && everyoneRef.current); ledgerRef.current = !!d.ledger; setToday(d); setLoadError(''); }
+    try { const d = await api.scanOutToday(admin && everyoneRef.current); knowLedger(!!d.ledger); setToday(d); setLoadError(''); }
     catch (e) { if (e.unauthorized) return leave(); setLoadError(e.message || 'No answer from the server.'); }
   }
   useEffect(() => { load(); }, [everyone]); // eslint-disable-line react-hooks/exhaustive-deps
   // Other scanners' counts and Shopify's order total follow live (docs/context/live-updates.md).
   useLive(['scan_outs', 'shopify_order_index'], load, { mount: false, every: 60_000 });
-  const ledger = !!today?.ledger;
+  const ledger = ledgerOn === true;
 
   function pulse(kind, text) {
     setFlash({ kind, text });
@@ -114,6 +120,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
     setBusy(true);
     try {
       const r = await api.scanOutLabel(c);
+      knowLedger(true);
       setPick(null); setLabel({ raw: c, order: r.order });
       pulse('ok', `Label · ${r.order.platformLabel} ${r.order.order}. Now scan the pair.`);
     } catch (e) {
@@ -125,7 +132,9 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
   }
   async function saveScan(c, more = null) {
     if (!isVinCode(c)) {
-      if (ledgerRef.current) return readLabel(c);
+      // Only where the page KNOWS the ledger is started. Not known yet (today's list has not
+      // answered, or could not be read) is treated as not started: refused here, no request made.
+      if (ledgerRef.current === true) return readLabel(c);
       return fail(c, `“${c}” is not a sticker. Scan the SBM-… label on the pair, not the box barcode.`, 'not_a_vin');
     }
     setBusy(true);
@@ -134,7 +143,10 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       const r = await api.scanOut(c, more || (lab ? { label: lab.raw } : {}));
       const forOrder = r.order ? ` · ${r.order.platformLabel} ${r.order.order}` : r.orderState === 'no_order' ? ' · no order was found for it' : r.orderState === 'presell' ? ' · a pre-sell pair' : '';
       pulse('ok', `Out · ${shoeWords(r.item)}${forOrder}`);
-      setPick(null);
+      if (r.orderState) knowLedger(true);
+      // Only THIS pair's question is answered by this save. A question still open for another pair
+      // stays on the screen: that pair is not scanned out until somebody answers it.
+      setPick((p) => (p && p.vin === c ? null : p));
       if (lab && !(r.orderLeft > 0)) setLabel(null);
       await load();
     } catch (e) {
@@ -143,6 +155,11 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       // More than one order fits this pair (or its order has a label that was not scanned):
       // nothing is saved until the person picks the order.
       if (d.choose) {
+        knowLedger(true);
+        // One question fits on the screen. The pair whose question this one replaces was NOT
+        // scanned out: say so in the list of scans not saved, so that it is scanned again.
+        const waiting = pickRef.current;
+        if (waiting && waiting.vin !== c) fail(waiting.vin, `${waiting.vin} was not scanned out: no order was chosen for it before the next pair needed an answer. Scan ${waiting.vin} again.`, 'error');
         setPick({ vin: c, item: d.item, choose: d.choose, scanLabel: !!d.scanLabel, text: e.message, unit: '' });
         return pulse('err', d.scanLabel ? 'Scan the shipping label first.' : 'Choose the order for this pair.');
       }
@@ -233,7 +250,7 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
             {gap > 0 ? <><b>{gap}</b> pair{gap === 1 ? '' : 's'} ordered today {gap === 1 ? 'has' : 'have'} not been scanned out yet.</>
               : gap < 0 ? <><b>{-gap}</b> more pair{gap === -1 ? '' : 's'} scanned out today than Shopify has orders for today (orders from earlier days, or a sale that did not reach Shopify).</>
                 : <>Every pair ordered today has been scanned out.</>}
-            {' '}These are two totals side by side, in EST.{ledger ? ' Each pair you scan is tied to its order.' : ' No order is matched to a pair.'}
+            {' '}These are two totals side by side, in EST.{ledger ? ' A pair you scan is tied to the order that waits for it; the order is named on its line below.' : ' No order is matched to a pair.'}
           </p>
         )}
 
@@ -328,8 +345,8 @@ export function ScanOut({ user, navBack, onHome, onSignOut }) {
       </div>
       {/* The "?" guide (docs/context/page-guide.md). A scan gun is a keyboard: a scan made while
           the guide is open is not taken, and the page says so. */}
-      <PageGuide name="Scan Out" help={scanOutHelpFor(admin)} tour={scanOutTourFor(admin)} closeSignal={guideShut}
-        helpKey={scanOutHelpKey({ camera: showCam, error: !!error, hasToday: !!today, loadError: !!loadError, fails: fails.length,
+      <PageGuide name="Scan Out" help={scanOutHelpFor(admin, ledger)} tour={scanOutTourFor(admin, ledger)} closeSignal={guideShut}
+        helpKey={scanOutHelpKey({ ledger, pick: pick ? (pick.scanLabel ? 'label' : 'order') : null, label: !!label, camera: showCam, error: !!error, hasToday: !!today, loadError: !!loadError, fails: fails.length,
           everyone: admin && everyone, rows: rows.length, canUndoLast: !!lastMine })}
         onScanWhileOpen={(done) => { if (done) { setGuideShut((n) => n + 1); pulse('err', 'The guide was open, so that scan was not taken. Scan the pair again.'); } }} />
     </div>

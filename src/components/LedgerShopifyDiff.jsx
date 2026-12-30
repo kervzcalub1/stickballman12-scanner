@@ -74,12 +74,13 @@ function Row({ r, adminStore }) {
   );
 }
 
-export function LedgerShopifyDiff({ onSignOut }) {
+export function LedgerShopifyDiff({ onSignOut, onGuide }) {
   const [filterRaw, setFilter] = useQueryParam('diff', '');
   const [q, setQ] = useQueryParam('dq', '');
   const [typed, setTyped] = useState(q);
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
+  const [actErr, setActErr] = useState('');   // a button that did not go through (the next good load must not wipe it)
   const [busy, setBusy] = useState(false);
   const asked = useRef(0);
   const filter = diffFilterOf(filterRaw);
@@ -105,19 +106,19 @@ export function LedgerShopifyDiff({ onSignOut }) {
   const pick = (f) => { setFilter(f === 'all' ? '' : f); load(f, q); };
   const search = (e) => { e.preventDefault(); const s = typed.trim(); setQ(s); load(filter, s); };
   async function refresh() {
-    setBusy(true); setErr('');
-    try { await api.shopifyListingsCheck(); } catch (x) { if (x.unauthorized) { setBusy(false); return onSignOut?.(); } setErr(x.message); }
+    setBusy(true); setActErr('');
+    try { await api.shopifyListingsCheck(); } catch (x) { if (x.unauthorized) { setBusy(false); return onSignOut?.(); } setActErr(`Shopify was not read again. ${x.message || ''}`.trim()); }
     // The reading starts in the background: give it a moment to say "running", then follow it.
     await new Promise((r) => setTimeout(r, 1200));
     await load();
     setBusy(false);
   }
   async function download() {
-    setBusy(true);
+    setBusy(true); setActErr('');
     try {
       const r = await api.orderLedgerDiff({ filter, q, all: true });
       downloadCSV(`our-count-against-shopify-${filter.replace(/_/g, '-')}-${estToday()}.csv`, diffCsv(r.rows));
-    } catch (x) { fail(x); } finally { setBusy(false); }
+    } catch (x) { if (x.unauthorized) onSignOut?.(); else setActErr(`The CSV was not made. ${x.message || ''}`.trim()); } finally { setBusy(false); }
   }
 
   const t = data?.totals;
@@ -128,12 +129,23 @@ export function LedgerShopifyDiff({ onSignOut }) {
     k.ourNoSize > 0 && `${pairs(k.ourNoSize)} of ours whose size has no number`,
   ].filter(Boolean) : [];
 
+  // What the "?" guide of the page needs to know (src/lib/help/orderLedgerPage.js). Plain values only.
+  const sh = data?.shopify;
+  const shAge = sh?.readAt ? Date.now() - new Date(sh.readAt).getTime() : null;
+  const guideJson = JSON.stringify({
+    loaded: !!data, error: !!err, actError: !!actErr, running: !!sh?.running, never: !!data && !sh?.readAt,
+    stale: !!data && ((shAge != null && shAge > OLD_MS && !sh?.running) || !!sh?.failed || !!sh?.truncated),
+    differ: t?.differ || 0, count: data?.count || 0, narrowed: !!q || filter !== 'all',
+  });
+  useEffect(() => { onGuide?.(JSON.parse(guideJson)); }, [guideJson]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div className="card" data-testid="ledger-shopify-diff">
       <h3>Our count against Shopify&rsquo;s</h3>
       <p className="muted sm">Every sales channel sells from Shopify&rsquo;s quantity. This list shows each shoe and size where the quantity Shopify offers for sale is not our Available, which is On hand less Committed. Where Shopify shows more, a pair can be sold that we do not have. Where Shopify shows less, we hold pairs that nobody can buy. The list only shows the differences. Nothing is changed on Shopify, and no pair is changed.</p>
-      {err && <div className="error mt" role="alert">{err}</div>}
-      {!data ? (!err && <p className="muted">Comparing our count with Shopify&rsquo;s…</p>) : (
+      {actErr && <div className="error mt" role="alert" data-testid="lsd-act-error">{actErr} <button type="button" className="btn ghost sm" onClick={() => setActErr('')}>OK</button></div>}
+      {err && <div className="error mt" role="alert" data-testid="lsd-error">{err}{data ? ' The list below may be out of date.' : ''} <button type="button" className="btn ghost sm" onClick={() => load()}>↻ Try again</button></div>}
+      {!data ? (!err && <p className="muted" data-testid="lsd-loading">Comparing our count with Shopify&rsquo;s…</p>) : (
         <>
           {!data.start && (
             <div className="error mt" role="alert" data-testid="lsd-dormant">
@@ -153,14 +165,14 @@ export function LedgerShopifyDiff({ onSignOut }) {
             )}
           </p>
           {notCompared.length > 0 && <p className="muted sm">These could not be compared and are not in the list: {notCompared.join('; ')}.</p>}
-          <div className="seg" style={{ flexWrap: 'wrap' }} role="group" aria-label="Which differences to show">
+          <div className="seg" style={{ flexWrap: 'wrap' }} role="group" aria-label="Which differences to show" data-testid="lsd-filters">
             {DIFF_FILTERS.map((f) => (
               <button key={f} type="button" className={`seg-btn${filter === f ? ' on' : ''}`} aria-pressed={filter === f} data-testid={`lsd-filter-${f}`} onClick={() => pick(f)}>
                 {DIFF_FILTER_WORDS[f]}<span className="seg-n">{n(f === 'all' ? t.differ : t[f].sizes)}</span>
               </button>
             ))}
           </div>
-          <form className="iix-filters" onSubmit={search}>
+          <form className="iix-filters" onSubmit={search} data-testid="lsd-search">
             <input className="input iix-search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Search this list by SKU or shoe name" aria-label="Search this list by SKU or shoe name" />
             <button className="btn primary">Search</button>
             {q && <button type="button" className="btn ghost" onClick={() => { setTyped(''); setQ(''); load(filter, ''); }}>Clear the search</button>}

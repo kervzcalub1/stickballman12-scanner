@@ -8,23 +8,38 @@ import { PLATFORM_LABEL, EXCEPTION_WORDS, orderNo, sizeNumbers, oversoldWords, h
 import { PH_DATETIME } from '../lib/format.js';
 
 const pairs = (n) => `${n} pair${n === 1 ? '' : 's'}`;
-const ALL_PAIRS = 'These numbers count every pair of this shoe, whatever dates and filters the list shows.';
+const ALL_PAIRS = 'These numbers are for the whole shoe. They can be larger than the pairs listed on the line.';
 
-// "On hand 5 · Committed 2 · Available 3" for a whole shoe, the oversold sizes in red, and the
+// Unavailable · Committed · Available · On hand for a whole shoe (four columns, as Shopify lays
+// them out), the oversold sizes in red, and the
 // pairs we still have that are not counted. Committed opens the orders when it is above 0.
 export function LedgerNumbers({ shoe, onCommitted }) {
   if (!shoe) return null;
   const over = shoe.sizes.filter((z) => z.oversold > 0);
   const held = heldWords(shoe.held);
+  const heldN = (shoe.held || []).reduce((t, h) => t + h.n, 0);
   return (
     <div className="inv-led" data-testid="inv-led" title={ALL_PAIRS} onClick={(e) => e.stopPropagation()}>
-      <div className="inv-led-nums">
-        <span>On hand <b data-led="on_hand">{shoe.on_hand}</b></span>
+      <div className={`inv-led-nums${over.length ? ' is-oversold' : ''}`}>
+        <div className={`inv-led-stat${heldN ? '' : ' zero'}`} title={held || 'Every pair we hold of this shoe is counted as On hand.'}>
+          <span className="inv-led-label">Unavailable</span>{' '}<b data-led="unavailable">{heldN}</b>
+        </div>
         {shoe.committed > 0 ? (
-          <button type="button" className="inv-led-com on" data-testid="inv-led-committed" title="Show the orders that hold these pairs"
-            onClick={(e) => { e.stopPropagation(); onCommitted(null); }}>Committed <b data-led="committed">{shoe.committed}</b></button>
-        ) : <span>Committed <b data-led="committed">0</b></span>}
-        <span>Available <b data-led="available">{shoe.available}</b></span>
+          <button type="button" className="inv-led-stat inv-led-com on" data-testid="inv-led-committed" title="Show the orders that hold these pairs"
+            onClick={(e) => { e.stopPropagation(); onCommitted(null); }}>
+            <span className="inv-led-label">Committed</span>{' '}<b data-led="committed">{shoe.committed}</b>
+          </button>
+        ) : (
+          <div className="inv-led-stat zero">
+            <span className="inv-led-label">Committed</span>{' '}<b data-led="committed">0</b>
+          </div>
+        )}
+        <div className={`inv-led-stat inv-led-stat--available${shoe.available === 0 ? ' zero' : ''}`}>
+          <span className="inv-led-label">Available</span>{' '}<b data-led="available">{shoe.available}</b>
+        </div>
+        <div className={`inv-led-stat${shoe.on_hand === 0 ? ' zero' : ''}`}>
+          <span className="inv-led-label">On hand</span>{' '}<b data-led="on_hand">{shoe.on_hand}</b>
+        </div>
       </div>
       {over.slice(0, 3).map((z) => <div className="inv-led-over" data-testid="inv-led-oversold" key={z.size}>{oversoldWords(z.oversold, z.size)}</div>)}
       {over.length > 3 && <div className="inv-led-over">{over.length - 3} more size{over.length - 3 === 1 ? ' is' : 's are'} oversold. Open Committed to see every order.</div>}
@@ -33,34 +48,53 @@ export function LedgerNumbers({ shoe, onCommitted }) {
   );
 }
 
-// The size chips of a row that holds stock, each with its own three numbers. The size itself is
+// The header of the four columns, for the desktop table (the phone card labels each number itself).
+export function LedgerHead() {
+  return (
+    <div className="inv-led-nums inv-led-head" aria-hidden="true">
+      <span title="Pairs we hold that are not counted as On hand, for example: no box, box swap, held by an issue, on the waitlist.">Unavailable</span>
+      <span title="Pairs that orders are waiting for.">Committed</span>
+      <span title="On hand less Committed: what can still be sold.">Available</span>
+      <span title="Pairs in stock.">On hand</span>
+    </div>
+  );
+}
+
+// The sizes of an open line that holds stock, as a table with each size's numbers. The size itself is
 // still the button that narrows the row to that size; Committed is its own button beside it.
 export function LedgerSizes({ sizes, shoe, active = null, onPick, onCommitted }) {
   if (!sizes || !sizes.length) return <span className="muted">—</span>;
   return (
-    <span className="szq szq-ledger">
-      {sizes.map((s) => {
-        const z = sizeNumbers(shoe, s.size) || { on_hand: 0, committed: 0, available: 0, oversold: 0 };
-        return (
-          <span className={`szq-led${z.committed > 0 ? ' committed' : ''}${z.oversold > 0 ? ' oversold' : ''}`} key={s.size} data-size={s.size}>
-            <button type="button" className={`szq-chip pick ${active === s.size ? 'on' : ''}`}
-              aria-pressed={active === s.size} title={active === s.size ? 'Show every size' : `Show only size ${s.size}`}
-              onClick={(e) => { e.stopPropagation(); onPick(s.size); }}>
-              <span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>
-            </button>
-            <span className="szq-led-nums">
-              <span>{z.on_hand} on hand</span>
-              {z.committed > 0 ? (
-                <button type="button" className="szq-led-com" title={`Show the orders that hold size ${s.size}`}
-                  onClick={(e) => { e.stopPropagation(); onCommitted(z.size); }}>{z.committed} committed</button>
-              ) : <span>0 committed</span>}
-              <span>{z.available} available</span>
-            </span>
-            {z.oversold > 0 && <span className="szq-led-over" title={oversoldWords(z.oversold)}>Oversold by {z.oversold}</span>}
-          </span>
-        );
-      })}
-    </span>
+    <table className="szq-ledger szq-table" onClick={(e) => e.stopPropagation()}>
+      <thead><tr><th>Size</th><th>Committed</th><th>Available</th><th>On hand</th></tr></thead>
+      <tbody>
+        {sizes.map((s) => {
+          const z = sizeNumbers(shoe, s.size) || { on_hand: 0, committed: 0, available: 0, oversold: 0 };
+          return (
+            <tr className={`szq-led${z.committed > 0 ? ' committed' : ''}${z.oversold > 0 ? ' oversold' : ''}`} key={s.size} data-size={s.size}>
+              <td>
+                <button type="button" className={`szq-chip pick ${active === s.size ? 'on' : ''}`}
+                  aria-pressed={active === s.size} title={active === s.size ? 'Show every size' : `Show only size ${s.size}`}
+                  onClick={(e) => { e.stopPropagation(); onPick(s.size); }}>
+                  <span className="szq-size">{s.size}</span><span className="szq-qty">×{s.qty}</span>
+                </button>
+              </td>
+              <td className={z.committed > 0 ? '' : 'zero'}>
+                {z.committed > 0 ? (
+                  <button type="button" className="szq-led-com" title={`Show the orders that hold size ${s.size}`}
+                    onClick={(e) => { e.stopPropagation(); onCommitted(z.size); }}>{z.committed}<span className="vh"> committed</span></button>
+                ) : <span>0<span className="vh"> committed</span></span>}
+              </td>
+              <td className={`szq-led-avail${z.available === 0 ? ' zero' : ''}`}>
+                {z.available}<span className="vh"> available</span>
+                {z.oversold > 0 && <span className="szq-led-over" title={oversoldWords(z.oversold)}>Oversold by {z.oversold}</span>}
+              </td>
+              <td className={z.on_hand === 0 ? 'zero' : ''}>{z.on_hand}<span className="vh"> on hand</span></td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 

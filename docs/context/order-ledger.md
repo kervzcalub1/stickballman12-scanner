@@ -369,3 +369,44 @@ and returns at once; the section asks again every 4 s while it runs.
 - `goat_order_checks.checked_at`: the longest-waiting unsettled orders are taken first and stamped, so none is starved; the pass state carries `left` and the section says how many still wait.
 - The "not checked yet" sentence uses the uncapped totals.
 - (Second review, 2026-12-29) A `goat_only` verdict is NOT settled for 30 days either: if the mark is taken off the pair again, the next pass turns the order back into `no_mark`. The GOAT section shows only the newest question's answer (`asked` ref), as the Shopify section does.
+
+## Page-guide QA (2026-12-30 EST)
+Both pages have the "?" guide (`page-guide.md`, "Orders to Ship and Order Ledger"; help files
+`src/lib/help/ordersToShip.js` and `src/lib/help/orderLedgerPage.js`). Fixed on the way, no schema
+change, no change to the matching rules:
+- **Order Ledger said "none" for lists it had not read.** "Pairs that could not be matched" showed
+  "There are none." while the page was loading or after a failed load, and "Left with no order"
+  showed nothing. Both now say "Loading…" / "This list was not loaded."; the red messages have
+  "↻ Try again" (page, desk, look-up).
+- **"Left with no order" promised too much.** With nothing listed it said "Every pair scanned out in
+  the last 30 days was tied to an order." — false before the start and for scans made while matching
+  was off. It now says what puts a pair in the list.
+- **A `platform_unreadable` line said it "clears by itself when the pair is back in stock".** Only
+  `cancelled_after_scan` does that (`sweepLedgerExceptions`); the line now has its own sentence.
+- **Red messages.** A failed read of the desk was never cleared by a later good read; a failed
+  button shared that message, so a live re-read could wipe it. Now two messages (`deskErr`,
+  `actErr` with OK), and after a refused button the lines are read again. Same split on the list:
+  a refused cancellation (`saveErr`, OK) is not wiped by the next read, and the list is read again.
+- **"Start" pressed after someone else set it** answered with the API's "send replace: true"; the
+  page now just shows the started state.
+- **"Orders are recorded on the production server only"** was false on production with
+  `ORDER_LEDGER=off`; it now says recording is switched off on this server.
+- **No Start button where recording is off.** With `enabled: false` and no start, the page says
+  recording is switched off on this server and cannot be started here (display only; the API is
+  unchanged).
+- **Orders to Ship:** a failed READ answered "That could not be saved." (`api/orders-to-ship.js`,
+  wording only); the late / "h left" words followed the last data change, not the clock (now a
+  one-minute tick); a tracking number no courier is recognised for was not shown at all; and with
+  the start set but matching off on the server (`on: false`) the page now says that a scan does not
+  take an order off the list.
+
+### Page-guide QA of the two #609 sections (2026-12-30 EST; display only, no rule or server change)
+- **A failed “Read Shopify again” was wiped 1.2 s later** by the load that follows it, and a failed
+  CSV shared the list's message. Both now have their own red message with OK (`actErr`).
+- **A refused “I have looked at this order” / “Check now” was wiped** by the next read (every 4 s
+  while a check runs, and on live updates). Now its own message with OK; the list is read again and
+  the typed note stays.
+- **A failed first read of either section had no way to read again**: “↻ Try again” added; with a
+  list on screen the message adds that the list may be out of date.
+- **“The newest N are shown.”** under “GOAT orders that are fine” stayed N with one kind picked; it now
+  says “n of the newest N are shown.”

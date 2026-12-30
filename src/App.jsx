@@ -310,7 +310,7 @@ export default function App() {
     ? withAdvisor(<OrderLedger onHome={() => go('home')} onSignOut={signOut} />)
     : <Home user={user} onPick={go} onSignOut={signOut} />;
   // Orders to Ship: warehouse + admin (the API refuses everyone else).
-  if (view === 'orders-to-ship') return withAdvisor(<OrdersToShip onHome={() => go('home')} onSignOut={signOut} />);
+  if (view === 'orders-to-ship') return withAdvisor(<OrdersToShip user={user} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'stock-check') return withAdvisor(<StockCheck onMyScans={() => go('my-scans')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'my-scans') return withAdvisor(<MyScans user={user} onStockCheck={() => go('stock-check')} onHome={() => go('home')} onSignOut={signOut} />);
   if (view === 'box-stock') return withAdvisor(<BoxStock onHome={() => go('home')} onSignOut={signOut} />);

@@ -111,6 +111,9 @@ test('one read gives every shoe its numbers; warehouse and PH may read, a suppli
   expect((await request.get('/api/items/stock', { headers: auth(WH) })).status()).toBe(405);
 });
 
+// The numbers of each size are a table inside the open line: the row under the shoe's own row.
+const under = (r) => r.locator('xpath=following-sibling::tr[1]');
+
 test('a row and a chip show On hand, Committed and Available; Committed opens the orders', async ({ page }) => {
   await loginAs(page, 'warehouse');
   await page.goto(`/inventory?q=${PRE}`);
@@ -122,17 +125,20 @@ test('a row and a chip show On hand, Committed and Available; Committed opens th
   await expect(a.getByTestId('inv-led-held')).toContainText('1 without a box'); await expect(a.getByTestId('inv-led-held')).toContainText('1 held by an inbound issue');
   await expect(a.getByTestId('inv-led-oversold')).toHaveCount(0);
   // The owner's example on the size chip: 5 on hand, 2 committed, 3 available; the size is marked.
-  const ten = a.locator('.szq-led[data-size="10"]');
+  await a.locator('.inv-caret').click();   // the numbers of each size are a table, shown when the line is open
+  const ten = under(a).locator('.szq-led[data-size="10"]');
   await expect(ten).toContainText('5 on hand'); await expect(ten).toContainText('2 committed'); await expect(ten).toContainText('3 available');
   await expect(ten).toHaveClass(/committed/);
   // A pair stored as 9W and an order written "9" are one size.
-  const nine = a.locator('.szq-led[data-size="9W"]');
+  const nine = under(a).locator('.szq-led[data-size="9W"]');
   await expect(nine).toContainText('1 on hand'); await expect(nine).toContainText('1 committed'); await expect(nine).toContainText('0 available');
   // A shoe with no order: the numbers, and nothing to open.
   const c = row(page, C);
   expect(await nums(c.getByTestId('inv-led'))).toEqual({ on_hand: '2', committed: '0', available: '2' });
   await expect(c.getByTestId('inv-led-committed')).toHaveCount(0);
-  await expect(c.locator('.szq-led[data-size="7"]')).not.toHaveClass(/committed/);
+  await c.locator('.inv-caret').click();
+  await expect(under(c).locator('.szq-led[data-size="7"]')).toContainText('2 available');
+  await expect(under(c).locator('.szq-led[data-size="7"]')).not.toHaveClass(/committed/);
   // The rows of held-back pairs keep their own labels and plain chips: no pair is "committed".
   await expect(page.locator('.inv-trow').filter({ hasText: A }).filter({ hasText: 'Bought Without Box' }).locator('.szq-led')).toHaveCount(0);
 
@@ -160,7 +166,8 @@ test('a row and a chip show On hand, Committed and Available; Committed opens th
   expect(await nums(b.getByTestId('inv-led'))).toEqual({ on_hand: '1', committed: '2', available: '0' });
   await expect(b.getByTestId('inv-led-oversold')).toHaveText('Oversold by 1 in size 8: more pairs are on orders than we hold.');
   await expect(b.getByTestId('inv-led-oversold')).toHaveCSS('color', 'rgb(255, 107, 107)');
-  const eight = b.locator('.szq-led[data-size="8"]');
+  await b.locator('.inv-caret').click();
+  const eight = under(b).locator('.szq-led[data-size="8"]');
   await expect(eight).toHaveClass(/oversold/); await expect(eight).toContainText('Oversold by 1'); await expect(eight).toContainText('0 available');
   expect(await b.getByTestId('inv-led').innerText()).not.toMatch(/[-−]\d/);
 });
@@ -211,8 +218,9 @@ test('scanned out for an order: the numbers move, live, and the pair says which 
   // On hand −1, Committed −1, Available unchanged: no refresh.
   await expect(a.locator('[data-led="on_hand"]')).toHaveText('5', { timeout: 75_000 });
   expect(await nums(a.getByTestId('inv-led'))).toEqual({ on_hand: '5', committed: '2', available: '3' });
-  await expect(a.locator('.szq-led[data-size="10"]')).toContainText('4 on hand');
-  await expect(a.locator('.szq-led[data-size="10"]')).toContainText('1 committed');
+  await a.locator('.inv-caret').click();
+  await expect(under(a).locator('.szq-led[data-size="10"]')).toContainText('4 on hand');
+  await expect(under(a).locator('.szq-led[data-size="10"]')).toContainText('1 committed');
 
   await page.goto(`/inventory?vin=${v.a10[4]}`);
   await expect(page.getByTestId('item-left-for')).toHaveText(new RegExp(`^This pair left for eBay order ${o.a2.no} on .+ EST\\.$`));
@@ -258,6 +266,7 @@ test('on a phone (390 px) the three numbers show with no sideways scroll', async
   const a = page.locator('.dcard').filter({ hasText: A }).filter({ hasText: 'In Stock' }).first();
   await expect(a.getByTestId('inv-led')).toBeVisible();
   await expect(a.getByTestId('inv-led')).toContainText('On hand 5'); await expect(a.getByTestId('inv-led')).toContainText('Committed 2'); await expect(a.getByTestId('inv-led')).toContainText('Available 3');
+  await a.getByRole('button', { expanded: false }).first().click();   // open the card: its sizes are a table
   await expect(a.locator('.szq-led[data-size="10"]')).toContainText('4 on hand');
   const box = await a.getByTestId('inv-led').boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390);

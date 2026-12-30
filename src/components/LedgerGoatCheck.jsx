@@ -44,9 +44,10 @@ function NeedsRow({ r, busy, onReviewed }) {
   );
 }
 
-export function LedgerGoatCheck({ onSignOut }) {
+export function LedgerGoatCheck({ onSignOut, onGuide }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
+  const [actErr, setActErr] = useState('');   // a button that did not go through (the next good read must not wipe it)
   const [busy, setBusy] = useState(false);
   const [showFine, setShowFine] = useState(false);
   const [only, setOnly] = useState('');
@@ -73,8 +74,13 @@ export function LedgerGoatCheck({ onSignOut }) {
   }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function act(body) {
-    setBusy(true); setErr('');
-    try { await api.orderLedgerGoatAct(body); await load(); } catch (x) { fail(x); } finally { setBusy(false); }
+    setBusy(true); setActErr('');
+    try { await api.orderLedgerGoatAct(body); await load(); }
+    catch (x) {
+      if (x.unauthorized) onSignOut?.();
+      // The order may be settled already: show the list as it is now, and keep the reason on the screen.
+      else { setActErr(x.message || 'That could not be saved.'); await load(); }
+    } finally { setBusy(false); }
   }
 
   const state = data?.state;
@@ -83,14 +89,19 @@ export function LedgerGoatCheck({ onSignOut }) {
   const fine = (data?.fine || []).filter((r) => !only || r.verdict === only);
   const fineKinds = [...new Set((data?.fine || []).map((r) => r.verdict))];
 
+  // What the "?" guide of the page needs to know (src/lib/help/orderLedgerPage.js). Plain values only.
+  const guideJson = JSON.stringify({ loaded: !!data, error: !!err, actError: !!actErr, running, problem: !!state?.lastError && !running, needs: data?.needs?.length || 0 });
+  useEffect(() => { onGuide?.(JSON.parse(guideJson)); }, [guideJson]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div className="card" data-testid="goat-check">
       <h3>GOAT orders that Shopify does not have</h3>
       <p className="muted sm">A GOAT sale normally arrives in Shopify as an order. A pair that is marked GOAT-only is sold on GOAT without Shopify. This list reads our GOAT orders of the last {LOOKBACK_DAYS} days and looks for each one in Shopify. When Shopify does not have an order, it looks for a pair of ours of that shoe and size that is marked GOAT-only. Nothing is changed on GOAT, on Shopify or on any pair.</p>
-      {err && <div className="error mt" role="alert">{err}</div>}
-      {!data ? (!err && <p className="muted">Loading the GOAT orders…</p>) : (
+      {actErr && <div className="error mt" role="alert" data-testid="lgc-act-error">{actErr} <button type="button" className="btn ghost sm" onClick={() => setActErr('')}>OK</button></div>}
+      {err && <div className="error mt" role="alert" data-testid="lgc-error">{err}{data ? ' The list below may be out of date.' : ''} <button type="button" className="btn ghost sm" onClick={load}>↻ Try again</button></div>}
+      {!data ? (!err && <p className="muted" data-testid="lgc-loading">Loading the GOAT orders…</p>) : (
         <>
-          <p className="mt">
+          <p className="mt" data-testid="lgc-status">
             {running ? 'A check is running now. This list updates by itself when it has finished.'
               : state?.lastAt ? `The last check finished at ${at(state.lastAt)}. It read ${state.read ?? 0} GOAT order${state.read === 1 ? '' : 's'} and looked at ${state.checked ?? 0} that could still change.`
                 : 'No check has run yet.'}
@@ -98,12 +109,12 @@ export function LedgerGoatCheck({ onSignOut }) {
             {!data.allowed && ' This server does not read GOAT orders. The check runs on the production server.'}
           </p>
           {state?.left > 0 && !running && <div className="muted small mt" data-testid="lgc-left">{state.left} more order{state.left === 1 ? ' is' : 's are'} still waiting to be looked at. The next check takes {state.left === 1 ? 'it' : 'them'} first.</div>}
-          {state?.lastError && !running && <div className="error mt">The last check had a problem: {state.lastError}</div>}
+          {state?.lastError && !running && <div className="error mt" data-testid="lgc-problem">The last check had a problem: {state.lastError}</div>}
           <div className="so-order-btns">
             <button type="button" className="btn primary" disabled={busy || running || !data.allowed} onClick={() => act({ action: 'check' })}>{running ? 'Checking…' : 'Check now'}</button>
           </div>
 
-          <h4 className="mt">GOAT orders for a person to look at</h4>
+          <h4 className="mt" data-testid="lgc-needs-head">GOAT orders for a person to look at</h4>
           {data.needs.length === 0 ? <p className="muted">There is no GOAT order for a person to look at.</p> : (
             <>
               <p className="muted sm">Shopify does not have these {data.needs.length} order{data.needs.length === 1 ? '' : 's'}, and no pair marked GOAT-only explains {data.needs.length === 1 ? 'it' : 'them'}. Each one is checked again by itself, and it leaves this list when a pair of that shoe and size is marked GOAT-only or when Shopify gets the order. Marking an order as looked at only takes it off this list. It changes no pair.</p>
@@ -121,7 +132,7 @@ export function LedgerGoatCheck({ onSignOut }) {
             <p className="muted sm mt" data-testid="goat-pending">{pendingAll} order{pendingAll === 1 ? ' is' : 's are'} not checked yet: {count('waiting')} {count('waiting') === 1 ? 'was' : 'were'} sold less than 30 minutes ago, and for {count('unknown') + count('new')} Shopify was not read yet. They are checked on the next run.</p>
           )}
 
-          <h4 className="mt">GOAT orders that are fine</h4>
+          <h4 className="mt" data-testid="lgc-fine-head">GOAT orders that are fine</h4>
           <p className="muted sm">{count('in_shopify')} {count('in_shopify') === 1 ? 'order is' : 'orders are'} in Shopify. {count('goat_only')} {count('goat_only') === 1 ? 'was' : 'were'} sold from a pair marked GOAT-only. {count('presell') + count('cross')} {count('presell') + count('cross') === 1 ? 'was' : 'were'} sold from Pre-sell Listings or Alias Cross-Listing. {count('cancelled')} {count('cancelled') === 1 ? 'was' : 'were'} cancelled on GOAT before Shopify got {count('cancelled') === 1 ? 'it' : 'them'}.</p>
           <div className="iix-filters">
             <button type="button" className="btn ghost sm" aria-expanded={showFine} onClick={() => setShowFine(!showFine)}>{showFine ? 'Hide these orders' : 'Show these orders'}</button>
@@ -134,7 +145,7 @@ export function LedgerGoatCheck({ onSignOut }) {
           </div>
           {showFine && (fine.length === 0 ? <p className="muted">There are none.</p> : (
             <>
-              <p className="muted sm">The newest {data.fine.length} are shown.</p>
+              <p className="muted sm">{only ? `${fine.length} of the newest ${data.fine.length} are shown.` : `The newest ${data.fine.length} are shown.`}</p>
               <div className="bc-scroll">
                 <table className="table iix-table" data-testid="goat-fine">
                   <thead><tr><th>GOAT order</th><th>Shoe</th><th>Size</th><th>What we found</th><th>Details</th></tr></thead>

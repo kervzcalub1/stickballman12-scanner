@@ -314,6 +314,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState(null);        // { kind: 'ok' | 'warn' | 'err', text }
+  const [fixRefused, setFixRefused] = useState('');   // why the admin's last size correction was refused: shown when its card is gone (count closed meanwhile)
   const [changing, setChanging] = useState(false); // the location dropdown is open (it hides behind the banner otherwise)
   // "Add a new location": a counter standing somewhere that is not in the list saves it here
   // (the same saved list as Receiving's "Inbounding from") and counts at it at once.
@@ -1210,6 +1211,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
           </>
         )}
 
+        {cur === 'progress' && admin && !open && fixRefused && <div className="rcn-flash rcn-flash--err" role="alert" data-testid="rcn-fix-refused">The size was not changed. {fixRefused}</div>}
         {cur === 'progress' && recount && progress && (
           <>
             <section className="card" aria-label="Progress">
@@ -1255,7 +1257,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               </>) : <p className="muted sm">Nobody has scanned yet.</p>}
             </section>
             {admin && progress.people.length > 0 && <MoveSite recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} />}
-            {admin && open && progress.people.length > 0 && <FixSizes recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} />}
+            {admin && open && progress.people.length > 0 && <FixSizes recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} onRefused={setFixRefused} />}
             <section className="card" aria-label="Lists">
               <div className="rcn-pair-head">Lists (CSV)</div>
               <div className="rcn-actions">
@@ -1397,7 +1399,7 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
 // the SIZE on our record - the same correction as the counter's own "Wrong size?", for any
 // counter's pair. The list reads the record as it is NOW, newest first, 300 at most: search to
 // narrow it. The pair stays counted, at the same location, under the same sticker.
-function FixSizes({ recount, people, onDone, onSignOut }) {
+function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) {
   const [username, setUsername] = useState('');
   const [q, setQ] = useState('');
   const [rows, setRows] = useState(null);       // null = nobody picked | [{ vin, sku, size, name, status, site, created_at, checked_by, listed }]
@@ -1425,7 +1427,7 @@ function FixSizes({ recount, people, onDone, onSignOut }) {
     const f = edit;
     if (!f || f.busy) return;
     if (!String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
-    setEdit({ ...f, busy: true, error: '' });
+    setEdit({ ...f, busy: true, error: '' }); onRefused('');
     try {
       const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size });
       setEdit(null);
@@ -1435,6 +1437,8 @@ function FixSizes({ recount, people, onDone, onSignOut }) {
       if (e.unauthorized) { onSignOut(); return; }
       setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
       // The count may have been closed meanwhile: read it again, and this card goes with it.
+      // The reason is handed to the page first, which shows it when the card is gone.
+      onRefused(e.message || 'Try again.');
       await onDone();
     }
   }

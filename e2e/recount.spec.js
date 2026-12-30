@@ -1990,6 +1990,18 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
   const a = await item(A);
   expect(a.size).toBe('12'); expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim');
   expect((await q(`SELECT note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0].note).toMatch(/size corrected by Alex: 11\.5 → 12/);
+
+  // The count is closed by someone else while the form is open: the save is refused, the card
+  // goes, and the reason stays on the page. (The status is put back for the tests after this one.)
+  await card.getByTestId('rcn-fix-open').click();
+  await card.getByTestId('rcn-fix-input').fill('11');
+  await q(`UPDATE recounts SET status = 'closed' WHERE id = $1`, [recountId]);
+  try {
+    await card.getByTestId('rcn-fix-save').click();
+    await expect(page.getByTestId('rcn-fix-refused')).toContainText('The size was not changed.');
+    await expect(page.getByTestId('rcn-fix-sizes')).toHaveCount(0);
+  } finally { await q(`UPDATE recounts SET status = 'open' WHERE id = $1`, [recountId]); }
+  expect((await item(A)).size).toBe('12');
 });
 
 test('Discard throws the count away: counted marks cleared, added pairs kept, no current count left', async ({ page, request }) => {

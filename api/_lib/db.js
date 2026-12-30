@@ -20153,19 +20153,48 @@ export async function recountBoxFromStock(upc) {
 
 /**
  * A counter corrected the SIZE of a pair that is already counted (2026-12-30: a box barcode
- * saved under the wrong size at receiving agrees with its own wrong record, so the pair was
- * counted with no question). The record changes through `setItemsSize` (its history line, price
- * rules); here the pair KEEPS its box barcode when it was counted by that barcode, so the same
- * barcode is now saved as two sizes and the next box of it ASKS (recountUpcVariants) instead of
- * agreeing with the wrong record again. The pair's counted lines in the log take the new size.
+ * saved under the wrong size at receiving agreed with its own wrong record, so the pair was
+ * counted with no question). ONE transaction, and the count is checked open inside it (Codex QA,
+ * 12-31): a Close or a Discard that wins leaves nothing changed, and the record, its history
+ * line and the count's log move together or not at all.
+ * - Same price rule as `setItemsSize` (Inventory's correction): a pair that is neither listed
+ *   nor sold loses the old size's price; a listed one keeps it and is reported (`listed`).
+ * - Unlike it, the pair KEEPS its box barcode: it was just scanned with it, and that barcode
+ *   saved as two sizes makes the next box of it ASK (recountUpcVariants).
+ * - Refused (`refused: status`): pre-sold (a buyer was promised that size), held for an issue,
+ *   sold, shipped - those are corrected on their own pages by someone who can see the order.
+ * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same }
  */
-export async function recountSizeFixed({ recountId, item, to, keepUpc, by }) {
-  if (keepUpc) await rawQuery(`UPDATE items SET upc = $2 WHERE id = $1 AND upc IS NULL`, [item.id, keepUpc]);
-  await rawQuery(`
-    UPDATE recount_scans SET size = $3,
-           note = left(concat_ws(' · ', nullif(note, ''), $4::text), 400)
-     WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker')`,
-  [recountId, item.id, to, `size corrected by ${by || 'the counter'}: ${item.size || '—'} → ${to}`]);
+const SIZE_FIX_NOT_HERE = ['pre_sold', 'issue', 'sold', 'shipped', 'missing', 'used'];
+export async function recountSizeFixed({ recountId, itemId, to, by }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await recountStillOpen(client, recountId))) { await client.query('ROLLBACK'); return { closed: true }; }
+    const it = (await client.query(`
+      SELECT id, vin, size, status, recount_id,
+             (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv) AS listed
+        FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
+    if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
+    if (SIZE_FIX_NOT_HERE.includes(it.status)) { await client.query('ROLLBACK'); return { refused: it.status }; }
+    if (String(it.size || '').trim() === to) { await client.query('ROLLBACK'); return { same: true }; }
+    await client.query(`
+      UPDATE items SET size = $2,
+             global_indicator = CASE WHEN $3 THEN global_indicator ELSE NULL END,
+             price            = CASE WHEN $3 THEN price ELSE NULL END,
+             gi_basis         = CASE WHEN $3 THEN gi_basis ELSE NULL END,
+             updated_at = now(), last_edit_at = now(), last_edit_by = $4
+       WHERE id = $1`, [it.id, to, !!it.listed, by || null]);
+    const text = `Size changed ${it.size || '—'} → ${to} — recount: the counter read the size on the box label`;
+    await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'note', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ text, size_from: it.size || null, size_to: to }), by || null]);
+    await client.query(`
+      UPDATE recount_scans SET size = $3, note = left(concat_ws(' · ', nullif(note, ''), $4::text), 400)
+       WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker')`,
+    [recountId, it.id, to, `size corrected by ${by || 'the counter'}: ${it.size || '—'} → ${to}${it.listed ? ' (it is listed under the old size)' : ''}`]);
+    await client.query('COMMIT');
+    return { ok: true, from: it.size || null, to, listed: !!it.listed };
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
 }
 
 /** One row of the scan log. Never throws: the log must not undo the scan it describes. */

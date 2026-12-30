@@ -185,8 +185,10 @@ export async function resolveUpcTrusted(upc, sources = TRUSTED) {
   for (const [via, ask] of sources) {
     let r = null;
     try { r = await ask(upc); } catch (e) { down = true; console.warn(`[upc-search] ${via} failed:`, e.message); }
-    if (!r?.sku) continue;
-    const h = { sku: normSku(r.sku), scannedSize: r.scannedSize || null, via, ambiguous: !!r.ambiguous, fb: r };
+    // One barcode, several styles (StockX marks it): no source of truth for a count - a first
+    // variant taken as the box could raise a false mismatch and then be saved onto the record.
+    if (!r?.sku || r.ambiguous) continue;
+    const h = { sku: normSku(r.sku), scannedSize: r.scannedSize || null, via, ambiguous: false, fb: r };
     if (h.scannedSize) { hit = h; break; }
     if (!hit) hit = h;
   }

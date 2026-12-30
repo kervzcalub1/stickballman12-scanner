@@ -475,7 +475,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     try {
       const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size });
       setSizeFix(null);
-      say('ok', `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.`);
+      say('ok', `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}`);
       load();
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }

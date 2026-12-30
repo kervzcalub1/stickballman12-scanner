@@ -381,6 +381,9 @@ no feed that can be asked by barcode, so there is no adidas step.
 - Measured 12-31 on 150 random barcodes we hold: 140 the same, 3 the same number written two
   ways, 3 another number, 4 no answer. Nike answered 120, StockX 26.
 - Speed: a barcode not asked before waits for Nike (about 0.5–0.8 s seen); after that it is cached.
+- **After Codex QA (12-31):** a barcode StockX marks as several styles (`ambiguous`) is not an
+  answer at all (never a mismatch, never saved onto a record); the whole chain has ONE 5 s
+  deadline per scan, after which our own pairs answer and the barcode is asked again next time.
 - `RECOUNT_BOX_ORDER=stock` restores the old order (own pairs first). The e2e server sets it,
   because the specs' barcodes are made up; the order itself is tested in `e2e/recount-help.spec.js`.
 - "The box is right — fix the record" on such a mismatch saves the CATALOGUE's style code and size.
@@ -403,6 +406,12 @@ four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5
   rewrites the size on the pair's counted lines in `recount_scans` and appends "size corrected by
   <who>: 12.5 → 12" to the note (`scanLine` reads it).
 - Size only. A wrong STYLE CODE on a counted pair is still an Inventory-page correction.
+- **After Codex QA (12-31):** the whole correction is ONE transaction that checks the count is
+  still open inside it (`recountSizeFixed`; a Close or Discard that wins changes nothing; it no
+  longer calls `setItemsSize`, it repeats its price rule and keeps the barcode). **Refused** for a
+  pair that is pre-sold, held for an issue, sold or shipped ("…cannot be changed here. Tell an
+  admin."). A **listed** pair IS corrected (the six real pairs are all flagged listed), keeps its
+  price as on Inventory, and the counter and the log are told the listing still has the old size.
 
 ## Add a new location from the count (2026-12-30)
 The last line of the **Counting at** list is **＋ Add a new location…** (`ADD_SITE` in

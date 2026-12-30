@@ -1885,6 +1885,38 @@ test('"Wrong size?": a counted pair whose record has the wrong size is corrected
   expect((await call(request, PH, { action: 'size_fix', vin: A, size: '12' })).status).toBe(403);
   expect((await item(A)).size).toBe('12.5');
 
+  // It meets a Close (Codex QA): the count's row is held as Close holds it, then closed. Nothing changes.
+  {
+    const client = await pool.connect();
+    let late;
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT id FROM recounts WHERE id = $1 AND status = 'open' FOR UPDATE`, [recountId]);
+      const pending = call(request, WH, { action: 'size_fix', vin: A, size: '12' });
+      await new Promise((r) => setTimeout(r, 700));
+      await client.query(`UPDATE recounts SET status = 'closed' WHERE id = $1`, [recountId]);
+      await client.query('COMMIT');
+      late = await pending;
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+      await q(`UPDATE recounts SET status = 'open' WHERE id = $1`, [recountId]);
+    }
+    expect(late).toMatchObject({ status: 409, noCount: true, error: 'The count was just closed.' });
+    const still = await item(A);
+    expect(still.size).toBe('12.5'); expect(still.upc).toBe(upc);
+    expect((await q(`SELECT size, note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0]).toMatchObject({ size: '12.5', note: null });
+    expect(await q(`SELECT 1 FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.details->>'size_to' = '12'`, [A])).toHaveLength(0);
+  }
+  // Not for a pair that was sold before it arrived, or is held for an issue: someone who can see the order decides.
+  for (const st of ['pre_sold', 'issue']) {
+    await q(`UPDATE items SET status = $2 WHERE vin = $1`, [A, st]);
+    const no = await call(request, WH, { action: 'size_fix', vin: A, size: '12' });
+    expect(no.status).toBe(409); expect(no.error).toMatch(/cannot be changed here/);
+  }
+  await q(`UPDATE items SET status = 'needs_shelf', synced_shopify = true, price = 150 WHERE vin = $1`, [A]);   // listed under the old size
+  expect((await item(A)).size).toBe('12.5');
+
   await loginAs(page, 'warehouse');
   await open(page, 'manheim');
   const row = page.locator('.rcn-log li').filter({ hasText: A });
@@ -1895,11 +1927,14 @@ test('"Wrong size?": a counted pair whose record has the wrong size is corrected
   await page.getByTestId('rcn-size-input').fill('12');
   await page.getByTestId('rcn-size-input').press('Enter');
   await expect(page.locator('.rcn-scan')).toContainText('it was 12.5, and it is now 12');
+  await expect(page.locator('.rcn-scan')).toContainText('listed under the old size');
   await expect(row).toContainText('its size was corrected');
   await expect(row).toContainText('size 12 ');
 
   const a = await item(A);
   expect(a.size).toBe('12'); expect(a.upc).toBe(upc);                 // keeps the barcode it was counted by
+  expect(Number(a.price)).toBe(150);                                  // a listed pair keeps its price, as on Inventory
+  expect(await q(`SELECT 1 FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.details->>'size_to' = '12'`, [A])).toHaveLength(1);
   expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim'); expect(a.status).toBe('needs_shelf');
   const [log] = await q(`SELECT size, note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]);
   expect(log.size).toBe('12'); expect(log.note).toMatch(/size corrected by .*: 12\.5 → 12/);

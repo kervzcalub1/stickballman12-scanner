@@ -34,16 +34,17 @@
 // A pair is counted the moment it is answered: there is nothing to save, and no shelf to scan.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
 import {
-  dbConfigured, getOpenRecount, recountItemByVin, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
+  dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
   recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
 import { pubItem, pendingOut } from '../_lib/recount-view.js';
-import { resolveUpc } from '../upc-search.js';
+import { resolveUpc, resolveUpcTrusted } from '../upc-search.js';
+import { aliasProductByUpc } from '../_lib/alias.js';
 import { VIN_RE, ROLL_VIN_RE, duplicateVin } from '../_lib/vins.js';
 import { normalizeSize } from '../../src/lib/codes.js';
 import { cleanInboundSite, inboundSiteLabel } from '../_lib/inbound-sites.js';
-import { stickerStateForCount, stickerWithNoPair, statusAfterCount, sameSku, ADD_REASON_NEEDS } from '../../src/lib/recount.js';
+import { boxFromSources, stickerStateForCount, stickerWithNoPair, statusAfterCount, sameSku, ADD_REASON_NEEDS } from '../../src/lib/recount.js';
 import { boxCheck, pairWords } from '../../src/lib/rescale.js';
 import { applyBoxFix } from '../_lib/rescale.js';
 
@@ -56,12 +57,40 @@ const ANSWER_FIRST = 'Finish this pair first: tap one of the buttons on its card
 const FINISH_FIRST = 'Finish the pair in your hand first, or tap Cancel.';
 const SCAN_AGAIN = 'Scan the sticker again.';
 const CLOSED = 'The count was just closed.';
+// "Wrong size?" is not for these pairs: someone who can see the order or the case corrects them.
+const SIZE_FIX_REFUSED = {
+  pre_sold: 'This pair was sold before it arrived, so its size cannot be changed here. Put the pair aside and tell an admin.',
+  issue: 'This pair is held for an issue, so its size cannot be changed here. Tell an admin.',
+  sold: 'Our record says this pair is sold, so its size cannot be changed here. Tell an admin.',
+  shipped: 'Our record says this pair is shipped, so its size cannot be changed here. Tell an admin.',
+};
 const cleanText = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-// Which shoe and size a box is: the pairs we already hold with that barcode (one indexed
-// read), and only then the catalogue.
+// Which shoe and size a box is (owner, 2026-12-31): the CATALOGUE first - Nike's own feed,
+// then StockX, then our Railway server (`resolveUpcTrusted`) - and the pairs we already hold
+// with that barcode only after it (`boxFromSources`). Until then our own pairs answered first,
+// so a barcode saved under a wrong size (194500875005: 12.5 for a 12) kept saying it.
+// RECOUNT_BOX_ORDER=stock is the old order: the test server sets it, so that the suite's
+// made-up barcodes do not each ask Nike and StockX.
+const STOCK_FIRST = process.env.RECOUNT_BOX_ORDER === 'stock';
+const LATE = Symbol('late');
+// Two sizes that are a different NUMBER ("12.5" / "12"). "8.5W" / "8.5" and "11 Wide" / "11" are
+// the same number written two ways (3 of 150 barcodes on 12-31), and are never a clash.
+const sizeNum = (x) => parseFloat(String(x || '').replace(/[^0-9.]/g, ''));
+const otherSizeNumber = (a, b) => Number.isFinite(sizeNum(a)) && Number.isFinite(sizeNum(b)) && sizeNum(a) !== sizeNum(b);
 async function readBox(upc) {
   const own = await recountBoxFromStock(upc).catch(() => null);
+  if (!STOCK_FIRST) {
+    // One deadline for the whole chain (Codex QA): three slow sources in a row must not hold a
+    // counter's scan. Late = no catalogue answer for this scan; our own pairs answer instead.
+    const hit = await Promise.race([resolveUpcTrusted(upc).catch(() => null), new Promise((r) => setTimeout(() => r(LATE), 5000))]);
+    if (hit === LATE) { console.warn('[recount/scan] catalogue was late for', upc); return own ? { ...own, upc, via: 'stock', late: true } : null; }
+    const catalogue = hit?.sku ? { sku: hit.sku, size: hit.scannedSize || null, name: hit.fb?.name || null, image: hit.fb?.image || null, via: hit.via } : null;
+    let alias = null;
+    if (!catalogue && !own) alias = await aliasProductByUpc(upc).catch(() => null);
+    const box = boxFromSources({ catalogue, own, alias: alias?.sku ? { sku: String(alias.sku).trim().replace(/\s+/g, '-'), name: alias.name || null, image: alias.image || null } : null });
+    return box ? { ...box, upc } : null;
+  }
   if (own) return { ...own, upc, via: 'stock' };
   try {
     const hit = await resolveUpc(upc, { ownStock: false });
@@ -78,7 +107,7 @@ async function readBoxOnce(upc) {
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.box;
   const box = await readBox(upc);
   if (boxSeen.size > 4000) boxSeen.clear();
-  boxSeen.set(upc, { at: Date.now(), box });
+  if (!(box?.late) && (box || STOCK_FIRST)) boxSeen.set(upc, { at: Date.now(), box });   // a late or empty catalogue answer is asked again
   return box;
 }
 const upcBare = (u) => String(u || '').replace(/\D/g, '').replace(/^0+/, '');
@@ -289,10 +318,18 @@ export default async function handler(req, res) {
         return send(res, 200, { ok: true, state, item: pubItem(item) });
       }
       // What the box is. The very barcode on the pair's record needs no look-up at all.
-      const sameUpc = !!upc && !!item?.upc && upcBare(item.upc) === upcBare(upc);
+      // ...unless the CATALOGUE says that barcode is another size number than the record (and
+      // than the kids' size a GS-as-men's pair came in with): then the record is not proof of
+      // itself, and the pair goes through the normal comparison - the mismatch card.
+      const onRecord = !!upc && !!item?.upc && upcBare(item.upc) === upcBare(upc);
+      const cat = onRecord && !typed && !STOCK_FIRST ? await readBoxOnce(upc) : null;
+      const catClash = !!cat?.size && cat.via !== 'stock' && otherSizeNumber(cat.size, item.size)
+        && !(item.original_size && !otherSizeNumber(cat.size, item.original_size));
+      const sameUpc = onRecord && !catClash;
       const box = typed || (upc && !sameUpc ? await readBoxOnce(upc) : null);
       const product = box ? { sku: box.sku, scannedSize: box.size, name: box.name, image: box.image } : null;
-      const cmp = (upc || typed) && item ? boxCheck(item, { code: upc || '', product }) : null;   // match | mismatch | unread
+      // (catClash: the code is left out, or boxCheck would call the record's own barcode a match)
+      const cmp = (upc || typed) && item ? boxCheck(item, { code: catClash ? '' : upc || '', product }) : null;   // match | mismatch | unread
       const siteLabel = await inboundSiteLabel(site);
       const open = async (pState, detail) => {
         const p = await recountOpenPending({ recountId: recount.id, who, vin, state: pState, detail: detail ? J(detail) : null, site, itemId: item?.id ?? null });
@@ -593,6 +630,29 @@ export default async function handler(req, res) {
     }
 
     // ── "Yes, it is that pair": a sticker number saved wrong is corrected, confirmed by a person ──
+    // ── "Wrong size?" on a pair that is ALREADY counted (My last scans). The box barcode is
+    //    looked up in our own records, so a pair received under the wrong size agrees with
+    //    itself and is counted with no question. The counter reads the size on the box label
+    //    and types it; the pair stays counted, under the same sticker. ──
+    if (action === 'size_fix') {
+      const vin = String(body.vin || '').trim().toUpperCase();
+      const it = vin ? await recountItemByVin(vin) : null;
+      if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
+      if (Number(it.recount_id) !== Number(recount.id))
+        return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
+      const size = normalizeSize(body.size);
+      if (!size) return send(res, 400, { ok: false, error: 'Type the size that is printed on the box label. For example: 9, 10.5, 12, 5Y.' });
+      if (size === (normalizeSize(it.size) || String(it.size || '').trim()))
+        return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
+      const by = who.userName || who.username || '';
+      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by });
+      if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
+      if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
+      if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
+      if (r.refused) return send(res, 409, { ok: false, error: SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
+      return send(res, 200, { ok: true, state: 'size_fixed', vin, sku: it.sku, name: it.name, from: r.from, to: r.to, listed: r.listed });
+    }
+
     if (action === 'vinfix') {
       const p = await needPending(['vinfix_ask']);
       if (!p) return;

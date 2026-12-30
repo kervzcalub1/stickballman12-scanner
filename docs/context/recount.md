@@ -364,6 +364,56 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
 
+## How a box is read: the catalogue first (owner, 2026-12-31)
+`readBox` (`api/recount/scan.js`) asks **the catalogue first**, most trusted source first, and our
+own pairs only after it: `resolveUpcTrusted` (`api/upc-search.js`) = Nike's own feed → StockX
+official API → our Railway StockX server; it stops at the first that names shoe AND size (6 h
+cache, a miss 10 min, a source that was down is not cached as a miss). `boxFromSources`
+(`src/lib/recount.js`, pure) then decides: catalogue shoe + size is the box; our pairs with the
+SAME size under another style code keep our code (315122-111 / CW2288-111 are one shoe); another
+size → the catalogue wins; no catalogue size → our own pairs, then Alias (shoe only). adidas has
+no feed that can be asked by barcode, so there is no adidas step.
+- **The barcode on the pair's own record is no longer proof of itself.** It used to count with no
+  look-up (`sameUpc`). Now the catalogue is asked there too, and when it names **another size
+  NUMBER** than the record (and than `original_size` of a GS-as-men's pair) the pair goes to the
+  normal mismatch card. "8.5W" / "8.5" and "11 Wide" / "11" are one number and never a clash;
+  a different style code alone is never a clash.
+- Measured 12-31 on 150 random barcodes we hold: 140 the same, 3 the same number written two
+  ways, 3 another number, 4 no answer. Nike answered 120, StockX 26.
+- Speed: a barcode not asked before waits for Nike (about 0.5–0.8 s seen); after that it is cached.
+- **After Codex QA (12-31):** a barcode StockX marks as several styles (`ambiguous`) is not an
+  answer at all (never a mismatch, never saved onto a record); the whole chain has ONE 5 s
+  deadline per scan, after which our own pairs answer and the barcode is asked again next time.
+- `RECOUNT_BOX_ORDER=stock` restores the old order (own pairs first). The e2e server sets it,
+  because the specs' barcodes are made up; the order itself is tested in `e2e/recount-help.spec.js`.
+- "The box is right — fix the record" on such a mismatch saves the CATALOGUE's style code and size.
+
+## "Wrong size?" on a counted pair (2026-12-30)
+Found on the first day of the official count (Alex's video): `SBM-R-018373` / `SBM-R-018377`,
+Air Force 1 `315122-111`, boxes printed size 12, counted as 12.5 with no question. **Why:** the
+box barcode is read from OUR OWN pairs first (`recountBoxFromStock`), so a pair received under
+the wrong size agrees with its own wrong record and is counted at once. Batch 1729 (10-23) saved
+four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5, …875005 as 12.5,
+…875029 as 9; by Nike's barcode order they are 11, 11.5, 12 and 13).
+- **My last scans**: every counted / new-sticker line of an open count has **Wrong size?** →
+  one field, the size printed on the box label → `POST /api/recount/scan { action: 'size_fix',
+  vin, size }` (any warehouse account; the pair must be counted in THIS count).
+- `recountSizeFixed` (one transaction, see "After Codex QA" below) changes the size with the
+  same price rule as Inventory's correction and writes the history line "recount: the counter
+  read the size on the box label". The pair **stays counted**, same sticker, same location, and
+  **keeps its box barcode**, so that barcode is now saved as two sizes and the NEXT box of it asks
+  (`recountUpcVariants` conflict card) instead of agreeing with the wrong record again. The
+  pair's counted lines in `recount_scans` take the new size and the note "size corrected by
+  <who>: 12.5 → 12" (`scanLine` reads it).
+- Size only. A wrong STYLE CODE on a counted pair is still an Inventory-page correction.
+- **After Codex QA (12-31):** the whole correction is ONE transaction that checks the count is
+  still open inside it (`recountSizeFixed`; a Close or Discard that wins changes nothing; it no
+  longer calls `setItemsSize`, it repeats its price rule and keeps the barcode). **Refused** for a
+  pair that is pre-sold, held for an issue, sold or shipped ("…cannot be changed here. Tell an
+  admin."). A **listed** pair IS corrected (the six real pairs are all flagged listed), keeps its
+  price as on Inventory, and the counter and the log are told the listing still has the old size.
+  Locks are taken in `recountMoveSite`'s order (log lines, then the pair), so the two cannot deadlock.
+
 ## Add a new location from the count (2026-12-30)
 The last line of the **Counting at** list is **＋ Add a new location…** (`ADD_SITE` in
 `Recount.jsx`). It opens a one-field form under the list; **Save and count here** posts to the

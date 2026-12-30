@@ -101,6 +101,10 @@ export default defineConfig({
       TRACKING_API_KEY: '', MAKE_WEBHOOK_URL: '', MAKE_RECEIPT_PARSER_URL: '', MAKE_ORDER_EMAILS_URL: '', E2E_NO_RATE_LIMIT: '1',
       // Dev and prod share ONE StockX account: the suite must never send a price change.
       STOCKX_REPRICE_WORKER: 'off',
+      // Recount reads a box from the live catalogues first (Nike, StockX). The specs' barcodes are
+      // made up and seeded as our own pairs, so the test server keeps the own-stock-first order;
+      // the catalogue order is tested on its own in e2e/recount-help.spec.js.
+      RECOUNT_BOX_ORDER: 'stock',
       // Order ledger: Scan Out ties a pair to its order against rows the specs make themselves
       // (only while a spec has set the ledger's start). The intake (Shopify) and the platform read
       // (Alias / StockX) stay off: no spec may read a live order.

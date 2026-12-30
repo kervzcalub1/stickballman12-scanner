@@ -58,3 +58,43 @@ test('recount help: every situation has a walkthrough, each step names what it l
   for (const k of Object.keys(RECOUNT_HELP)) for (const st of recountTour(k)) for (const t of [st.title, ...st.points]) expect(/[.?!”]$/.test(t), `${k}: ${t}`).toBeTruthy();
   expect(recountTour('sticker_first')[0].hl).toBe('The message');
 });
+
+// Owner, 2026-12-31: the count reads a box from the catalogue first (Nike, then StockX, then our
+// Railway server), and from our own pairs only after it. Barcode 194500875005 is a 12 on Nike's
+// feed; six pairs of ours were saved under it as 12.5, and the count kept saying 12.5.
+test('recount box: the catalogue is asked first, most trusted source first, our own pairs after it', async () => {
+  const { boxFromSources } = await import('../src/lib/recount.js');
+  const { resolveUpcTrusted } = await import('../api/upc-search.js');
+  const own = { sku: '315122-111', size: '12.5', name: 'Nike Air Force 1', image: 'o.jpg' };
+  // another size on our pairs: the catalogue wins, and what we hold is carried along
+  expect(boxFromSources({ catalogue: { sku: 'CW2288-111', size: '12', via: 'nike' }, own }))
+    .toMatchObject({ sku: 'CW2288-111', size: '12', via: 'nike', ownSays: { sku: '315122-111', size: '12.5' } });
+  // the same size under another style code: our code is kept, so the pairs stay together
+  expect(boxFromSources({ catalogue: { sku: 'CW2288-111', size: '12.5', via: 'nike' }, own })).toMatchObject({ sku: '315122-111', size: '12.5', via: 'nike' });
+  expect(boxFromSources({ catalogue: { sku: 'CW2288-111', size: '12', via: 'stockx' } })).toMatchObject({ sku: 'CW2288-111', size: '12', via: 'stockx' });
+  // no catalogue answer, or one with no size: our own pairs; then the size-less answers
+  expect(boxFromSources({ own })).toMatchObject({ sku: '315122-111', size: '12.5', via: 'stock' });
+  expect(boxFromSources({ catalogue: { sku: 'CW2288-111', size: null, via: 'stockx' }, own })).toMatchObject({ sku: '315122-111', size: '12.5', via: 'stock' });
+  expect(boxFromSources({ catalogue: { sku: 'CW2288-111', size: null, via: 'stockx' } })).toMatchObject({ sku: 'CW2288-111', size: null });
+  expect(boxFromSources({ alias: { sku: 'CW2288-111' } })).toMatchObject({ sku: 'CW2288-111', size: null, via: 'alias' });
+  expect(boxFromSources({})).toBeNull();
+
+  // The order: the first source that names shoe AND size answers; later ones are not asked.
+  const asked = [];
+  const src = (via, r) => [via, async () => { asked.push(via); if (r instanceof Error) throw r; return r; }];
+  const a = await resolveUpcTrusted('1', [src('nike', { sku: 'CW2288 111', scannedSize: '12' }), src('stockx-official', { sku: 'X', scannedSize: '9' }), src('stockx', null)]);
+  expect(a).toMatchObject({ sku: 'CW2288-111', scannedSize: '12', via: 'nike' });
+  expect(asked).toEqual(['nike']);
+  // Nike does not know it (not a Nike shoe): StockX answers; our Railway server is not asked.
+  asked.length = 0;
+  expect(await resolveUpcTrusted('2', [src('nike', null), src('stockx-official', { sku: 'IE1234', scannedSize: '10' }), src('stockx', { sku: 'ZZ', scannedSize: '1' })]))
+    .toMatchObject({ sku: 'IE1234', scannedSize: '10', via: 'stockx-official' });
+  expect(asked).toEqual(['nike', 'stockx-official']);
+  // A source that is down, and one that names no size, do not stop the chain; the Railway server is last.
+  asked.length = 0;
+  expect(await resolveUpcTrusted('3', [src('nike', new Error('down')), src('stockx-official', { sku: 'AB1', scannedSize: null }), src('stockx', { sku: 'AB1', scannedSize: '8' })]))
+    .toMatchObject({ scannedSize: '8', via: 'stockx' });
+  expect(asked).toEqual(['nike', 'stockx-official', 'stockx']);
+  expect(await resolveUpcTrusted('4', [src('nike', null), src('stockx-official', { sku: 'AB1', scannedSize: null }), src('stockx', null)])).toMatchObject({ sku: 'AB1', scannedSize: null, via: 'stockx-official' });
+  expect(await resolveUpcTrusted('5', [src('nike', null), src('stockx', null)])).toBeNull();
+});

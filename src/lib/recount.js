@@ -97,6 +97,32 @@ export function sameSku(a, b) {
 export const sameSize = (a, b) => !!sizeKey(a) && sizeKey(a) === sizeKey(b);
 
 /**
+ * Which shoe and size a box is, from what each source said (owner, 2026-12-31: the catalogue
+ * first, our own records after it).
+ *   catalogue  { sku, size, name, image, via }  Nike, then StockX, then our Railway server
+ *   own        { sku, size, name, image }       the pairs we hold with this barcode (unanimous)
+ *   alias      { sku, name, image }             names the shoe, never the size
+ * - The catalogue names shoe AND size: that is the box. When our own pairs have the SAME size
+ *   under another style code, our code is kept (one shoe, two codes: the pairs stay together).
+ *   When our own pairs have ANOTHER size, the catalogue wins and `ownSays` carries ours.
+ * - Otherwise our own pairs; then a catalogue answer with no size; then Alias.
+ */
+export function boxFromSources({ catalogue = null, own = null, alias = null } = {}) {
+  const c = catalogue?.sku ? catalogue : null;
+  const o = own?.sku && own?.size ? own : null;
+  if (c?.size) {
+    const box = { sku: c.sku, size: c.size, name: c.name || o?.name || null, image: c.image || o?.image || null, via: c.via || 'catalogue' };
+    if (o && sameSize(o.size, c.size)) return { ...box, sku: o.sku, name: o.name || box.name, image: o.image || box.image, gender: o.gender || null };
+    if (o) return { ...box, ownSays: { sku: o.sku, size: o.size } };
+    return box;
+  }
+  if (o) return { sku: o.sku, size: o.size, name: o.name || null, image: o.image || null, gender: o.gender || null, via: 'stock' };
+  if (c) return { sku: c.sku, size: null, name: c.name || null, image: c.image || null, via: c.via || 'catalogue' };
+  if (alias?.sku) return { sku: alias.sku, size: null, name: alias.name || null, image: alias.image || null, via: 'alias' };
+  return null;
+}
+
+/**
  * What a scanned sticker is, for this count. `item` = the items row (with `kind` from its
  * batch) or null when no pair wears that number.
  *   check       a live pair not counted yet — show it; a person says same or different
@@ -146,6 +172,7 @@ export function scanLine(s) {
   if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `This pair was counted, and the system corrected its sticker number${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (it was saved as ${s.replaced_vin})` : ''}.`;
   if (s.result === 'counted' && s.checked_by === 'set_aside') return `This pair was set aside, then checked and counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `This pair was counted, and its status is now Returned${shoe ? `: ${shoe}` : ''}.`;
+  if (s.result === 'counted' && /size corrected by /.test(s.note || '')) return `This pair was counted, and its size was corrected${shoe ? `: ${shoe}` : ''} (${String(s.note).match(/size corrected by [^:]*: ([^·]*)/)?.[1].trim() || 'see the note'}).`;
   if (s.result === 'counted') return `This pair was counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'set_aside') return `This pair is set aside and it is waiting for a decision${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'aside_dismissed') return `This pair was set aside, and then it was decided NOT to count it${shoe ? `: ${shoe}` : ''}.`;

@@ -364,6 +364,18 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
 
+## Add a new location from the count (2026-12-30)
+The last line of the **Counting at** list is **＋ Add a new location…** (`ADD_SITE` in
+`Recount.jsx`). It opens a one-field form under the list; **Save and count here** posts to the
+same `POST /api/inbound-sites { label }` as Receiving (any warehouse account; a name already
+saved, in any letter case, gives back the saved one), puts the answer into the list
+(`setInboundSites`) and picks it through `pickSite`, so the "you counted N pairs here, switch?"
+question still asks. The scan field's auto-focus is off while the form is open, so a refresh of
+the numbers cannot take the cursor out of the name. Not offered while a pair is in hand.
+Renaming is still done from Receiving; there is no delete. Owner's ask on the first day of the
+official count, after Alex's eleven specific places (Shed, Pods 1-4, Up the Hill x2, Farm x4)
+were saved straight into `inbound_sites` on production.
+
 ## Counted at one location, shelf on file at another (2026-12-16)
 A counter who leaves the wrong location picked files every pair in the wrong place, and
 `itemSiteKey` prefers `recount_site` over the shelf's location, so nothing downstream notices.

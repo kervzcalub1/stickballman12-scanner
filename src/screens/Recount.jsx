@@ -27,7 +27,7 @@ import { useLive, useInboundSites } from '../hooks.js';
 import { useQueryParam } from '../lib/urlstate.js';
 import { isAdminRole } from '../lib/constants.js';
 import { isUpcCode, isLocationCode, isRollVin, isVinCode, compareSizes } from '../lib/codes.js';
-import { cleanInboundSite, inboundSiteLabel, siteColour } from '../lib/inboundSites.js';
+import { cleanInboundSite, inboundSiteLabel, siteColour, setInboundSites } from '../lib/inboundSites.js';
 import { beepOk, beepErr } from '../lib/beep.js';
 import { downloadCSV } from '../lib/csv.js';
 import { PH_DATETIME, estTime, estToday } from '../lib/format.js';
@@ -56,6 +56,7 @@ const siteName = (key) => inboundSiteLabel(key) || 'Location not recorded';
 // by side in the list never share a colour.
 // The banner colour of a location: the one palette in src/lib/inboundSites.js (the location
 // chip on Inventory uses the same colours).
+const ADD_SITE = '__add__';   // the last line of the location list: not a location
 const whereColour = (key, list) => ({ '--where': siteColour(key, list) });
 
 // The shoe a box scan (or a typed SKU / tapped size) put on a waiting card, kept for this tab so
@@ -314,6 +315,12 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState(null);        // { kind: 'ok' | 'warn' | 'err', text }
   const [changing, setChanging] = useState(false); // the location dropdown is open (it hides behind the banner otherwise)
+  // "Add a new location": a counter standing somewhere that is not in the list saves it here
+  // (the same saved list as Receiving's "Inbounding from") and counts at it at once.
+  const [addingSite, setAddingSite] = useState(false);
+  const [newSite, setNewSite] = useState('');
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteError, setSiteError] = useState('');
   const restored = useRef(false);                  // the waiting card is given back once, on the first read
   const [showCam, setShowCam] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -349,10 +356,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
   // Keep the field hot for a scanner gun (never while the camera is open — iOS keyboard trap).
   useEffect(() => {
-    if (showCam || tab !== 'count') return undefined;
+    if (showCam || addingSite || tab !== 'count') return undefined;   // never take the focus from the new location's name
     const t = setTimeout(() => inputRef.current?.focus(), 50);
     return () => clearTimeout(t);
-  }, [showCam, scanSeq, site, stage, tab, open]);
+  }, [showCam, addingSite, scanSeq, site, stage, tab, open]);
 
   useEffect(() => {
     if (!navBack) return undefined;
@@ -440,6 +447,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const myPairsAt = (key) => (progress?.my_sites || []).find((x) => x.site === key)?.pairs || 0;
   function pickSite(key) {
     if (stageRef.current) { say('err', 'Finish the pair in your hand first, or tap Cancel.'); return; }
+    if (key === ADD_SITE) { setNewSite(''); setSiteError(''); setAddingSite(true); return; }
     const next = cleanInboundSite(key) || '';
     const n = myPairsAt(siteRef.current);
     // A location left on the wrong value files every pair in the wrong place: leaving one you
@@ -447,13 +455,33 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     if (next && siteRef.current && next !== siteRef.current && n > 0
       && !window.confirm(`You counted ${n} ${n === 1 ? 'pair' : 'pairs'} at ${siteName(siteRef.current)}. Switch to ${siteName(next)}?`)) {
       setChanging(false); setScanSeq((x) => x + 1);
-      return;
+      return false;
     }
     if (next) { setSiteParam(next); setChanging(false); } else setChanging(true);
     setFlash(null);
     // A <select> keeps the focus after a pick: give it back to the scan field for the gun.
     setScanSeq((x) => x + 1);
     setTimeout(() => inputRef.current?.focus(), 80);
+    return !!next;
+  }
+
+  async function saveNewSite() {
+    const label = newSite.replace(/\s+/g, ' ').trim();
+    if (siteBusy) return;
+    if (label.length < 2) { setSiteError('Type the name of the location (at least 2 letters).'); return; }
+    setSiteBusy(true); setSiteError('');
+    try {
+      const r = await api.addInboundSite(label);
+      setInboundSites(r.sites);            // the list has it before it is picked
+      setAddingSite(false); setNewSite('');
+      const was = r.existed ? 'is already in the list' : 'is saved';
+      // pickSite asks before leaving a location you counted at; a "no" keeps the old one.
+      if (pickSite(r.site.key)) say('ok', `${r.site.label} ${was}. You are counting there now.`);
+      else say('ok', `${r.site.label} ${was}. You are still counting at ${siteName(siteRef.current)}.`);
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setSiteError(e.message || 'Could not save the location. Try again.');
+    } finally { setSiteBusy(false); }
   }
 
   // The card for the pair in hand opens below the scan field: bring its buttons into view.
@@ -772,8 +800,21 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                   <select value={site} onChange={(e) => pickSite(e.target.value)} data-testid="recount-site" aria-label="Counting at">
                     <option value="">Pick a location…</option>
                     {siteList.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                    <option value={ADD_SITE}>＋ Add a new location…</option>
                   </select>
                 </label>
+              )}
+              {addingSite && (
+                <form className="rcn-site rcn-site-add" data-testid="recount-site-add" onSubmit={(e) => { e.preventDefault(); saveNewSite(); }}>
+                  <span className="muted sm">Type the name of the new location. It is saved for everyone, and you will count there.</span>
+                  <input autoFocus value={newSite} maxLength={60} onChange={(e) => { setNewSite(e.target.value); setSiteError(''); }}
+                    placeholder="For example: Manheim Pod 5" aria-label="Name of the new location" data-testid="recount-site-name" />
+                  {siteError && <span className="rcn-site-err" role="alert">{siteError}</span>}
+                  <div className="rcn-actions">
+                    <button type="submit" className="btn primary sm" disabled={siteBusy} data-testid="recount-site-save">{siteBusy ? 'Saving…' : 'Save and count here'}</button>
+                    <button type="button" className="btn ghost sm" disabled={siteBusy} onClick={() => { setAddingSite(false); setSiteError(''); setScanSeq((x) => x + 1); }}>Cancel</button>
+                  </div>
+                </form>
               )}
 
               {!site && <div className="rcn-step rcn-step--on"><span className="rcn-step-n">1</span><span><b>Pick where you are counting.</b> Then scan.</span></div>}

@@ -1315,7 +1315,7 @@ test('one barcode saved as two shoes: the counter picks; the same one counts, an
   expect((await lastScan(V(48), 'refused')).note).toContain('barcode saved as two shoes');
 });
 
-test('blank roll sticker on a known box: a malformed number is corrected (exact) or asked (prefix), a box-swap pair takes the sticker, a second blank is asked about', async ({ request }) => {
+test('blank roll sticker on a known box: a malformed number is corrected (exact) or asked (prefix), a box-swap pair takes the sticker, a second blank is added at once', async ({ request }) => {
   test.skip(!recountId, 'count not started');
   // ── 5a exact: the stored number is the sticker + the pair's own barcode ──
   const S = { a: RS(2), b: RS(3), c: RS(4), d: RS(5), e: RS(6), f: RS(7), g: RS(8), h: RS(9) };
@@ -1386,18 +1386,20 @@ test('blank roll sticker on a known box: a malformed number is corrected (exact)
   const t3 = await scanV(request, WH, S.g, { upc: UPC(54) });              // none left: a new pair
   expect(t3).toMatchObject({ status: 200, state: 'added' });
 
-  // ── 5d same counter, same barcode, a second blank inside a minute: asked ──
+  // ── 5d same counter, same barcode, a second blank inside a minute: added at once, not asked
+  //       (floor, 2026-12-31: a shelf of one shoe asked on every pair) ──
   await blankStickers(RS(10), RS(11));
   await seed2(56, 'DD', '9', 'in_stock', { upc: UPC(56) });
   const f1 = await scanV(request, WH, RS(10), { upc: UPC(56) });
   expect(f1).toMatchObject({ state: 'added' });
   const f2 = await scanV(request, WH, RS(11), { upc: UPC(56) });
-  expect(f2).toMatchObject({ status: 200, state: 'blank', again: true });
-  expect(await item(RS(11))).toBeUndefined();
-  const yes2 = await call(request, WH, { action: 'add', token: f2.token, reason: 'old_stock', shoe: { sku: SKU('DD'), size: '9' } });
-  expect(yes2.status).toBe(200);
+  expect(f2).toMatchObject({ status: 200, state: 'added' });
+  expect(f2.again).toBeUndefined();
   expect((await item(RS(11))).sku).toBe(SKU('DD'));
-  // another counter is not held back by it
+  // the same sticker a second time is still caught: nothing is added twice
+  const dup = await scanV(request, WH, RS(11), { upc: UPC(56) });
+  expect(dup).toMatchObject({ status: 200, state: 'already' });
+  expect((await call(request, WH, { action: 'skip', token: dup.token })).status).toBe(200);   // its card is put away, like the other "already" checks here
   await blankStickers(RS(12));
   expect((await scanV(request, WH2, RS(12), { upc: UPC(56) })).state).toBe('added');
 });

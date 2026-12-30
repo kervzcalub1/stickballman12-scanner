@@ -23,7 +23,6 @@ test('recount help: the situation on screen decides the text', () => {
   expect(recountHelpKey({ ...base, stage: { kind: 'new', reason: 'old_stock', shoe: {} } })).toBe('blank_unknown');
   expect(recountHelpKey({ ...base, stage: { kind: 'new', reason: 'old_stock', shoe: { sku: 'A' } } })).toBe('blank_size');
   expect(recountHelpKey({ ...base, stage: { kind: 'new', reason: 'old_stock', shoe: { sku: 'A', size: '9' } } })).toBe('blank_confirm');
-  expect(recountHelpKey({ ...base, stage: { kind: 'new', reason: 'old_stock', again: true, shoe: { sku: 'A', size: '9' } } })).toBe('blank_again');
   // a card on screen wins over an older refusal; a refusal wins over the idle state
   expect(recountHelpKey({ ...base, stage: { kind: 'mismatch' }, last: 'sticker_first' })).toBe('mismatch');
   expect(recountHelpKey({ ...base, heldBox: { upc: '1', box: { sku: 'A' } }, last: 'two_boxes' })).toBe('two_boxes');

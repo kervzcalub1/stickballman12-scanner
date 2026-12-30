@@ -35,7 +35,7 @@
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
 import {
   dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
-  recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountJustAdded, recountRestick,
+  recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
 import { pubItem, pendingOut } from '../_lib/recount-view.js';
@@ -437,10 +437,10 @@ export default async function handler(req, res) {
             throw e;
           }
         }
-        // 3) One box, several blank stickers: the second one inside a minute is asked about.
-        if (await recountJustAdded(recount.id, who.username, upc).catch(() => false))
-          return send(res, 200, { ok: true, ...(await pendingOut(p, null)), box: shoe, again: true });
-        // 4) A pair with no sticker: added and counted on this sticker, at once.
+        // 3) A pair with no sticker: added and counted on this sticker, at once. A second blank
+        //    sticker on the same barcode is NOT asked about any more (floor, 2026-12-31: a shelf
+        //    holds many pairs of one shoe, so it asked on every pair and never caught anything;
+        //    the same STICKER scanned twice is already answered by "already counted").
         return addPair({ reason: 'old_stock', shoe, newVin: vin }, p);
       }
 

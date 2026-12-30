@@ -283,7 +283,7 @@ test('Receiving, In-Store Buying, Rescale Stock: each job gets its own texts', (
 
 test('Recount: a counter does not get the text of the Close tab (wording and keys only)', () => {
   const stages = [null, { kind: 'new', reason: 'x' }, { kind: 'new', reason: 'old_stock', shoe: {} }, { kind: 'new', reason: 'old_stock', shoe: { sku: 'A' } },
-    { kind: 'new', reason: 'old_stock', shoe: { sku: 'A', size: '9' } }, { kind: 'new', reason: 'old_stock', shoe: { sku: 'A', size: '9' }, again: true },
+    { kind: 'new', reason: 'old_stock', shoe: { sku: 'A', size: '9' } },
     { kind: 'already' }, { kind: 'already', box: { sku: 'A' } }, ...['check', 'mismatch', 'returned', 'soldother', 'issue', 'swap', 'conflict', 'vinfix', 'gs'].map((kind) => ({ kind }))];
   const held = [null, { typed: true, box: {} }, { typed: true, box: { size: '9' } }, { box: { sku: 'A' } }, { box: {} }];
   const lasts = ['', 'pick_location', 'partial', 'finish_first', 'sticker_first', 'two_boxes', 'not_a_code', 'not_a_pair'];

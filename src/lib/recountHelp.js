@@ -116,10 +116,6 @@ export const RECOUNT_HELP = {
     why: 'This pair had no sticker, so it is not in our system yet. It is only added after you look at it.',
     steps: ['Compare the shoe and the size on the card with the pair in your hand.', 'If they are right, tap “This is the pair. Add it and count it.” The pair is added to our system with this sticker, and it is counted.',
       'If the size is wrong, tap “Change size”. If the shoe is wrong, scan the right box or tap Cancel.'] },
-  blank_again: { tone: 'warn', title: 'You added a pair with this same barcode a moment ago.',
-    why: 'Less than a minute ago you added a pair with this same barcode. The system checks that one box is not added twice by mistake.',
-    steps: ['If this really is a second pair, with its own box, tap “This is the pair. Add it and count it.” The pair is added with this sticker and counted.',
-      'If you scanned the same box again, tap Cancel. Then throw away the sticker you just used.'] },
   sticker_first: { tone: 'stop', title: 'You scanned the sticker before the box.',
     why: 'The order is always: first the box, then the sticker. The system needs the box first, so that it can check the sticker.',
     steps: ['The pair was not counted, and its sticker is not changed.', 'Scan the barcode on the box. Then scan the sticker. The pair is counted if they match.', 'If the barcode will not scan, type the style code and tap the size. Then scan the sticker.',
@@ -185,7 +181,7 @@ export function recountHelpKey(s = {}) {
       if (st.reason !== 'old_stock') return 'new_sticker';
       if (!st.shoe?.sku) return 'blank_unknown';
       if (!st.shoe?.size) return 'blank_size';
-      return st.again ? 'blank_again' : 'blank_confirm';
+      return 'blank_confirm';
     }
     if (st.kind === 'already') return st.box?.sku ? 'already_box' : 'already';
     if (RECOUNT_HELP[st.kind]) return st.kind;   // check, mismatch, returned, soldother, issue, swap, conflict, vinfix, gs
@@ -332,11 +328,6 @@ const TOURS = {
     { sel: `${CARD} .rcn-shoe`, hl: 'The shoe and the size', title: 'You scanned a blank sticker. Is this the pair?', points: ['This pair had no sticker, so it is not in our system yet.', 'Compare the shoe and the size with the pair in your hand.'] },
     { sel: T('rcn-old-confirm'), hl: 'This is the pair', title: 'Add the pair.', points: ['Tap this button. The pair is added to our system with this sticker, and it is counted.'] },
     { sel: `${CARD} .btn.ghost`, hl: 'Cancel', title: 'It is the wrong shoe.', points: ['Tap Cancel. Nothing is added. Throw away the sticker you used.'] },
-  ],
-  blank_again: [
-    { sel: T('rcn-again'), hl: 'The same barcode again', title: 'You added a pair with this barcode a moment ago.', points: ['Less than a minute ago you added a pair with this same barcode.', 'Each pair has its own box. Is this a second pair?'] },
-    { sel: T('rcn-old-confirm'), hl: 'This is the pair', title: 'It is a second pair.', points: ['Tap this button. The second pair is added and counted.'] },
-    { sel: `${CARD} .btn.ghost`, hl: 'Cancel', title: 'It was the same box again.', points: ['Tap Cancel. Then throw away the sticker you just used on it.'] },
   ],
   aside: [
     { sel: T('rcn-aside'), hl: 'The “Set aside” list', title: 'These pairs wait for a decision.', points: ['These pairs were put apart because of an issue.', 'Check the pair. Then tap “I checked this pair. Count it.” or “Do not count this pair.”', 'The count cannot close while a pair is in this list.'] },

@@ -1433,7 +1433,11 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
     if (!String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
     setEdit({ ...f, busy: true, error: '' }); onRefused('');
     try {
-      const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size, recountId: recount.id });
+      // A connection that never answers must not lock the card for good: after 30 seconds the form
+      // is free again and the list is read again, so the admin sees whether the size was saved.
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The save did not answer within 30 seconds. The list below was read again: check the size of this pair before you save again.'), { timedOut: true })), 30_000); });
+      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
       setEdit(null);
       setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
       await onDone(); await loadRows();
@@ -1445,6 +1449,7 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
       // is gone. Any other refusal stays in this form, with the count still open.
       if (e.data?.noCount) onRefused(e.message || 'The count is not open any more.');
       await onDone();
+      if (e.timedOut) await loadRows();
     }
   }
   return (

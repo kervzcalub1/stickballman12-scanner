@@ -81,8 +81,10 @@ All four are in `LIVE_TABLES`. `order_ledger_reads` (per order: next read, failu
   Available"), which also gets `held` (pairs we still have that are not on hand, and why). The
   Inventory filters use `ledgerFilterStyles('committed' | 'oversold')`.
 
-## Not done yet
-- A two-code shoe: looking up one code counts its pairs, but only the orders titled with that code.
+## A two-code shoe (2026-12-30)
+Looking one code up on the page answers for the whole shoe: `shoeStyleKeys` (db.js) adds the other
+code of any SKU we still hold under two codes, so orders titled with either code count against the
+same pairs. Inventory already asked with the whole SKU.
 
 ## Order deletions (2026-12-29, Codex QA must-fix)
 A deleted order cannot be read again, so only Shopify's `orders/delete` push can release its pairs.
@@ -219,3 +221,151 @@ reserved again by a later Shopify reading. There is no un-cancel.
   the pair is "shipped, no scan" straight away; on one the platform cancelled, nothing is reserved
   again. `applyPlatformRead` also applies the unit effects on every read of a shipped or cancelled
   order, not only when the platform's answer changed.
+
+# Our count against Shopify's (2026-12-30, read-only)
+
+A card on the Order Ledger page (admin): every shoe + size where the quantity Shopify offers for
+sale is not our **Available**. Shopify higher = a pair can be sold that we do not have (the
+owner's cancellations); Shopify lower = pairs nobody can buy. **It only shows. Nothing is written
+to Shopify, no pair is changed, and there is no correction button** (owner: out of scope).
+
+| | |
+|---|---|
+| `src/components/LedgerShopifyDiff.jsx` | the card (one mount line in `OrderLedger.jsx`); filter in `?diff=`, search in `?dq=` |
+| `src/lib/ledgerShopifyDiff.js` | PURE: `diffShoes`, `ledgerShopifyDiff`, `diffReason`, `diffTotals`, `filterDiff`, `diffCsv` |
+| `api/order-ledger-diff.js` | `GET ?filter=&q=&all=1`, admin only (`requireAdmin`), 300 rows unless `all=1` (the CSV) |
+| `api/_lib/order-ledger-diff.js` | `readLedgerShopifyDiff` (the reads), `shopifyAge` |
+| `e2e/order-ledger-diff.spec.js` | the rules, the database half on its own SKUs, the API, the page |
+
+## The two sides
+- **Ours** = the ledger's own answer, never re-derived: `orderLedgerStockMany` asked ONCE for every
+  shoe, then `shoeNumbers` (Available never negative; oversold said apart). `db.js` gained only
+  `heldSizes` on that function's answer (the `held` pairs, per size) and `ledgerReadQuery`.
+- **Shopify's** = the stored copy `shopify_listing_variants` (`shopify-listings.md`, "Kept fresh by
+  the server": a full re-read every 30 min + products / inventory webhooks, **production only**). No
+  Shopify call is made by this list. Style = the copy's `style` (`styleFromTitle` of the product
+  title, the same parser the ledger uses for an order line); size = `sizeNumberKey`.
+  **Quantity = the ACTIVE listings' `qty`, a negative one counted as 0.** A DRAFT / ARCHIVED listing
+  sells nothing: its quantity is 0 here and the row says the listing is a draft / archived.
+- **A shoe** (`diffShoes`): the codes of one SKU string together (a two-code SKU is one shoe, and
+  Shopify's quantities under either code are added); a pair's `original_sku` is tied to its `sku`
+  so a GS pair received as men's is counted once, at the size it is sold as. A style only Shopify
+  lists, and a style only an order names, are shoes too.
+- **Not on hand, so no row by themselves:** GOAT-only, pre-sell, waitlisted pairs, empty boxes, and
+  every held status (issue, no box, box swap, pre-sold …). When such a size IS a row, the reason
+  says how many pairs are held and why.
+- **Not compared, counted in one sentence:** Shopify listing sizes with no style code we can read
+  from the title, sizes that are not a number on either side (`Default Title`, `XL`).
+
+## Rows
+`diff = Shopify − Available`, a row when it is not 0. `kind`: `more` · `only_shopify` (Shopify > 0
+and On hand 0) · `less` · `not_on_shopify` (no listing size of any status; `listing` =
+`no_size` or `no_listing`). The filter "Shopify shows more" holds `only_shopify` too, and "Shopify
+shows less" holds `not_on_shopify`. Order: Shopify higher first, largest first, then lower, largest
+first. Every row carries `reason`: what it means and what to do, in complete sentences.
+
+## How old Shopify's figures are
+From `app_settings.shopify_listings_check` (`shopifyAge`): the last full read, running / failed /
+truncated, and whether this server re-reads by itself (`listingsWatchEnabled`). Older than 2 hours
+= a red line. **Read Shopify again** = the existing `POST /api/shopify-listings/variants` ("Check
+now"); the card then polls every 5 s until the read is done.
+
+## Before the ledger starts
+With `order_ledger_start` unset, Committed is 0 while Shopify has already taken its open orders
+off, so "Shopify shows less" rows can be pairs waiting to ship. The card says so in a red sentence
+and still works; "Shopify shows more" rows are real either way.
+
+## Measured on the local copy of production (2026-12-30; items as of 12-17, Shopify copy read 12-17)
+2,035 shoes, 4,264 Shopify listing sizes, 7,150 sizes compared, **5,307 differ**: Shopify more in
+202 sizes / 480 pairs (187 sizes / 462 pairs with no pair on hand), Shopify less in 5,105 sizes /
+17,444 pairs (3,124 sizes / 10,336 pairs not on Shopify at all; 2,831 of those sizes are shoes with
+no listing). The whole read takes 200 to 500 ms. Of 1,807 style codes on hand, 763 have a listing.
+
+## Not done
+- No correction button, no write of any kind (by design).
+- Not checked against LIVE Shopify: a row is as true as the stored copy and as our records.
+- The card does not reload by itself when a pair or an order changes ("Load the list again").
+- Shopify's own `committed` is not read (`inventory.md`: it only grows for GOAT / StockX).
+
+
+# GOAT-only cross-check (2026-12-29)
+Owner: "for goat only, it will not go to the Shopify ... We do read-only orders from goats and check
+it against Shopify ... If it's not, then it is probably a goat only. So we need to check again that
+SKU and find that SKU on our record if it has a goat only record."
+
+Files: rules `src/lib/ledgerGoat.js` (pure), worker `api/_lib/ledger-goat.js`, database
+`api/_lib/ledger-goat-db.js` (its own file; uses `dbQuery`, the one export added to `db.js`), API
+`api/order-ledger-goat.js`, section `src/components/LedgerGoatCheck.jsx` (one mount line in
+`OrderLedger.jsx`), table `goat_order_checks` (in `LIVE_TABLES`), tests `e2e/order-ledger-goat.spec.js`.
+**Read-only:** GET calls to Alias, read queries to Shopify, and the only table written is
+`goat_order_checks`. No pair is changed. **It does not need the ledger's start.**
+
+## What was measured (live, read-only, 2026-12-29)
+- `GET /api/v1/orders` pages: 50 orders a page at most (`page_size=200` still gives 50),
+  `pagination: { pagination_token, has_more, total_count }`, strictly newest first, no repeats over
+  12 pages. About 70 orders a day. `aliasRecentOrders(pageSize, pageToken)` takes the token.
+- Statuses seen: `LABEL_GENERATED`, `IN_TRANSIT`, `COMPLETED`, `CANCELED`, `CANCELED_BY_BUYER`
+  (prefix `ORDER_STATUS_`). `sales_channel`: goat, flight_club, sneakers_dot_com.
+- **Shopify's `g_order_number` is the Alias order `id`**, not `purchase_order_number` (they differ on
+  about 6 % of orders, and then only `id` matches).
+- Shopify creates the order **0.6 to 4.3 s** after the Alias sale (median 2.0 s, 560 orders).
+- **Both of our copies drop an Alias number of six digits or fewer**: `orderIndexRow` reads a 4–6
+  digit number as one of our own "#33938" names, so `shopify_order_index.numbers` and
+  `order_ledger_orders.platform_order_no` never hold it (order 730791 is in Shopify as #41498 and in
+  neither copy). So a miss in our copies is never proof.
+
+## Is it in Shopify (three steps)
+1. `order_ledger_orders` (platform `alias`, `platform_order_no`) — once the ledger has started.
+2. `shopify_order_index` (`numbers`) — works while the ledger is dormant.
+3. **Shopify itself, around the sale** (`shopifyOrderAround`): orders created from 2 min before to
+   15 min after `sold_at`, looking for `g_order_number` = the Alias id. Shopify's search cannot find
+   an attribute, but it can find by creation time. Asked ONCE per order (`shopify_read_at`), only
+   for an order the copies do not have, after the grace, at most 40 a pass, paced by `gqlPaced`.
+An order is never called "not in Shopify" before step 3 answered. Shopify busy / refused → the
+verdict stays `unknown` and the pass stops asking Shopify.
+
+## Verdicts (`goatVerdict`, in this order)
+`in_shopify` → `cancelled` (Alias status has CANCEL) → `presell` / `cross` (the order's `listing_id`
+is one of ours: `presellListingsByExternal`, `crossListingsByExternal`) → `waiting` (sold under
+**30 min** ago, `GRACE_MS`) → `unknown` (Shopify itself not read yet) → by our pairs:
+- `goat_only`: a pair of that shoe and size is marked GOAT-only and we hold it, or it left
+  (sold / shipped / Probably Sold) no earlier than one day before the sale (`items.updated_at`).
+- `no_mark`: we have that shoe and size, no pair is marked. The pairs' stickers and statuses are stored.
+- `no_pair`: none.
+Pairs are matched with the ledger's own `pairKeys` (any code of a two-code SKU; `original_sku` at
+`original_size`; the size NUMBER only). `returned` / `used` pairs and empty shoe boxes never count.
+Settled (not looked at again): everything except `waiting`, `unknown`, and `goat_only` / `no_mark` /
+`no_pair`, which are checked again from our own tables for 30 days (`RECHECK_DAYS`) — so when a person puts
+the mark on, or Shopify gets the order, the row clears by itself, and when the mark is taken off again the row comes back — or until an admin marks it
+looked at (`reviewed_*`, note required).
+
+## Worker
+`LEDGER_GOAT_CHECK=on|off`; default on in production only; **off in `playwright.config.js`** (off
+also refuses "Check now"; unset on a dev machine = no timer, but "Check now" works). Every 15 min:
+a short pass (the newest page(s) of Alias orders, back 2 h). The whole 7-day look-back
+(`LOOKBACK_DAYS`, about 11 pages, 0.5 s apart) is read on the first pass, every 6 h, and on "Check
+now" — that is how a later cancellation is heard. State in `app_settings.ledger_goat_check`
+(`lastAt`, `lastDeepAt`, `read`, `checked`, `lastError`). "Check now" starts the pass on the server
+and returns at once; the section asks again every 4 s while it runs.
+
+## API (admin only)
+`GET /api/order-ledger-goat` → `{ enabled, allowed, state, running, needs, pending, fine (newest 300), counts }`.
+`POST { action: 'check' }` · `POST { action: 'reviewed', id, note }`.
+
+## Not done / to confirm with the owner
+- Two Alias orders for one GOAT-only pair both read "GOAT-only pair": pairs are not counted
+  against orders.
+- An Alias SKU with a year suffix ("DD8558 100 26") does not match our "DD8558-100".
+- "Recently left" rests on `items.updated_at`, not on the scan-out time.
+- The first production run will list about a week of orders; the verdict counts were only seen
+  against a local copy of the database from 12-15 (no newer pairs or pre-sell listings in it).
+
+
+## After Codex QA (2026-12-29, five rounds, PASS)
+- `shoeStyleKeys` follows shared codes until nothing is added (no cap), the same union Inventory's Oversold filter uses.
+- A settled GOAT order is looked at again when Alias's status crosses into or out of cancelled (`upsertGoatOrders`). An order that is in Shopify stays `in_shopify`.
+- One pass at a time across server processes: `claimGoatPass` takes the turn in `app_settings.ledger_goat_lock` with a per-pass token; `beatGoatPass(token)` keeps it alive (every Alias page, every 25 orders), `releaseGoatPass(token)` gives it back. A turn 10 minutes without a beat is taken over.
+- The Alias read that hits `MAX_PAGES` with older orders of the window unread says so and is not counted as a full read.
+- `goat_order_checks.checked_at`: the longest-waiting unsettled orders are taken first and stamped, so none is starved; the pass state carries `left` and the section says how many still wait.
+- The "not checked yet" sentence uses the uncapped totals.
+- (Second review, 2026-12-29) A `goat_only` verdict is NOT settled for 30 days either: if the mark is taken off the pair again, the next pass turns the order back into `no_mark`. The GOAT section shows only the newest question's answer (`asked` ref), as the Shopify section does.

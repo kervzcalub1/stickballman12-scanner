@@ -105,6 +105,8 @@ export default defineConfig({
       // (only while a spec has set the ledger's start). The intake (Shopify) and the platform read
       // (Alias / StockX) stay off: no spec may read a live order.
       ORDER_LEDGER_MATCH: 'on', ORDER_LEDGER_PLATFORM: 'off',
+      // The GOAT-only cross-check reads the live Alias order list: never from a spec (also refuses "Check now").
+      LEDGER_GOAT_CHECK: 'off',
       // KicksCrew: one live seller account — the suite must never be able to create a listing.
       CREWSUPPLY_API_KEY: '', KC_SYNC_WORKER: 'off', KC_SEND: '',
       // eBay Sync writes to the real eBay + Shopify when its switches are live.

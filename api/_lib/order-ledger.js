@@ -56,7 +56,11 @@ export function snapshotOf(node) {
   const attrTracking = (node.customAttributes || []).find((a) => String(a?.key || '').toLowerCase() === 'tracking number')?.value;
   const trackings = [...new Set([...(node.fulfillments || []).flatMap((f) => (f.trackingInfo || []).map((t) => t.number)), attrTracking]
     .map((t) => String(t ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')).filter((t) => t.length >= 8))];
-  const platformOrderNo = orderIndexRow(node)?.number_texts?.[0]
+  // An Alias order's own number is read straight off its attribute: the order index drops any number
+  // of 4 to 6 digits as "our own #33938", and Alias has order numbers that short (730791, seen
+  // 2026-12-29), which would otherwise never be read on Alias.
+  const aliasNo = platform === 'alias' ? String((node.customAttributes || []).find((a) => a?.key === 'g_order_number')?.value ?? '').trim() : '';
+  const platformOrderNo = aliasNo || orderIndexRow(node)?.number_texts?.[0]
     || (platform === 'poizon' ? String(node.name || '').replace(/^#/, '').trim() : null) || null;
   return {
     id: tail(node.id), name: String(node.name || '').trim(), platform, platformOrderNo, trackings,

@@ -229,6 +229,10 @@ export const api = {
   orderLedgerStart: (start) => post('/api/order-ledger', { start }),
   orderLedgerDesk: () => get('/api/order-ledger?view=desk'),
   orderLedgerAct: (body) => post('/api/order-ledger', body),
+  orderLedgerGoat: () => get('/api/order-ledger-goat'),
+  orderLedgerGoatAct: (body) => post('/api/order-ledger-goat', body),
+  // Our count against Shopify's (admin, read-only): filter = all | more | less | not_on_shopify | only_shopify.
+  orderLedgerDiff: ({ filter = 'all', q = '', all = false } = {}) => get(`/api/order-ledger-diff?${new URLSearchParams({ filter, q, ...(all ? { all: '1' } : {}) }).toString()}`),
   // Orders to ship + the Cancelled order button (warehouse + admin).
   ordersToShip: () => get('/api/orders-to-ship'),
   orderToShipCancel: (id, reason) => post('/api/orders-to-ship', { cancel: id, reason }),

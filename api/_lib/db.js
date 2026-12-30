@@ -16385,6 +16385,8 @@ export async function listCancellationsForDay(ymd) {
 // The column list and FROM are shared text, not `sql` fragments (the shim can't nest them),
 // so the reads that use them go through rawQuery with positional parameters.
 const rawQuery = (text, values = []) => new Query(text, values);
+// The same, for a feature that keeps its own database file (api/_lib/ledger-goat-db.js).
+export const dbQuery = (text, values = []) => rawQuery(text, values);
 
 // Whose order the case is about (owner, 2026-12-05: online orders and supplier orders are
 // worked apart): 'online' = a parcel from a store we bought from ourselves, 'supplier' =
@@ -21646,7 +21648,7 @@ const skuKeysSql = (col) => `ARRAY(SELECT regexp_replace(c, '[^A-Z0-9]', '', 'g'
 export async function orderLedgerStockMany(groups = []) {
   const gid = []; const key = [];
   groups.forEach((g, n) => { for (const k of new Set((g?.keys || []).filter(Boolean).map(String))) { gid.push(n); key.push(k); } });
-  const out = groups.map(() => ({ onHand: [], committed: [], holds: [], held: [] }));
+  const out = groups.map(() => ({ onHand: [], committed: [], holds: [], held: [], heldSizes: [] }));
   if (!key.length) return out;
   const all = [...new Set(key)];
   const [pairs, holds] = await Promise.all([
@@ -21698,6 +21700,7 @@ export async function orderLedgerStockMany(groups = []) {
     else {
       const h = g.held.find((x) => x.why === r.why);
       if (h) h.n += r.n; else g.held.push({ why: r.why, n: r.n });
+      g.heldSizes.push({ why: r.why, size: r.size, n: r.n });   // the same pairs, per size (api/_lib/order-ledger-diff.js)
     }
   }
   const wants = groups.map((g) => new Set((g?.keys || []).map(String)));
@@ -21709,6 +21712,9 @@ export async function orderLedgerStockMany(groups = []) {
   }
   return out;
 }
+
+// Plain reads for api/_lib/order-ledger-diff.js (the list of shoes we hold, Shopify's stored copy).
+export const ledgerReadQuery = (text, values = []) => rawQuery(text, values);
 
 /** On hand and committed for ONE shoe's style keys (the Order Ledger page's lookup). */
 export async function orderLedgerStock(keys) {
@@ -21740,6 +21746,33 @@ export async function ledgerFilterStyles(kind) {
   const shoes = [...new Set(shoeOf.values())].map((set) => [...set]);
   const stock = await orderLedgerStockMany(shoes.map((keys) => ({ keys })));
   return shoes.filter((_, n) => ledgerAvailability(stock[n].onHand, stock[n].committed).some((z) => z.available < 0)).flat();
+}
+
+/**
+ * Every style key of the shoe these keys belong to. A shoe we hold under two codes ("AAA / BBB")
+ * is ONE shoe: asked for one code, the answer carries both, so the orders titled with either code
+ * are counted against the same pairs (the Order Ledger lookup; Inventory already asks with the
+ * whole SKU). Only pairs we still have are read, like the numbers themselves.
+ */
+export async function shoeStyleKeys(keys) {
+  const list = [...new Set((keys || []).filter(Boolean).map(String))];
+  if (!list.length) return list;
+  // Followed to the end: "AAA / BBB" and "BBB / CCC" both hold pairs the number for AAA counts (a
+  // pair is counted under ANY of its codes), so CCC's orders belong to the same answer. Stopping
+  // after one step would count those pairs without their orders. Inventory's Oversold filter
+  // (ledgerFilterStyles) joins codes the same way.
+  const all = new Set(list);
+  // No cap on the rounds: each one either adds a code or ends the loop, and the codes are finite.
+  for (;;) {
+    const rows = await rawQuery(
+      `SELECT ks FROM (SELECT ${skuKeysSql('i.sku')} AS ks
+                         FROM (SELECT DISTINCT sku FROM items WHERE status NOT IN ('sold', 'shipped', 'used') AND sku ~ '[/,|]') i) p
+        WHERE cardinality(ks) > 1 AND ks && $1::text[]`, [[...all]]);
+    const before = all.size;
+    for (const { ks } of rows) for (const k of ks) if (k) all.add(k);
+    if (all.size === before) break;
+  }
+  return [...all];
 }
 
 /** Which of these style keys are the ORIGINAL (GS) code of a pair we have on record. */

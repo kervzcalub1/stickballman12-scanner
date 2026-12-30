@@ -399,11 +399,14 @@ export const aliasDeleteListing = (id) => aliasListingCall('DELETE', `/${encodeU
 
 // Recent Alias orders, NEWEST FIRST (checked 2026-10-07: 161 orders, page 1 = latest).
 // Each carries the `listing_id` it sold from — how a Pre-sell sale is recognised.
-export const aliasRecentOrders = (pageSize = 50) => fetchAliasOrders(pageSize);
-async function fetchAliasOrders(pageSize) {
+// It pages (measured 2026-12-29): 50 orders a page at most, and `data.pagination` =
+// { pagination_token, has_more, total_count }; pass that token back for the next (older) page.
+export const aliasRecentOrders = (pageSize = 50, pageToken = null) => fetchAliasOrders(pageSize, pageToken);
+async function fetchAliasOrders(pageSize, pageToken) {
   const key = aliasListingKey();
   if (!key) return { ok: false, status: 503, data: null };
-  const resp = await fetchWithTimeout(`${ALIAS_API_BASE}/api/v1/orders?page_size=${pageSize}`, {
+  const next = pageToken ? `&pagination_token=${encodeURIComponent(pageToken)}` : '';
+  const resp = await fetchWithTimeout(`${ALIAS_API_BASE}/api/v1/orders?page_size=${pageSize}${next}`, {
     method: 'GET', headers: { accept: 'application/json', 'content-type': 'application/json', Authorization: `Bearer ${key}` },
   }, ALIAS_LISTING_TIMEOUT_MS);
   let data = null;

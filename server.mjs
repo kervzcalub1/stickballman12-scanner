@@ -272,6 +272,11 @@ import('./api/_lib/order-ledger.js')
 import('./api/_lib/order-ledger-platform.js')
   .then((m) => m.startOrderLedgerPlatformWorker())
   .catch((e) => console.error('[order-ledger] platform read failed to start:', e.message));
+// GOAT-only cross-check: Alias orders with no Shopify order should belong to a GOAT-only pair
+// (read-only; does not need the ledger's start). LEDGER_GOAT_CHECK=on|off; default = production only.
+import('./api/_lib/ledger-goat.js')
+  .then((m) => m.startLedgerGoatWorker())
+  .catch((e) => console.error('[ledger-goat] failed to start:', e.message));
 
 // Order cancellations — answers a batch of photos a restart cut off (docs/context/cancellations.md).
 // Production only by default: dev and prod share one Telegram bot.

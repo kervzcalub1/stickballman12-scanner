@@ -5072,6 +5072,40 @@ await sql(`
     done_by          TEXT
   )`);
 
+// GOAT-only cross-check (docs/context/order-ledger.md): one row per Alias order read, with whether
+// Shopify has it and, when it does not, whether a GOAT-only pair of ours explains it. Read-only
+// bookkeeping: no pair and no platform is changed from it. Written only when something changed.
+await sql(`
+  CREATE TABLE IF NOT EXISTS goat_order_checks (
+    alias_order_id   TEXT PRIMARY KEY,           -- = the g_order_number Shopify keeps
+    listing_id       TEXT,
+    sku              TEXT,
+    name             TEXT,
+    size             TEXT,
+    style_key        TEXT,
+    size_key         TEXT,
+    alias_status     TEXT,
+    channel          TEXT,                       -- goat | flight_club | sneakers_dot_com
+    price_cents      INT,
+    sold_at          TIMESTAMPTZ,
+    verdict          TEXT NOT NULL DEFAULT 'new', -- src/lib/ledgerGoat.js goatVerdict
+    settled          BOOLEAN NOT NULL DEFAULT false,
+    shopify_order_id TEXT,
+    shopify_name     TEXT,
+    found_by         TEXT,                       -- ledger | index | shopify
+    shopify_read_at  TIMESTAMPTZ,                -- Shopify itself was read around the sale: no such order
+    pairs            JSONB NOT NULL DEFAULT '[]',
+    reviewed_at      TIMESTAMPTZ,
+    reviewed_by      TEXT,
+    review_note      TEXT,
+    first_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    verdict_at       TIMESTAMPTZ
+  )`);
+await sql(`CREATE INDEX IF NOT EXISTS goat_order_checks_open ON goat_order_checks (sold_at DESC) WHERE NOT settled`);
+// When a pass last looked at the order: the longest-waiting ones are taken first, so none is starved.
+await sql(`ALTER TABLE goat_order_checks ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ`);
+await sql(`CREATE INDEX IF NOT EXISTS goat_order_checks_sold ON goat_order_checks (sold_at DESC)`);
+
 
 // ── II Export: entering the inventory in II BY HAND (docs/context/ii-export.md) ─────────
 // II's bulk upload does not fill its meta fields, so after the recount the team types every
@@ -5163,6 +5197,7 @@ const LIVE_TABLES = [
   'existing_shopify_checks', 'existing_check_runs',
   // Order ledger: reservations from Shopify orders (docs/context/order-ledger.md).
   'order_ledger_orders', 'order_units', 'order_ledger_queue', 'order_ledger_notes',
+  'goat_order_checks',
 ];
 for (const t of LIVE_TABLES) {
   await sql(`DROP TRIGGER IF EXISTS sb_live ON ${t}`);   // the first, one-trigger version

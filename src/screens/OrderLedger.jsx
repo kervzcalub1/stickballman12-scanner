@@ -11,6 +11,8 @@ import { useQueryParam } from '../lib/urlstate.js';
 import { estDate, estTime } from '../lib/format.js';
 import { PLATFORM_LABEL, UNIT_STATES, EXCEPTION_WORDS, orderNo } from '../lib/orderLedger.js';
 import { OrdersToShipList } from '../components/OrdersToShipList.jsx';
+import { LedgerShopifyDiff } from '../components/LedgerShopifyDiff.jsx';
+import { LedgerGoatCheck } from '../components/LedgerGoatCheck.jsx';
 
 const at = (t) => (t ? `${estDate(t)} ${estTime(t)} EST` : '');
 const STATE_WORD = { open: 'Reserved', shipped: 'Shipped', released: 'Released', exception: 'Needs a person', unmatched: 'Not matched' };
@@ -240,6 +242,10 @@ export function OrderLedger({ onHome, onSignOut }) {
         <h3>Orders to ship</h3>
         <OrdersToShipList onSignOut={onSignOut} />
       </div>
+
+      <LedgerShopifyDiff onSignOut={onSignOut} />
+
+      <LedgerGoatCheck onSignOut={onSignOut} />
 
       <div className="card">
         <h3>Pairs that could not be matched</h3>

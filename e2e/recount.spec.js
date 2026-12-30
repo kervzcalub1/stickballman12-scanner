@@ -1397,7 +1397,9 @@ test('blank roll sticker on a known box: a malformed number is corrected (exact)
   expect(f2.again).toBeUndefined();
   expect((await item(RS(11))).sku).toBe(SKU('DD'));
   // the same sticker a second time is still caught: nothing is added twice
-  expect((await scanV(request, WH, RS(11), { upc: UPC(56) })).state).toBe('already');
+  const dup = await scanV(request, WH, RS(11), { upc: UPC(56) });
+  expect(dup).toMatchObject({ status: 200, state: 'already' });
+  expect((await call(request, WH, { action: 'skip', token: dup.token })).status).toBe(200);   // its card is put away, like the other "already" checks here
   await blankStickers(RS(12));
   expect((await scanV(request, WH2, RS(12), { upc: UPC(56) })).state).toBe('added');
 });

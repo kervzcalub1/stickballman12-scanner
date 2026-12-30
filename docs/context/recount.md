@@ -364,6 +364,18 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 **`items.recount_site`, `recount_scans.site` and the `recount_pending` table (2026-12-15) need
 `db:setup` on prod before the code deploys.**
 
+## Admin: correct a counter's sizes (owner, 2026-12-31)
+Progress tab, admins, while the count is open: card **Correct a counter's sizes** (`FixSizes` in
+`Recount.jsx`, under Correct a location). Pick the counter → the pairs they counted or made, one
+line per pair, newest first, **as the record reads now** (`GET /api/recount/report?list=
+person_pairs&username=…[&q=…]`, admin only, 300 at most; `q` = sticker, style code or name) →
+**Change the size** → the same `size_fix` action as the counter's own "Wrong size?". Differences
+for an admin: any counter's pair, and a **pre-sold** or **held-for-an-issue** pair is theirs to
+correct (`SIZE_FIX_ADMIN_TOO`); sold / shipped stay an Inventory-page correction. Size only.
+On 12-30 the six pairs under barcode 194500875005 (batch 1729) were corrected to 12 on
+production by hand (two counted ones through `recountSizeFixed`, four not yet counted by SQL,
+barcode and price kept).
+
 ## How a box is read: the catalogue first (owner, 2026-12-31)
 `readBox` (`api/recount/scan.js`) asks **the catalogue first**, most trusted source first, and our
 own pairs only after it: `resolveUpcTrusted` (`api/upc-search.js`) = Nike's own feed → StockX

@@ -1255,6 +1255,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               </>) : <p className="muted sm">Nobody has scanned yet.</p>}
             </section>
             {admin && progress.people.length > 0 && <MoveSite recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} />}
+            {admin && open && progress.people.length > 0 && <FixSizes recount={recount} people={progress.people} onDone={load} onSignOut={onSignOut} />}
             <section className="card" aria-label="Lists">
               <div className="rcn-pair-head">Lists (CSV)</div>
               <div className="rcn-actions">
@@ -1388,6 +1389,90 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
         </>
       )}
       {note && <div className={`rcn-flash rcn-flash--${note.kind}`} role="status">{note.text}</div>}
+    </section>
+  );
+}
+
+// Admin only (owner, 2026-12-31): pick a counter, browse the pairs they counted, and correct
+// the SIZE on our record - the same correction as the counter's own "Wrong size?", for any
+// counter's pair. The list reads the record as it is NOW, newest first, 300 at most: search to
+// narrow it. The pair stays counted, at the same location, under the same sticker.
+function FixSizes({ recount, people, onDone, onSignOut }) {
+  const [username, setUsername] = useState('');
+  const [q, setQ] = useState('');
+  const [rows, setRows] = useState(null);       // null = nobody picked | [{ vin, sku, size, name, status, site, created_at, checked_by, listed }]
+  const [edit, setEdit] = useState(null);       // { vin, size, busy, error }
+  const [note, setNote] = useState(null);       // { kind, text }
+  const who = people.find((p) => p.username === username);
+  const seq = useRef(0);
+  async function loadRows() {
+    if (!username) { setRows(null); return; }
+    const mine = ++seq.current;
+    try {
+      const r = await api.recountReport('person_pairs', recount.id, { username, ...(q.trim() ? { q: q.trim() } : {}) });
+      if (mine === seq.current) setRows(r.rows || []);
+    } catch (e) { if (e.unauthorized) onSignOut(); else setNote({ kind: 'err', text: e.message }); }
+  }
+  useEffect(() => { const t = setTimeout(loadRows, q ? 300 : 0); return () => clearTimeout(t); }, [username, q, recount.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function save() {
+    const f = edit;
+    if (!f || f.busy) return;
+    if (!String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
+    setEdit({ ...f, busy: true, error: '' });
+    try {
+      const r = await api.recountScan('size_fix', { vin: f.vin, size: f.size });
+      setEdit(null);
+      setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
+      await onDone(); await loadRows();
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
+    }
+  }
+  return (
+    <section className="card" aria-label="Correct a counter's sizes" data-testid="rcn-fix-sizes">
+      <div className="rcn-pair-head">Correct a counter’s sizes</div>
+      <p className="muted sm">A counter recorded a pair under the wrong size? Pick the counter, find the pair, and type the size that is printed on its box label. The pair stays counted, at the same location and under the same sticker.</p>
+      <div className="rcn-move">
+        <label className="rcn-field">Who counted
+          <select value={username} onChange={(e) => { setUsername(e.target.value); setEdit(null); setNote(null); }} aria-label="Counter"><option value="">Pick a person…</option>{people.filter((p) => p.username).map((p) => <option key={p.username} value={p.username}>{p.who}</option>)}</select>
+        </label>
+        <label className="rcn-field">Find a pair
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Sticker, style code or name" aria-label="Find a pair" disabled={!username} />
+        </label>
+      </div>
+      {note && <div className={`rcn-flash rcn-flash--${note.kind}`} role="status">{note.text}</div>}
+      {rows && (
+        <div className="rcn-move-list" data-testid="rcn-fix-list">
+          {rows.length === 0 ? <p className="muted sm" style={{ padding: '10px 12px' }}>{q.trim() ? `No pair counted by ${who?.who || username} matches “${q.trim()}”.` : `${who?.who || 'That person'} has not counted a pair yet.`}</p> : (
+            <>
+              <div className="rcn-move-row rcn-move-row--head" style={{ cursor: 'default' }}>
+                <span><b>{rows.length}</b> pair{rows.length === 1 ? '' : 's'} counted by {who?.who || username}, newest first{rows.length === 300 ? '. Only the newest 300 are shown: use Find a pair to see an older one.' : '.'}</span>
+              </div>
+              {rows.map((r) => (
+                <div className="rcn-fix-row" key={r.vin} data-testid="rcn-fix-row">
+                  <span className="rcn-vin">{r.vin}</span>
+                  <span className="rcn-move-shoe">{r.name || r.sku || '—'}{r.sku && r.name ? ` · ${r.sku}` : ''} · <b>size {r.size || '—'}</b>{r.checked_by === 'eye' ? ' · checked by eye' : ''}{r.result === 'new_sticker' ? ' · added at this count' : ''}{r.listed ? ' · listed' : ''}</span>
+                  <span className="muted sm">{r.site ? `${siteName(r.site)} · ` : ''}{estTime(r.created_at)} EST</span>
+                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
+                  {edit?.vin === r.vin && (
+                    <form className="rcn-sizefix rcn-fix-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
+                      <span className="muted sm">Type the size that is printed on the box label of {r.vin}. Our record says {r.size || 'no size'} now.</span>
+                      <input autoFocus value={edit.size} maxLength={8} inputMode="decimal" placeholder="For example: 12" aria-label="The size on the box label"
+                        onChange={(e) => setEdit({ ...edit, size: e.target.value, error: '' })} data-testid="rcn-fix-input" />
+                      {edit.error && <span className="rcn-site-err" role="alert">{edit.error}</span>}
+                      <div className="rcn-actions">
+                        <button type="submit" className="btn primary sm" disabled={edit.busy} data-testid="rcn-fix-save">{edit.busy ? 'Saving…' : 'Save the size'}</button>
+                        <button type="button" className="btn ghost sm" disabled={edit.busy} onClick={() => setEdit(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }

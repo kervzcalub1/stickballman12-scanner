@@ -20166,7 +20166,10 @@ export async function recountBoxFromStock(upc) {
  * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same }
  */
 const SIZE_FIX_NOT_HERE = ['pre_sold', 'issue', 'sold', 'shipped', 'missing', 'used'];
-export async function recountSizeFixed({ recountId, itemId, to, by }) {
+// An ADMIN (Progress → Correct a counter's sizes) is the someone who can see the order or the
+// case: pre-sold and held pairs are theirs to correct. Sold / shipped stay on the Inventory page.
+const SIZE_FIX_ADMIN_TOO = ['pre_sold', 'issue'];
+export async function recountSizeFixed({ recountId, itemId, to, by, admin = false }) {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
@@ -20179,7 +20182,7 @@ export async function recountSizeFixed({ recountId, itemId, to, by }) {
              (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv) AS listed
         FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
     if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
-    if (SIZE_FIX_NOT_HERE.includes(it.status)) { await client.query('ROLLBACK'); return { refused: it.status }; }
+    if (SIZE_FIX_NOT_HERE.includes(it.status) && !(admin && SIZE_FIX_ADMIN_TOO.includes(it.status))) { await client.query('ROLLBACK'); return { refused: it.status }; }
     if (String(it.size || '').trim() === to) { await client.query('ROLLBACK'); return { same: true }; }
     await client.query(`
       UPDATE items SET size = $2,
@@ -20748,7 +20751,7 @@ export async function recountClosePreview(rc) {
  *   not_found   what a CLOSED count took out
  * `withCost` = admins only.
  */
-export async function recountReport(rc, list, { withCost = false, username = null, site = null } = {}) {
+export async function recountReport(rc, list, { withCost = false, username = null, site = null, q = null } = {}) {
   // The pairs ONE person counted or made at ONE location, newest first - what "Correct a
   // location" lists with a tick box each. No cost. Capped: it is a picking list, not an export.
   if (list === 'person_site') {
@@ -20757,6 +20760,22 @@ export async function recountReport(rc, list, { withCost = false, username = nul
         FROM recount_scans s
        WHERE s.recount_id = $1 AND s.username = $2 AND s.site = $3 AND s.result IN ('counted', 'new_sticker')
        ORDER BY s.id DESC LIMIT 2000`, [rc.id, username || '', site || '']);
+  }
+  // Every pair ONE person counted or made, at any location, newest first, as the record reads
+  // NOW (the admin's "Correct a counter's sizes"). `q` narrows it by sticker, style code or name.
+  // One line per pair (its newest counted line). Capped: it is a working list, not an export.
+  if (list === 'person_pairs') {
+    const like = q ? `%${String(q).replace(/[%_\\]/g, (c) => `\\${c}`)}%` : null;
+    return await rawQuery(`
+      SELECT * FROM (
+        SELECT DISTINCT ON (s.item_id) s.id AS scan_id, i.vin, i.sku, i.size, i.name, i.status, s.size AS counted_size,
+               s.result, s.checked_by, s.site, s.created_at, s.note,
+               (i.synced_alias OR i.synced_stockx OR i.synced_shopify OR i.added_to_intel_inv) AS listed
+          FROM recount_scans s JOIN items i ON i.id = s.item_id AND i.recount_id = s.recount_id
+         WHERE s.recount_id = $1 AND s.username = $2 AND s.result IN ('counted', 'new_sticker')
+           AND ($3::text IS NULL OR i.vin ILIKE $3 OR i.sku ILIKE $3 OR i.name ILIKE $3)
+         ORDER BY s.item_id, s.id DESC) t
+       ORDER BY t.scan_id DESC LIMIT 300`, [rc.id, username || '', like]);
   }
   const cost = withCost ? 'i.cost' : 'NULL::numeric AS cost';
   if (list === 'remaining') {

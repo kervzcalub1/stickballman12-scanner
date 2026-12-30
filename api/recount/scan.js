@@ -32,7 +32,7 @@
 //            not_in_system ← gone        newVin = a fresh one
 //
 // A pair is counted the moment it is answered: there is nothing to save, and no shelf to scan.
-import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku } from '../_lib/util.js';
+import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku, isPrivileged } from '../_lib/util.js';
 import {
   dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
   recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountRestick,
@@ -645,11 +645,12 @@ export default async function handler(req, res) {
       if (size === (normalizeSize(it.size) || String(it.size || '').trim()))
         return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
       const by = who.userName || who.username || '';
-      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by });
+      const admin = isPrivileged(user.role);
+      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by, admin });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
       if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
-      if (r.refused) return send(res, 409, { ok: false, error: SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
+      if (r.refused) return send(res, 409, { ok: false, error: admin ? `Our record says this pair is ${r.refused}, so its size cannot be changed in the count. Correct it on the Inventory page.` : SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
       return send(res, 200, { ok: true, state: 'size_fixed', vin, sku: it.sku, name: it.name, from: r.from, to: r.to, listed: r.listed });
     }
 

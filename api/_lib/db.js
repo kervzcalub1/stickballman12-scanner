@@ -20170,7 +20170,7 @@ const SIZE_FIX_NOT_HERE = ['pre_sold', 'issue', 'sold', 'shipped', 'missing', 'u
 // An ADMIN (Progress → Correct a counter's sizes) is the someone who can see the order or the
 // case: pre-sold and held pairs are theirs to correct. Sold / shipped stay on the Inventory page.
 const SIZE_FIX_ADMIN_TOO = ['pre_sold', 'issue'];
-export async function recountSizeFixed({ recountId, itemId, to, by, admin = false, expect = null }) {
+export async function recountSizeFixed({ recountId, itemId, to, by, admin = false, expect = null, expectRev = null }) {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
@@ -20179,14 +20179,16 @@ export async function recountSizeFixed({ recountId, itemId, to, by, admin = fals
     // The other way round, a size correction and an admin's location move could wait on each other.
     await client.query(`SELECT id FROM recount_scans WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker') ORDER BY id FOR UPDATE`, [recountId, itemId]);
     const it = (await client.query(`
-      SELECT id, vin, size, status, recount_id,
+      SELECT id, vin, size, status, recount_id, coalesce(last_edit_at::text, '') AS rev,
              (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv) AS listed
         FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
     if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
     if (SIZE_FIX_NOT_HERE.includes(it.status) && !(admin && SIZE_FIX_ADMIN_TOO.includes(it.status))) { await client.query('ROLLBACK'); return { refused: it.status }; }
     // `expect` = the size the admin's list showed. Checked under the pair's lock: a save that was
     // typed against an older reading (a slow request, a second admin) never overwrites a newer one.
-    if (expect != null && String(it.size || '').trim() !== String(expect).trim()) { await client.query('ROLLBACK'); return { changed: String(it.size || '').trim() }; }
+    // `expectRev` = the record's last-edit stamp in that list (this function sets it on every
+    // correction): a size that went 12 → 13 → 12 meanwhile is still a record that changed.
+    if ((expect != null && String(it.size || '').trim() !== String(expect).trim()) || (expectRev != null && it.rev !== String(expectRev))) { await client.query('ROLLBACK'); return { changed: String(it.size || '').trim() }; }
     if (String(it.size || '').trim() === to) { await client.query('ROLLBACK'); return { same: true }; }
     await client.query(`
       UPDATE items SET size = $2,
@@ -20773,7 +20775,7 @@ export async function recountReport(rc, list, { withCost = false, username = nul
     return await rawQuery(`
       SELECT * FROM (
         SELECT DISTINCT ON (s.item_id) s.id AS scan_id, i.vin, i.sku, i.size, i.name, i.status, s.size AS counted_size,
-               s.result, s.checked_by, s.site, s.created_at, s.note,
+               s.result, s.checked_by, s.site, s.created_at, s.note, coalesce(i.last_edit_at::text, '') AS rev,
                (i.synced_alias OR i.synced_stockx OR i.synced_shopify OR i.added_to_intel_inv) AS listed
           FROM recount_scans s JOIN items i ON i.id = s.item_id AND i.recount_id = s.recount_id
          WHERE s.recount_id = $1 AND s.username = $2 AND s.result IN ('counted', 'new_sticker')

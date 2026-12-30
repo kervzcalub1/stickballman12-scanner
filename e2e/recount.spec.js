@@ -1980,6 +1980,10 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
   const old = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', from: '12' });
   expect(old.status).toBe(409); expect(old.changed).toBe(true); expect(old.error).toMatch(/size 11\.5 now/);
   expect((await item(A)).size).toBe('11.5');
+  // The same size as the list showed, but the record was edited since (12 → 13 → 12 would look like this).
+  const aba = await call(request, ADMIN, { action: 'size_fix', vin: A, size: '9', from: '11.5', rev: '2020-01-01 00:00:00+00' });
+  expect(aba.status).toBe(409); expect(aba.changed).toBe(true);
+  expect((await item(A)).size).toBe('11.5');
 
   // The screen: Progress tab, pick the counter, find the pair, change the size.
   await loginAs(page, 'admin');

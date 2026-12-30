@@ -1438,7 +1438,7 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
       // is free again and the list is read again, so the admin sees whether the size was saved.
       let timer;
       const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), 30_000); });
-      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, from: f.from, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
+      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, from: f.from, rev: f.rev, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
       setEdit(null);
       setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
       await onDone(); await loadRows();
@@ -1488,7 +1488,7 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
                   <span className="rcn-vin">{r.vin}</span>
                   <span className="rcn-move-shoe">{r.name || r.sku || '—'}{r.sku && r.name ? ` · ${r.sku}` : ''} · <b>size {r.size || '—'}</b>{r.checked_by === 'eye' ? ' · checked by eye' : ''}{r.result === 'new_sticker' ? ' · added at this count' : ''}{r.listed ? ' · listed' : ''}</span>
                   <span className="muted sm">{r.site ? `${siteName(r.site)} · ` : ''}{estTime(r.created_at)} EST</span>
-                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, from: r.size || '', size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
+                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, from: r.size || '', rev: r.rev || '', size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
                   {edit?.vin === r.vin && (
                     <form className="rcn-sizefix rcn-fix-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
                       <span className="muted sm">Type the size that is printed on the box label of {r.vin}. Our record says {r.size || 'no size'} now.</span>

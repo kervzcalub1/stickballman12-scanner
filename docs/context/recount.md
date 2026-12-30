@@ -376,9 +376,9 @@ On 12-30 the six pairs under barcode 194500875005 (batch 1729) were corrected to
 production by hand (two counted ones through `recountSizeFixed`, four not yet counted by SQL,
 barcode and price kept).
 
-**Guards added in Codex QA (seven rounds, 12-31):** the card's save sends `recountId` (another
-count open now → 409 `noCount`) and `from`, the size its list showed (`recountSizeFixed`'s
-`expect`, compared under the pair's lock → 409 `changed`, nothing saved, list read again) - the
+**Guards added in Codex QA (12-31):** the card's save sends `recountId` (another
+count open now → 409 `noCount`), `from`, the size its list showed, and `rev`, the record's
+`last_edit_at` in that list (`recountSizeFixed`'s `expect` / `expectRev`, compared under the pair's lock → 409 `changed`, nothing saved, list read again) - the
 counter's own "Wrong size?" sends neither. The list is hidden while a new counter / search is
 read; the Counter and search inputs lock during a save; a save with no answer in 30 s frees the
 card and re-reads the list; a `noCount` refusal is kept on the page (`fixRefused`) because the

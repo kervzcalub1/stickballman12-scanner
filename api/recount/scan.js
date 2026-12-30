@@ -652,8 +652,9 @@ export default async function handler(req, res) {
       const admin = isPrivileged(user.role);
       // `from` (the admin's card): the size its list showed. A record that changed since is not overwritten.
       const expect = body.from === undefined || body.from === null ? null : String(body.from);
-      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by, admin, expect });
-      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed ? `size ${r.changed}` : 'no size'} now: it was changed after this list was read. Nothing was saved. Check the pair in the list, which was read again.` });
+      const expectRev = body.rev === undefined || body.rev === null ? null : String(body.rev);
+      const r = await recountSizeFixed({ recountId: recount.id, itemId: it.id, to: size, by, admin, expect, expectRev });
+      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed ? `size ${r.changed}` : 'no size'} now, and it was changed after this list was read. Nothing was saved. Check the pair in the list, which was read again.` });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
       if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });

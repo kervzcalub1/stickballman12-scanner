@@ -95,3 +95,17 @@ no order fields on a scan).
   (`screen: 'scan-out'`); a `choose` answer is a question, not a failure.
 - Orders to ship and the Cancelled order button are NOT on this page: `/orders-to-ship`.
 Tests: `e2e/order-ledger-scan.spec.js`; `e2e/scan-out.spec.js` unchanged.
+
+## Page-guide QA (2026-12-30 EST) — the guide once the ledger is started
+The "?" has one object per reader and per ledger state (`page-guide.md`, "Scan Out and Inventory
+with the order ledger"); not started = the texts from before the ledger. Fixed with it:
+- **A question that was open is no longer thrown away.** "Choose the order" / "Scan the shipping
+  label first" for pair A used to vanish when ANY other pair was saved (nothing on screen, A never
+  scanned out). Now only A's own save closes it; when another pair needs the card, A is added to
+  "scans not saved" with "was not scanned out: no order was chosen for it … Scan it again".
+  (That line is on the screen only: `scan_failures` has no reason for it.)
+- **Not known yet = not started.** Before today's list answers, or when it could not be read, a
+  code that is not a sticker is refused on the screen exactly as before the ledger (no request).
+  A label is read only once the page KNOWS the ledger is started (`ledgerOn === true`).
+- The totals line said "Each pair you scan is tied to its order." (false for a scan with no order):
+  now "A pair you scan is tied to the order that waits for it; the order is named on its line below."

@@ -13,6 +13,8 @@ import { PLATFORM_LABEL, UNIT_STATES, EXCEPTION_WORDS, orderNo } from '../lib/or
 import { OrdersToShipList } from '../components/OrdersToShipList.jsx';
 import { LedgerShopifyDiff } from '../components/LedgerShopifyDiff.jsx';
 import { LedgerGoatCheck } from '../components/LedgerGoatCheck.jsx';
+import { PageGuide } from '../components/PageGuide.jsx';
+import { ORDER_LEDGER_HELP, orderLedgerHelpKey, orderLedgerTour } from '../lib/help/orderLedgerPage.js';
 
 const at = (t) => (t ? `${estDate(t)} ${estTime(t)} EST` : '');
 const STATE_WORD = { open: 'Reserved', shipped: 'Shipped', released: 'Released', exception: 'Needs a person', unmatched: 'Not matched' };
@@ -40,7 +42,8 @@ function ExceptionRow({ x, onAct, busy }) {
           <button type="button" className="btn ghost" disabled={busy || !note.trim()} onClick={() => onAct({ action: 'exception_close', unit: x.id, note })}>Close with this note</button>
         </div>
         <span className="muted xs">{owed ? 'Naming the pair marks it Shipped and takes it off On hand and off Committed. Closing takes the line off Committed and changes no pair.'
-          : 'This line clears by itself when the pair is back in stock. Closing it changes no pair.'}</span>
+          : x.exception_reason === 'cancelled_after_scan' ? 'This line clears by itself when the pair is back in stock. Closing it changes no pair.'
+            : 'This line is not counted in Committed. Check the order on the platform, then close the line with a note. Closing it changes no pair.'}</span>
       </div>
     </div>
   );
@@ -57,7 +60,11 @@ export function OrderLedger({ onHome, onSignOut }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [desk, setDesk] = useState(null);       // { exceptions, noOrder, notes, platform }
-  const [deskErr, setDeskErr] = useState('');
+  const [deskErr, setDeskErr] = useState('');   // the lists of the desk could not be read
+  const [actErr, setActErr] = useState('');     // a button on a line that did not go through (a later good read must not wipe it)
+  const [diffGuide, setDiffGuide] = useState({});   // what "Our count against Shopify's" shows
+  const [goatGuide, setGoatGuide] = useState({});   // what the GOAT-only cross-check shows
+  const [ots, setOts] = useState({});           // what the Orders to ship card shows, for the "?" guide
   const [openSize, setOpenSize] = useState(null);
   const asked = useRef(0);
 
@@ -78,35 +85,46 @@ export function OrderLedger({ onHome, onSignOut }) {
     } catch (x) { if (mine === asked.current) { setStock(null); fail(x, setStockErr); } }
   }
   async function loadDesk() {
-    try { const r = await api.orderLedgerDesk(); setDesk((cur) => (JSON.stringify(cur) === JSON.stringify(r) ? cur : r)); }
-    catch (x) { fail(x, setDeskErr); }
+    try { const r = await api.orderLedgerDesk(); setDesk((cur) => (JSON.stringify(cur) === JSON.stringify(r) ? cur : r)); setDeskErr(''); }
+    catch (x) { fail(x, (m) => setDeskErr(m || 'These lists could not be read.')); }
   }
   async function actOn(body) {
-    setBusy(true); setDeskErr('');
-    try { await api.orderLedgerAct(body); await Promise.all([loadDesk(), load(), lookUp(sku)]); } catch (x) { fail(x, setDeskErr); } finally { setBusy(false); }
+    setBusy(true); setActErr('');
+    try { await api.orderLedgerAct(body); await Promise.all([loadDesk(), load(), lookUp(sku)]); } catch (x) {
+      fail(x, (m) => setActErr(m || 'That could not be saved.'));
+      // The line may be settled already (someone else, or the platform): show the lines as they are now.
+      if (!x.unauthorized) await loadDesk();
+    } finally { setBusy(false); }
   }
   useEffect(() => { load(); lookUp(sku); loadDesk(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLive(['order_ledger_orders', 'order_units', 'order_ledger_queue', 'order_ledger_notes', 'scan_outs', 'items'], () => Promise.all([load(), lookUp(sku), loadDesk()]), { mount: false, minGap: 5000 });
 
   async function startNow() {
     setBusy(true);
-    try { await api.orderLedgerStart(new Date().toISOString()); setConfirm(false); await load(); } catch (x) { fail(x, setErr); } finally { setBusy(false); }
+    try { await api.orderLedgerStart(new Date().toISOString()); setConfirm(false); await load(); }
+    catch (x) {
+      // 409 = someone set the start meanwhile: show the page as it is now, not a button that can only fail.
+      if (x.status === 409) { setConfirm(false); await load(); } else fail(x, setErr);
+    } finally { setBusy(false); }
   }
 
   const start = data?.start;
+  const looked = !!stock && stock.sku === sku;   // the size table (or its empty line) is on the screen
   const total = (state) => (data?.units || []).filter((u) => u.state === state).reduce((n, u) => n + u.n, 0);
 
   return (
     <div className="app">
       <TopBar title="Order Ledger" onHome={onHome} onSignOut={onSignOut} />
       <div className="card">
-        <p className="muted sm">Each pair on an order is reserved here by its style code and size. The pair is tied to its order when it is scanned out on Scan Out. Nothing is changed on Shopify or on any platform.</p>
-        {err && <div className="error mt" role="alert">{err}</div>}
-        {!data ? (!err && <p className="muted">Loading the ledger…</p>) : (
+        <p className="muted sm" data-guide="ol-intro">Each pair on an order is reserved here by its style code and size. The pair is tied to its order when it is scanned out on Scan Out. Nothing is changed on Shopify or on any platform.</p>
+        {err && <div className="error mt" role="alert" data-testid="ol-load-error">{err}{data ? ' What is shown below may be out of date.' : ''} <button type="button" className="btn ghost sm" onClick={load}>↻ Try again</button></div>}
+        {!data ? (!err && <p className="muted" data-testid="ol-loading">Loading the ledger…</p>) : (
           <div data-testid="ol-status">
-            {!data.enabled && <div className="error mt">This server does not record orders. Orders are recorded on the production server only.</div>}
-            {!start ? (
-              <>
+            {!data.enabled && <div className="error mt" data-testid="ol-off">This server does not record orders: recording is switched off here.</div>}
+            {!start && !data.enabled ? (
+              <p className="mt" data-testid="ol-start-off">Recording has not started. Recording is switched off on this server, so it cannot be started here.</p>
+            ) : !start ? (
+              <div data-testid="ol-start">
                 <p className="mt">Recording has not started. No order is recorded until you set the start.</p>
                 {!confirm ? <button type="button" className="btn primary" onClick={() => setConfirm(true)}>Start recording from now…</button> : (
                   <p>
@@ -115,26 +133,26 @@ export function OrderLedger({ onHome, onSignOut }) {
                     <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
                   </p>
                 )}
-              </>
+              </div>
             ) : (
               <>
-                <p className="mt"><b>Orders are recorded since {at(start)}. A pair is Committed from its order until it is scanned out or its order is cancelled.</b></p>
-                <p>
+                <p className="mt" data-guide="ol-recording"><b>Orders are recorded since {at(start)}. A pair is Committed from its order until it is scanned out or its order is cancelled.</b></p>
+                <p data-guide="ol-queue">
                   {data.queue.depth ? `${data.queue.depth} order${data.queue.depth === 1 ? ' is' : 's are'} waiting to be read. The oldest has waited since ${at(data.queue.oldest)}.` : 'No order is waiting to be read.'}
                   {data.queue.failing > 0 && ` ${data.queue.failing} of them failed at least once and will be tried again.`}
                 </p>
-                {data.queue.lastError && <p className="muted sm">The last reading problem was: {data.queue.lastError}</p>}
+                {data.queue.lastError && <p className="muted sm" data-guide="ol-reading-problem">The last reading problem was: {data.queue.lastError}</p>}
                 <p>
                   {!data.sync?.lastAt ? 'The catch-up has not run yet.'
                     : `The last catch-up ran at ${at(data.sync.lastAt)}. ${data.sync.complete ? 'It read every changed order.' : 'It has not finished, and the next run carries on.'}`}
                 </p>
-                {data.sync?.lastError && <div className="error mt">The last catch-up stopped: {data.sync.lastError}</div>}
+                {data.sync?.lastError && <div className="error mt" data-testid="ol-catchup-error">The last catch-up stopped: {data.sync.lastError}</div>}
                 <p>{total('open') + (data.owed || 0)} pairs are committed: {total('open')} are waiting to be scanned out{data.owed ? `, and ${data.owed} left without a scan and wait for a person` : ''}. {total('shipped')} were shipped, {total('released')} were released, {total('unmatched')} are not matched and {total('exception')} need a person.</p>
                 {data.reads && data.reads.open > 0 && (
                   <p className="muted sm">{data.reads.open} GOAT / Alias and StockX order{data.reads.open === 1 ? ' is' : 's are'} still to ship on the platform. {data.reads.never > 0 ? `${data.reads.never} of them ${data.reads.never === 1 ? 'has' : 'have'} not been read from the platform yet.` : 'Every one has been read from its platform.'}{desk?.platform ? ` ${desk.platform.enabled ? `StockX was asked ${desk.platform.stockxReads} times today (the limit for this is ${desk.platform.stockxCap}).` : 'This server does not ask the platforms.'}` : ''}</p>
                 )}
                 {data.orders.length > 0 && (
-                  <div className="bc-scroll">
+                  <div className="bc-scroll" data-guide="ol-platforms">
                     <table className="table iix-table">
                       <thead><tr><th>Platform</th><th>Orders</th>{UNIT_STATES.map((s) => <th key={s}>{STATE_WORD[s]}</th>)}</tr></thead>
                       <tbody>
@@ -155,15 +173,16 @@ export function OrderLedger({ onHome, onSignOut }) {
         )}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="ol-lookup">
         <form className="iix-filters" onSubmit={(e) => { e.preventDefault(); const c = typed.trim(); setSku(c); lookUp(c); }}>
           <input className="input iix-search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type a SKU (style code)" aria-label="SKU" />
           <button className="btn primary">Look up</button>
         </form>
         <p className="muted sm mt">On hand counts our pairs that are In Stock. Pre-sell, waitlisted and GOAT-only pairs are left out. Committed counts the pairs on orders that were not scanned out yet. Available is On hand less Committed. Press a size to see the orders that hold its pairs.</p>
-        {stockErr && <div className="error mt" role="alert">{stockErr}</div>}
+        {stockErr && <div className="error mt" role="alert" data-testid="ol-lookup-error">{stockErr} <button type="button" className="btn ghost sm" onClick={() => lookUp(sku)}>↻ Try again</button></div>}
+        {sku && !stockErr && !(stock && stock.sku === sku) && <p className="muted" data-testid="ol-looking">Looking up {sku}…</p>}
         {stock && stock.sku === sku && (stock.sizes.length === 0
-          ? <p className="muted">We hold no pair and no open order for {stock.sku}.</p>
+          ? <p className="muted" data-testid="ol-lookup-empty">We hold no pair and no open order for {stock.sku}.</p>
           : (
             <div className="bc-scroll">
               <table className="table iix-table" data-testid="ol-sizes">
@@ -196,16 +215,17 @@ export function OrderLedger({ onHome, onSignOut }) {
           ))}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="ol-need">
         <h3>Orders that need a person</h3>
-        {deskErr && <div className="error" role="alert">{deskErr}</div>}
+        {actErr && <div className="error" role="alert" data-testid="ol-act-error">{actErr} <button type="button" className="btn ghost sm" onClick={() => setActErr('')}>OK</button></div>}
+        {deskErr && <div className="error" role="alert" data-testid="ol-desk-error">{deskErr}{desk ? ' What is shown below may be out of date.' : ''} <button type="button" className="btn ghost sm" onClick={loadDesk}>↻ Try again</button></div>}
         {!desk ? (!deskErr && <p className="muted">Loading…</p>) : (
           <>
             {desk.exceptions.length === 0 ? <p className="muted">There are none.</p>
               : desk.exceptions.map((x) => <ExceptionRow key={x.id} x={x} busy={busy} onAct={actOn} />)}
             {desk.notes.length > 0 && (
               <>
-                <h4 className="mt">Notes from Scan Out</h4>
+                <h4 className="mt" data-guide="ol-notes">Notes from Scan Out</h4>
                 {desk.notes.map((n) => (
                   <div className="ots-row" key={n.id}>
                     <div><b>{n.platform ? orderLine(n) : 'No order'}</b><div className="muted xs">{at(n.created_at)}</div></div>
@@ -219,9 +239,10 @@ export function OrderLedger({ onHome, onSignOut }) {
         )}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="ol-no-order-card">
         <h3>Left with no order</h3>
-        {!desk ? null : desk.noOrder.length === 0 ? <p className="muted">Every pair scanned out in the last 30 days was tied to an order.</p> : (
+        {!desk ? <p className="muted">{deskErr ? 'This list was not loaded. Press “↻ Try again” in the card above.' : 'Loading…'}</p>
+          : desk.noOrder.length === 0 ? <p className="muted">No pair is listed here. A pair is listed when it was scanned out in the last 30 days and no order was waiting for that shoe and size.</p> : (
           <>
             <p className="muted sm">These pairs were scanned out, and no order was waiting for that shoe and size. The scan was saved and the pair is Shipped. The newest 500 of the last 30 days are shown.</p>
             <div className="bc-scroll">
@@ -238,22 +259,23 @@ export function OrderLedger({ onHome, onSignOut }) {
         )}
       </div>
 
-      <div className="card">
+      <div className="card" data-guide="ol-ots">
         <h3>Orders to ship</h3>
-        <OrdersToShipList onSignOut={onSignOut} />
+        <OrdersToShipList onSignOut={onSignOut} onGuide={setOts} />
       </div>
 
-      <LedgerShopifyDiff onSignOut={onSignOut} />
+      <LedgerShopifyDiff onSignOut={onSignOut} onGuide={setDiffGuide} />
 
-      <LedgerGoatCheck onSignOut={onSignOut} />
+      <LedgerGoatCheck onSignOut={onSignOut} onGuide={setGoatGuide} />
 
-      <div className="card">
+      <div className="card" data-guide="ol-unmatched">
         <h3>Pairs that could not be matched</h3>
-        {!data?.unmatched?.length ? <p className="muted">There are none.</p> : (
+        {!data ? <p className="muted">{err ? 'This list was not loaded. Press “↻ Try again” at the top of the page.' : 'Loading…'}</p>
+          : !data.unmatched?.length ? <p className="muted">There are none.</p> : (
           <>
             <p className="muted sm">These pairs are on orders but are not counted in Committed. The newest 200 are shown.</p>
             <div className="bc-scroll">
-              <table className="table iix-table">
+              <table className="table iix-table" data-testid="ol-unmatched-table">
                 <thead><tr><th>Order</th><th>Ordered</th><th>Shoe on the order</th><th>Size</th><th>Why</th></tr></thead>
                 <tbody>
                   {data.unmatched.map((u) => (
@@ -269,6 +291,13 @@ export function OrderLedger({ onHome, onSignOut }) {
           </>
         )}
       </div>
+      {/* The "?" guide (docs/context/page-guide.md). */}
+      <PageGuide name="Order Ledger" help={ORDER_LEDGER_HELP} tour={orderLedgerTour}
+        helpKey={orderLedgerHelpKey({ loaded: !!data, error: !!err, enabled: !!data?.enabled, started: !!start, confirm: confirm && !!data && !start && !!data.enabled,
+          actError: !!actErr, deskError: !!deskErr, lookupError: !!stockErr, lookup: looked ? { sizes: stock.sizes.length, oversold: stock.sizes.some((r) => r.available < 0) } : null,
+          catchupStopped: !!start && !!data?.sync?.lastError, readingProblem: !!start && (data?.queue?.failing > 0 || !!data?.queue?.lastError),
+          exceptions: desk?.exceptions?.length || 0, notes: desk?.notes?.length || 0, noOrder: desk?.noOrder?.length || 0, unmatched: data?.unmatched?.length || 0,
+          otsCancelling: !!ots.cancelling, otsSaveError: !!ots.saveError, diff: diffGuide, goat: goatGuide })} />
     </div>
   );
 }

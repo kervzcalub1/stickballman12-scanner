@@ -42,6 +42,9 @@ export default async function handler(req, res) {
     return send(res, 200, { ok: true, released: n, afterScan: r.afterScan, message });
   } catch (e) {
     console.error('[orders-to-ship]', e.message);
-    return send(res, 500, { ok: false, error: 'That could not be saved. Try again; if it fails again, tell a lead.' });
+    // A failed READ must not say "could not be saved": nothing was being saved.
+    return send(res, 500, { ok: false, error: req.method === 'GET'
+      ? 'The orders to ship could not be read. Try again; if it fails again, tell a lead.'
+      : 'That could not be saved. Try again; if it fails again, tell a lead.' });
   }
 }

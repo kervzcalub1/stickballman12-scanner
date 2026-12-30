@@ -595,3 +595,15 @@ Tests `e2e/inventory-ledger.spec.js`. Definitions are the ledger's, never repeat
   hold took many seconds on a busy machine), then joined back to the pairs.
 - Components `src/components/InventoryLedger.jsx`; `/ph/inventory` is the same component, read-only.
 
+## Page-guide QA (2026-12-30 EST) — the guide once the ledger is started
+The "?" has one object per reader and per ledger state (`page-guide.md`, "Scan Out and Inventory
+with the order ledger"); not started = the texts from before the ledger. Fixed with it:
+- **A failed read of On hand / Committed / Available says so** (`stockError`, notice
+  `inv-ledger-error`, "↻ Try again"). Before, a failed first read left the lines bare with nothing
+  said, and a failed later read left old numbers looking current. The notice says which of the two
+  it is, and goes when a read works.
+- **Guide for the table layout (2026-12-30 EST):** the started texts name the four columns and send
+  the reader into an open In Stock line for the table of sizes (`page-guide.md`). On-screen words
+  put in line with it: the failed-read notice names the four numbers; the tooltip on the numbers
+  says "for the whole shoe … can be larger than the pairs listed on the line" (no claim about
+  dates); the “Unavailable” header tooltip says "for example" (its list of reasons is not complete).

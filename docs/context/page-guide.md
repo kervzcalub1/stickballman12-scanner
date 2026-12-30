@@ -857,3 +857,104 @@ screen's own labels, and each must still be in the screen's source).
 - Tests: `e2e/page-guide-ph-home.spec.js`; the per-reader New Inventory test is in
   `e2e/page-guide.spec.js`. What the QA found: `ph-report.md`, `rescale.md`, `sop.md`
   ("Page-guide QA").
+
+## Orders to Ship and Order Ledger (2026-12-30 EST)
+| Page | File | Keys (priority order) |
+|---|---|---|
+| Orders to Ship (warehouse + admin) | `src/lib/help/ordersToShip.js` (`ordersToShipHelpFor(admin)`, `ordersToShipTourFor(admin)`) | cancel_failed · cancelling · load_error · loading · **not_started** · refresh_error · done · off · empty · no_match · capped · late · soon · ready |
+| Order Ledger (admin) | `src/lib/help/orderLedgerPage.js` (NOT the rules file `src/lib/orderLedger.js`) | **off** (once loaded) · confirm_start · cancel_failed · cancelling · act_error · load_error · loading · **not_started** · refresh_error · desk_error · catchup_stopped · lookup_error · lookup_empty · oversold · lookup · exceptions · notes · reading_problem · no_order · unmatched · ready |
+
+Tests: `e2e/page-guide-order-ledger.spec.js` (both API calls are stubbed; nothing reaches Shopify or a
+platform). What the QA found is in `order-ledger.md` ("Page-guide QA").
+
+- **The one switch.** Nothing is recorded until the start is set, and nothing on a server where
+  `ORDER_LEDGER` is off. Those are the keys `not_started` and `off` (Order Ledger) and `not_started`
+  (Orders to Ship); every other list text is chosen only after the start. On Orders to Ship, `off`
+  means the start is set but Scan Out does not tie pairs to orders on that server (`on: false`).
+- **Two readers on Orders to Ship.** The warehouse cannot open Order Ledger, so its object never
+  names “Start recording from now…” or “Orders that need a person” (pure test). Same keys, two
+  objects (`build(admin)`).
+- **The list is one component on two pages** (`OrdersToShipList`). It hands its plain state to the
+  page through `onGuide(state)`; each page mounts its own `PageGuide`. On Order Ledger the card's
+  open cancel box (`cancelling`) and a refused cancellation (`cancel_failed`) are keys too, and the
+  tour reuses `OTS_PARTS`.
+- **Every tour opens with the situation's own text** (`leadPart`): the first card is the key's
+  title + why + steps, lit on the part it is about (`OTS_LEADS`, `LEADS`), then the parts of the
+  page that are on the screen.
+- **Off outranks everything once the page is read**, and while recording is off the page does not offer
+  “Start recording from now…” (`ol-start-off` says it cannot be started on this server; display only).
+- **Tabs.** `orderLedgerHelpKey({ tab })`: a tab not in `ORDER_LEDGER_GUIDE_TABS` answers only the
+  page-wide states (loading, load_error, off, not_started) and otherwise `ready`, never a text about
+  a card that may not be on that tab. Add a new tab's name and keys there when it lands.
+- **Wording held back on purpose** (not confirmed by the owner): the guide does not say that a scan
+  with no order is "saved, not refused" as a rule (it describes the “Left with no order” table), does
+  not state the 7-day look-back itself (it points at the confirm text), and says nothing about
+  Inventory's numbers. No sentence says "always" (pure test).
+- Hooks to keep: `data-testid` `ots-loading` / `ots-load-error` / `ots-not-started` / `ots-save-error`
+  / `ots-refresh-error` / `ots-off` / `ots-count` / `ots-cancel-form` / `ots-capped`, `data-guide`
+  `ots-intro` / `ots-cancel-btn`; on Order Ledger `ol-load-error` / `ol-loading` / `ol-off` /
+  `ol-start` / `ol-catchup-error` / `ol-lookup-error` / `ol-lookup-empty` / `ol-act-error` /
+  `ol-desk-error` / `ol-unmatched-table` and `data-guide` `ol-intro` / `ol-recording` / `ol-queue` /
+  `ol-reading-problem` / `ol-platforms` / `ol-lookup` / `ol-need` / `ol-notes` / `ol-no-order-card` /
+  `ol-ots` / `ol-unmatched`.
+
+## Scan Out and Inventory with the order ledger (2026-12-30 EST)
+The order ledger (#607, `order-ledger.md`) is ONE switch: not started (production today: the start
+is not set, or `ORDER_LEDGER` is off) the two pages look and answer exactly as before it; started,
+a scan is tied to its order and Inventory shows On hand / Committed / Available. So each page
+gives the guide **one help object and one tour per reader AND per ledger state**, like the readers:
+
+| Page | How it learns the state | Not started (or not known yet) | Started |
+|---|---|---|---|
+| Scan Out | `GET /api/scan-out` → `ledger: true` (`ledgerOn` in `ScanOut.jsx`; `null` = not known yet, which behaves as not started: a non-sticker is refused on the screen, no request) | `scanOutHelpFor(admin)` / `scanOutTourFor(admin)`: the objects from before the ledger, untouched | `scanOutHelpFor(admin, true)`: `SCAN_OUT_LEDGER_HELP` — new keys **pick_label · pick_order · label_held**; reworded camera · load_error · loading · not_saved · empty · ready; error · everyone · no_undo are the old entries |
+| Inventory | `GET /api/items/query` → `ledger: { on: true, filter, … }` (`ledgerOn`) | `inventoryHelpFor(canEdit)` / `inventoryTourFor(canEdit)`: untouched | `inventoryHelpFor(canEdit, true)`: `INVENTORY_LEDGER_HELP` — new keys **numbers_error · orders_empty · orders_committed · orders_oversold · detail_left_for**; capped · open_line · view_only · ready get the numbers' steps |
+
+- **“Every situation” while the ledger is not started holds no ledger key and no ledger word**: it
+  lists only the object the page was given, and that object is the one from before the ledger
+  (pinned by hash in the spec). "Not known yet" (the list has not answered) is treated as not
+  started. The key functions return a ledger key only when `ledger === true`.
+- Scan Out key order once started: camera → the open question (`pick_label` = "Scan the shipping
+  label first", `pick_order` = choose the order; nothing is saved until answered) → `label_held`
+  → error → the rest as before. The question card and the label card stay on screen, so they have keys.
+- Inventory key order once started: … staged → selection → `numbers_error` → `orders_empty` /
+  `empty` → capped → `orders_oversold` / `orders_committed` → view_only / open_line / ready.
+  The Committed-orders panel is a dialog: no key (`committed` is in the mount's `closeSignal`).
+- Readers: Scan Out admin / warehouse (only an admin gets “Everyone” and "“Left with no order” on
+  the Order Ledger page"). Inventory edit (warehouse + admin: the same screen) / the PH team's view
+  (no status controls, and no "Orders to Ship" step: that page's API refuses PH). All three see the
+  numbers, the “Orders” box and the Committed panel.
+- Worded as what the screen does, NOT as a promise (owner has not confirmed): a scan with no order
+  reads “no order found” on today's list; the three numbers are for the whole shoe and can be larger
+  than the pairs on the line; picking a choice in the “Orders” box applies at once (the dates are
+  only mentioned as part of that act, never about the current view).
+- Tour hooks added: `data-guide="inv-orders-filter"`, `data-testid="inv-ledger-error"`.
+- **Layout of 2026-12-30 (the numbers as a table):** the texts say FOUR numbers per shoe —
+  “Unavailable”, “Committed”, “Available”, “On hand” (“Unavailable” = the pairs we still hold that
+  are not counted as On hand; the line under the numbers says why). The numbers of each size are a
+  table in the “Sizes” entry of an OPEN In Stock line (`.szq-ledger`), so the tour part
+  `ledgerSizes` comes after the open line and is skipped while no line is open; the started
+  “One line” part tells the reader to open a line for it. Nothing points at the “Qty” column
+  (it is not shown while the numbers are).
+
+Tests: `e2e/page-guide-scanout-inventory-ledger.spec.js` (pure: per reader and per state; browser:
+every list call stubbed). What the QA fixed: `scan-out.md`, `inventory.md` ("Page-guide QA 2026-12-30").
+
+### Order Ledger: the two sections of #609 (2026-12-30 EST)
+“Our count against Shopify’s” (`LedgerShopifyDiff.jsx`) and the GOAT-only cross-check
+(`LedgerGoatCheck.jsx`) report their plain state to the page through `onGuide`, like
+`OrdersToShipList`; the page passes them to `orderLedgerHelpKey({ diff, goat })`. Keys added, where
+they sit in the order:
+- **doing** (right after `act_error`, and — like `confirm_start` — before `not_started`, because
+  both sections work before the start): `diff_act_error` · `goat_act_error`;
+- **errors** (after `lookup_error`): `diff_error` · `goat_error`;
+- **what the admin is doing** (after the look-up keys): `goat_checking` · `diff_reading` ·
+  `diff_no_match` / `diff_narrowed` (only when a filter or a search is set);
+- **to do** (after `notes`): `goat_needs` · `goat_problem`; (after `no_order`): `diff_never` ·
+  `diff_stale` · `diff_differs`; then `unmatched` · `ready`.
+`off` still outranks all of them once the page is read; `not_started` outranks all but the two failed
+buttons; an unknown tab still answers `ready`. Differences exist nearly all the time on production,
+so `diff_differs` sits low on purpose: the sections are also walked by EVERY started tour and by the
+`not_started` tour (parts `diff`, `diffDormant`, `goat`). Hooks: `lsd-loading` / `lsd-error` /
+`lsd-act-error` / `lsd-filters` / `lsd-search`, `lgc-loading` / `lgc-error` / `lgc-act-error` /
+`lgc-status` / `lgc-problem` / `lgc-needs-head` / `lgc-fine-head`. The pure test ties the texts to
+`DIFF_FILTER_WORDS`, `VERDICT_LABEL`, `RECHECK_DAYS` and `LOOKBACK_DAYS`.

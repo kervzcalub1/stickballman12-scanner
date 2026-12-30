@@ -90,7 +90,7 @@ function stageFromPending(p) {
   const shoe = p.item ? { sku: p.item.sku, size: p.item.size, name: p.item.name, upc: p.item.upc, image: p.item.image } : {};
   if (p.state === 'check') return { kind: 'check', token: p.token, item: p.item, why: p.eyeWhy || '', siteLabel: p.siteLabel || '' };
   if (p.state === 'already') return { kind: 'already', token: p.token, item: p.item, counted: p.counted, box: p.box || null };
-  if (p.state === 'blank') return { kind: 'new', reason: 'old_stock', token: p.token, newVin: p.vin, again: !!p.again, shoe: { ...(p.box?.sku ? { sku: p.box.sku, size: p.box.size || '', name: p.box.name, image: p.box.image, upc: p.box.upc } : (p.box?.upc ? { upc: p.box.upc } : {})), ...savedShoe(p.token, p.vin) } };
+  if (p.state === 'blank') return { kind: 'new', reason: 'old_stock', token: p.token, newVin: p.vin, shoe: { ...(p.box?.sku ? { sku: p.box.sku, size: p.box.size || '', name: p.box.name, image: p.box.image, upc: p.box.upc } : (p.box?.upc ? { upc: p.box.upc } : {})), ...savedShoe(p.token, p.vin) } };
   const boxShoe = p.box?.sku ? { sku: p.box.sku, size: p.box.size || '', name: p.box.name, image: p.box.image, upc: p.box.upc } : (p.box?.upc ? { upc: p.box.upc } : {});
   if (p.state === 'shipped') return { kind: 'new', reason: 'shipped_on_shelf', token: p.token, oldVin: p.vin, shoe: { ...shoe, ...boxShoe, ...savedShoe(p.token, p.vin) } };
   if (p.state === 'gone') return { kind: 'new', reason: 'not_in_system', token: p.token, oldVin: p.vin, shoe: { ...boxShoe, ...savedShoe(p.token, p.vin) } };
@@ -599,8 +599,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
       if (r.state === 'conflict') return say('warn', 'This barcode is saved as different shoes in our system. The pair is not counted yet. Look at the card and choose.');
       if (r.state === 'vinfix_ask') return say('warn', 'We may already have this pair under a sticker number that was saved wrong. The pair is not counted yet. Look at the card and choose.');
       const known = !!(r.box?.sku && r.box?.size);
-      if (r.state === 'blank') return say('warn', r.again ? 'You added a pair with this same barcode a moment ago. Look at the card: is this a second pair?'
-        : known ? 'You scanned a blank sticker. Look at the card: is this the pair in your hand?'
+      if (r.state === 'blank') return say('warn', known ? 'You scanned a blank sticker. Look at the card: is this the pair in your hand?'
           : 'You scanned a blank sticker, and we do not know which shoe it is on. The pair is not counted yet. Scan the barcode on the box, or type the style code.');
       // No pair wears it, and it is not a blank one: numbers are never reused.
       say('warn', `${r.sticker === 'void' ? 'This sticker was cancelled.' : 'This sticker is NOT in our system.'} The pair is not counted yet. It needs a new sticker. ${known ? 'Put a new sticker from the roll on the box, then scan the new sticker.' : 'Scan the barcode on the box first. Then put a new sticker from the roll on the box and scan it.'}`);
@@ -1104,7 +1103,6 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
               <section className="card rcn-pair rcn-pair--new" aria-label="New sticker">
                 <Bar tone={stage.reason === 'old_stock' ? 'info' : 'warn'} sub={stage.reason === 'old_stock' ? 'The pair is added to our system when you confirm it.' : 'Take a new sticker from the roll for this pair.'}>{NEW_HEAD[stage.reason]}</Bar>
                 <Shoe shoe={stage.shoe} vin={stage.reason === 'old_stock' ? stage.newVin : undefined} />
-                {stage.again && <p className="rcn-note rcn-note--warn" data-testid="rcn-again"><b>You added a pair with this same barcode a moment ago.</b> Is this a second pair, with its own box? If yes, tap the green button. If you scanned the same box again, tap Cancel.</p>}
                 {!stage.shoe.sku && stage.reason === 'old_stock' && (
                   <p className="rcn-note"><b>Scan the barcode on the box</b> that you put this sticker on. If it will not scan, type the style code that is printed on the box label. The pair is not counted until you confirm it.</p>
                 )}

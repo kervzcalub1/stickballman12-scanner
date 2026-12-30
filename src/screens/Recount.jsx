@@ -1403,17 +1403,24 @@ function FixSizes({ recount, people, onDone, onSignOut }) {
   const [rows, setRows] = useState(null);       // null = nobody picked | [{ vin, sku, size, name, status, site, created_at, checked_by, listed }]
   const [edit, setEdit] = useState(null);       // { vin, size, busy, error }
   const [note, setNote] = useState(null);       // { kind, text }
+  const [stale, setStale] = useState(false);    // the list on screen answers an OLDER counter / search: hidden until the new one is read
   const who = people.find((p) => p.username === username);
   const seq = useRef(0);
   async function loadRows() {
-    if (!username) { setRows(null); return; }
     const mine = ++seq.current;
+    if (!username) { setRows(null); setStale(false); return; }
     try {
       const r = await api.recountReport('person_pairs', recount.id, { username, ...(q.trim() ? { q: q.trim() } : {}) });
-      if (mine === seq.current) setRows(r.rows || []);
-    } catch (e) { if (e.unauthorized) onSignOut(); else setNote({ kind: 'err', text: e.message }); }
+      if (mine === seq.current) { setRows(r.rows || []); setStale(false); }
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      // Never leave another counter's (or another search's) pairs on screen under this one.
+      if (mine === seq.current) { setRows(null); setStale(false); setEdit(null); setNote({ kind: 'err', text: `${e.message || 'The list could not be read.'} Pick the counter again to retry.` }); }
+    }
   }
-  useEffect(() => { const t = setTimeout(loadRows, q ? 300 : 0); return () => clearTimeout(t); }, [username, q, recount.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A new counter or search: the old rows go at once (and an open size form with them), so a
+  // size can never be saved on a pair that is shown under the wrong counter.
+  useEffect(() => { setStale(true); setEdit(null); const t = setTimeout(loadRows, q ? 300 : 0); return () => clearTimeout(t); }, [username, q, recount.id]); // eslint-disable-line react-hooks/exhaustive-deps
   async function save() {
     const f = edit;
     if (!f || f.busy) return;
@@ -1427,6 +1434,8 @@ function FixSizes({ recount, people, onDone, onSignOut }) {
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }
       setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
+      // The count may have been closed meanwhile: read it again, and this card goes with it.
+      await onDone();
     }
   }
   return (
@@ -1442,7 +1451,8 @@ function FixSizes({ recount, people, onDone, onSignOut }) {
         </label>
       </div>
       {note && <div className={`rcn-flash rcn-flash--${note.kind}`} role="status">{note.text}</div>}
-      {rows && (
+      {username && stale && <p className="muted sm" role="status">Reading the pairs…</p>}
+      {rows && !stale && (
         <div className="rcn-move-list" data-testid="rcn-fix-list">
           {rows.length === 0 ? <p className="muted sm" style={{ padding: '10px 12px' }}>{q.trim() ? `No pair counted by ${who?.who || username} matches “${q.trim()}”.` : `${who?.who || 'That person'} has not counted a pair yet.`}</p> : (
             <>

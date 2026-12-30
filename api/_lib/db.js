@@ -20161,8 +20161,9 @@ export async function recountBoxFromStock(upc) {
  *   nor sold loses the old size's price; a listed one keeps it and is reported (`listed`).
  * - Unlike it, the pair KEEPS its box barcode: it was just scanned with it, and that barcode
  *   saved as two sizes makes the next box of it ASK (recountUpcVariants).
- * - Refused (`refused: status`): pre-sold (a buyer was promised that size), held for an issue,
- *   sold, shipped - those are corrected on their own pages by someone who can see the order.
+ * - Refused (`refused: status`): sold, shipped, not found, used - for everyone. Pre-sold (a buyer
+ *   was promised that size) and held for an issue are refused for a COUNTER only: `admin: true`
+ *   (Progress → Correct a counter's sizes) may correct those two (`SIZE_FIX_ADMIN_TOO`).
  * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same }
  */
 const SIZE_FIX_NOT_HERE = ['pre_sold', 'issue', 'sold', 'shipped', 'missing', 'used'];

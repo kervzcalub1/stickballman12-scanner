@@ -184,6 +184,35 @@ test('nothing to scan until an admin starts the count; PH has no access', async 
   await expect(page.getByRole('button', { name: /Close the count — take/ })).toHaveCount(0);
 });
 
+test('a counter adds a new location from the list and counts there at once; the same name again is not saved twice', async ({ page }) => {
+  test.skip(!recountId, 'no count of our own is open');
+  const NAME = `E2E Pod ${N}`;
+  await loginAs(page, 'warehouse');
+  await open(page);
+  await page.getByTestId('recount-site').selectOption('__add__');
+  await expect(page.getByTestId('recount-site-add')).toBeVisible();
+  await expect(page.getByTestId('recount-site-name')).toBeFocused();
+  await page.getByTestId('recount-site-save').click();                      // an empty name is not saved
+  await expect(page.getByTestId('recount-site-add')).toContainText('Type the name of the location');
+  await page.getByTestId('recount-site-name').fill(`  ${NAME}  `);
+  await page.getByTestId('recount-site-name').press('Enter');
+  await expect(page.getByTestId('recount-where')).toContainText(NAME);
+  await expect(page.getByTestId('recount-site-add')).toHaveCount(0);
+  const saved = await q('SELECT key, label FROM inbound_sites WHERE label = $1', [NAME]);
+  expect(saved).toHaveLength(1);
+  expect(new URL(page.url()).searchParams.get('site')).toBe(saved[0].key);
+  await expect(page.getByLabel('Scan or type a code')).toBeFocused();       // the gun's next barcode lands in the scan field
+
+  // The same name in other letters picks the saved one.
+  await page.getByRole('button', { name: 'Change' }).click();
+  await page.getByTestId('recount-site').selectOption('__add__');
+  await page.getByTestId('recount-site-name').fill(NAME.toUpperCase());
+  await page.getByTestId('recount-site-save').click();
+  await expect(page.locator('.rcn-scan')).toContainText('is already in the list');
+  expect(await q('SELECT 1 FROM inbound_sites WHERE lower(label) = lower($1)', [NAME])).toHaveLength(1);
+  await q('DELETE FROM inbound_sites WHERE label = $1', [NAME]);
+});
+
 test('nothing is counted or made without a box and a sticker scan of your own: the API cannot skip the flow', async ({ request }) => {
   test.skip(!recountId, 'count not started');
   // A sticker scan needs a location.

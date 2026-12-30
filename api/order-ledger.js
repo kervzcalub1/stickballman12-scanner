@@ -9,7 +9,7 @@
 // The order ledger (docs/context/order-ledger.md). Reading: admin, warehouse, PH team. Nothing
 // here calls Shopify.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, requireAdmin, isPrivileged } from './_lib/util.js';
-import { dbConfigured, orderLedgerStock, orderLedgerSummary, orderLedgerDesk, closeLedgerException, doneLedgerNote, scanOutPair } from './_lib/db.js';
+import { dbConfigured, orderLedgerStock, shoeStyleKeys, orderLedgerSummary, orderLedgerDesk, closeLedgerException, doneLedgerNote, scanOutPair } from './_lib/db.js';
 import { orderLedgerEnabled, orderLedgerMatching, orderLedgerStart, readOrderLedgerSync, setOrderLedgerStart } from './_lib/order-ledger.js';
 import { orderLedgerPlatformEnabled, platformLastPass, stockxReadsToday, stockxDailyCap } from './_lib/order-ledger-platform.js';
 import { availability, styleKeyOf } from '../src/lib/orderLedger.js';
@@ -71,7 +71,8 @@ export default async function handler(req, res) {
         platform: { enabled: orderLedgerPlatformEnabled(), lastPass: platformLastPass(), stockxReads: await stockxReadsToday(estToday()), stockxCap: stockxDailyCap() } });
     }
     if (sku) {
-      const keys = skuCodes(sku).map(styleKeyOf).filter(Boolean);
+      // One code of a two-code shoe answers for the whole shoe (both codes' orders, the same pairs).
+      const keys = await shoeStyleKeys(skuCodes(sku).map(styleKeyOf).filter(Boolean));
       const { onHand, committed, holds } = await orderLedgerStock(keys);
       return send(res, 200, { ok: true, sku, start, sizes: availability(onHand, committed), holds });
     }

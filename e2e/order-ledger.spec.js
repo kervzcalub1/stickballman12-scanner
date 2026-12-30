@@ -270,6 +270,10 @@ test.describe('order ledger intake', () => {
   test('a read order becomes a snapshot', () => {
     expect(L.snapshotOf(node(5))).toMatchObject({ id: '5', platform: 'stockx', platformOrderNo: '06-B1P9GP5N45', trackings: ['1Z999AA10123'], fulfilled: false, lines: [{ id: '77', variantTitle: '10' }] });
     expect(L.snapshotOf(node(5, { displayFulfillmentStatus: 'FULFILLED' })).fulfilled).toBe(true);
+    // An Alias order number of six digits is still the order's number (the order index drops it).
+    const goat = (no) => L.snapshotOf(node(6, { name: '#41498', app: { name: 'GOAT' }, customAttributes: [{ key: 'g_order_number', value: no }, { key: 'g_platform', value: 'goat' }] }));
+    expect(goat('730791')).toMatchObject({ platform: 'alias', platformOrderNo: '730791' });
+    expect(goat('637973365').platformOrderNo).toBe('637973365');
     expect(L.snapshotOf(node(5, { displayFulfillmentStatus: 'PARTIALLY_FULFILLED' })).fulfilled).toBe(false);
   });
 
@@ -534,6 +538,8 @@ test.describe('order ledger in the database', () => {
     await mk(); await mk({ kind: 'instore', status: 'needs_shelf' }); await mk({ kind: 'existing', size: '10M' });
     await mk({ sku: `ZZ-999/${CODE}` }); await mk({ sku: `MEN${N}`, size: '7', osku: CODE, osize: '10Y' });
     // Not counted.
+    // A shoe held under two codes of its own (the two-code test below).
+    await mk({ sku: `TW${N}-101 / TW${N}-202`, size: '9' });
     await mk({ kind: 'boxes' }); await mk({ pre: true }); await mk({ wait: '2099-01-01T00:00:00Z' }); await mk({ goat: true }); await mk({ status: 'sold' });
   });
   test.afterAll(async () => {
@@ -599,6 +605,28 @@ test.describe('order ledger in the database', () => {
     expect(await DB.applyOrderLedger({ id: `${OID}3`, snapshot: snap({ createdAt: '2026-12-01T00:00:00Z' }), start: START, styleOf: styleFromTitle })).toEqual({ applied: false, reason: 'before_start' });
     expect(await q('SELECT 1 FROM order_ledger_orders WHERE shopify_order_id = $1', [`${OID}3`])).toEqual([]);
     expect(KEY).toBe(R.styleKeyOf(CODE));
+  });
+
+  test('a shoe held under two codes is one shoe: either code answers with both codes\' orders', async ({ request }) => {
+    const id = `${OID}4`;
+    const s = { ...snap({ lines: [line({ title: `E2E Two Codes (TW${N}-202)`, variantTitle: '9' })] }), id, name: '#e2e-two' };
+    expect((await DB.applyOrderLedger({ id, snapshot: s, start: START, styleOf: styleFromTitle })).applied).toBe(true);
+    expect((await DB.shoeStyleKeys([`TW${N}101`])).sort()).toEqual([`TW${N}101`, `TW${N}202`]);
+    for (const code of [`TW${N}-101`, `TW${N}-202`, `TW${N}-101/TW${N}-202`]) {
+      const r = await (await request.get(`/api/order-ledger?sku=${encodeURIComponent(code)}`, { headers: auth(WH) })).json();
+      expect(r.sizes, code).toEqual([{ size: '9', on_hand: 1, committed: 1, available: 0 }]);
+    }
+    expect(await DB.shoeStyleKeys([KEY])).toContain('ZZ999');
+    expect(await DB.shoeStyleKeys([`NOPE${N}`])).toEqual([`NOPE${N}`]);
+    // Codes that chain ("101 / 202" and "202 / 303") are followed to the end, so the pairs the
+    // number counts and the orders it counts are the same shoe's.
+    await q(`INSERT INTO items (vin, batch_id, name, sku, size, status, with_box, source, created_by) VALUES ($1,$2,'E2E ledger shoe',$3,'9','in_stock',true,'manual','e2e')`,
+      [`SBM-990404-${N.slice(-5)}99`, batches.receiving.id, `TW${N}-202 / TW${N}-303`]);
+    expect((await DB.shoeStyleKeys([`TW${N}101`])).sort()).toEqual([`TW${N}101`, `TW${N}202`, `TW${N}303`]);
+    const id3 = `${OID}5`;
+    await DB.applyOrderLedger({ id: id3, snapshot: { ...snap({ lines: [line({ title: `E2E Two Codes (TW${N}-303)`, variantTitle: '9' })] }), id: id3, name: '#e2e-three' }, start: START, styleOf: styleFromTitle });
+    const chained = await (await request.get(`/api/order-ledger?sku=TW${N}-101`, { headers: auth(WH) })).json();
+    expect(chained.sizes).toEqual([{ size: '9', on_hand: 2, committed: 2, available: 0 }]);
   });
 
   test('the page: admins see the sentence, the sizes and the unmatched list', async ({ page }) => {

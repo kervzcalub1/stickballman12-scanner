@@ -97,6 +97,12 @@ access via `api/_lib/db.js` (tagged-template `sql` shim, parameterized).
   post-audit listing decision: `listing JSONB` (`[{size, global_indicator, gi_basis,
   price, added_to_intel_inv, synced_alias, synced_stockx, synced_shopify}]`), `listed_by`,
   `listed_at`. Requests aren't tied to VINs → the listing lives on the request.
+- **goat_order_checks** — the GOAT-only cross-check (`order-ledger.md`, "GOAT-only cross-check"). One
+  row per Alias order read (PK `alias_order_id` = Shopify's `g_order_number`): what Alias said (`sku,
+  size, style_key, size_key, alias_status, channel, sold_at, listing_id`), whether Shopify has it
+  (`shopify_order_id, shopify_name, found_by` ledger|index|shopify, `shopify_read_at`), the `verdict`,
+  `settled`, `pairs JSONB` (`[{vin, status, goat_only, sku, size}]`), and `reviewed_at/by, review_note`.
+  Written only by `api/_lib/ledger-goat-db.js`; in `LIVE_TABLES`.
 
 ## Sequences (never reused → gaps are fine)
 - `vin_seq` → VIN format `SBM-YYMMDD-000001` (zero-padded, atomic `nextval`).

@@ -324,6 +324,9 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const [siteError, setSiteError] = useState('');
   // "Wrong size?" on one of my counted pairs: the size on the box label, typed. { id, vin, size, busy, error }
   const [sizeFix, setSizeFix] = useState(null);
+  // "Wrong shoe?" on one of my counted pairs: the style code of the shoe in the box, typed, then
+  // looked up and shown before it is saved. { id, vin, from (the code on the line), sku, found: { sku, name, image } | null, busy, error }
+  const [shoeFix, setShoeFix] = useState(null);
   const restored = useRef(false);                  // the waiting card is given back once, on the first read
   const [showCam, setShowCam] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -363,10 +366,10 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
 
   // Keep the field hot for a scanner gun (never while the camera is open — iOS keyboard trap).
   useEffect(() => {
-    if (showCam || addingSite || sizeFix || tab !== 'count') return undefined;   // never take the focus from a name or a size being typed
+    if (showCam || addingSite || sizeFix || shoeFix || tab !== 'count') return undefined;   // never take the focus from a name or a size being typed
     const t = setTimeout(() => inputRef.current?.focus(), 50);
     return () => clearTimeout(t);
-  }, [showCam, addingSite, !!sizeFix, scanSeq, site, stage, tab, open]);
+  }, [showCam, addingSite, !!sizeFix, !!shoeFix, scanSeq, site, stage, tab, open]);
 
   useEffect(() => {
     if (!navBack) return undefined;
@@ -485,6 +488,41 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }
       setSizeFix({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
+    }
+  }
+
+  // "Wrong shoe?": the typed style code is looked up first, so the counter sees the shoe (name and
+  // picture) before anything is saved. A code the catalogue does not know is not saved.
+  async function findShoeFix() {
+    const f = shoeFix;
+    if (!f || f.busy) return;
+    const sku = String(f.sku || '').trim().toUpperCase();
+    if (!sku) { setShoeFix({ ...f, error: 'Type the style code of the shoe that is in the box.' }); return; }
+    setShoeFix({ ...f, busy: true, error: '', found: null });
+    try {
+      const p = (await api.searchSku(sku)).product;
+      if (!p?.name) { setShoeFix({ ...f, busy: false, found: null, error: `We do not know the style code “${sku}”. Check the spelling. If it is right, tell an admin. Nothing was changed.` }); return; }
+      setShoeFix({ ...f, busy: false, error: '', found: { sku: p.sku || sku, name: p.name, image: p.image || '', gender: p.gender || '', colorway: p.colorway || '' } });
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setShoeFix({ ...f, busy: false, found: null, error: e.status === 404 ? `We do not know the style code “${sku}”. Check the spelling. If it is right, tell an admin. Nothing was changed.` : (e.message || 'The shoe could not be looked up. Try again.') });
+    }
+  }
+  async function saveShoeFix() {
+    const f = shoeFix;
+    if (!f?.found || f.busy) return;
+    setShoeFix({ ...f, busy: true, error: '' });
+    try {
+      const r = await api.recountScan('shoe_fix', { vin: f.vin, sku: f.found.sku, name: f.found.name, image: f.found.image, gender: f.found.gender, colorway: f.found.colorway, from: f.from });
+      setShoeFix(null);
+      say('ok', `The shoe of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to} (${r.name}). The pair stays counted, and its size is not changed.${r.listed ? ' This pair was listed under the old style code. It is no longer marked as listed, so it must be listed again.' : ''}`);
+      load();
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      // Somebody changed this pair meanwhile: the form was opened on a line that is no longer true.
+      // It is closed, and the list is read again, so the next try starts from the record as it is.
+      if (e.data?.changed) { setShoeFix(null); say('err', e.message); await load(); return; }
+      setShoeFix({ ...f, busy: false, error: e.message || 'The shoe was not changed. Try again.' });
     }
   }
 
@@ -1191,9 +1229,33 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
                     <li key={s.id} className={s.result === 'refused' ? 'bad' : s.result === 'set_aside' ? 'bad' : ''}>
                       <span>{line}{n > 1 ? ` · ×${n}` : ''}</span>
                       <span className="muted sm">{s.vin || ''}{s.site ? ` · ${siteName(s.site)}` : ''} · {estTime(s.created_at)} EST</span>
-                      {open && s.vin && (s.result === 'counted' || s.result === 'new_sticker') && sizeFix?.id !== s.id && (
-                        <button type="button" className="btn ghost sm rcn-sizefix-btn" data-testid="rcn-size-fix"
-                          onClick={() => setSizeFix({ id: s.id, vin: s.vin, size: '', busy: false, error: '' })}>Wrong size?</button>
+                      {open && s.vin && (s.result === 'counted' || s.result === 'new_sticker') && sizeFix?.id !== s.id && shoeFix?.id !== s.id && (
+                        <div className="rcn-fix-btns">
+                          <button type="button" className="btn ghost sm rcn-sizefix-btn" data-testid="rcn-size-fix"
+                            onClick={() => { setShoeFix(null); setSizeFix({ id: s.id, vin: s.vin, size: '', busy: false, error: '' }); }}>Wrong size?</button>
+                          <button type="button" className="btn ghost sm rcn-sizefix-btn" data-testid="rcn-shoe-fix"
+                            onClick={() => { setSizeFix(null); setShoeFix({ id: s.id, vin: s.vin, from: s.sku || '', sku: '', found: null, busy: false, error: '' }); }}>Wrong shoe?</button>
+                        </div>
+                      )}
+                      {shoeFix?.id === s.id && (
+                        <form className="rcn-sizefix" data-testid="rcn-shoe-form" onSubmit={(e) => { e.preventDefault(); if (shoeFix.found) saveShoeFix(); else findShoeFix(); }}>
+                          <span className="muted sm">Type the style code of the shoe that is in the box of {s.vin}. The pair stays counted, and its size is not changed.</span>
+                          <input autoFocus disabled={shoeFix.busy} value={shoeFix.sku} maxLength={40} autoCapitalize="characters" autoCorrect="off" placeholder="For example: DD1391-100"
+                            onChange={(e) => setShoeFix({ ...shoeFix, sku: e.target.value, found: null, error: '' })} aria-label="The style code of the shoe" data-testid="rcn-shoe-input" />
+                          {shoeFix.found && (
+                            <div className="rcn-shoefix-found" data-testid="rcn-shoe-found">
+                              {shoeFix.found.image && <img src={shoeFix.found.image} alt="" />}
+                              <span>We found this shoe: <b>{shoeFix.found.name}</b> · {shoeFix.found.sku}. Look at the pair. If it is this shoe, save it.</span>
+                            </div>
+                          )}
+                          {shoeFix.error && <span className="rcn-site-err" role="alert">{shoeFix.error}</span>}
+                          <div className="rcn-actions">
+                            {shoeFix.found
+                              ? <button type="submit" className="btn primary sm" disabled={shoeFix.busy} data-testid="rcn-shoe-save">{shoeFix.busy ? 'Saving…' : 'It is this shoe. Save it.'}</button>
+                              : <button type="submit" className="btn primary sm" disabled={shoeFix.busy} data-testid="rcn-shoe-find">{shoeFix.busy ? 'Looking…' : 'Find the shoe'}</button>}
+                            <button type="button" className="btn ghost sm" disabled={shoeFix.busy} onClick={() => { setShoeFix(null); setScanSeq((x) => x + 1); }}>Cancel</button>
+                          </div>
+                        </form>
                       )}
                       {sizeFix?.id === s.id && (
                         <form className="rcn-sizefix" data-testid="rcn-size-form" onSubmit={(e) => { e.preventDefault(); saveSizeFix(); }}>

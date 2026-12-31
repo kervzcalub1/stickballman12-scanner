@@ -20209,6 +20209,60 @@ export async function recountSizeFixed({ recountId, itemId, to, by, admin = fals
   } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
 }
 
+/**
+ * A counter corrected the SHOE (style code) of a pair that is already counted (floor, 2026-12-31:
+ * a pair added on a blank sticker under the style code of a wrong box label could not be put
+ * right by the counter). The same ONE transaction and the same rules as `recountSizeFixed`:
+ * the count is checked open inside it, the pair stays counted under the same sticker and keeps
+ * its box barcode, and sold / shipped / pre-sold / held pairs are refused (for an admin too).
+ * Unlike a size, a shoe takes everything of the old one away: name, picture, gender, colourway,
+ * prices and the four listing marks (`listed` says they were set: the pair must be listed again).
+ * The size is not touched. `original_sku` is not touched (GS received as men's).
+ * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same } | { changed: skuNow }
+ */
+export async function recountShoeFixed({ recountId, itemId, sku, name = null, image = null, gender = null, colorway = null, by, expect = null }) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await recountStillOpen(client, recountId))) { await client.query('ROLLBACK'); return { closed: true }; }
+    await client.query(`SELECT id FROM recount_scans WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker') ORDER BY id FOR UPDATE`, [recountId, itemId]);
+    const it = (await client.query(`
+      SELECT id, vin, sku, name, status, recount_id,
+             (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv
+              OR coalesce(instore_listed_alias, false) OR coalesce(instore_listed_stockx, false) OR coalesce(instore_listed_shopify, false)) AS listed
+        FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
+    if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
+    // No admin exception here (Codex QA): this is the counter's own button, with no admin card.
+    if (SIZE_FIX_NOT_HERE.includes(it.status)) { await client.query('ROLLBACK'); return { refused: it.status }; }
+    // `expect` = the style code the counter's line showed. Checked under the pair's lock: two
+    // people who correct one pair to two different shoes do not overwrite each other in silence.
+    if (expect != null && String(it.sku || '').trim().toUpperCase() !== String(expect).trim().toUpperCase()) { await client.query('ROLLBACK'); return { changed: String(it.sku || '').trim() }; }
+    if (String(it.sku || '').trim().toUpperCase() === sku) { await client.query('ROLLBACK'); return { same: true }; }
+    // The whole description of the old shoe goes: name, picture, gender, colourway, its prices,
+    // and its listing marks, the PH team's four and In-Store Listing's three (a listing under the
+    // old style code is not a listing of this shoe).
+    // KEPT on purpose: `cost` and `shelf_price`. They are what was PAID for this physical pair
+    // (the store's shelf price and the landed cost built on it), not a price of the old shoe.
+    await client.query(`
+      UPDATE items SET sku = $2, name = $3, image_url = $4, gender = $5, colorway = $6,
+             global_indicator = NULL, price = NULL, gi_basis = NULL, listed_price = NULL,
+             added_to_intel_inv = false, synced_alias = false, synced_stockx = false, synced_shopify = false,
+             instore_listed_alias = false, instore_listed_stockx = false, instore_listed_shopify = false,
+             goat_only = false,   -- a listing decision made for the old shoe
+             updated_at = now(), last_edit_at = now(), last_edit_by = $7
+       WHERE id = $1`, [it.id, sku, name, image || null, gender || null, colorway || null, by || null]);
+    const text = `Style code changed ${it.sku || '—'} → ${sku} — recount: the counter read the style code on the box label.${it.listed ? ' The pair was listed under the old style code: it is NOT marked as listed any more. List it again, and take the old listing down.' : ''}`;
+    await client.query(`INSERT INTO item_events (item_id, type, details, created_by) VALUES ($1, 'note', $2::jsonb, $3)`,
+      [it.id, JSON.stringify({ text, sku_from: it.sku || null, sku_to: sku, name_from: it.name || null, name_to: name, was_listed: !!it.listed }), by || null]);
+    await client.query(`
+      UPDATE recount_scans SET sku = $3, name = $5, note = left(concat_ws(' · ', nullif(note, ''), $4::text), 400)
+       WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker')`,
+    [recountId, it.id, sku, `shoe corrected by ${by || 'the counter'}: ${it.sku || '—'} → ${sku}${it.listed ? ' (it was listed under the old style code)' : ''}`, name]);
+    await client.query('COMMIT');
+    return { ok: true, from: it.sku || null, fromName: it.name || null, to: sku, listed: !!it.listed };
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}
+
 /** One row of the scan log. Never throws: the log must not undo the scan it describes. */
 export async function recountLogScan(s) {
   try {

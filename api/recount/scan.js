@@ -34,7 +34,7 @@
 // A pair is counted the moment it is answered: there is nothing to save, and no shelf to scan.
 import { getJsonBody, send, applySecurity, rateLimit, requireRole, cleanUpc, cleanSku, isPrivileged } from '../_lib/util.js';
 import {
-  dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
+  dbConfigured, getOpenRecount, recountItemByVin, recountSizeFixed, recountShoeFixed, recountBoxFromStock, recountCountItem, recountAddPair, recountLogScan, setItemUpc,
   recountSetAside, recountResolveAside, clearOriginalShoe, recountIssueReleasable, recountMalformedVins, recountBoxSwapWaiting, recountUpcVariants, recountRestick,
   checkVinStock, recountExpirePending, recountPendingFor, recountPendingByToken, recountOpenPending, recountAnswerPending,
 } from '../_lib/db.js';
@@ -660,6 +660,35 @@ export default async function handler(req, res) {
       if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as size ${size}.` });
       if (r.refused) return send(res, 409, { ok: false, error: admin ? `Our record says this pair is ${r.refused}, so its size cannot be changed in the count. Correct it on the Inventory page.` : SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.' });
       return send(res, 200, { ok: true, state: 'size_fixed', vin, sku: it.sku, name: it.name, from: r.from, to: r.to, listed: r.listed });
+    }
+
+    // ── "Wrong shoe?" on a pair that is ALREADY counted (My last scans; floor, 2026-12-31). A pair
+    //    added on a blank sticker under the style code of a wrong box label could not be put right
+    //    by the counter. The counter types the style code of the shoe that is in the box, the page
+    //    looks it up and shows it, and the counter confirms. The pair stays counted, under the
+    //    same sticker. Only a style code the catalogue knows is taken (the page sends its name). ──
+    if (action === 'shoe_fix') {
+      const vin = String(body.vin || '').trim().toUpperCase();
+      const it = vin ? await recountItemByVin(vin) : null;
+      if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
+      if (Number(it.recount_id) !== Number(recount.id))
+        return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
+      const sku = cleanSku(body.sku) ? cleanSku(body.sku).replace(/\s+/g, '-').toUpperCase() : '';
+      const name = cleanText(body.name, 200);
+      if (!sku || !name) return send(res, 400, { ok: false, error: 'Type the style code of the shoe, and press “Find the shoe” first.' });
+      if (sameSku(it.sku, sku)) return send(res, 400, { ok: false, error: `This pair is already saved as ${it.sku}.` });
+      const image = /^https:\/\//.test(String(body.image || '')) ? String(body.image).slice(0, 500) : null;
+      const gender = cleanText(body.gender, 20) || null; const colorway = cleanText(body.colorway, 120) || null;
+      const by = who.userName || who.username || '';
+      // `from`: the style code the counter's line showed when the form was opened.
+      const expect = body.from === undefined || body.from === null ? null : String(body.from);
+      const r = await recountShoeFixed({ recountId: recount.id, itemId: it.id, sku, name, image, gender, colorway, by, expect });
+      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed || 'no style code'} now. Somebody changed it after your list was read. Nothing was saved. Look at the pair in the list, which was read again.` });
+      if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
+      if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
+      if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as ${sku}.` });
+      if (r.refused) return send(res, 409, { ok: false, error: (SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.').replace(/(its|The) size/, (m, w) => `${w} shoe`) });
+      return send(res, 200, { ok: true, state: 'shoe_fixed', vin, size: it.size, from: r.from, fromName: r.fromName, to: r.to, name, listed: r.listed });
     }
 
     if (action === 'vinfix') {

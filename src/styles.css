@@ -9096,9 +9096,20 @@ input[type="checkbox"].ph-ii-tick { width: 20px; height: 20px; min-width: 20px; 
 .rcn-move-row input[type="checkbox"] { width: 20px; height: 20px; min-width: 20px; margin: 0; }
 .rcn-move-shoe { min-width: 0; overflow-wrap: anywhere; }
 .rcn-move-alt { margin: 10px 0 0; }
-.rcn-fix-row { display: grid; grid-template-columns: minmax(150px, auto) 1fr auto auto; gap: 6px 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); }
-.rcn-fix-form { grid-column: 1 / -1; }
-@media (max-width: 768px) { .rcn-fix-row { grid-template-columns: 1fr; } }
+/* Sticker | shoe (the place and time under it) | the buttons. The place and time had a column
+   of their own: a long location name plus two buttons took the whole row, and the shoe's name
+   was squeezed to one letter per line (2026-12-31). The shoe column now never goes under 0. */
+.rcn-fix-row { display: grid; grid-template-columns: minmax(130px, auto) minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); }
+.rcn-fix-row > .rcn-vin { grid-column: 1; grid-row: 1; }
+.rcn-fix-row > .rcn-move-shoe { grid-column: 2; grid-row: 1; overflow-wrap: break-word; }
+.rcn-fix-row > .muted { grid-column: 2; grid-row: 2; min-width: 0; }
+.rcn-fix-row > .rcn-fix-btns { grid-column: 3; grid-row: 1 / span 2; flex-wrap: nowrap; }
+.rcn-fix-form { grid-column: 1 / -1; grid-row: 3; margin-top: 6px; }
+@media (max-width: 768px) {
+  .rcn-fix-row { grid-template-columns: minmax(0, 1fr); }
+  .rcn-fix-row > .rcn-vin, .rcn-fix-row > .rcn-move-shoe, .rcn-fix-row > .muted, .rcn-fix-row > .rcn-fix-btns, .rcn-fix-form { grid-column: 1; grid-row: auto; }
+  .rcn-fix-row > .rcn-fix-btns { flex-wrap: wrap; margin-top: 4px; }
+}
 @media (max-width: 768px) { .rcn-move-row { grid-template-columns: auto 1fr; } .rcn-move-row .rcn-move-shoe, .rcn-move-row .muted { grid-column: 2; } }
 
 /* ---- Move Shoe (MoveShoe.jsx): destination, scan, last result and Undo as one block; today's

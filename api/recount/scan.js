@@ -669,6 +669,9 @@ export default async function handler(req, res) {
     //    same sticker. Only a style code the catalogue knows is taken (the page sends its name). ──
     if (action === 'shoe_fix') {
       const vin = String(body.vin || '').trim().toUpperCase();
+      // The admin's card (Progress → Correct a counter's pairs) says which count its list was read from.
+      if (body.recountId != null && Number(body.recountId) !== Number(recount.id))
+        return send(res, 409, { ok: false, noCount: true, error: 'The count this list was read from is over, and another count is open now. Open the page again.' });
       const it = vin ? await recountItemByVin(vin) : null;
       if (!it) return send(res, 404, { ok: false, error: 'That pair is not in the system.' });
       if (Number(it.recount_id) !== Number(recount.id))
@@ -682,11 +685,17 @@ export default async function handler(req, res) {
       const by = who.userName || who.username || '';
       // `from`: the style code the counter's line showed when the form was opened.
       const expect = body.from === undefined || body.from === null ? null : String(body.from);
-      const r = await recountShoeFixed({ recountId: recount.id, itemId: it.id, sku, name, image, gender, colorway, by, expect });
-      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed || 'no style code'} now. Somebody changed it after your list was read. Nothing was saved. Look at the pair in the list, which was read again.` });
+      const expectRev = body.rev === undefined || body.rev === null ? null : String(body.rev);
+      // An admin's save from the admin card carries all three guards (count, code, edit stamp).
+      // Only such a save may correct a pair held for an issue; any other save is a counter's.
+      const admin = isPrivileged(user.role) && body.recountId != null && expect != null && expectRev != null;
+      const r = await recountShoeFixed({ recountId: recount.id, itemId: it.id, sku, name, image, gender, colorway, by, expect, expectRev, admin });
+      if (r.changed !== undefined) return send(res, 409, { ok: false, changed: true, error: `Our record of this pair says ${r.changed || 'no style code'} now, or it was changed after your list was read. Nothing was saved. Look at the pair in the list, which was read again.` });
       if (r.closed) return send(res, 409, { ok: false, noCount: true, error: CLOSED });
       if (r.notCounted) return send(res, 409, { ok: false, error: 'That pair is not counted in this count. Scan its box and its sticker first.' });
       if (r.same) return send(res, 400, { ok: false, error: `This pair is already saved as ${sku}.` });
+      if (r.refused === 'pre_sold' && admin) return send(res, 409, { ok: false, error: 'This pair was sold before it arrived, and its style code ties it to its pre-sell listing. Its shoe cannot be changed in the count. Correct it on the Inventory page, and check its pre-sell listing.' });
+      if (r.refused && admin) return send(res, 409, { ok: false, error: `Our record says this pair is ${r.refused}, so its shoe cannot be changed in the count. Correct it on the Inventory page.` });
       if (r.refused) return send(res, 409, { ok: false, error: (SIZE_FIX_REFUSED[r.refused] || 'The size of this pair cannot be changed here. Tell an admin.').replace(/(its|The) size/, (m, w) => `${w} shoe`) });
       return send(res, 200, { ok: true, state: 'shoe_fixed', vin, size: it.size, from: r.from, fromName: r.fromName, to: r.to, name, listed: r.listed });
     }

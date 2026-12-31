@@ -365,7 +365,7 @@ updates by itself). **`recount_pending`** (the waiting scans; read on page load 
 `db:setup` on prod before the code deploys.**
 
 ## Admin: correct a counter's sizes (owner, 2026-12-31)
-Progress tab, admins, while the count is open: card **Correct a counter's sizes** (`FixSizes` in
+Progress tab, admins, while the count is open: card **Correct a counter's pairs** (was "…sizes"; `FixSizes` in
 `Recount.jsx`, under Correct a location). Pick the counter → the pairs they counted or made, one
 line per pair, newest first, **as the record reads now** (`GET /api/recount/report?list=
 person_pairs&username=…[&q=…]`, admin only, 300 at most; `q` = sticker, style code or name) →
@@ -438,6 +438,17 @@ be corrected on Inventory.
   lines in `recount_scans` take the new code and name and the note "shoe corrected by <who>:
   A → B" (`scanLine`: "its shoe was corrected … (it was saved as A)", plus the size correction
   when the line has both).
+- **An admin, for any counter's pair (owner, 2026-12-31):** the Progress card is now **Correct a
+  counter's pairs** (`FixSizes`); each row has **Change the shoe** next to **Change the size**.
+  Same look-up-then-confirm form, same `shoe_fix` action, sent with the card's three guards:
+  `recountId` (another count open → 409 `noCount`), `from` (the style code the list showed) and
+  `rev` (the record's last-edit stamp) → 409 `changed`, the list is read again. Only a save by
+  an admin that carries all three may correct a pair **held for an issue**
+  (`recountShoeFixed({ admin: true })`). A **pre-sold** pair is refused for an admin too, unlike
+  a size (Codex QA): its style code ties it to its pre-sell listing (`presellPhListed` counts an
+  arrival by SKU + size). Sold / shipped stay on the Inventory page. A counter's
+  own "Wrong shoe?" is unchanged. A save that never answers frees the form after 30 seconds, as
+  for a size.
 - It does not merge two records of one pair: a pair that was added a second time on a blank
   sticker still has its first record, which an admin removes.
 Test: `e2e/recount.spec.js` "Wrong shoe?".

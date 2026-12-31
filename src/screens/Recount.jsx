@@ -314,7 +314,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState(null);        // { kind: 'ok' | 'warn' | 'err', text }
-  const [fixRefused, setFixRefused] = useState('');   // why the admin's last size correction was refused: shown when its card is gone (count closed meanwhile)
+  const [fixRefused, setFixRefused] = useState('');   // why the admin's last size or shoe correction was refused (a whole sentence): shown when its card is gone (count closed meanwhile)
   const [changing, setChanging] = useState(false); // the location dropdown is open (it hides behind the banner otherwise)
   // "Add a new location": a counter standing somewhere that is not in the list saves it here
   // (the same saved list as Receiving's "Inbounding from") and counts at it at once.
@@ -1277,7 +1277,7 @@ export function Recount({ user, navBack, onHome, onSignOut }) {
           </>
         )}
 
-        {cur === 'progress' && admin && !open && fixRefused && <div className="rcn-flash rcn-flash--err" role="alert" data-testid="rcn-fix-refused">The size was not changed. {fixRefused}</div>}
+        {cur === 'progress' && admin && !open && fixRefused && <div className="rcn-flash rcn-flash--err" role="alert" data-testid="rcn-fix-refused">{fixRefused}</div>}
         {cur === 'progress' && recount && progress && (
           <>
             <section className="card" aria-label="Progress">
@@ -1465,11 +1465,14 @@ function MoveSite({ recount, people, onDone, onSignOut }) {
 // the SIZE on our record - the same correction as the counter's own "Wrong size?", for any
 // counter's pair. The list reads the record as it is NOW, newest first, 300 at most: search to
 // narrow it. The pair stays counted, at the same location, under the same sticker.
+// And the SHOE (owner, 2026-12-31: "let admin fix the sku of any counted pair"): "Change the shoe"
+// is the counter's own "Wrong shoe?" for any counter's pair - the style code is looked up and
+// shown before it is saved (`edit.kind === 'shoe'`).
 function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) {
   const [username, setUsername] = useState('');
   const [q, setQ] = useState('');
   const [rows, setRows] = useState(null);       // null = nobody picked | [{ vin, sku, size, name, status, site, created_at, checked_by, listed }]
-  const [edit, setEdit] = useState(null);       // { vin, size, busy, error }
+  const [edit, setEdit] = useState(null);       // { vin, from, rev, size, busy, error } | { kind: 'shoe', vin, from (style code), rev, sku, found, busy, error }
   const [note, setNote] = useState(null);       // { kind, text }
   const [stale, setStale] = useState(false);    // the list on screen answers an OLDER counter / search: hidden until the new one is read
   const who = people.find((p) => p.username === username);
@@ -1490,19 +1493,40 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
   // A new counter or search: the old rows go at once (and an open size form with them), so a
   // size can never be saved on a pair that is shown under the wrong counter.
   useEffect(() => { setStale(true); setEdit(null); const t = setTimeout(loadRows, q ? 300 : 0); return () => clearTimeout(t); }, [username, q, recount.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "Change the shoe": the typed style code is looked up first; a code nobody knows is not saved.
+  async function findShoe() {
+    const f = edit;
+    if (!f || f.kind !== 'shoe' || f.busy) return;
+    const sku = String(f.sku || '').trim().toUpperCase();
+    if (!sku) { setEdit({ ...f, error: 'Type the style code of the shoe that is in the box.' }); return; }
+    setEdit({ ...f, busy: true, error: '', found: null });
+    const unknown = `We do not know the style code “${sku}”. Check the spelling. Nothing was changed.`;
+    try {
+      const p = (await api.searchSku(sku)).product;
+      setEdit(p?.name ? { ...f, busy: false, error: '', found: { sku: p.sku || sku, name: p.name, image: p.image || '', gender: p.gender || '', colorway: p.colorway || '' } } : { ...f, busy: false, found: null, error: unknown });
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setEdit({ ...f, busy: false, found: null, error: e.status === 404 ? unknown : (e.message || 'The shoe could not be looked up. Try again.') });
+    }
+  }
   async function save() {
     const f = edit;
     if (!f || f.busy) return;
-    if (!String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
+    const shoe = f.kind === 'shoe';
+    if (shoe && !f.found) return findShoe();
+    if (!shoe && !String(f.size || '').trim()) { setEdit({ ...f, error: 'Type the size that is printed on the box label.' }); return; }
     setEdit({ ...f, busy: true, error: '' }); onRefused('');
     try {
       // A connection that never answers must not lock the card for good: after 30 seconds the form
       // is free again and the list is read again, so the admin sees whether the size was saved.
       let timer;
       const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), 30_000); });
-      const r = await Promise.race([api.recountScan('size_fix', { vin: f.vin, size: f.size, from: f.from, rev: f.rev, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
+      const r = await Promise.race([shoe
+        ? api.recountScan('shoe_fix', { vin: f.vin, sku: f.found.sku, name: f.found.name, image: f.found.image, gender: f.found.gender, colorway: f.found.colorway, from: f.from, rev: f.rev, recountId: recount.id })
+        : api.recountScan('size_fix', { vin: f.vin, size: f.size, from: f.from, rev: f.rev, recountId: recount.id }), late]).finally(() => clearTimeout(timer));
       setEdit(null);
-      setNote({ kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
+      setNote(shoe ? { kind: 'ok', text: `The shoe of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to} (${r.name}). The pair stays counted, and its size is not changed.${r.listed ? ' This pair was listed under the old style code. It is no longer marked as listed, so it must be listed again.' : ''}` }
+        : { kind: 'ok', text: `The size of ${r.vin} is corrected: it was ${r.from || 'blank'}, and it is now ${r.to}. The pair stays counted.${r.listed ? ' This pair is listed under the old size, so the listing must be corrected too.' : ''}` });
       await onDone(); await loadRows();
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }
@@ -1512,22 +1536,22 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
         setEdit(null); setStale(true);
         await onDone();
         if (await loadRows()) setNote({ kind: 'err', text: e.timedOut
-          ? `The save for ${f.vin} did not answer within 30 seconds. The list was read again: check the size of this pair before you save again.`
+          ? `The save for ${f.vin} did not answer within 30 seconds. The list was read again: check the ${shoe ? 'shoe' : 'size'} of this pair before you save again.`
           : e.message });
         return;
       }
-      setEdit({ ...f, busy: false, error: e.message || 'The size was not changed. Try again.' });
+      setEdit({ ...f, busy: false, error: e.message || `The ${shoe ? 'shoe' : 'size'} was not changed. Try again.` });
       // The count may have been closed meanwhile: read it again, and this card goes with it.
       // Only THAT refusal (the count is over) is handed to the page, which shows it when the card
       // is gone. Any other refusal stays in this form, with the count still open.
-      if (e.data?.noCount) onRefused(e.message || 'The count is not open any more.');
+      if (e.data?.noCount) onRefused(`The ${shoe ? 'shoe' : 'size'} was not changed. ${e.message || 'The count is not open any more.'}`);
       await onDone();
     }
   }
   return (
     <section className="card" aria-label="Correct a counter's sizes" data-testid="rcn-fix-sizes">
-      <div className="rcn-pair-head">Correct a counter’s sizes</div>
-      <p className="muted sm">A counter recorded a pair under the wrong size? Pick the counter, find the pair, and type the size that is printed on its box label. The pair stays counted, at the same location and under the same sticker.</p>
+      <div className="rcn-pair-head">Correct a counter’s pairs</div>
+      <p className="muted sm">A counter recorded a pair under the wrong size or the wrong shoe? Pick the counter and find the pair. To correct the size, type the size that is printed on its box label. To correct the shoe, type the style code of the shoe that is in the box. The pair stays counted, at the same location and under the same sticker.</p>
       <div className="rcn-move">
         <label className="rcn-field">Who counted
           <select value={username} onChange={(e) => { setUsername(e.target.value); setEdit(null); setNote(null); }} aria-label="Counter" disabled={!!edit?.busy}><option value="">Pick a person…</option>{people.filter((p) => p.username).map((p) => <option key={p.username} value={p.username}>{p.who}</option>)}</select>
@@ -1550,8 +1574,31 @@ function FixSizes({ recount, people, onDone, onSignOut, onRefused = () => {} }) 
                   <span className="rcn-vin">{r.vin}</span>
                   <span className="rcn-move-shoe">{r.name || r.sku || '—'}{r.sku && r.name ? ` · ${r.sku}` : ''} · <b>size {r.size || '—'}</b>{r.checked_by === 'eye' ? ' · checked by eye' : ''}{r.result === 'new_sticker' ? ' · added at this count' : ''}{r.listed ? ' · listed' : ''}</span>
                   <span className="muted sm">{r.site ? `${siteName(r.site)} · ` : ''}{estTime(r.created_at)} EST</span>
-                  {edit?.vin !== r.vin && <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, from: r.size || '', rev: r.rev || '', size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>}
-                  {edit?.vin === r.vin && (
+                  {edit?.vin !== r.vin && (
+                    <span className="rcn-fix-btns">
+                      <button type="button" className="btn ghost sm" onClick={() => { setEdit({ vin: r.vin, from: r.size || '', rev: r.rev || '', size: '', busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-open">Change the size</button>
+                      <button type="button" className="btn ghost sm" onClick={() => { setEdit({ kind: 'shoe', vin: r.vin, from: r.sku || '', rev: r.rev || '', sku: '', found: null, busy: false, error: '' }); setNote(null); }} data-testid="rcn-fix-shoe-open">Change the shoe</button>
+                    </span>
+                  )}
+                  {edit?.vin === r.vin && edit.kind === 'shoe' && (
+                    <form className="rcn-sizefix rcn-fix-form" onSubmit={(e) => { e.preventDefault(); save(); }} data-testid="rcn-fix-shoe-form">
+                      <span className="muted sm">Type the style code of the shoe that is in the box of {r.vin}. Our record says {r.sku || 'no style code'} now. The size is not changed.</span>
+                      <input autoFocus disabled={edit.busy} value={edit.sku} maxLength={40} autoCapitalize="characters" autoCorrect="off" placeholder="For example: DD1391-100" aria-label="The style code of the shoe"
+                        onChange={(e) => setEdit({ ...edit, sku: e.target.value, found: null, error: '' })} data-testid="rcn-fix-shoe-input" />
+                      {edit.found && (
+                        <div className="rcn-shoefix-found" data-testid="rcn-fix-shoe-found">
+                          {edit.found.image && <img src={edit.found.image} alt="" />}
+                          <span>We found this shoe: <b>{edit.found.name}</b> · {edit.found.sku}. If the pair is this shoe, save it.</span>
+                        </div>
+                      )}
+                      {edit.error && <span className="rcn-site-err" role="alert">{edit.error}</span>}
+                      <div className="rcn-actions">
+                        <button type="submit" className="btn primary sm" disabled={edit.busy} data-testid="rcn-fix-shoe-save">{edit.busy ? (edit.found ? 'Saving…' : 'Looking…') : edit.found ? 'It is this shoe. Save it.' : 'Find the shoe'}</button>
+                        <button type="button" className="btn ghost sm" disabled={edit.busy} onClick={() => setEdit(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  )}
+                  {edit?.vin === r.vin && edit.kind !== 'shoe' && (
                     <form className="rcn-sizefix rcn-fix-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
                       <span className="muted sm">Type the size that is printed on the box label of {r.vin}. Our record says {r.size || 'no size'} now.</span>
                       <input autoFocus value={edit.size} maxLength={8} inputMode="decimal" placeholder="For example: 12" aria-label="The size on the box label"

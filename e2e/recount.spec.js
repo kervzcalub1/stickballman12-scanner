@@ -1968,7 +1968,7 @@ test('"Wrong shoe?": a counted pair saved under the wrong style code is correcte
   await q(`UPDATE items SET status = 'pre_sold' WHERE vin = $1`, [A]);
   const no = await call(request, WH, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' });
   expect(no.status).toBe(409); expect(no.error).toMatch(/its shoe cannot be changed here/);
-  expect((await call(request, ADMIN, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' })).status).toBe(409);   // no admin exception on this button
+  expect((await call(request, ADMIN, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' })).status).toBe(409);   // no admin exception without the admin card's guards
   // listed under the old style code, with the old shoe's picture, gender and colourway
   await q(`UPDATE items SET status = 'needs_shelf', synced_shopify = true, added_to_intel_inv = true, instore_listed_alias = true, goat_only = true, shelf_price = 60, listed_price = 139, image_url = 'https://example.com/old.png', gender = 'women', colorway = 'Old/Colour' WHERE vin = $1`, [A]);
   // the line showed another code than the record holds now: somebody changed it meanwhile
@@ -2069,6 +2069,45 @@ test('admin: pick a counter, browse the pairs they counted, and correct a size; 
   expect(a.size).toBe('12'); expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim');
   expect((await q(`SELECT note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0].note).toMatch(/size corrected by Alex: 11\.5 → 12/);
 
+  // "Change the shoe": the admin corrects the style code of a pair another person counted.
+  {
+    const NEW = `${SKU('Z')}-ADM`; const before = await item(A);
+    const head = { action: 'shoe_fix', vin: A, sku: NEW, name: 'E2E Admin Shoe' };
+    const rev = (await (await list(ADMIN, `&q=${A.slice(-6)}`)).json()).rows[0].rev;
+    expect(await call(request, ADMIN, { ...head, recountId: recountId + 1000, from: before.sku, rev })).toMatchObject({ status: 409, noCount: true });
+    expect(await call(request, ADMIN, { ...head, recountId, from: 'OTHER-CODE', rev })).toMatchObject({ status: 409, changed: true });
+    expect(await call(request, ADMIN, { ...head, recountId, from: before.sku, rev: '2020-01-01 00:00:00+00' })).toMatchObject({ status: 409, changed: true });
+    // A pre-sold pair: nobody's here, an admin's neither (its style code ties it to its pre-sell listing).
+    await q(`UPDATE items SET status = 'pre_sold' WHERE vin = $1`, [A]);
+    const ps = await call(request, ADMIN, { ...head, recountId, from: before.sku, rev });
+    expect(ps.status).toBe(409); expect(ps.error).toMatch(/pre-sell listing/);
+    // A pair held for an issue: not the counter's, and an admin's only with the card's guards.
+    await q(`UPDATE items SET status = 'issue' WHERE vin = $1`, [A]);
+    expect((await call(request, WH, { ...head, from: before.sku })).status).toBe(409);
+    expect((await call(request, ADMIN, head)).status).toBe(409);
+    expect((await item(A)).sku).toBe(before.sku);
+    await page.route('**/api/sku-search', async (route) => {
+      const sku = String(route.request().postDataJSON()?.sku || '').toUpperCase();
+      if (sku === NEW.toUpperCase()) return route.fulfill({ json: { ok: true, product: { sku: NEW, name: 'E2E Admin Shoe', image: null, gender: 'men', colorway: 'Grey', sizes: [] } } });
+      return route.fulfill({ status: 404, json: { ok: false, error: 'No product found for that SKU.' } });
+    });
+    await card.getByTestId('rcn-fix-shoe-open').click();
+    await card.getByTestId('rcn-fix-shoe-input').fill('NOPE-1');
+    await card.getByTestId('rcn-fix-shoe-save').click();
+    await expect(card.getByTestId('rcn-fix-shoe-form')).toContainText('We do not know the style code');
+    await card.getByTestId('rcn-fix-shoe-input').fill(NEW);
+    await card.getByTestId('rcn-fix-shoe-save').click();
+    await expect(card.getByTestId('rcn-fix-shoe-found')).toContainText('E2E Admin Shoe');
+    expect((await item(A)).sku).toBe(before.sku);                       // found is not saved
+    await card.getByTestId('rcn-fix-shoe-save').click();
+    await expect(card).toContainText(`it is now ${NEW}`);
+    await expect(card.getByTestId('rcn-fix-row')).toContainText(NEW);
+    const after = await item(A);
+    expect(after.sku).toBe(NEW); expect(after.name).toBe('E2E Admin Shoe'); expect(after.size).toBe(before.size); expect(after.status).toBe('issue');
+    expect(Number(after.recount_id)).toBe(recountId); expect(after.recount_site).toBe('manheim'); expect(after.synced_shopify).toBe(false);
+    expect((await q(`SELECT sku, note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]))[0]).toMatchObject({ sku: NEW, note: expect.stringMatching(/shoe corrected by Alex: /) });
+    await q(`UPDATE items SET status = 'needs_shelf' WHERE vin = $1`, [A]);
+  }
   // The count is closed by someone else while the form is open: the save is refused, the card
   // goes, and the reason stays on the page. (The status is put back for the tests after this one.)
   await card.getByTestId('rcn-fix-open').click();

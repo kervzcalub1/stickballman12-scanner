@@ -20214,29 +20214,35 @@ export async function recountSizeFixed({ recountId, itemId, to, by, admin = fals
  * a pair added on a blank sticker under the style code of a wrong box label could not be put
  * right by the counter). The same ONE transaction and the same rules as `recountSizeFixed`:
  * the count is checked open inside it, the pair stays counted under the same sticker and keeps
- * its box barcode, and sold / shipped / pre-sold / held pairs are refused (for an admin too).
+ * its box barcode, and sold / shipped / pre-sold / held pairs are refused (a held pair: not for
+ * `admin: true`, the admin's card on Progress; a pre-sold pair is refused for an admin too).
  * Unlike a size, a shoe takes everything of the old one away: name, picture, gender, colourway,
  * prices and the four listing marks (`listed` says they were set: the pair must be listed again).
  * The size is not touched. `original_sku` is not touched (GS received as men's).
  * -> { ok, from, to, listed } | { closed } | { notCounted } | { refused } | { same } | { changed: skuNow }
  */
-export async function recountShoeFixed({ recountId, itemId, sku, name = null, image = null, gender = null, colorway = null, by, expect = null }) {
+export async function recountShoeFixed({ recountId, itemId, sku, name = null, image = null, gender = null, colorway = null, by, expect = null, expectRev = null, admin = false }) {
   const client = await pool().connect();
   try {
     await client.query('BEGIN');
     if (!(await recountStillOpen(client, recountId))) { await client.query('ROLLBACK'); return { closed: true }; }
     await client.query(`SELECT id FROM recount_scans WHERE recount_id = $1 AND item_id = $2 AND result IN ('counted', 'new_sticker') ORDER BY id FOR UPDATE`, [recountId, itemId]);
     const it = (await client.query(`
-      SELECT id, vin, sku, name, status, recount_id,
+      SELECT id, vin, sku, name, status, recount_id, coalesce(last_edit_at::text, '') AS rev,
              (synced_alias OR synced_stockx OR synced_shopify OR added_to_intel_inv
               OR coalesce(instore_listed_alias, false) OR coalesce(instore_listed_stockx, false) OR coalesce(instore_listed_shopify, false)) AS listed
         FROM items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
     if (!it || Number(it.recount_id) !== Number(recountId)) { await client.query('ROLLBACK'); return { notCounted: true }; }
-    // No admin exception here (Codex QA): this is the counter's own button, with no admin card.
-    if (SIZE_FIX_NOT_HERE.includes(it.status)) { await client.query('ROLLBACK'); return { refused: it.status }; }
+    // `admin` (Progress → Correct a counter's pairs, owner 2026-12-31): a pair HELD for an issue
+    // is an admin's to correct. The route sets it only for a save that carries the admin card's
+    // guards (count id, the code and the edit stamp its list showed). NOT a pre-sold pair, unlike
+    // a size (Codex QA): its style code is what ties it to its pre-sell listing
+    // (`presellPhListed` counts an arrival by SKU + size), so another code would lose that.
+    if (SIZE_FIX_NOT_HERE.includes(it.status) && !(admin && it.status === 'issue')) { await client.query('ROLLBACK'); return { refused: it.status }; }
     // `expect` = the style code the counter's line showed. Checked under the pair's lock: two
     // people who correct one pair to two different shoes do not overwrite each other in silence.
-    if (expect != null && String(it.sku || '').trim().toUpperCase() !== String(expect).trim().toUpperCase()) { await client.query('ROLLBACK'); return { changed: String(it.sku || '').trim() }; }
+    // `expectRev` = the record's last-edit stamp in the admin's list (set on every correction).
+    if ((expect != null && String(it.sku || '').trim().toUpperCase() !== String(expect).trim().toUpperCase()) || (expectRev != null && it.rev !== String(expectRev))) { await client.query('ROLLBACK'); return { changed: String(it.sku || '').trim() }; }
     if (String(it.sku || '').trim().toUpperCase() === sku) { await client.query('ROLLBACK'); return { same: true }; }
     // The whole description of the old shoe goes: name, picture, gender, colourway, its prices,
     // and its listing marks, the PH team's four and In-Store Listing's three (a listing under the

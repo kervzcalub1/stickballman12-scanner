@@ -408,6 +408,40 @@ no feed that can be asked by barcode, so there is no adidas step.
   because the specs' barcodes are made up; the order itself is tested in `e2e/recount-help.spec.js`.
 - "The box is right — fix the record" on such a mismatch saves the CATALOGUE's style code and size.
 
+## "Wrong shoe?" on a counted pair (2026-12-31)
+Floor, 12-31 (two Reebok Pump Omni Zone II boxes at Up to Hill): the retailer's label on the box
+showed another style code (`G57539`) than the shoe's own label (`100252505`). The counter typed
+the retailer's code, got "box and sticker do not match", pressed Scan again, and added the pair a
+second time on a blank sticker under that code. A pair counted under the wrong shoe could only
+be corrected on Inventory.
+- **My last scans**: next to **Wrong size?**, every counted / new-sticker line of an open count
+  has **Wrong shoe?** → one field, the style code of the shoe in the box → **Find the shoe**
+  (`/api/sku-search`; the page shows name + picture) → **It is this shoe. Save it.** →
+  `POST /api/recount/scan { action: 'shoe_fix', vin, sku, name, image }`. A code the catalogue
+  does not know is not saved (the server refuses a save with no name).
+- `recountShoeFixed` (db.js): one transaction with the lock order and the count-open check of
+  `recountSizeFixed`, and the barcode is kept. Different from a size (Codex QA, 12-31):
+  - everything of the old shoe goes: `sku`, `name`, `image_url`, `gender`, `colorway` take the
+    looked-up shoe's values (blank when it has none), and `price`, `global_indicator`,
+    `gi_basis`, `listed_price` are cleared;
+  - the four listing marks and In-Store Listing's three (`instore_listed_*`) are cleared. A listing under the old style code is not a listing of
+    this shoe: the answer says `listed: true`, the screen says "it must be listed again", and
+    the history line says to take the old listing down;
+  - `goat_only` is set back to false (a listing decision made for the old shoe). `cost` and
+    `shelf_price` are KEPT: they are what was paid for this physical pair;
+  - **no admin exception**: pre-sold, held, sold, shipped pairs are refused for everyone (there
+    is no admin card for it);
+  - `from` = the style code the counter's line showed; another code on the record by then →
+    409 `changed`, nothing saved, the list is read again.
+  Never changed: the size, the sticker, the location, `original_sku`. History line "Style code
+  changed A → B — recount: the counter read the style code on the box label"; the pair's counted
+  lines in `recount_scans` take the new code and name and the note "shoe corrected by <who>:
+  A → B" (`scanLine`: "its shoe was corrected … (it was saved as A)", plus the size correction
+  when the line has both).
+- It does not merge two records of one pair: a pair that was added a second time on a blank
+  sticker still has its first record, which an admin removes.
+Test: `e2e/recount.spec.js` "Wrong shoe?".
+
 ## "Wrong size?" on a counted pair (2026-12-30)
 Found on the first day of the official count (Alex's video): `SBM-R-018373` / `SBM-R-018377`,
 Air Force 1 `315122-111`, boxes printed size 12, counted as 12.5 with no question. **Why:** the
@@ -425,7 +459,7 @@ four barcodes of that shoe under wrong sizes (…874985 as 6.5, …874992 as 9.5
   (`recountUpcVariants` conflict card) instead of agreeing with the wrong record again. The
   pair's counted lines in `recount_scans` take the new size and the note "size corrected by
   <who>: 12.5 → 12" (`scanLine` reads it).
-- Size only. A wrong STYLE CODE on a counted pair is still an Inventory-page correction.
+- Size only. A wrong STYLE CODE on a counted pair is corrected with **Wrong shoe?** (below).
 - **After Codex QA (12-31):** the whole correction is ONE transaction that checks the count is
   still open inside it (`recountSizeFixed`; a Close or Discard that wins changes nothing; it no
   longer calls `setItemsSize`, it repeats its price rule and keeps the barcode). **Refused** for a

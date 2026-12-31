@@ -172,6 +172,12 @@ export function scanLine(s) {
   if (s.result === 'counted' && (s.checked_by === 'vin_corrected' || s.checked_by === 'vin_confirmed')) return `This pair was counted, and the system corrected its sticker number${shoe ? `: ${shoe}` : ''}${s.replaced_vin ? ` (it was saved as ${s.replaced_vin})` : ''}.`;
   if (s.result === 'counted' && s.checked_by === 'set_aside') return `This pair was set aside, then checked and counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'counted' && /counted as returned/.test(s.note || '')) return `This pair was counted, and its status is now Returned${shoe ? `: ${shoe}` : ''}.`;
+  // "Wrong shoe?" (My last scans): the shoe on the line is the corrected one; the note says what it was.
+  if ((s.result === 'counted' || s.result === 'new_sticker') && /shoe corrected by /.test(s.note || '')) {
+    const was = String(s.note).match(/shoe corrected by .*?: (\S+) → /)?.[1];
+    const sizeWas = String(s.note).match(/size corrected by .*?: ([^·]*)/)?.[1]?.trim();
+    return `This pair was counted, and its shoe was corrected${shoe ? `: ${shoe}` : ''}${was ? ` (it was saved as ${was})` : ''}.${sizeWas ? ` Its size was corrected too (${sizeWas}).` : ''}`;
+  }
   if (s.result === 'counted' && /size corrected by /.test(s.note || '')) return `This pair was counted, and its size was corrected${shoe ? `: ${shoe}` : ''} (${String(s.note).match(/size corrected by [^:]*: ([^·]*)/)?.[1].trim() || 'see the note'}).`;
   if (s.result === 'counted') return `This pair was counted${shoe ? `: ${shoe}` : ''}.`;
   if (s.result === 'set_aside') return `This pair is set aside and it is waiting for a decision${shoe ? `: ${shoe}` : ''}.`;

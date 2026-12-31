@@ -1950,6 +1950,72 @@ test('"Wrong size?": a counted pair whose record has the wrong size is corrected
   if (next.token) await call(request, WH, { action: 'skip', token: next.token });
 });
 
+test('"Wrong shoe?": a counted pair saved under the wrong style code is corrected from My last scans, stays counted, and keeps its size and sticker', async ({ page, request }) => {
+  test.skip(!recountId, 'count not started');
+  // A pair with no sticker was added under the style code of a wrong label on the box.
+  const A = V(27); const B = V(26);
+  for (const v of [A, B]) await q(
+    `INSERT INTO items (vin, batch_id, name, sku, size, status, with_box, source, created_by, created_at, cost, price)
+     VALUES ($1,$2,'E2E Recount Wrong Label',$3,'12','needs_shelf',true,'manual','e2e', now() - interval '1 day', 50, 140)`, [v, batchId, SKU('W')]);
+  await q(`UPDATE items SET upc = $2 WHERE vin = $1`, [A, UPC(27)]);
+  expect(await call(request, WH, { action: 'vin', vin: A, site: 'manheim', upc: UPC(27) })).toMatchObject({ status: 200, state: 'counted' });
+  const RIGHT = `${SKU('W')}-R`;
+
+  expect(await call(request, WH, { action: 'shoe_fix', vin: B, sku: RIGHT, name: 'E2E Right Shoe' })).toMatchObject({ status: 409 });   // not counted yet
+  expect(await call(request, WH, { action: 'shoe_fix', vin: A, sku: SKU('W'), name: 'E2E Right Shoe' })).toMatchObject({ status: 400 });   // already that shoe
+  expect(await call(request, WH, { action: 'shoe_fix', vin: A, sku: RIGHT })).toMatchObject({ status: 400 });                              // not looked up: no name
+  expect((await call(request, PH, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' })).status).toBe(403);
+  await q(`UPDATE items SET status = 'pre_sold' WHERE vin = $1`, [A]);
+  const no = await call(request, WH, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' });
+  expect(no.status).toBe(409); expect(no.error).toMatch(/its shoe cannot be changed here/);
+  expect((await call(request, ADMIN, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe' })).status).toBe(409);   // no admin exception on this button
+  // listed under the old style code, with the old shoe's picture, gender and colourway
+  await q(`UPDATE items SET status = 'needs_shelf', synced_shopify = true, added_to_intel_inv = true, instore_listed_alias = true, goat_only = true, shelf_price = 60, listed_price = 139, image_url = 'https://example.com/old.png', gender = 'women', colorway = 'Old/Colour' WHERE vin = $1`, [A]);
+  // the line showed another code than the record holds now: somebody changed it meanwhile
+  expect(await call(request, WH, { action: 'shoe_fix', vin: A, sku: RIGHT, name: 'E2E Right Shoe', from: 'SOME-OTHER-CODE' })).toMatchObject({ status: 409, changed: true });
+  expect((await item(A)).sku).toBe(SKU('W'));
+
+  // The page looks the code up first and shows the shoe; a code nobody knows is not saved.
+  await page.route('**/api/sku-search', async (route) => {
+    const sku = String(route.request().postDataJSON()?.sku || '').toUpperCase();
+    if (sku === RIGHT.toUpperCase()) return route.fulfill({ json: { ok: true, product: { sku: RIGHT, name: 'E2E Right Shoe', image: null, gender: 'men', colorway: 'White/Orange', sizes: [] } } });
+    return route.fulfill({ status: 404, json: { ok: false, error: 'No product found for that SKU.' } });
+  });
+  await loginAs(page, 'warehouse');
+  await open(page, 'manheim');
+  const row = page.locator('.rcn-log li').filter({ hasText: A });
+  await row.getByTestId('rcn-shoe-fix').click();
+  await expect(page.getByTestId('rcn-shoe-input')).toBeFocused();
+  await page.getByTestId('rcn-shoe-find').click();
+  await expect(page.getByTestId('rcn-shoe-form')).toContainText('Type the style code');
+  await page.getByTestId('rcn-shoe-input').fill('NOT-A-CODE');
+  await page.getByTestId('rcn-shoe-input').press('Enter');
+  await expect(page.getByTestId('rcn-shoe-form')).toContainText('We do not know the style code');
+  await expect(page.getByTestId('rcn-shoe-save')).toHaveCount(0);
+  await page.getByTestId('rcn-shoe-input').fill(RIGHT);
+  await page.getByTestId('rcn-shoe-input').press('Enter');
+  await expect(page.getByTestId('rcn-shoe-found')).toContainText('E2E Right Shoe');
+  expect((await item(A)).sku).toBe(SKU('W'));                           // found is not saved
+  await page.getByTestId('rcn-shoe-save').click();
+  await expect(page.locator('.rcn-scan')).toContainText(`it is now ${RIGHT}`);
+  await expect(page.locator('.rcn-scan')).toContainText('must be listed again');
+  await expect(row).toContainText('its shoe was corrected');
+  await expect(row).toContainText(`it was saved as ${SKU('W')}`);
+
+  const a = await item(A);
+  expect(a.sku).toBe(RIGHT); expect(a.name).toBe('E2E Right Shoe'); expect(a.size).toBe('12'); expect(a.upc).toBe(UPC(27));
+  expect(a.price).toBeNull(); expect(a.listed_price).toBeNull();       // the old shoe's prices are not kept
+  expect([a.synced_shopify, a.added_to_intel_inv, a.synced_alias, a.synced_stockx]).toEqual([false, false, false, false]);   // not a listing of this shoe
+  expect([a.instore_listed_alias, a.instore_listed_stockx, a.instore_listed_shopify]).toEqual([false, false, false]);
+  expect(a.image_url).toBeNull(); expect(a.gender).toBe('men'); expect(a.colorway).toBe('White/Orange');                    // nothing of the old shoe stays
+  expect(Number(a.cost)).toBe(50); expect(Number(a.shelf_price)).toBe(60);   // what was paid for this pair stays
+  expect(a.goat_only).toBe(false);                                           // a listing decision made for the old shoe
+  expect(Number(a.recount_id)).toBe(recountId); expect(a.recount_site).toBe('manheim'); expect(a.status).toBe('needs_shelf');
+  expect(await q(`SELECT 1 FROM item_events e JOIN items i ON i.id = e.item_id WHERE i.vin = $1 AND e.details->>'sku_to' = $2`, [A, RIGHT])).toHaveLength(1);
+  const [log] = await q(`SELECT sku, name, size, note FROM recount_scans WHERE recount_id = $1 AND vin = $2 AND result = 'counted'`, [recountId, A]);
+  expect(log.sku).toBe(RIGHT); expect(log.name).toBe('E2E Right Shoe'); expect(log.size).toBe('12'); expect(log.note).toMatch(/shoe corrected by /);
+});
+
 test('admin: pick a counter, browse the pairs they counted, and correct a size; a pre-sold pair is the admin\'s to correct, not the counter\'s', async ({ page, request }) => {
   test.skip(!recountId, 'count not started');
   const A = V(28);                                   // counted by the warehouse counter in the test above, now size 12

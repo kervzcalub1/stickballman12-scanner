@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "CLAUDE_CODEX_TEAM_COMPLETION_V1. Evaluate whether the coordinator is stopping prematurely. Hook input: $ARGUMENTS. Return JSON with ok and, when false, reason. If stop_hook_active is true, allow stopping to avoid hook recursion. Allow information-only, planning-only, setup-only, explicitly QA-only work, and truthful reports of a genuine blocker. Allow a final human summary after actual Codex QA approval of the current implementation that waits for human push/deployment approval. For implementation work, if the final message indicates QA is pending, skipped, failing, or stale, or claims implementation completion without reporting current Codex QA approval or a genuine blocker, return ok:false and tell the main Claude session to resume the documented automatic Claude-fix/Codex-review loop using its installed plugin. Otherwise allow stopping. Never originate Codex approval, invoke tools, or instruct the coordinator to push/deploy without human authorization."
+          }
+        ]
+      }
+    ]
+  }
+}
